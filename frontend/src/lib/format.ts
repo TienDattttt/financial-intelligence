@@ -34,7 +34,7 @@ export function formatNumber(
   value: number | null | undefined,
   decimals = 2,
 ): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const clean = normalizeZero(value, decimals);
   if (clean === 0) return "0";
   const absFormatted = makeViFormatter(decimals).format(Math.abs(clean));
@@ -45,7 +45,7 @@ export function formatVndBillions(
   value: number | null | undefined,
   opts?: { accountingNegative?: boolean; decimals?: number; zeroAsZero?: boolean },
 ): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const decimals = opts?.decimals ?? 1;
   const billions = normalizeZero(value / 1_000_000_000, decimals);
   if (billions === 0) return opts?.zeroAsZero ? "0" : "–";
@@ -59,7 +59,7 @@ export function formatVndBillions(
 }
 
 export function formatVndPerShare(value: number | null | undefined): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const clean = normalizeZero(value, 0);
   if (clean === 0) return "–";
   const absFormatted = makeViFormatter(0).format(Math.abs(clean));
@@ -70,7 +70,7 @@ export function formatPercent(
   decimalValue: number | null | undefined,
   opts?: { signed?: boolean; decimals?: number },
 ): string {
-  if (!isFiniteNum(decimalValue)) return "N/A";
+  if (!isFiniteNum(decimalValue)) return "-";
   const decimals = opts?.decimals ?? 1;
   const pct = normalizeZero(decimalValue * 100, decimals);
   const absFormatted = makeViFormatter(decimals).format(Math.abs(pct));
@@ -83,7 +83,7 @@ export function formatPercentPoints(
   decimalDelta: number | null | undefined,
   decimals = 1,
 ): string {
-  if (!isFiniteNum(decimalDelta)) return "N/A";
+  if (!isFiniteNum(decimalDelta)) return "-";
   const pp = normalizeZero(decimalDelta * 100, decimals);
   const absFormatted = makeViFormatter(decimals).format(Math.abs(pp));
   if (pp === 0) return `${absFormatted} điểm %`;
@@ -95,7 +95,7 @@ export function formatMultiple(
   value: number | null | undefined,
   decimals = 2,
 ): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const clean = normalizeZero(value, decimals);
   const absFormatted = makeViFormatter(decimals).format(Math.abs(clean));
   return clean < 0 ? `${MINUS_SIGN}${absFormatted}x` : `${absFormatted}x`;
@@ -105,7 +105,7 @@ export function formatDays(
   value: number | null | undefined,
   decimals = 0,
 ): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const clean = normalizeZero(value, decimals);
   const absFormatted = makeViFormatter(decimals).format(Math.abs(clean));
   return clean < 0
@@ -137,7 +137,7 @@ export function formatRatioByType(
   value: number | null | undefined,
   formatType?: string | null,
 ): string {
-  if (!isFiniteNum(value)) return "N/A";
+  if (!isFiniteNum(value)) return "-";
   const normalized = formatType?.trim().toUpperCase() ?? "NUMBER";
   switch (normalized) {
     case "PERCENT":
@@ -186,7 +186,7 @@ export function formatPeriodLabel(
   periodEndDate: string | null | undefined,
   periodType: string = "QUARTER",
 ): string {
-  if (!periodEndDate) return "N/A";
+  if (!periodEndDate) return "-";
   const parts = periodEndDate.split("-");
   if (parts.length !== 3) return periodEndDate;
   const year = Number(parts[0]);
@@ -200,7 +200,7 @@ export function formatPeriodLabel(
 }
 
 export function formatDateVi(isoDate: string | null | undefined): string {
-  if (!isoDate) return "N/A";
+  if (!isoDate) return "-";
   const datePart = isoDate.slice(0, 10);
   const parts = datePart.split("-");
   if (parts.length !== 3) return isoDate;

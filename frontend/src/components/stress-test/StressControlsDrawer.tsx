@@ -42,9 +42,9 @@ function DualShockControl({
 
   return (
     <div className="space-y-1.5 border-b border-border/60 pb-2.5 last:border-b-0 last:pb-0">
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
         <div className="flex min-w-0 items-center gap-1">
-          <label htmlFor={id} className="truncate font-medium text-ink">
+          <label htmlFor={id} className="leading-snug font-medium text-ink">
             {label}
           </label>
           {tooltip ? (
@@ -62,7 +62,7 @@ function DualShockControl({
             onChange={(e) => onChange(clampShockValue(e.target.value, min, max, 0))}
             className="num h-7 w-20 px-1.5 text-right text-xs"
           />
-          <span className="w-16 shrink-0 text-[11px] text-ink-muted">{unit}</span>
+          <span className="w-12 shrink-0 text-[11px] text-ink-muted">{unit}</span>
         </div>
       </div>
       <div className="relative pt-0.5">

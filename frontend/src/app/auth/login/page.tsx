@@ -76,7 +76,7 @@ function LoginFormInner() {
   return (
     <AuthFormShell
       title="Đăng nhập FinIntel"
-      subtitle="Phiên đăng nhập được bảo vệ bằng cookie HttpOnly bảo mật, không lưu mã phiên trên trình duyệt."
+      subtitle="Phiên đăng nhập được mã hóa an toàn và tự động bảo vệ tài khoản của bạn."
       footerLinks={
         <>
           <Link href="/auth/register" className="text-accent-ink hover:underline">

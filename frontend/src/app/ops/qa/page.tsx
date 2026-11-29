@@ -181,25 +181,40 @@ export default function OpsQaPage() {
   }
 
   if (!isOps) {
+    const isLoggedIn = authSession.data?.authenticated === true;
     return (
       <div className="mx-auto max-w-xl py-10">
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base text-risk-high">
               <ShieldAlert className="size-4" aria-hidden="true" />
-              Khu vực kiểm duyệt dữ liệu nội bộ (403 — Chỉ dành cho INTERNAL_OPS)
+              {isLoggedIn
+                ? "Khu vực kiểm duyệt dữ liệu nội bộ (Chỉ dành cho bộ phận Vận hành)"
+                : "Yêu cầu đăng nhập tài khoản Vận hành nội bộ"}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-xs text-ink-muted">
             <p>
-              Tài khoản hiện tại không có vai trò vận hành dữ liệu nội bộ để truy cập hàng đợi cách ly chất lượng và cập nhật vòng đời niêm yết.
+              {isLoggedIn
+                ? "Tài khoản hiện tại không có vai trò vận hành dữ liệu nội bộ để truy cập hàng đợi cách ly chất lượng và cập nhật vòng đời niêm yết."
+                : "Vui lòng đăng nhập bằng tài khoản Vận hành nội bộ để truy cập hàng đợi kiểm duyệt chất lượng dữ liệu và vòng đời niêm yết."}
             </p>
-            <Link
-              href="/"
-              className="inline-flex rounded border border-border px-3 py-1.5 font-medium text-ink hover:bg-surface-hover"
-            >
-              Quay lại Tổng quan
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              {!isLoggedIn ? (
+                <Link
+                  href="/auth/login?next=/ops/qa"
+                  className="inline-flex rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:bg-primary-hover"
+                >
+                  Đăng nhập tài khoản vận hành
+                </Link>
+              ) : null}
+              <Link
+                href="/"
+                className="inline-flex rounded-md border border-border-strong bg-surface px-3 py-1.5 font-medium text-ink hover:bg-surface-hover"
+              >
+                Quay lại Tổng quan
+              </Link>
+            </div>
           </CardContent>
         </Card>
       </div>

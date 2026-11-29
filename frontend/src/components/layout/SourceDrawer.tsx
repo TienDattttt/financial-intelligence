@@ -103,7 +103,7 @@ function ComponentList({
                     <span>Công bố: {formatDateVi(comp.published_at)}</span>
                   ) : null}
                   {comp.effective_available_at ? (
-                    <span>Hiệu lực PIT: {formatDateVi(comp.effective_available_at)}</span>
+                    <span>Ngày áp dụng dữ liệu: {formatDateVi(comp.effective_available_at)}</span>
                   ) : null}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
@@ -112,8 +112,11 @@ function ComponentList({
                   {basisLabel ? <span>Căn cứ ngày: {basisLabel}</span> : null}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-subtle">
-                  <span className="min-w-0 truncate font-mono">
-                    Hồ sơ: {formatFilingReference(comp.filing_id)}
+                  <span className="min-w-0 truncate">
+                    Hồ sơ:{" "}
+                    {/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(comp.filing_id ?? "")
+                      ? `BCTC kỳ ${formatPeriodLabel(comp.period_end_date, comp.period_type)}`
+                      : formatFilingReference(comp.filing_id)}
                   </span>
                   {comp.canonical_content_sha256 ? (
                     <span
@@ -148,7 +151,7 @@ export function SourceDrawer() {
   const statusMeta = getRatioStatusFlagMeta(card?.status_flag);
   const formattedRatioValue = card
     ? formatRatioByType(card.ratio_value, ratioDictItem?.format_type ?? "NUMBER")
-    : "N/A";
+    : "-";
 
   return (
     <Dialog.Root

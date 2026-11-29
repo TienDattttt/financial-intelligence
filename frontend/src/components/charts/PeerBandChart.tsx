@@ -95,7 +95,7 @@ export function PeerBandChart({
             `<div style="font-weight:600;margin-bottom:4px">${formatPeriodLabel(pt.period_end_date, periodType)}</div>`,
             `<div>${ticker}: <b>${formatRatioValue(pt.value, formatType)}</b></div>`,
             `<div>P75 / Trung vị / P25: <span style="font-family:${palette.monoFontFamily}">${formatRatioValue(pt.peer_p75, formatType)} / ${formatRatioValue(pt.peer_median, formatType)} / ${formatRatioValue(pt.peer_p25, formatType)}</span></div>`,
-            `<div>Phân vị ngành: <b>${pt.percentile_rank !== null && pt.percentile_rank !== undefined ? `${formatNumber(pt.percentile_rank, 0)}%` : "N/A"}</b></div>`,
+            `<div>Phân vị ngành: <b>${pt.percentile_rank !== null && pt.percentile_rank !== undefined ? `${formatNumber(pt.percentile_rank, 0)}%` : "-"}</b></div>`,
             `<div style="color:${palette.inkMuted};font-size:11px;margin-top:3px">${peerMeta.text}</div>`,
           ].join("");
         },
@@ -218,7 +218,7 @@ export function PeerBandChart({
     formatRatioValue(p.peer_p75, formatType),
     p.percentile_rank !== null && p.percentile_rank !== undefined
       ? `${formatNumber(p.percentile_rank, 0)}%`
-      : "N/A",
+      : "-",
     String(p.peer_count ?? 0),
   ]);
 

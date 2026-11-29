@@ -78,7 +78,7 @@ export function buildGrowthChartTitle(
   const prev = rows.length >= 2 ? rows[rows.length - 2] : null;
   const viewTag = localView === "Quarterly" ? "Quý rời rạc" : localView === "Annual" ? "Năm" : "TTM";
   const revText =
-    latest.revenueRaw !== null ? `${formatVndBillions(latest.revenueRaw)} tỷ` : "N/A";
+    latest.revenueRaw !== null ? `${formatVndBillions(latest.revenueRaw)} tỷ` : "-";
   let deltaText = "";
   if (localView === "Quarterly") {
     if (latest.revenueGrowthQoq !== null) {
@@ -157,7 +157,7 @@ export function GrowthComboChart({
                     ? formatPercent(row.revenueGrowthQoq, { signed: true, decimals: 1 })
                     : row.revenueGrowthQoqFlag === "MIXED_TAXONOMY"
                       ? "N/A (Chuyển TT200 → TT99)"
-                      : "N/A"
+                      : "-"
                 }</b></div>`
               : "";
           return [

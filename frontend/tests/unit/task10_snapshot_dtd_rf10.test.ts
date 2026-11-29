@@ -131,7 +131,7 @@ describe("TASK-10: X-Snapshot-ID atomic sync, Merton DTD card, and RF_10 forensi
       naive_edf: null,
       dtd_flag: "INSUFFICIENT_TRADING_SESSIONS",
     });
-    expect(thinCards.dtdLabel).toBe("N/A");
+    expect(thinCards.dtdLabel).toBe("-");
     expect(thinCards.dtdSubtext).not.toContain("INSUFFICIENT_TRADING_SESSIONS");
     expect(getDtdFlagMeta("STALE_BCTC_DEBT").explanation).toContain("180 ngày");
 

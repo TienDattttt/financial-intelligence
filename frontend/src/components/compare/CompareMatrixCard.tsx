@@ -107,7 +107,7 @@ export function CompareMatrixCard({
                   <td key={activeTickers[i]} className="num px-3 py-2 text-right">
                     {m?.piotroski_f_score !== null && m?.piotroski_f_score !== undefined
                       ? `${m.piotroski_f_score}/9`
-                      : "N/A"}
+                      : "-"}
                   </td>
                 ))}
               </tr>
@@ -243,12 +243,12 @@ export function CompareMatrixCard({
                       const item = rowItems[idx];
                       const val = numericVals[idx];
                       const display = !item
-                        ? "N/A"
+                        ? "-"
                         : matrixMode === "PERCENTILE"
                           ? item.percentile_rank !== null &&
                             item.percentile_rank !== undefined
                             ? `${formatNumber(item.percentile_rank, 0)}%`
-                            : "N/A"
+                            : "-"
                           : formatRatioValue(item.company_value, item.format_type);
 
                       const isBest =

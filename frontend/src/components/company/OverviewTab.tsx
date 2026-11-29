@@ -174,7 +174,7 @@ export function OverviewTab({
   const altmanMeta =
     (latestMl?.altman_zone && ALTMAN_ZONE_META[latestMl.altman_zone]) || {
       label: "Chưa phân vùng",
-      shortLabel: "N/A",
+      shortLabel: "-",
       tone: "neutral" as const,
       description: "Chưa đủ dữ liệu tính Altman Z″.",
     };
@@ -182,7 +182,7 @@ export function OverviewTab({
   const beneishMeta =
     (latestMl?.beneish_flag && BENEISH_FLAG_META[latestMl.beneish_flag]) || {
       label: "Chưa đánh giá",
-      shortLabel: "N/A",
+      shortLabel: "-",
       tone: "neutral" as const,
       description: "Chưa có kết quả kiểm tra Beneish M-Score.",
     };
@@ -206,7 +206,7 @@ export function OverviewTab({
           : "high";
   const fLabel =
     fScore === null
-      ? "N/A"
+      ? "-"
       : fScore >= 7
         ? "Tốt"
         : fScore >= 4
@@ -277,7 +277,7 @@ export function OverviewTab({
           flat
           title="Piotroski F-Score"
           tooltip="Thang điểm 0–9 đánh giá 3 trụ cột: Sinh lời, Đòn bẩy/Thanh khoản và Hiệu quả hoạt động."
-          value={fScore !== null ? `${fScore}/9` : "N/A"}
+          value={fScore !== null ? `${fScore}/9` : "-"}
           tone={fTone}
           badgeLabel={fLabel}
           thresholdText="7–9 Tốt · 4–6 Trung bình · 0–3 Yếu"

@@ -10,15 +10,26 @@ Verified Sources:
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, replace
 from datetime import date
+from pathlib import Path
 from typing import Any, cast
 
 import duckdb
 import polars as pl
 
+from finintel.analytics.market_valuation import compute_pit_valuation_series
 from finintel.storage.repository import ParquetRepository
-from finintel.storage.schemas import ML_SCORES_SCHEMA, PIT_VALUATION_MART_TABLE
+from finintel.storage.schemas import (
+    ML_SCORES_SCHEMA,
+    PIT_VALUATION_MART_TABLE,
+    RATIOS_TABLE,
+)
+
+_PIT_FALLBACK_LOCK = threading.Lock()
+_PIT_FALLBACK_CACHE: dict[tuple[object, ...], pl.DataFrame] = {}
+_MAX_PIT_FALLBACK_CACHE = 16
 
 ML_SCREENER_DESIRED: tuple[str, ...] = (
     "issuer_id",
@@ -279,6 +290,165 @@ def validate_extended_filters(ext: ScreenerExtraFilters) -> None:
                 raise ValueError(f"{attr} must be a finite numeric value.")
 
 
+def _find_market_prices_parquet(pinned: ParquetRepository) -> Path | None:
+    """Locate Extension Port 3 ``market_prices.parquet`` relative to snapshot root."""
+    from finintel.serving.queries._helpers import build_port_candidate_roots
+
+    src = getattr(pinned, "_source", None)
+    if not isinstance(src, Path):
+        return None
+    for root in build_port_candidate_roots(src, src):
+        candidate = root / "market_prices" / "market_prices.parquet"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _compute_pit_valuation_fallback(
+    pinned: ParquetRepository,
+    *,
+    statement_scope: str,
+    period_type: str,
+    period_end_date: date,
+    connection: duckdb.DuckDBPyConnection | None,
+) -> pl.DataFrame:
+    """Compute latest PIT valuation per issuer via Analytics when ``pit_valuation_mart`` is absent."""
+    prices_path = _find_market_prices_parquet(pinned)
+    if prices_path is None:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    try:
+        st = prices_path.stat()
+        prices_stamp = (str(prices_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    snap_key = pinned._snapshot_cache_key()
+    cache_key = (
+        snap_key,
+        statement_scope,
+        period_type,
+        period_end_date,
+        prices_stamp,
+    )
+    if snap_key is not None:
+        with _PIT_FALLBACK_LOCK:
+            cached = _PIT_FALLBACK_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+
+    try:
+        latest_prices = (
+            pl.scan_parquet(prices_path)
+            .sort(["issuer_id", "trade_date"])
+            .group_by("issuer_id")
+            .last()
+            .collect()
+        )
+    except Exception:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    if latest_prices.is_empty():
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    try:
+        raw_ratio_cols = pinned.get_table_columns(RATIOS_TABLE, connection=connection)
+    except FileNotFoundError:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+    if not raw_ratio_cols:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+    ratio_cols = set(raw_ratio_cols)
+
+    wanted = [
+        c
+        for c in (
+            "issuer_id",
+            "statement_scope",
+            "period_type",
+            "period_end_date",
+            "parent_equity",
+            "estimated_shares_outstanding",
+            "eps_ttm_estimated",
+            "published_at",
+            "effective_available_at",
+        )
+        if c in ratio_cols
+    ]
+    if "issuer_id" not in wanted or "period_end_date" not in wanted:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    periods = pinned.read_table(
+        RATIOS_TABLE,
+        columns=wanted,
+        filters={
+            "statement_scope": statement_scope,
+            "period_type": period_type,
+            "period_end_date": period_end_date,
+        },
+        connection=connection,
+    )
+    if periods.is_empty():
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    # Ensure disclosure date column and net_income_parent_ttm are present for analytics engine.
+    extra_exprs: list[pl.Expr] = []
+    if (
+        "published_at" not in periods.columns
+        and "effective_available_at" not in periods.columns
+    ):
+        extra_exprs.append(
+            pl.col("period_end_date").cast(pl.Date).alias("published_at")
+        )
+    if (
+        "eps_ttm_estimated" in periods.columns
+        and "estimated_shares_outstanding" in periods.columns
+    ):
+        extra_exprs.append(
+            pl.when(
+                pl.col("eps_ttm_estimated").is_not_null()
+                & pl.col("estimated_shares_outstanding").is_not_null()
+                & (pl.col("estimated_shares_outstanding") > 0.0)
+            )
+            .then(
+                pl.col("eps_ttm_estimated").cast(pl.Float64)
+                * pl.col("estimated_shares_outstanding").cast(pl.Float64)
+            )
+            .cast(pl.Float64)
+            .alias("net_income_parent_ttm")
+        )
+    if extra_exprs:
+        periods = periods.with_columns(extra_exprs)
+
+    try:
+        val_series = compute_pit_valuation_series(
+            latest_prices,
+            periods,
+            statement_scope=statement_scope,
+            period_type=period_type,
+        )
+    except Exception:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    if val_series.is_empty():
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    avail = [c for c in PIT_VALUATION_JOIN_COLS if c in val_series.columns]
+    if "issuer_id" not in avail or len(avail) <= 1:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+
+    result = (
+        val_series.sort(["issuer_id", "trade_date"])
+        .unique(subset=["issuer_id"], keep="last")
+        .select(avail)
+    )
+    if snap_key is not None:
+        with _PIT_FALLBACK_LOCK:
+            if len(_PIT_FALLBACK_CACHE) >= _MAX_PIT_FALLBACK_CACHE:
+                _PIT_FALLBACK_CACHE.clear()
+            _PIT_FALLBACK_CACHE[cache_key] = result
+    return result
+
+
 def read_pit_valuation_slice(
     pinned: ParquetRepository,
     *,
@@ -289,9 +459,18 @@ def read_pit_valuation_slice(
     issuer_ids: list[str] | None,
     connection: duckdb.DuckDBPyConnection | None,
 ) -> pl.DataFrame:
-    """Read PIT valuation columns for one period slice, degrading gracefully if absent."""
+    """Read PIT valuation columns for one period slice, falling back to EOD prices if mart is absent."""
     if not avail_mart_cols:
-        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+        fallback = _compute_pit_valuation_fallback(
+            pinned,
+            statement_scope=statement_scope,
+            period_type=period_type,
+            period_end_date=period_end_date,
+            connection=connection,
+        )
+        if issuer_ids and not fallback.is_empty():
+            return fallback.filter(pl.col("issuer_id").is_in(issuer_ids))
+        return fallback
     cols = [c for c in PIT_VALUATION_JOIN_COLS if c in avail_mart_cols]
     if "issuer_id" not in cols or len(cols) <= 1:
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)

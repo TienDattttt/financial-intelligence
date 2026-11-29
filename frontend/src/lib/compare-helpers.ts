@@ -131,7 +131,7 @@ export function buildCompareCsv(
     ...matrixData.latestMl.map((m) =>
       m?.altman_z_double_prime !== null && m?.altman_z_double_prime !== undefined
         ? formatNumber(m.altman_z_double_prime, 2)
-        : "N/A",
+        : "-",
     ),
   ]);
   rows.push([
@@ -139,7 +139,7 @@ export function buildCompareCsv(
     ...matrixData.latestMl.map((m) =>
       m?.piotroski_f_score !== null && m?.piotroski_f_score !== undefined
         ? `${m.piotroski_f_score}/9`
-        : "N/A",
+        : "-",
     ),
   ]);
   rows.push([
@@ -147,7 +147,7 @@ export function buildCompareCsv(
     ...matrixData.latestMl.map((m) =>
       m?.beneish_m8_score !== null && m?.beneish_m8_score !== undefined
         ? formatNumber(m.beneish_m8_score, 2)
-        : "N/A",
+        : "-",
     ),
   ]);
   rows.push([
@@ -177,7 +177,7 @@ export function buildCompareCsv(
       (m) =>
         formatCreditTrio({
           relative_risk_lift: m?.relative_risk_lift,
-        }).liftLabel ?? "N/A",
+        }).liftLabel ?? "-",
     ),
   ]);
 
@@ -186,11 +186,11 @@ export function buildCompareCsv(
       meta.name,
       ...activeEntries.map(({ summaryQuery }) => {
         const item = summaryQuery?.data?.items.find((x) => x.metric_name === metricName);
-        if (!item) return "N/A";
+        if (!item) return "-";
         return matrixMode === "PERCENTILE"
           ? item.percentile_rank !== null && item.percentile_rank !== undefined
             ? `${formatNumber(item.percentile_rank, 0)}%`
-            : "N/A"
+            : "-"
           : formatRatioValue(item.company_value, item.format_type);
       }),
     ]);

@@ -88,7 +88,7 @@ export function ModelShapTab({
             formatNumber(m.altman_z_double_prime, 2),
             m.piotroski_f_score !== null && m.piotroski_f_score !== undefined
               ? `${m.piotroski_f_score}/9`
-              : "N/A",
+              : "-",
             formatNumber(m.beneish_m8_score, 2),
           ])}
         />
@@ -104,10 +104,10 @@ export function ModelShapTab({
           tableRows={distressRows.map((m) => [
             formatPeriodLabel(m.period_end_date, periodType),
             formatPercent(m.calibrated_distress_prob),
-            m.risk_tier ?? "N/A",
+            m.risk_tier ?? "-",
             m.piotroski_f_score !== null && m.piotroski_f_score !== undefined
               ? `${m.piotroski_f_score}/9`
-              : "N/A",
+              : "-",
             formatNumber(m.beneish_m8_score, 2),
           ])}
         />
@@ -227,7 +227,7 @@ export function ModelShapTab({
                   {activeMl?.anomaly_percentile_rank !== null &&
                   activeMl?.anomaly_percentile_rank !== undefined
                     ? `${formatNumber(activeMl.anomaly_percentile_rank, 1)}%`
-                    : "N/A"}
+                    : "-"}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 border-b border-border/60 pb-1.5">

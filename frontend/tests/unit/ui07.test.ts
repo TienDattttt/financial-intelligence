@@ -38,7 +38,7 @@ describe("UI-07 Credit Trio (R1–R5 TTC + Top X% PIT + 1Y PD × nền) & Domain
     expect(tiers.map((t) => t.tone)).toEqual(["low", "low", "mid", "high", "high"]);
     expect(tiers.map((t) => t.rankOrder)).toEqual([1, 2, 3, 4, 5]);
     expect(getRiskTierMeta(null).tone).toBe("neutral");
-    expect(getRiskTierMeta("UNKNOWN").badgeText).toBe("N/A");
+    expect(getRiskTierMeta("UNKNOWN").badgeText).toBe("-");
   });
 
   it("formats the Credit Trio (R1–R5, Top X% rủi ro nhất, 1Y PD, × nền) accurately", () => {

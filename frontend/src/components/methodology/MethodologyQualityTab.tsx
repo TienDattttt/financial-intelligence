@@ -215,7 +215,7 @@ export function MethodologyQualityTab({
                             {ticker}
                           </td>
                           <td className="px-3 py-2 text-ink-muted">
-                            BCTC · {ticker} · {formatPeriodLabel(row.period_end_date, row.period_type)}
+                            Báo cáo tài chính
                           </td>
                           <td className="px-3 py-2">
                             {formatPeriodLabel(row.period_end_date, row.period_type)}

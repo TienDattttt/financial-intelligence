@@ -180,6 +180,48 @@
     color: var(--ink);
     font-size: 14px;
     line-height: 21px;
+    caret-color: var(--accent-ink);
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    html {
+      scroll-behavior: smooth;
+    }
+  }
+
+  /* Refined institutional thin scrollbars matched to Light & Dark tokens */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong-color) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--border-strong-color);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ink-subtle);
   }
 }
 

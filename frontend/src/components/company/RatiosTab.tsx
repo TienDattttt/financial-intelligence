@@ -547,7 +547,7 @@ export function RatiosTab({
                             {peer.percentile_rank !== null &&
                             peer.percentile_rank !== undefined
                               ? `${formatNumber(peer.percentile_rank, 0)}%`
-                              : "N/A"}
+                              : "-"}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink-muted">
                             {formatNumber(peer.robust_z_score, 2)}

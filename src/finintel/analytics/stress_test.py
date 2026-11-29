@@ -158,12 +158,29 @@ def simulate_financial_stress(
             ),
         )
         .with_columns(
-            (c("stressed_gross_profit_ttm") - c("gross_profit_ttm")).alias("_delta_gp"),
+            pl.when(c("_elig") & c("stressed_gross_profit_ttm").is_not_null())
+            .then(c("stressed_gross_profit_ttm") - c("gross_profit_ttm"))
+            .when(c("_elig") & c("ebit_ttm").is_not_null())
+            .then(c("ebit_ttm") * rev_shock + c("stressed_net_revenue_ttm") * gm_shock)
+            .cast(pl.Float64)
+            .alias("_delta_gp"),
             pl.when(c("_elig") & c("stressed_gross_profit_ttm").is_not_null())
             .then(
                 pl.max_horizontal(
                     pl.lit(0.0),
                     c("stressed_net_revenue_ttm") - c("stressed_gross_profit_ttm"),
+                )
+            )
+            .when(c("_elig") & c("ebit_ttm").is_not_null())
+            .then(
+                pl.max_horizontal(
+                    pl.lit(0.0),
+                    c("stressed_net_revenue_ttm")
+                    - (
+                        c("ebit_ttm")
+                        + c("ebit_ttm") * rev_shock
+                        + c("stressed_net_revenue_ttm") * gm_shock
+                    ),
                 )
             )
             .cast(pl.Float64)

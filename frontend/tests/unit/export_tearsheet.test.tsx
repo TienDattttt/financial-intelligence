@@ -364,8 +364,9 @@ describe("V3-15 ExportActionMenu & Institutional A4 Tear-Sheet", () => {
     expect(text).toContain("Quy tắc 03");
     expect(text).toContain("Phải thu khác tăng đột biến");
 
-    // Block 6: Snapshot lineage & Compliance disclaimer
-    expect(text).toContain("snap_v3_tear_001");
+    // Block 6: Freshness date & Compliance disclaimer (no raw snapshot_id leak per DESIGN.md §3)
+    expect(text).toContain("Dữ liệu cập nhật đến");
+    expect(text).not.toContain("snap_v3_tear_001");
     expect(text).toContain(COMPLIANCE_DISCLAIMER_VI);
 
     // Zero forbidden NĐ 88/2014 wording & zero leaked backend tokens

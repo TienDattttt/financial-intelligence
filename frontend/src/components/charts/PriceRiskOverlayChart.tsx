@@ -57,7 +57,7 @@ export function formatPctFromPercentValue(
   decimals = 1,
 ): string {
   if (pctValue === null || pctValue === undefined || !Number.isFinite(pctValue)) {
-    return "N/A";
+    return "-";
   }
   return formatPercent(pctValue / 100, { signed: true, decimals });
 }
@@ -68,16 +68,16 @@ export function formatLatestValuationCards(
   if (!latest) {
     return {
       tradeDateLabel: "Chưa có phiên giao dịch",
-      closeRawLabel: "N/A",
-      marketCapLabel: "N/A",
+      closeRawLabel: "-",
+      marketCapLabel: "-",
       marketCapSubtext: "Chưa có dữ liệu vốn hóa Point-in-Time.",
-      peLabel: "N/A",
+      peLabel: "-",
       peSubtext: "Chưa có dữ liệu định giá P/E tại ngày giao dịch.",
       peValid: false,
-      pbLabel: "N/A",
+      pbLabel: "-",
       pbSubtext: "Chưa có dữ liệu định giá P/B tại ngày giao dịch.",
       pbValid: false,
-      dtdLabel: "N/A",
+      dtdLabel: "-",
       dtdSubtext: "Chưa có dữ liệu khoảng cách vỡ nợ cấu trúc thị trường.",
       dtdValid: false,
       sharesSourceLabel: "Chưa có dữ liệu cổ phiếu lưu hành",
@@ -93,7 +93,7 @@ export function formatLatestValuationCards(
     typeof latest.market_cap_vnd === "number" && Number.isFinite(latest.market_cap_vnd);
   const marketCapLabel = hasMarketCap
     ? `${formatVndBillions(latest.market_cap_vnd, { decimals: 1 })} tỷ`
-    : "N/A";
+    : "-";
   const marketCapSubtext = hasMarketCap
     ? `Tính theo giá thực tế ${formatVndPerShare(latest.close_raw)} VND · ${sharesSourceLabel}`
     : getValuationFlagMeta(latest.shares_source === "MISSING_SHARES" ? "MISSING_SHARES" : null)
@@ -103,7 +103,7 @@ export function formatLatestValuationCards(
     typeof latest.pe_ttm === "number" &&
     Number.isFinite(latest.pe_ttm) &&
     (latest.pe_flag === null || latest.pe_flag === "VALID");
-  const peLabel = hasPe ? formatMultiple(latest.pe_ttm, 2) : "N/A";
+  const peLabel = hasPe ? formatMultiple(latest.pe_ttm, 2) : "-";
   const peSubtext = hasPe
     ? "Lợi nhuận 4 quý gần nhất tại thời điểm giao dịch"
     : peFlagMeta.explanation;
@@ -112,7 +112,7 @@ export function formatLatestValuationCards(
     typeof latest.pb_ratio === "number" &&
     Number.isFinite(latest.pb_ratio) &&
     (latest.pb_flag === null || latest.pb_flag === "VALID");
-  const pbLabel = hasPb ? formatMultiple(latest.pb_ratio, 2) : "N/A";
+  const pbLabel = hasPb ? formatMultiple(latest.pb_ratio, 2) : "-";
   const pbSubtext = hasPb
     ? "Vốn chủ sở hữu công ty mẹ công bố tại thời điểm giao dịch"
     : pbFlagMeta.explanation;
@@ -125,7 +125,7 @@ export function formatLatestValuationCards(
     ? `${formatNumber(latest.merton_dtd, 2)} σ`
     : latest.dtd_flag === "ZERO_FINANCIAL_DEBT"
       ? "Không nợ vay"
-      : "N/A";
+      : "-";
   const dtdParts: string[] = [];
   if (typeof latest.naive_edf === "number" && Number.isFinite(latest.naive_edf)) {
     dtdParts.push(`EDF ngụ ý ${formatPercent(latest.naive_edf, { decimals: 2 })}`);
@@ -195,8 +195,8 @@ function buildWindowView(
     return {
       key,
       label,
-      returnText: "N/A",
-      maxDrawdownText: "N/A",
+      returnText: "-",
+      maxDrawdownText: "-",
       endDateText: null,
       isNegative: false,
     };
@@ -238,11 +238,11 @@ export function extractWarningDrawdownSummary(
     warningDateText: formatDateVi(summary.warning_date),
     alignedDateText: summary.aligned_trade_date ? formatDateVi(summary.aligned_trade_date) : null,
     basePriceText:
-      summary.base_close_adj !== null ? `${formatVndPerShare(summary.base_close_adj)} VND` : "N/A",
+      summary.base_close_adj !== null ? `${formatVndPerShare(summary.base_close_adj)} VND` : "-",
     latestPriceText:
       summary.latest_close_adj !== null
         ? `${formatVndPerShare(summary.latest_close_adj)} VND`
-        : "N/A",
+        : "-",
     latestDateText: summary.latest_trade_date ? formatDateVi(summary.latest_trade_date) : null,
     windows,
   };
@@ -606,20 +606,20 @@ export function buildPriceOverlayTableRows(
     formatDateVi(pt.trade_date),
     formatVndPerShare(pt.close_adj),
     formatVndPerShare(pt.close_raw),
-    pt.market_cap_vnd !== null ? formatVndBillions(pt.market_cap_vnd, { decimals: 1 }) : "N/A",
+    pt.market_cap_vnd !== null ? formatVndBillions(pt.market_cap_vnd, { decimals: 1 }) : "-",
     pt.pe_ttm !== null && (pt.pe_flag === null || pt.pe_flag === "VALID")
       ? formatMultiple(pt.pe_ttm, 2)
-      : "N/A",
+      : "-",
     pt.pb_ratio !== null && (pt.pb_flag === null || pt.pb_flag === "VALID")
       ? formatMultiple(pt.pb_ratio, 2)
-      : "N/A",
+      : "-",
     typeof pt.merton_dtd === "number" &&
     Number.isFinite(pt.merton_dtd) &&
     (pt.dtd_flag === undefined || pt.dtd_flag === null || pt.dtd_flag === "VALID")
       ? `${formatNumber(pt.merton_dtd, 2)} σ`
       : pt.dtd_flag === "ZERO_FINANCIAL_DEBT"
         ? "Không nợ vay"
-        : "N/A",
+        : "-",
     formatPctFromPercentValue(pt.running_drawdown_pct),
   ]);
 }
@@ -896,7 +896,7 @@ export function PriceRiskOverlayChart({
                   <p className="text-[11px] text-ink-muted">{w.label}</p>
                   <p
                     className={`num mt-1 text-base font-semibold ${
-                      w.returnText === "N/A"
+                      w.returnText === "-"
                         ? "text-ink-muted"
                         : w.isNegative
                           ? "text-risk-high"

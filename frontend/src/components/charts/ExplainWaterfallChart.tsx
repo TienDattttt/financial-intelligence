@@ -312,7 +312,7 @@ export function ExplainWaterfallChart({
 
   const probSubtitle =
     distressProb !== null && distressProb !== undefined
-      ? `Xác suất kiệt quệ đã hiệu chỉnh: ${formatPercent(distressProb)} · Cơ sở ${shap ? formatSignedLogOdds(shap.base_value) : "N/A"} → Dự báo ${shap ? formatSignedLogOdds(shap.prediction_score) : "N/A"} log-odds`
+      ? `Xác suất kiệt quệ đã hiệu chỉnh: ${formatPercent(distressProb)} · Cơ sở ${shap ? formatSignedLogOdds(shap.base_value) : "-"} → Dự báo ${shap ? formatSignedLogOdds(shap.prediction_score) : "-"} log-odds`
       : "Đóng góp từng yếu tố theo thang log-odds của mô hình TreeSHAP";
 
   return (

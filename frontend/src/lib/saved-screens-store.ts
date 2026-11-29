@@ -295,7 +295,7 @@ export function getScreenerRiskTierMeta(
   return {
     tier: "UNRATED",
     label: "Chưa phân nhóm",
-    shortLabel: "N/A",
+    shortLabel: "-",
     tone: "neutral",
     description: "Chưa có dữ liệu phân nhóm cảnh báo rủi ro định lượng cho doanh nghiệp/kỳ này.",
   };

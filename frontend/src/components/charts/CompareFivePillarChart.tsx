@@ -89,7 +89,7 @@ export function CompareFivePillarChart({
             const scoreStr =
               p && p.score !== null
                 ? `${formatNumber(p.score, 0)}/100 (Mức ${p.quintile ?? "—"}/5)`
-                : "N/A";
+                : "-";
             return [
               `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">`,
               `<span><span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${color};margin-right:6px"></span>${escapeHtml(comp.ticker)}</span>`,
@@ -180,8 +180,8 @@ export function CompareFivePillarChart({
     def.label,
     ...computedProfiles.map((comp) => {
       const p = comp.pillars[pIdx];
-      if (!p || p.score === null) return "N/A";
-      const tierLabel = p.quintile ? `Mức ${p.quintile}/5` : "N/A";
+      if (!p || p.score === null) return "-";
+      const tierLabel = p.quintile ? `Mức ${p.quintile}/5` : "-";
       return `${formatNumber(p.score, 0)}/100 (${tierLabel})`;
     }),
     "50/100",

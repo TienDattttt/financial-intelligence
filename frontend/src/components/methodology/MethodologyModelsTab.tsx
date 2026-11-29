@@ -72,8 +72,11 @@ export function MethodologyModelsTab({
       >
         <div className="p-3">
           <p className="text-[11px] text-ink-muted">Phiên bản &amp; Vai trò</p>
-          <p className="mt-1 font-mono text-sm font-semibold text-ink">
-            {card.model_version}
+          <p
+            className="mt-1 text-sm font-semibold text-ink"
+            title={card.model_version}
+          >
+            Mô hình định lượng {card.model_version.match(/v\d+(?:\.\d+)*/i)?.[0] ?? "hiện hành"}
           </p>
           <p className="mt-0.5 text-[11px] text-ink-subtle">
             {MODEL_ROLE_LABELS[card.model_role] ?? "Chỉ báo định lượng"}

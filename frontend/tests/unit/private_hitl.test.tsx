@@ -118,7 +118,7 @@ describe("V3-30 Private Scoring Workbench & HITL Triage", () => {
     expect(
       screen.getByText(/Không gian chấm điểm doanh nghiệp chưa niêm yết/i),
     ).toBeTruthy();
-    expect(screen.getByText(/RESEARCHER/i)).toBeTruthy();
+    expect(screen.getByText(/Nhà nghiên cứu/i)).toBeTruthy();
     expect(screen.queryByLabelText(/Tệp Excel BCTC/i)).toBeNull();
   });
 

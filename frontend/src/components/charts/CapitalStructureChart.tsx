@@ -65,7 +65,7 @@ export function buildCapitalStructureTitle(
   }
   const latest = rows[rows.length - 1];
   const assetsStr =
-    latest.assetsRaw !== null ? `${formatVndBillions(latest.assetsRaw)} tỷ` : "N/A";
+    latest.assetsRaw !== null ? `${formatVndBillions(latest.assetsRaw)} tỷ` : "-";
   if (
     latest.liabilitiesRaw !== null &&
     latest.assetsRaw !== null &&
@@ -120,7 +120,7 @@ export function CapitalStructureChart({
           const debtToEquity =
             row.debtRaw !== null && row.equityRaw !== null && row.equityRaw > 0
               ? `${formatNumber(row.debtRaw / row.equityRaw, 2)}x`
-              : "N/A";
+              : "-";
           return [
             `<div style="font-weight:600;margin-bottom:4px">${ticker} · ${row.label}</div>`,
             `<div>Tổng tài sản: <b>${formatVndBillions(row.assetsRaw)} tỷ</b></div>`,

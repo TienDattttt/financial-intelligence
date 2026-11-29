@@ -1034,7 +1034,7 @@ function ScreenerContent() {
                                   className={cn(
                                     "px-1.5 py-2 font-semibold whitespace-nowrap first:pl-2.5 last:pr-2.5",
                                     idx === 0 &&
-                                      "text-left md:sticky md:left-0 md:z-10 md:border-r md:border-border md:bg-surface-muted",
+                                      "text-left md:sticky md:left-0 md:z-20 md:border-r md:border-border-strong md:bg-surface-muted md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]",
                                     idx !== 0 &&
                                       (align === "left"
                                         ? "text-left"
@@ -1074,7 +1074,7 @@ function ScreenerContent() {
                                       ? "py-1.5 whitespace-nowrap"
                                       : "py-2.5",
                                     idx === 0 &&
-                                      "text-left md:sticky md:left-0 md:z-10 md:border-r md:border-border md:bg-surface",
+                                      "text-left md:sticky md:left-0 md:z-20 md:border-r md:border-border-strong md:bg-surface md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]",
                                     idx !== 0 &&
                                       (align === "left"
                                         ? "text-left"

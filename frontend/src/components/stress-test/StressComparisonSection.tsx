@@ -27,7 +27,7 @@ function formatSignedInteger(delta: number): string {
 }
 
 export function formatSignedBillionsDelta(deltaVnd: number): string {
-  if (!Number.isFinite(deltaVnd)) return "N/A";
+  if (!Number.isFinite(deltaVnd)) return "-";
   const billions = deltaVnd / 1_000_000_000;
   if (Math.abs(billions) < 0.05) return "0,0 tỷ";
   const absFormatted = formatNumber(Math.abs(billions), 1);

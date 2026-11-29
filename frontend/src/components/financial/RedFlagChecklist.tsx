@@ -82,12 +82,12 @@ export function formatRedFlagEvidence(
       const meta = RED_FLAG_EVIDENCE_META[k];
       if (!meta) continue;
 
-      let formatted = "N/A";
+      let formatted = "-";
       if (meta.format === "AUDIT_OPINION") {
         const key = typeof v === "string" ? v : "";
         formatted = AUDIT_OPINION_LABELS[key] ?? "Ngoại lệ kiểm toán";
       } else if (meta.format === "BOOLEAN") {
-        formatted = v === true ? "Có" : v === false ? "Không" : "N/A";
+        formatted = v === true ? "Có" : v === false ? "Không" : "-";
       } else if (typeof v === "number" && Number.isFinite(v)) {
         switch (meta.format) {
           case "VND_BILLIONS":

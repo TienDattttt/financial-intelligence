@@ -56,6 +56,7 @@ from finintel.serving.queries._helpers import (
     read_overlay_ml_scores,
     resolve_latest_ratio_period,
 )
+from finintel.serving.queries import _overlay_cache as _oc
 from finintel.storage.repository import ParquetRepository
 from finintel.storage.schemas import (
     FILINGS_MANIFEST_TABLE,
@@ -821,10 +822,17 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
             accounting_regime = str(issuer_row["accounting_regime"])
 
             candidate_roots = build_port_candidate_roots(
-                self.repository._source,
-                pinned._source,
-                port_data_root=port_data_root,
+                self.repository._source, pinned._source, port_data_root=port_data_root
             )
+            overlay_key = _oc.build_overlay_cache_key(
+                pinned._snapshot_cache_key(),
+                issuer_id,
+                statement_scope,
+                as_of,
+                candidate_roots,
+            )
+            if (cached := _oc.get_cached_overlay(overlay_key)) is not None:
+                return cached
 
             prices = load_port_parquet_for_issuer(
                 rel_parquet_path=Path("market_prices") / "market_prices.parquet",
@@ -837,16 +845,7 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
                 prices = prices.filter(pl.col("trade_date") <= as_of)
 
             if prices.is_empty():
-                return {
-                    "issuer_id": issuer_id,
-                    "ticker": resolved_ticker,
-                    "as_of": as_of,
-                    "latest_valuation": None,
-                    "price_series": [],
-                    "model_markers": [],
-                    "regulatory_markers": [],
-                    "earliest_warning_summary": None,
-                }
+                return _oc.empty_overlay(issuer_id, resolved_ticker, as_of)
 
             reg_events = load_port_parquet_for_issuer(
                 rel_parquet_path=Path("regulatory_ledger")
@@ -905,10 +904,9 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
             )
             price_series = payload["price_series"]
             latest_valuation = price_series[-1] if price_series else None
-            return {
-                **payload,
-                "latest_valuation": latest_valuation,
-            }
+            result = {**payload, "latest_valuation": latest_valuation}
+            _oc.set_cached_overlay(overlay_key, result)
+            return result
 
     def get_company_bond_signals_context(
         self,

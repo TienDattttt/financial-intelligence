@@ -305,7 +305,7 @@ describe("V3-24 Analyst Depth & Ops QA UI", () => {
   it("enforces INTERNAL_OPS gate and supports immutable revision submission on /ops/qa", async () => {
     mockRole = "USER";
     const { unmount } = renderWithQuery(<OpsQaPage />);
-    expect(screen.getByText(/Chỉ dành cho INTERNAL_OPS/i)).toBeTruthy();
+    expect(screen.getByText(/Chỉ dành cho bộ phận Vận hành/i)).toBeTruthy();
     expect(mockGetQaQueue).not.toHaveBeenCalled();
     unmount();
 

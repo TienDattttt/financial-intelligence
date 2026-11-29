@@ -93,7 +93,7 @@ describe("V3-27 /developers Open Research API Portal", () => {
     mockRole = "USER";
     renderPage();
 
-    expect(screen.getByText(/Cần quyền Nhà nghiên cứu \(RESEARCHER\)/i)).toBeTruthy();
+    expect(screen.getByText(/Cần quyền Nhà nghiên cứu để cấp khóa API/i)).toBeTruthy();
     expect(screen.getByText(/Hướng dẫn xét duyệt/i)).toBeTruthy();
     expect(mockListKeys).not.toHaveBeenCalled();
   });
