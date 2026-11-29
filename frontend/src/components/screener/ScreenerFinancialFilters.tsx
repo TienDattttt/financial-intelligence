@@ -291,7 +291,7 @@ export function ScreenerFinancialFilters({
               htmlFor="scr-cluster-id"
               className="block text-[11px] font-semibold text-ink-muted"
             >
-              Cụm ML
+              Nhóm cấu trúc tài chính
             </label>
             <Select
               id="scr-cluster-id"
@@ -299,14 +299,14 @@ export function ScreenerFinancialFilters({
               onChange={(e) =>
                 updateParams({ cluster_id: e.target.value || null })
               }
-              className="h-8 text-xs"
+              className="h-8 w-full text-xs"
             >
-              <option value="">Tất cả cụm</option>
-              <option value="0">Cụm 0</option>
-              <option value="1">Cụm 1</option>
-              <option value="2">Cụm 2</option>
-              <option value="3">Cụm 3</option>
-              <option value="4">Cụm 4</option>
+              <option value="">Tất cả nhóm</option>
+              <option value="0">Nhóm 0</option>
+              <option value="1">Nhóm 1</option>
+              <option value="2">Nhóm 2</option>
+              <option value="3">Nhóm 3</option>
+              <option value="4">Nhóm 4</option>
             </Select>
           </div>
           <div className="space-y-1">
@@ -314,7 +314,7 @@ export function ScreenerFinancialFilters({
               htmlFor="scr-anomaly-flag"
               className="block text-[11px] font-semibold text-ink-muted"
             >
-              Ngoại lai
+              Bất thường thống kê
             </label>
             <Select
               id="scr-anomaly-flag"
@@ -322,10 +322,10 @@ export function ScreenerFinancialFilters({
               onChange={(e) =>
                 updateParams({ anomaly_flag: e.target.value || null })
               }
-              className="h-8 text-xs"
+              className="h-8 w-full text-xs"
             >
               <option value="">Tất cả</option>
-              <option value="true">Có ngoại lai</option>
+              <option value="true">Có bất thường</option>
               <option value="false">Bình thường</option>
             </Select>
           </div>
@@ -375,7 +375,7 @@ export function ScreenerV3FilterChips({
           onClick={() => updateParams({ cluster_id: null })}
           className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-xs text-ink hover:bg-surface-hover"
         >
-          <span>Cụm ML: {filters.cluster_id}</span>
+          <span>Nhóm cấu trúc: {filters.cluster_id}</span>
           <X className="size-3 text-ink-muted" />
         </button>
       ) : null}

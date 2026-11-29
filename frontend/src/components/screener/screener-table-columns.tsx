@@ -152,7 +152,7 @@ export function buildScreenerColumns({
       cell: ({ row }) => (
         <span className="num whitespace-nowrap text-ink">
           {formatTopRiskPercentileLabel(row.original.risk_market_percentile) ??
-            "N/A"}
+            "-"}
         </span>
       ),
     },
@@ -167,7 +167,7 @@ export function buildScreenerColumns({
       cell: ({ row }) => (
         <span className="num whitespace-nowrap">
           {formatRelativeRiskLiftLabel(row.original.relative_risk_lift) ??
-            "N/A"}
+            "-"}
         </span>
       ),
     },
@@ -245,7 +245,7 @@ export function buildScreenerColumns({
           {row.original.piotroski_f_score !== null &&
           row.original.piotroski_f_score !== undefined
             ? `${row.original.piotroski_f_score}/9`
-            : "N/A"}
+            : "-"}
         </span>
       ),
     },

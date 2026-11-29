@@ -646,7 +646,7 @@ describe("P2-9 SectorHeatmapChart & SectorTreemapChart Null Handling & Dynamic T
     expect(missingRow!.isMissing).toBe(true);
     expect(missingRow!.color).toBe(LIGHT_CHART_PALETTE.neutral);
     expect(missingRow!.color).not.toBe(LIGHT_CHART_PALETTE.riskLow);
-    expect(missingRow!.displayLabel).toBe("N/A");
+    expect(missingRow!.displayLabel).toBe("-");
     // Missing sector sorts after all non-null sectors
     expect(heatmap.rows[heatmap.rows.length - 1].sector.icb_code_level2).toBe("4500");
   });
@@ -677,7 +677,7 @@ describe("P2-9 SectorHeatmapChart & SectorTreemapChart Null Handling & Dynamic T
     // All-null sectors fall back cleanly without "N/A XS kiệt quệ"
     const allNullSectors = [mixedSectors[3]];
     const title = buildSectorTreemapTitle(allNullSectors, "distress_prob");
-    expect(title).not.toContain("N/A");
+    expect(title).not.toContain("-");
   });
 });
 

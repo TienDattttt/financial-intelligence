@@ -265,8 +265,8 @@ export default function RegisterPage() {
               className="mt-0.5 size-4 shrink-0 rounded border-border-strong accent-primary"
             />
             <span>
-              <strong>Tùy chọn:</strong> Cho phép truy vấn đối chiếu thuyết minh BCTC qua mô hình
-              ngôn ngữ (đã ẩn danh PII theo Điều 20 Luật 91/2025).
+              <strong>Tùy chọn:</strong> Cho phép truy vấn đối chiếu thuyết minh BCTC qua hệ thống
+              phân tích tài liệu tự động (đã ẩn danh thông tin cá nhân theo Điều 20 Luật 91/2025).
             </span>
           </label>
         </fieldset>

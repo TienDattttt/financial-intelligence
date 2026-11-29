@@ -91,22 +91,25 @@ const FORMULA_TERM_REPLACEMENTS: Record<string, string> = {
 };
 
 export function formatFormulaVi(formula: string): string {
-  const withSubscripts = formula.replace(
-    /\b([A-Za-z][A-Za-z0-9_]*)_\{t-4\}/g,
-    (_, base: string) =>
-      `${FORMULA_TERM_REPLACEMENTS[base] ?? base} (cùng kỳ năm trước)`,
+  return formula.replace(
+    /\b([A-Za-z][A-Za-z0-9_]*)_\{t-4\}|\b([A-Za-z][A-Za-z0-9_]*)\b/g,
+    (_match, lagToken: string | undefined, plainToken: string | undefined) => {
+      if (lagToken) {
+        const resolved = FORMULA_TERM_REPLACEMENTS[lagToken] ?? lagToken;
+        return `${resolved} (cùng kỳ năm trước)`;
+      }
+      const token = plainToken ?? "";
+      if (token in FORMULA_TERM_REPLACEMENTS) {
+        return FORMULA_TERM_REPLACEMENTS[token];
+      }
+      const baseToken = token.replace(/_(t|prior)$/, "");
+      if (baseToken !== token && baseToken in FORMULA_TERM_REPLACEMENTS) {
+        const suffix = token.endsWith("_prior")
+          ? " (cùng kỳ năm trước)"
+          : " (kỳ hiện tại)";
+        return `${FORMULA_TERM_REPLACEMENTS[baseToken]}${suffix}`;
+      }
+      return token;
+    },
   );
-  return withSubscripts.replace(/\b[A-Za-z][A-Za-z0-9_]*\b/g, (token) => {
-    if (token in FORMULA_TERM_REPLACEMENTS) {
-      return FORMULA_TERM_REPLACEMENTS[token];
-    }
-    const baseToken = token.replace(/_(t|prior)$/, "");
-    if (baseToken in FORMULA_TERM_REPLACEMENTS) {
-      const suffix = token.endsWith("_prior")
-        ? " (cùng kỳ năm trước)"
-        : " (kỳ hiện tại)";
-      return `${FORMULA_TERM_REPLACEMENTS[baseToken]}${suffix}`;
-    }
-    return token;
-  });
 }

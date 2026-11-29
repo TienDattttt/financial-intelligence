@@ -6,21 +6,21 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-colors duration-150 outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-disabled-bg disabled:text-disabled-fg disabled:border-border [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-md border bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 outline-none select-none active:translate-y-[0.5px] focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-disabled-bg disabled:text-disabled-fg disabled:border-border [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground hover:bg-primary-hover",
+          "border-transparent bg-primary text-primary-foreground hover:bg-primary-hover",
         outline:
-          "border-border bg-surface text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover",
+          "border-border-strong bg-surface text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover",
         secondary:
-          "bg-surface-muted text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover",
+          "border-transparent bg-surface-muted text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover",
         ghost:
-          "text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover disabled:bg-transparent disabled:border-transparent",
+          "border-transparent text-foreground hover:bg-surface-hover aria-expanded:bg-surface-hover disabled:bg-transparent disabled:border-transparent",
         destructive:
           "bg-risk-high-soft text-risk-high border-risk-high/25 hover:bg-risk-high/15",
-        link: "text-accent-ink underline-offset-4 hover:underline disabled:bg-transparent disabled:border-transparent",
+        link: "border-transparent text-accent-ink underline-offset-4 hover:underline disabled:bg-transparent disabled:border-transparent",
       },
       size: {
         default: "h-8 gap-1.5 px-3",

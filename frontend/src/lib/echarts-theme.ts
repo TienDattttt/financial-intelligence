@@ -15,7 +15,7 @@ export function formatChartNumber(
   decimals = 1,
   options?: { trimTrailingZeros?: boolean },
 ): string {
-  if (!Number.isFinite(value)) return "N/A";
+  if (!Number.isFinite(value)) return "-";
   const formatted = new Intl.NumberFormat("vi-VN", {
     minimumFractionDigits: options?.trimTrailingZeros ? 0 : decimals,
     maximumFractionDigits: decimals,
@@ -28,7 +28,7 @@ export function formatChartPercent(
   decimals = 1,
   options?: { isRatio?: boolean; signed?: boolean },
 ): string {
-  if (!Number.isFinite(value)) return "N/A";
+  if (!Number.isFinite(value)) return "-";
   const pct = options?.isRatio ? value * 100 : value;
   const absFormatted = formatChartNumber(Math.abs(pct), decimals);
   if (pct < 0) return `−${absFormatted}%`;

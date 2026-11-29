@@ -128,7 +128,7 @@ export function formatLatencyMs(ms: number): string {
 }
 
 export function formatSimilarityScore(similarity: number): string {
-  if (!Number.isFinite(similarity)) return "N/A";
+  if (!Number.isFinite(similarity)) return "-";
   const clamped = Math.max(0, Math.min(1, similarity));
   return formatPercent(clamped, { decimals: 1 });
 }

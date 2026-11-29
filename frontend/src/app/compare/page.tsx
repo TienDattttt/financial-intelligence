@@ -326,7 +326,7 @@ function CompareContent() {
       tooltip: {
         trigger: "axis",
         valueFormatter: (val) => {
-          if (typeof val !== "number" || !Number.isFinite(val)) return "N/A";
+          if (typeof val !== "number" || !Number.isFinite(val)) return "-";
           if (metricConfig.isPct) {
             return `${formatChartNumber(val, 1)}%`;
           }
@@ -373,7 +373,7 @@ function CompareContent() {
     formatCompareAxisLabel(d, periodType),
     ...activeTickers.map((t) => {
       const v = chartData.perTickerMap.get(t)?.get(d);
-      if (v === null || v === undefined) return "N/A";
+      if (v === null || v === undefined) return "-";
       return metricConfig.isPct
         ? `${formatNumber(v, 1)}%`
         : `${formatNumber(v, metricConfig.decimals)}${metricConfig.unitSuffix ?? ""}`;

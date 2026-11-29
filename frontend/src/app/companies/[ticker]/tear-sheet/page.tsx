@@ -127,7 +127,11 @@ export default function CompanyTearSheetPage() {
     );
   }
 
-  if (profileQuery.isLoading) {
+  if (
+    profileQuery.isLoading ||
+    overlayQuery.isLoading ||
+    issuersQuery.isLoading
+  ) {
     return <PageSkeleton />;
   }
 
@@ -199,7 +203,6 @@ export default function CompanyTearSheetPage() {
     ? profile.red_flags.filter((rf) => rf.period_end_date === activePeriodEnd)
     : profile.red_flags.slice(0, 6);
   const latestFiling = filingsQuery.data?.items?.[0] ?? null;
-  const resolvedSnapId = profile.snapshot_id ?? snapshotId ?? "N/A";
   const xlsxUrl = buildCompanyXlsxExportUrl(ticker, {
     statementScope,
     periodType,
@@ -322,7 +325,7 @@ export default function CompanyTearSheetPage() {
                 {latestMl?.piotroski_f_score !== null &&
                 latestMl?.piotroski_f_score !== undefined
                   ? `${latestMl.piotroski_f_score}/9`
-                  : "N/A"}
+                  : "-"}
               </p>
               <p className="text-[11px] text-ink-muted">
                 7–9 Tốt · 4–6 TB · 0–3 Yếu
@@ -424,7 +427,7 @@ export default function CompanyTearSheetPage() {
                       <td className="num px-2 py-1.5 text-right text-ink">
                         {item.percentile_rank !== null && item.percentile_rank !== undefined
                           ? `${formatNumber(item.percentile_rank, 0)}%`
-                          : "N/A"}
+                          : "-"}
                       </td>
                       <td className="px-2.5 py-1.5 text-ink-muted">
                         {formatPeerGroupLabel(item.peer_group_level, item.peer_count ?? 0).text}
@@ -549,9 +552,10 @@ export default function CompanyTearSheetPage() {
         <footer className="break-inside-avoid border-t border-border pt-3 text-[11px] leading-4 text-ink-muted">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              Truy vết dữ liệu: Mã phát hành{" "}
-              <strong className="font-mono text-ink">{resolvedSnapId}</strong>
-              {publishedAt ? ` · Cập nhật ${formatDateVi(publishedAt)}` : ""}
+              Dữ liệu cập nhật đến{" "}
+              <strong className="text-ink">
+                {publishedAt ? formatDateVi(publishedAt) : activePeriodLabel}
+              </strong>
               {latestFiling?.audit_status
                 ? ` · ${AUDIT_STATUS_LABELS[latestFiling.audit_status] ?? latestFiling.audit_status}`
                 : ""}

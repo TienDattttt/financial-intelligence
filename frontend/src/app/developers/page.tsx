@@ -133,7 +133,7 @@ export default function DevelopersPortalPage() {
         <Card>
           <CardHeader><CardTitle className="text-base">Cổng Open Research API (/developers)</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-xs text-ink-muted">
-            <p>Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu (RESEARCHER) hoặc Vận hành nội bộ (INTERNAL_OPS) để tạo API Key và tích hợp Python SDK.</p>
+            <p>Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu hoặc Vận hành nội bộ để tạo khóa API và tích hợp Python SDK.</p>
             <div className="flex flex-wrap gap-2">
               <Link href="/auth/login?next=/developers" className={buttonVariants({ variant: "default", size: "sm" })}>Đăng nhập</Link>
               <Link href="/auth/register" className={buttonVariants({ variant: "outline", size: "sm" })}>Đăng ký tài khoản</Link>
@@ -151,13 +151,13 @@ export default function DevelopersPortalPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base text-risk-mid">
               <ShieldAlert className="size-4" aria-hidden="true" />
-              Cần quyền Nhà nghiên cứu (RESEARCHER) để cấp API Key
+              Cần quyền Nhà nghiên cứu để cấp khóa API
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3 text-xs text-ink-muted">
-            <p>Tài khoản hiện tại thuộc nhóm Người dùng tiêu chuẩn (USER). Để bảo vệ hạ tầng miễn phí và nguồn dữ liệu gốc, Open Research API chỉ cấp phát miễn phí cho giảng viên, sinh viên tài chính và nhà nghiên cứu đã được duyệt vai trò RESEARCHER.</p>
+            <p>Tài khoản hiện tại thuộc nhóm Người dùng tiêu chuẩn. Để bảo vệ hạ tầng và nguồn dữ liệu gốc, Cổng API nghiên cứu chỉ cấp phát miễn phí cho giảng viên, sinh viên tài chính và nhà nghiên cứu đã được duyệt.</p>
             <p className="rounded-md border border-border bg-surface-muted px-3 py-2 text-ink">
-              Hướng dẫn xét duyệt: Gửi email học thuật (.edu.vn) hoặc đề cương nghiên cứu tới ban quản trị nội bộ kèm mã tài khoản trong trang Hồ sơ (/profile) để nâng vai trò sang RESEARCHER.
+              Hướng dẫn xét duyệt: Gửi email học thuật (.edu.vn) hoặc đề cương nghiên cứu tới ban quản trị kèm mã tài khoản trong trang Hồ sơ cá nhân để nâng cấp quyền Nhà nghiên cứu.
             </p>
             <div className="flex flex-wrap gap-2">
               <Link href="/profile" className={buttonVariants({ variant: "default", size: "sm" })}>Mở Hồ sơ cá nhân</Link>

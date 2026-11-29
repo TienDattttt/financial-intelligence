@@ -238,7 +238,7 @@ export function formatScatterMetricValue(
   metric: ScatterAxisMetricConfig,
 ): string {
   if (rawValue === null || rawValue === undefined || !Number.isFinite(rawValue)) {
-    return "N/A";
+    return "-";
   }
   switch (metric.format) {
     case "PERCENT":

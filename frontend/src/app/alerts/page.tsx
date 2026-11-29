@@ -198,7 +198,7 @@ export default function AlertsCenterPage() {
           description="Cảnh báo In-App, Telegram Bot miễn phí, Email tổng hợp hàng ngày và Webhook bảo mật được gắn riêng với tài khoản và danh mục theo dõi của bạn."
           actions={
             <>
-              <Link href="/auth/login" className={buttonVariants({ size: "sm" })}>
+              <Link href="/auth/login?next=/alerts" className={buttonVariants({ size: "sm" })}>
                 Đăng nhập
               </Link>
               <Link

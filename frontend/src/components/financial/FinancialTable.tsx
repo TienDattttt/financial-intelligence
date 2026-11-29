@@ -486,13 +486,13 @@ export function FinancialTable({
             <tr className="border-b border-border bg-surface-muted/70 text-left text-xs font-semibold text-ink-muted">
               <th
                 scope="col"
-                className="min-w-[160px] max-w-[190px] border-r border-border bg-surface-muted px-3 py-2 md:sticky md:left-0 md:z-10 md:min-w-[280px] md:max-w-[360px]"
+                className="min-w-[132px] max-w-[152px] border-r border-border bg-surface-muted px-2.5 py-2 md:sticky md:left-0 md:z-20 md:min-w-[280px] md:max-w-[360px] md:border-border-strong md:px-3 md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]"
               >
                 Chỉ tiêu ({viewMode === "VALUE" ? "tỷ đồng" : "%"})
               </th>
               <th
                 scope="col"
-                className="w-20 border-r border-border/70 px-2 py-2 text-center font-mono text-[11px]"
+                className="hidden w-20 border-r border-border/70 px-2 py-2 text-center font-mono text-[11px] sm:table-cell"
                 title="Mã chỉ tiêu theo TT200 / TT99"
               >
                 Mã VAS
@@ -564,7 +564,7 @@ export function FinancialTable({
                   <th
                     scope="row"
                     className={cn(
-                      "min-w-[160px] max-w-[190px] border-r border-border bg-surface pr-2 text-left font-normal text-ink md:sticky md:left-0 md:z-10 md:min-w-[280px] md:max-w-[360px] md:pr-3",
+                      "min-w-[132px] max-w-[152px] border-r border-border bg-surface pr-2 text-left font-normal text-ink md:sticky md:left-0 md:z-20 md:min-w-[280px] md:max-w-[360px] md:border-border-strong md:pr-3 md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]",
                       DEPTH_PADDING_CLASSES[h.depth],
                       row.is_total && "bg-surface-muted/95 font-semibold",
                       isSelected && "bg-accent-soft",
@@ -628,7 +628,7 @@ export function FinancialTable({
                       </div>
                     </div>
                   </th>
-                  <td className="border-r border-border/60 px-2 text-center font-mono text-[11px] text-ink-muted">
+                  <td className="hidden border-r border-border/60 px-2 text-center font-mono text-[11px] text-ink-muted sm:table-cell">
                     {codeLabel}
                   </td>
                   {periods.map((p, idx) => {
@@ -637,7 +637,7 @@ export function FinancialTable({
                     const isBoundary =
                       prevTax && p.taxonomy_version && prevTax !== p.taxonomy_version;
 
-                    let display = "N/A";
+                    let display = "-";
                     let colorClass = "text-ink";
                     let cellTitle: string | undefined;
 
@@ -662,12 +662,12 @@ export function FinancialTable({
                         if (qoqVal > 0.001) colorClass = "text-up";
                         else if (qoqVal < -0.001) colorClass = "text-down";
                       } else if (qoqFlag === "MIXED_TAXONOMY") {
-                        display = "N/A";
+                        display = "-";
                         colorClass = "text-risk-mid";
                         cellTitle =
                           "Không tính QoQ qua ranh giới chuyển chuẩn mực kế toán TT200 → TT99.";
                       } else if (qoqFlag === "NON_POSITIVE_BASE_PERIOD") {
-                        display = "N/A";
+                        display = "-";
                         colorClass = "text-ink-muted";
                         cellTitle = "Không tính QoQ khi giá trị kỳ liền trước ≤ 0.";
                       }

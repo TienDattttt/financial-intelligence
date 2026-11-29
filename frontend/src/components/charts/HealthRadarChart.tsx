@@ -234,8 +234,8 @@ export function HealthRadarChart({
         trigger: "item",
         formatter: () => {
           const rows = pillars.map((p) => {
-            const qLabel = p.quintile ? `Mức ${p.quintile}/5` : "N/A";
-            const scoreStr = p.score !== null ? `${formatNumber(p.score, 0)}/100` : "N/A";
+            const qLabel = p.quintile ? `Mức ${p.quintile}/5` : "-";
+            const scoreStr = p.score !== null ? `${formatNumber(p.score, 0)}/100` : "-";
             return `<div>${p.label}: <b>${scoreStr}</b> (${qLabel})</div>`;
           });
           return [
@@ -300,9 +300,9 @@ export function HealthRadarChart({
   const tableHeaders = ["Trụ cột", `Điểm ${ticker} (0–100)`, "Trung vị ngành", "Mức đánh giá", "Số chỉ số"];
   const tableRows = pillars.map((p) => [
     p.label,
-    p.score !== null ? formatNumber(p.score, 1) : "N/A",
+    p.score !== null ? formatNumber(p.score, 1) : "-",
     "50,0",
-    p.quintile ? `Mức ${p.quintile}/5` : "N/A",
+    p.quintile ? `Mức ${p.quintile}/5` : "-",
     String(p.metricCount),
   ]);
 
@@ -335,7 +335,7 @@ export function HealthRadarChart({
               </p>
               <div className="mt-1 flex items-center justify-between gap-1">
                 <span className="num font-semibold text-ink">
-                  {p.score !== null ? `${formatNumber(p.score, 0)}` : "N/A"}
+                  {p.score !== null ? `${formatNumber(p.score, 0)}` : "-"}
                 </span>
                 {p.quintile ? (
                   <span

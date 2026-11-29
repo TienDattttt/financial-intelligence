@@ -22,7 +22,7 @@ export function PercentileBar({
   peerCount?: number;
 }) {
   if (percentile === null || percentile === undefined || !Number.isFinite(percentile)) {
-    return <span className="text-xs text-ink-subtle">N/A</span>;
+    return <span className="text-xs text-ink-subtle">-</span>;
   }
 
   const clamped = Math.max(0, Math.min(100, percentile));

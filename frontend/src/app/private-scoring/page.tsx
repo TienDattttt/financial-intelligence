@@ -191,15 +191,15 @@ export default function PrivateScoringPage() {
           <CardContent className="space-y-3 text-sm text-ink-muted">
             <p>
               Tính năng tải BCTC Excel chuẩn VAS (TT200/TT99) và chấm điểm độc lập chỉ dành cho tài khoản{" "}
-              <strong>RESEARCHER</strong> hoặc <strong>INTERNAL_OPS</strong>. Dữ liệu được xử lý cục bộ trong phiên
+              <strong>Nhà nghiên cứu</strong> hoặc <strong>Vận hành nội bộ</strong>. Dữ liệu được xử lý cục bộ trong phiên
               làm việc riêng và không ghi vào kho thị trường công khai.
             </p>
             <div className="flex flex-wrap gap-2">
-              <Link href="/auth/login" className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">
+              <Link href="/auth/login?next=/private-scoring" className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">
                 Đăng nhập tài khoản phân tích
               </Link>
-              <Link href="/companies" className="inline-flex h-9 items-center rounded-md border border-border bg-surface px-3 text-xs font-medium text-ink">
-                Quay lại thị trường niêm yết
+              <Link href="/screener" className="inline-flex h-9 items-center rounded-md border border-border-strong bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-hover">
+                Quay lại bảng Sàng lọc
               </Link>
             </div>
           </CardContent>
@@ -402,7 +402,7 @@ export default function PrivateScoringPage() {
                   {altmanMeta ? <RiskBadge tone={altmanMeta.tone} label={altmanMeta.shortLabel} /> : null}
                 </div>
                 <p className="text-[11px] text-ink-subtle">
-                  Piotroski F: <strong className="num">{scoreResult.classical.piotroski_f_score ?? "N/A"}</strong> ({scoreResult.classical.piotroski_valid_components_count ?? 0}/9)
+                  Piotroski F: <strong className="num">{scoreResult.classical.piotroski_f_score ?? "-"}</strong> ({scoreResult.classical.piotroski_valid_components_count ?? 0}/9)
                 </p>
               </CardContent>
             </Card>

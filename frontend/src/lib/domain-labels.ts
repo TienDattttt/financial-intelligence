@@ -90,7 +90,7 @@ export function getRiskTierMeta(tier: string | null | undefined): EnumDisplayMet
   }
   return {
     tier: null,
-    badgeText: "N/A",
+    badgeText: "-",
     label: "Chưa phân nhóm",
     shortLabel: "Chưa phân nhóm",
     tone: "neutral",
@@ -123,12 +123,15 @@ export function formatCreditTrio(input: {
     ? Math.max(0.1, 100 - Math.min(100, Math.max(0, pct)))
     : null;
   const safePercent = topPercent !== null ? Math.min(99.9, topPercent) : null;
+  const isLowRiskTier = tierMeta.tier === "R1" || tierMeta.tier === "R2";
   const topPercentLabel =
     topPercent === null || safePercent === null
       ? "Chưa có vị thế kỳ"
       : topPercent > 50
         ? `An toàn hơn ${formatNumber(safePercent, safePercent > 90 ? 1 : 0)}% DN`
-        : `Top ${formatNumber(topPercent, topPercent < 10 ? 1 : 0)}% rủi ro nhất`;
+        : isLowRiskTier
+          ? `Nhóm an toàn (${tierMeta.badgeText})`
+          : `Top ${formatNumber(topPercent, topPercent < 10 ? 1 : 0)}% rủi ro nhất`;
   const pdLabel = formatPercent(input.calibrated_distress_prob);
   const lift = input.relative_risk_lift;
   const liftLabel =
@@ -397,7 +400,7 @@ export function getDistressRiskBadge(
   if (prob === null || prob === undefined || !Number.isFinite(prob)) {
     return {
       label: "Chưa đánh giá",
-      shortLabel: "N/A",
+      shortLabel: "-",
       tone: "neutral",
       description: "Không áp dụng mô hình cho nhóm ngành/kỳ này.",
     };
@@ -771,7 +774,7 @@ export const SOURCE_PROVIDER_LABELS: Record<string, string> = {
   iq_vietcap: "Vietcap IQ",
   cafef: "CafeF",
   vnstock: "Vnstock",
-  fhsc: "FHSC",
+  fhsc: "BCTC niêm yết chuẩn hóa",
   manual_curated: "Kiểm định thủ công",
 };
 

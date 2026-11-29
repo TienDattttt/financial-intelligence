@@ -23,8 +23,8 @@ describe("format.ts financial formatting", () => {
     expect(formatNumber(-42.5, 2)).toBe(`${MINUS_SIGN}42,50`);
     expect(formatNumber(0, 2)).toBe("0");
     expect(formatNumber(-0.0001, 2)).toBe("0");
-    expect(formatNumber(null)).toBe("N/A");
-    expect(formatNumber(Number.NaN)).toBe("N/A");
+    expect(formatNumber(null)).toBe("-");
+    expect(formatNumber(Number.NaN)).toBe("-");
   });
 
   it("formats VND billions with accounting parentheses option", () => {
@@ -37,15 +37,15 @@ describe("format.ts financial formatting", () => {
     );
     expect(formatVndBillions(0)).toBe("–");
     expect(formatVndBillions(0, { zeroAsZero: true })).toBe("0");
-    expect(formatVndBillions(undefined)).toBe("N/A");
-    expect(formatVndBillions(null, { zeroAsZero: true })).toBe("N/A");
+    expect(formatVndBillions(undefined)).toBe("-");
+    expect(formatVndBillions(null, { zeroAsZero: true })).toBe("-");
   });
 
   it("formats VND per share", () => {
     expect(formatVndPerShare(3456)).toBe("3.456");
     expect(formatVndPerShare(-500)).toBe(`${MINUS_SIGN}500`);
     expect(formatVndPerShare(0)).toBe("–");
-    expect(formatVndPerShare(null)).toBe("N/A");
+    expect(formatVndPerShare(null)).toBe("-");
   });
 
   it("formats percentages and percentage points from decimal inputs", () => {
@@ -74,8 +74,8 @@ describe("format.ts financial formatting", () => {
     expect(formatRatioByType(3, "QUARTERS")).toBe("3 quý");
     expect(formatRatioByType(7, "SCORE_9")).toBe("7/9");
     expect(formatRatioByType(1.234, "NUMBER")).toBe("1,23");
-    expect(formatRatioByType(null, "PERCENT")).toBe("N/A");
-    expect(formatRatioByType(undefined, "MULTIPLE")).toBe("N/A");
+    expect(formatRatioByType(null, "PERCENT")).toBe("-");
+    expect(formatRatioByType(undefined, "MULTIPLE")).toBe("-");
   });
 
   it("formats multiples, days, periods and Vietnamese dates", () => {

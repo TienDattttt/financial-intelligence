@@ -323,14 +323,31 @@ function CommandSearchDialog({
                   Đang tải danh sách doanh nghiệp...
                 </div>
               ) : grouped.length === 0 ? (
-                <div className="space-y-1.5 p-4 text-[13px] text-ink-muted">
-                  <p className="font-medium text-ink">
-                    Không tìm thấy kết quả phù hợp với &ldquo;{query}&rdquo;.
-                  </p>
-                  <p className="text-xs leading-relaxed text-ink-muted">
-                    FinIntel chỉ phân tích doanh nghiệp phi tài chính niêm yết (HOSE, HNX, UPCOM) theo chuẩn kế toán VAS, không bao gồm Ngân hàng, Chứng khoán và Bảo hiểm.
-                  </p>
-                </div>
+                (() => {
+                  const upperQ = query.trim().toUpperCase();
+                  const isFinancialInstitution = [
+                    "VCB", "BID", "CTG", "TCB", "MBB", "ACB", "VPB", "STB",
+                    "HDB", "TPB", "SHB", "LPB", "VIB", "MSB", "OCB", "EIB",
+                    "SSB", "BAB", "NAB", "ABB", "NVB", "PGB", "SGB", "VAB",
+                    "SSI", "VND", "VCI", "HCM", "SHS", "MBS", "FTS", "BSI",
+                    "AGR", "CTS", "ORS", "VIX", "BVS", "BVH", "BMI", "PVI",
+                    "MIG", "BIC", "PTI", "VNR",
+                  ].includes(upperQ);
+                  return (
+                    <div className="space-y-1.5 p-4 text-[13px] text-ink-muted">
+                      <p className="font-medium text-ink">
+                        {isFinancialInstitution
+                          ? `Mã ${upperQ} thuộc nhóm Ngân hàng / Chứng khoán / Bảo hiểm.`
+                          : `Không tìm thấy doanh nghiệp phù hợp với “${query}”.`}
+                      </p>
+                      <p className="text-xs leading-relaxed text-ink-muted">
+                        {isFinancialInstitution
+                          ? "FinIntel tập trung chuyên sâu vào doanh nghiệp phi tài chính niêm yết (HOSE, HNX, UPCOM) theo chuẩn kế toán VAS nên không bao gồm nhóm định chế tài chính."
+                          : "Kiểm tra lại mã chứng khoán (ví dụ: HPG, FPT, VNM, MWG) hoặc tên doanh nghiệp phi tài chính niêm yết trên HOSE, HNX, UPCOM."}
+                      </p>
+                    </div>
+                  );
+                })()
               ) : (
                 grouped.map((section) => (
                   <div key={section.group} className="py-1">

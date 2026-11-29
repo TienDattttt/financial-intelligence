@@ -412,11 +412,11 @@ export default function MarketOverviewPage() {
                           <td className="px-3 py-2">
                             <div className="flex flex-wrap items-center gap-1">
                               <span className="text-ink-muted">
-                                {prevMeta?.shortLabel ?? "N/A"} →
+                                {prevMeta?.shortLabel ?? "-"} →
                               </span>
                               <RiskBadge
                                 tone={currMeta?.tone ?? "neutral"}
-                                label={currMeta?.shortLabel ?? "N/A"}
+                                label={currMeta?.shortLabel ?? "-"}
                               />
                             </div>
                           </td>

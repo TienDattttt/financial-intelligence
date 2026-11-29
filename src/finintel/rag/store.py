@@ -131,6 +131,8 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
 class PgVectorRagStore:
     """PostgreSQL ``pgvector`` + ``unaccent`` FTS storage adapter for Port 2 documents."""
 
+    _BREAKER_COOLDOWN_SECONDS: float = 30.0
+
     def __init__(
         self,
         dsn: str | None = None,
@@ -139,6 +141,7 @@ class PgVectorRagStore:
     ) -> None:
         self.dsn = resolve_rag_pg_dsn(dsn)
         self.connect_timeout = max(1, int(connect_timeout))
+        self._unavailable_until: float = 0.0
 
     def _connect_kwargs(self) -> dict[str, Any]:
         if "connect_timeout" in self.dsn:
@@ -146,10 +149,23 @@ class PgVectorRagStore:
         return {"connect_timeout": self.connect_timeout}
 
     def _connect(self) -> Any:
+        import time
+
+        now = time.monotonic()
+        if now < self._unavailable_until:
+            raise ConnectionError(
+                "PostgreSQL RAG store temporarily unavailable (fast-fail cooldown active)."
+            )
+
         psycopg: Any = importlib.import_module("psycopg")  # Lazy import (M-03)
         pgvector_psycopg: Any = importlib.import_module("pgvector.psycopg")
 
-        conn = psycopg.connect(self.dsn, **self._connect_kwargs())
+        try:
+            conn = psycopg.connect(self.dsn, **self._connect_kwargs())
+        except Exception as exc:
+            self._unavailable_until = time.monotonic() + self._BREAKER_COOLDOWN_SECONDS
+            raise exc
+        self._unavailable_until = 0.0
         pgvector_psycopg.register_vector(conn)
         return conn
 

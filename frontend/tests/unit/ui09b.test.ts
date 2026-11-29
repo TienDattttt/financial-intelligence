@@ -75,8 +75,8 @@ describe("UI-09b PIT Market Valuation & Price Risk Overlay Chart", () => {
       shares_source: "BS_ORDINARY_SHARES_NULL_TREASURY_ASSUMED_ZERO",
     };
     const negCards = formatLatestValuationCards(negativePoint);
-    expect(negCards.peLabel).toBe("N/A");
-    expect(negCards.pbLabel).toBe("N/A");
+    expect(negCards.peLabel).toBe("-");
+    expect(negCards.pbLabel).toBe("-");
     expect(negCards.peValid).toBe(false);
     expect(negCards.pbValid).toBe(false);
     expect(negCards.peSubtext).not.toContain("NEGATIVE_EARNINGS");
@@ -84,9 +84,9 @@ describe("UI-09b PIT Market Valuation & Price Risk Overlay Chart", () => {
     expect(negCards.marketCapSubtext).not.toContain("BS_ORDINARY_SHARES");
 
     const emptyCards = formatLatestValuationCards(null);
-    expect(emptyCards.marketCapLabel).toBe("N/A");
-    expect(emptyCards.peLabel).toBe("N/A");
-    expect(emptyCards.pbLabel).toBe("N/A");
+    expect(emptyCards.marketCapLabel).toBe("-");
+    expect(emptyCards.peLabel).toBe("-");
+    expect(emptyCards.pbLabel).toBe("-");
   });
 
   it("handles empty price_series gracefully without crashing", () => {
@@ -256,7 +256,7 @@ describe("UI-09b PIT Market Valuation & Price Risk Overlay Chart", () => {
     const rows = buildPriceOverlayTableRows(payload);
     expect(rows).toHaveLength(3);
     expect(rows[0][0]).toBe("20/11/2026");
-    expect(rows[0][4]).toBe("N/A");
+    expect(rows[0][4]).toBe("-");
   });
 
   it("uses clean Vietnamese terminology without raw close_adj column name in chart subtitle", () => {

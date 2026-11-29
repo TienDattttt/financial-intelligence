@@ -238,7 +238,7 @@ export function WalkForwardCharts({
 
   const formatMetricValue = React.useCallback(
     (v: number | null) => {
-      if (v === null) return "N/A";
+      if (v === null) return "-";
       return meta.isPercent ? formatPercent(v) : formatNumber(v, meta.decimals);
     },
     [meta.decimals, meta.isPercent],
@@ -337,7 +337,7 @@ export function WalkForwardCharts({
           const ciText =
             row.ciLow !== null && row.ciHigh !== null
               ? `[${formatMetricValue(row.ciLow)} – ${formatMetricValue(row.ciHigh)}]`
-              : "N/A";
+              : "-";
           return [
             `<div style="font-weight:600;margin-bottom:4px">${row.modelLabel}</div>`,
             `<div>Ước lượng gộp ngoài mẫu: <b>${formatMetricValue(row.point)}</b></div>`,
@@ -493,7 +493,7 @@ export function WalkForwardCharts({
             formatMetricValue(row.point),
             row.ciLow !== null && row.ciHigh !== null
               ? `${formatMetricValue(row.ciLow)} – ${formatMetricValue(row.ciHigh)}`
-              : "N/A",
+              : "-",
             formatMetricValue(row.yearlyMean),
             formatNumber(row.nClusters, 0),
           ])}
@@ -539,8 +539,8 @@ export function TierReliabilityChart({
           if (!row) return "";
           return [
             `<div style="font-weight:600;margin-bottom:4px">${row.tierLabel}</div>`,
-            `<div>Tỷ lệ biến cố thực tế: <b>${row.empiricalRatePct !== null ? formatNumber(row.empiricalRatePct, 2) + "%" : "N/A"}</b></div>`,
-            `<div>1Y PD dự báo trung bình: <b>${row.predictedPdPct !== null ? formatNumber(row.predictedPdPct, 2) + "%" : "N/A"}</b></div>`,
+            `<div>Tỷ lệ biến cố thực tế: <b>${row.empiricalRatePct !== null ? formatNumber(row.empiricalRatePct, 2) + "%" : "-"}</b></div>`,
+            `<div>1Y PD dự báo trung bình: <b>${row.predictedPdPct !== null ? formatNumber(row.predictedPdPct, 2) + "%" : "-"}</b></div>`,
             `<div>Số quan sát: ${formatNumber(row.count, 0)} (${formatNumber(row.positiveCount, 0)} biến cố)</div>`,
           ].join("");
         },
@@ -606,8 +606,8 @@ export function TierReliabilityChart({
         formatNumber(r.count, 0),
         `${formatNumber(r.sharePct, 1)}%`,
         formatNumber(r.positiveCount, 0),
-        r.empiricalRatePct !== null ? `${formatNumber(r.empiricalRatePct, 2)}%` : "N/A",
-        r.predictedPdPct !== null ? `${formatNumber(r.predictedPdPct, 2)}%` : "N/A",
+        r.empiricalRatePct !== null ? `${formatNumber(r.empiricalRatePct, 2)}%` : "-",
+        r.predictedPdPct !== null ? `${formatNumber(r.predictedPdPct, 2)}%` : "-",
       ])}
     />
   );

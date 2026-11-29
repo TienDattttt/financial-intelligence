@@ -46,7 +46,7 @@ export function buildSectorHeatmapData(
           plotValue: 0,
           isMissing: true,
           color: palette.neutral,
-          displayLabel: "N/A",
+          displayLabel: "-",
         };
       }
       const val = Number((p * 100).toFixed(2));
@@ -161,7 +161,7 @@ export function SectorHeatmapChart({
               const dataItem = params.data as
                 | { isMissing?: boolean; displayLabel?: string }
                 | undefined;
-              if (dataItem?.isMissing) return "N/A";
+              if (dataItem?.isMissing) return "-";
               if (dataItem?.displayLabel) return dataItem.displayLabel;
               const num = typeof params.value === "number" ? params.value : 0;
               return metric === "avg_red_flags"
