@@ -66,12 +66,13 @@ def test_real_private_upload_score_and_metadata_integrity(tmp_path: Path) -> Non
     tables = build_analytics_tables(facts, issuers, as_of=AS_OF)
     state = StateStore(data_root=root)
     state.initialize()
-    state.start_run("private-live-base", "CLI_MANUAL", {}, None)
+    run_id = f"private-live-{uuid4().hex}"
+    state.start_run(run_id, "CLI_MANUAL", {}, None)
     lake = DuckLakeStore(data_path=root / "lakehouse/data", state_store=state)
     lake.publish_snapshot(
-        "snap_private_live_base",
+        f"snap_{run_id}",
         {**tables, "financial_facts.parquet": facts, "issuers.parquet": issuers},
-        run_id="private-live-base",
+        run_id=run_id,
     )
     before = read_postgres_active_snapshot(
         postgres_dsn_env=lake.postgres_dsn_env, catalog_alias=lake.catalog_alias
@@ -97,6 +98,10 @@ def test_real_private_upload_score_and_metadata_integrity(tmp_path: Path) -> Non
     )
     cache = redis.Redis.from_url(os.environ["FININTEL_VALKEY_URL"])
     assert cache.ping()
+    (root / "market_prices").mkdir()
+    pl.read_parquet(SOURCE / "market_prices/market_prices.parquet").filter(
+        pl.col("ticker") == "FPT"
+    ).write_parquet(root / "market_prices/market_prices.parquet")
     app = create_app(data_root=root, valkey_url=os.environ["FININTEL_VALKEY_URL"])
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
@@ -119,6 +124,40 @@ def test_real_private_upload_score_and_metadata_integrity(tmp_path: Path) -> Non
                 "/api/v3/auth/login", json={"email": email, "password": password}
             )
             assert login.status_code == 200, login.text
+            screened = client.get(
+                "/api/v1/screener",
+                params={
+                    "period_type": "ANNUAL",
+                    "period_end_date": "2024-12-31",
+                    "as_of": "2025-06-01",
+                },
+            )
+            assert screened.status_code == 200, screened.text
+            assert screened.headers["X-Cache"] == "MISS"
+            assert screened.json()["items"][0]["pe_ttm"] is not None
+            cached = client.get(screened.request.url)
+            assert cached.status_code == 200
+            assert cached.headers["X-Cache"] == "HIT"
+            assert cached.json() == screened.json()
+            exported = client.get(
+                "/api/v1/screener/export",
+                params={
+                    "period_type": "ANNUAL",
+                    "period_end_date": "2024-12-31",
+                    "as_of": "2025-06-01",
+                },
+            )
+            assert exported.status_code == 200
+            import csv
+            from io import StringIO
+
+            exported_rows = list(
+                csv.DictReader(StringIO(exported.content.decode("utf-8-sig")))
+            )
+            assert (
+                float(exported_rows[0]["pe_ttm"])
+                == screened.json()["items"][0]["pe_ttm"]
+            )
             headers = {"X-Requested-With": "FinIntel"}
             parsed = client.post(
                 "/api/v3/private-credit/parse",

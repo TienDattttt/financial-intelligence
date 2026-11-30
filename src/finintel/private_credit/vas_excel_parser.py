@@ -202,6 +202,18 @@ def parse_vas_excel_workbook(
                             else:
                                 parsed_p = parse_period_header(row[idx])
                                 if parsed_p is not None:
+                                    if (
+                                        period_type == "QUARTER"
+                                        or fiscal_year_start_month not in (None, 1)
+                                    ) and re.fullmatch(
+                                        r"(?:năm\s*)?\d{4}",
+                                        str(row[idx]).strip(),
+                                        flags=re.IGNORECASE,
+                                    ):
+                                        raise PrivateCreditValidationError(
+                                            422,
+                                            "Báo cáo quý hoặc năm tài chính khác năm dương lịch cần ngày kết thúc kỳ đầy đủ.",
+                                        )
                                     period_cols.append((idx, parsed_p[0], parsed_p[1]))
                     continue
 

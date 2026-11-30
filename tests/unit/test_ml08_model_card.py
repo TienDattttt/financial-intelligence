@@ -132,6 +132,9 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
         persist_state=True,
     )
     assert bundle.ml_artifact_payload is not None
+    assert bundle.ml_artifact_payload.training.tt99_mrm_gate, (
+        "Gate must be attached before persisting retrained artifacts."
+    )
     assert bundle.model_card_meta is not None
     assert bundle.model_card_meta.schema == MODEL_CARD_META_SCHEMA
     assert bundle.model_card_meta.height == 1
@@ -259,15 +262,33 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
         .min()
         .isoformat()
     )
-    hbc_public_risk = bundle.ml_scores.filter((pl.col("issuer_id") == "HBC") & pl.col("model_role").str.starts_with("OUT_OF_SAMPLE") & pl.col("risk_tier").is_in(["R4", "R5"]))
+    hbc_public_risk = bundle.ml_scores.filter(
+        (pl.col("issuer_id") == "HBC")
+        & pl.col("model_role").str.starts_with("OUT_OF_SAMPLE")
+        & pl.col("risk_tier").is_in(["R4", "R5"])
+    )
     if hbc_public_risk.is_empty():
         assert hbc_case["first_r4_r5_risk_tier"] is None
     else:
-        assert hbc_case["first_r4_r5_risk_tier"] in hbc_public_risk["risk_tier"].to_list()
+        assert (
+            hbc_case["first_r4_r5_risk_tier"] in hbc_public_risk["risk_tier"].to_list()
+        )
         assert len(hbc_case["top_3_shap_drivers"]) > 0
-    original_drivers = [driver for raw in bundle.ml_scores.filter(pl.col("issuer_id") == "HBC")["shap_top_drivers_json"].drop_nulls().to_list() for driver in json.loads(raw).get("top_risk_increasing", [])]
+    original_drivers = [
+        driver
+        for raw in bundle.ml_scores.filter(pl.col("issuer_id") == "HBC")[
+            "shap_top_drivers_json"
+        ]
+        .drop_nulls()
+        .to_list()
+        for driver in json.loads(raw).get("top_risk_increasing", [])
+    ]
     for driver in hbc_case["top_3_shap_drivers"]:
-        assert any(item["feature"] == driver["feature"] and item["shap_delta"] == pytest.approx(driver["shap_delta"]) for item in original_drivers)
+        assert any(
+            item["feature"] == driver["feature"]
+            and item["shap_delta"] == pytest.approx(driver["shap_delta"])
+            for item in original_drivers
+        )
 
     # 4. Publish to DuckLake, then run incremental_score (ARCH-06) using run_id artifact without retraining
     state = StateStore(data_root=data_root)
@@ -305,7 +326,11 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
         .collect()
     )
     assert new_quarter.height > 0
-    facts_v2 = canonicalize_financial_facts(pl.concat([facts, canonicalize_financial_facts(new_quarter).select(facts.columns)]))
+    facts_v2 = canonicalize_financial_facts(
+        pl.concat(
+            [facts, canonicalize_financial_facts(new_quarter).select(facts.columns)]
+        )
+    )
     inc_bundle = run_incremental_analytics_transform(
         facts_v2,
         issuers,
@@ -357,8 +382,13 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
     served_card = DashboardQueryService(repo).get_model_card()
     assert served_card["run_id"] == run_id
     assert served_card["artifact_sha256"] == card["artifact_sha256"]
-    assert served_card["walk_forward"]["test_years"] == card["walk_forward"]["test_years"]
-    assert served_card["walk_forward"]["skipped_years"] == card["walk_forward"]["skipped_years"]
+    assert (
+        served_card["walk_forward"]["test_years"] == card["walk_forward"]["test_years"]
+    )
+    assert (
+        served_card["walk_forward"]["skipped_years"]
+        == card["walk_forward"]["skipped_years"]
+    )
     assert len(served_card["case_studies"]) >= 6
 
 

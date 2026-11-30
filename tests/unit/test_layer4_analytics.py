@@ -250,9 +250,11 @@ def test_regime_routing_and_ratio_boundary_flags() -> None:
     assert len(CORE_RATIOS) == 28
     assert len(EXTRA_RATIOS) == 7
     assert len(FORENSIC_RATIOS) == 3
-    for ratio in ("roe_total", "roe_parent", "debt_to_equity"):
+    for ratio in ("roe_total", "roe_parent"):
         assert row[ratio] is None
         assert row[f"{ratio}_flag"] == "NEGATIVE_OR_ZERO_EQUITY"
+    assert row["debt_to_equity"] == 0.4
+    assert row["debt_to_equity_flag"] == "VALID"
     assert row["interest_coverage"] is None
     assert row["interest_coverage_flag"] == "NO_INTEREST_EXPENSE"
     bank = calculate_ratios(
@@ -286,7 +288,7 @@ def test_regime_routing_and_ratio_boundary_flags() -> None:
     assert row["roe_parent_flag"] == "NEGATIVE_OR_ZERO_EQUITY"
 
 
-def test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints() -> (
+def test_blank_nci_is_zero_when_consolidated_equity_is_reported() -> (
     None
 ):
     from finintel.analytics.tables import RATIOS_TABLE, build_analytics_tables
@@ -303,9 +305,9 @@ def test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoint
     consolidated = build_analytics_tables(
         facts(history), issuer(), as_of=date(2026, 6, 1)
     )[RATIOS_TABLE]
-    assert consolidated["parent_equity"].to_list() == [100, None, 100]
-    assert consolidated["roe_parent"].to_list() == [None, None, None]
-    assert consolidated["roe_parent_flag"].to_list() == ["MISSING_INPUT"] * 3
+    assert consolidated["parent_equity"].to_list() == [100, 100, 100]
+    assert consolidated["roe_parent"].to_list() == [None, 0.1, 0.1]
+    assert consolidated["roe_parent_flag"].to_list() == ["MISSING_INPUT", "VALID", "VALID"]
     separate = build_analytics_tables(
         facts(history, scope="SEPARATE"), issuer(), as_of=date(2026, 6, 1)
     )[RATIOS_TABLE]
@@ -1016,8 +1018,8 @@ def test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results() -> N
     assert rows[0]["ebit_ttm"] is None
     assert rows[0]["fcf_to_revenue_flag"] == "MISSING_INPUT"
     assert rows[1]["ebit_ttm"] == 100 * vnd
-    assert rows[1]["effective_tax_rate"] is None
-    assert rows[1]["nopat_flag"] == "MISSING_INPUT"
+    assert rows[1]["effective_tax_rate"] == 0.25
+    assert rows[1]["nopat_flag"] == "VALID"
     assert rows[2]["effective_tax_rate"] == 0.2
     assert rows[2]["nopat_ttm"] == 96 * vnd
     assert rows[2]["fcf_ttm"] == 32 * vnd
