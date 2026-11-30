@@ -538,7 +538,7 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
             "DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX",
         }
     ),
-    "audit_status": frozenset({"UNAUDITED", "REVIEWED", "AUDITED", "UNKNOWN"}),
+    "audit_status": frozenset({"UNAUDITED_PRIVATE", "UNAUDITED", "REVIEWED", "AUDITED", "UNKNOWN"}),
     "audit_opinion": frozenset(
         {
             "UNMODIFIED",

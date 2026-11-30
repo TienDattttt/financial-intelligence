@@ -53,6 +53,7 @@ class PeriodType(StrEnum):
 
 
 class AuditStatus(StrEnum):
+    UNAUDITED_PRIVATE = "UNAUDITED_PRIVATE"
     UNAUDITED = "UNAUDITED"
     REVIEWED = "REVIEWED"
     AUDITED = "AUDITED"

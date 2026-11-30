@@ -47,11 +47,15 @@ def archived_financials(
 
 
 @lru_cache(maxsize=8)
-def real_periods(tickers: tuple[str, ...] = VN30_CORPORATES) -> pl.DataFrame:
+def real_periods(
+    tickers: tuple[str, ...] = VN30_CORPORATES, *, include_ml_inputs: bool = False
+) -> pl.DataFrame:
     from finintel.analytics.intermediates import prepare_periods
 
     facts, issuers = archived_financials(tickers)
-    return prepare_periods(facts, issuers, as_of=AS_OF)
+    return prepare_periods(
+        facts, issuers, as_of=AS_OF, include_ml_inputs=include_ml_inputs
+    )
 
 
 @lru_cache(maxsize=1)
