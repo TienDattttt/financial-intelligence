@@ -695,6 +695,23 @@ def test_unchanged_hash_updates_audit_metadata(archive: RawArchive) -> None:
     assert rows[0]["filing_id"] == initial.filing_id
 
 
+def test_legacy_manifest_with_no_publication_gets_recovery_revision(
+    archive: RawArchive,
+) -> None:
+    original = FIXTURES / "fpt_2025_balance_sheet_extract.json"
+    with archive.state.connection() as conn:
+        for event in ("insert", "update", "delete"):
+            conn.execute(f"DROP TRIGGER filings_manifest_watermark_{event}")
+        conn.execute("DROP TABLE filing_manifest_watermark")
+
+    adapter = FileAdapter(original, metadata(), source_provider="manual_audit")
+    (stored,) = archive.store(next(adapter.fetch()))
+    assert stored.status == "ARCHIVED"
+    assert archive.state.filing_manifest_revision() == 0
+    RawArchive(archive.root, archive.state)
+    assert archive.state.filing_manifest_revision() == 1
+
+
 def test_older_receipt_does_not_roll_back_metadata(archive: RawArchive) -> None:
     """A replayed older capture cannot overwrite newer filing evidence."""
     original = FIXTURES / "fpt_2025_balance_sheet_extract.json"
@@ -713,17 +730,20 @@ def test_older_receipt_does_not_roll_back_metadata(archive: RawArchive) -> None:
 
     (initial,) = archive.store(captured(metadata(audit_status="AUDITED"), february))
     assert initial.status == "ARCHIVED"
+    assert archive.state.filing_manifest_revision() == 1
 
     # A newer receipt confirming the unchanged value must advance its freshness
     # marker, otherwise the March replay below would still be accepted.
     (confirmed,) = archive.store(captured(metadata(audit_status="AUDITED"), april))
     assert confirmed.status == "SKIPPED_UNCHANGED"
+    assert archive.state.filing_manifest_revision() == 1
     (row,) = read_manifest(archive.state)
     evidence = json.loads(row["provider_attrs_json"])["metadata_evidence"]
     assert evidence["audit_status"]["fetched_at"] == april.isoformat()
 
     (stale,) = archive.store(captured(metadata(audit_status="UNAUDITED"), march))
     assert stale.status == "SKIPPED_UNCHANGED"
+    assert archive.state.filing_manifest_revision() == 1
     (row,) = read_manifest(archive.state)
     assert row["audit_status"] == "AUDITED"
     evidence = json.loads(row["provider_attrs_json"])["metadata_evidence"]
@@ -731,6 +751,7 @@ def test_older_receipt_does_not_roll_back_metadata(archive: RawArchive) -> None:
 
     (fresh,) = archive.store(captured(metadata(audit_status="UNAUDITED"), may))
     assert fresh.status == "SKIPPED_UNCHANGED"
+    assert archive.state.filing_manifest_revision() == 2
     (row,) = read_manifest(archive.state)
     assert row["audit_status"] == "UNAUDITED"
     evidence = json.loads(row["provider_attrs_json"])["metadata_evidence"]

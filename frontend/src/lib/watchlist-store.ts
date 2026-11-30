@@ -7,6 +7,18 @@ const MAX_WATCHLIST_SIZE = 50;
 
 export type TableDensity = "compact" | "comfortable";
 
+export function selectWorkspaceWatchlist<T extends { watchlist_id: string; is_default: boolean }>(
+  watchlists: readonly T[],
+  selectedId?: string | null,
+): T | null {
+  return (
+    watchlists.find((watchlist) => watchlist.watchlist_id === selectedId) ??
+    watchlists.find((watchlist) => watchlist.is_default) ??
+    watchlists[0] ??
+    null
+  );
+}
+
 const TickerSchema = z.string().regex(/^[A-Z0-9]{1,10}$/);
 const WatchlistSchema = z.array(TickerSchema).max(MAX_WATCHLIST_SIZE);
 

@@ -10,6 +10,8 @@ __pycache__/
 # Ignored on ui-develop branch (backend agent config & specs)
 /AGENT.md
 /.agents/
-/docs/
+/docs/*
+!/docs/runbooks/
+!/docs/compliance/
 /reference-lab/
 

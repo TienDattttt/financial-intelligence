@@ -61,6 +61,7 @@ _TICKER_SWEEP_WATERMARK_TABLE_DDL = """
     CREATE TABLE IF NOT EXISTS ticker_sweep_watermarks (
         ticker TEXT PRIMARY KEY,
         last_swept_at TEXT,
+        last_attempted_at TEXT,
         last_filing_seen_date TEXT,
         consecutive_failures INTEGER NOT NULL DEFAULT 0
     )
@@ -491,6 +492,19 @@ class StateStore:
                 )
             ]
 
+    def filing_manifest_revision(self) -> int:
+        """Return the transactionally recorded revision of material archive changes."""
+        with self.connection() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'filing_manifest_watermark'"
+            ).fetchone()
+            if exists is None:
+                return 0
+            row = conn.execute(
+                "SELECT revision FROM filing_manifest_watermark WHERE singleton = 1"
+            ).fetchone()
+        return int(row[0]) if row is not None else 0
+
     def active_snapshot(self) -> dict[str, object] | None:
         return self._one("SELECT * FROM active_snapshot WHERE singleton = 1", ())
 
@@ -506,7 +520,7 @@ class StateStore:
         """Persist the latest full-history FHSC pagination status for early-stop gating."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         now = _now()
-        completed_at = now if status == "COMPLETE" else None
+        completed_at = now if status in {"COMPLETE", "WINDOW_COMPLETE"} else None
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(_FHSC_WATERMARK_TABLE_DDL)
@@ -515,9 +529,14 @@ class StateStore:
                    (ticker, statement_type, period_type, last_status, completed_at, last_run_id)
                    VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(ticker, statement_type, period_type) DO UPDATE SET
-                       last_status = excluded.last_status,
+                       last_status = CASE
+                           WHEN excluded.last_status = 'EARLY_STOPPED'
+                                AND fhsc_pagination_watermarks.last_status = 'WINDOW_COMPLETE'
+                           THEN 'WINDOW_COMPLETE'
+                           ELSE excluded.last_status
+                       END,
                        completed_at = CASE
-                           WHEN excluded.last_status = 'COMPLETE' THEN excluded.completed_at
+                           WHEN excluded.last_status IN ('COMPLETE', 'WINDOW_COMPLETE') THEN excluded.completed_at
                            WHEN excluded.last_status = 'EARLY_STOPPED' THEN fhsc_pagination_watermarks.completed_at
                            ELSE NULL
                        END,
@@ -530,6 +549,8 @@ class StateStore:
         ticker: str,
         statement_type: str,
         period_type: str,
+        *,
+        include_window: bool = False,
     ) -> bool:
         """Return True only when full-history FHSC pagination completed cleanly."""
         if not self.path.exists():
@@ -547,10 +568,10 @@ class StateStore:
             raise
         if row is None:
             return False
-        return row.get("completed_at") is not None and row.get("last_status") in {
-            "COMPLETE",
-            "EARLY_STOPPED",
-        }
+        return row.get("completed_at") is not None and (
+            row.get("last_status") in {"COMPLETE", "EARLY_STOPPED"}
+            or (include_window and row.get("last_status") == "WINDOW_COMPLETE")
+        )
 
     @staticmethod
     def _normalize_utc(value: datetime) -> datetime:
@@ -773,8 +794,17 @@ class StateStore:
             ) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute("PRAGMA busy_timeout = 5000")
+                has_attempt = any(
+                    row[1] == "last_attempted_at"
+                    for row in conn.execute(
+                        "PRAGMA table_info(ticker_sweep_watermarks)"
+                    )
+                )
+                attempt_field = (
+                    "last_attempted_at" if has_attempt else "NULL AS last_attempted_at"
+                )
                 rows = conn.execute(
-                    """SELECT ticker, last_swept_at, last_filing_seen_date, consecutive_failures
+                    f"""SELECT ticker, last_swept_at, {attempt_field}, last_filing_seen_date, consecutive_failures
                        FROM ticker_sweep_watermarks
                        ORDER BY ticker ASC"""
                 ).fetchall()
@@ -790,19 +820,20 @@ class StateStore:
         *,
         limit: int,
     ) -> tuple[str, ...]:
-        """Select up to ``limit`` tickers ordered by ``last_swept_at ASC NULLS FIRST, ticker ASC``."""
+        """Prioritize never-attempted tickers, then rotate by the oldest attempt."""
         if limit < 1 or not universe_tickers:
             return ()
         cleaned = sorted({t.strip().upper() for t in universe_tickers if t.strip()})
         watermarks = self.list_ticker_sweep_watermarks()
-        ordered = sorted(
-            cleaned,
-            key=lambda ticker: (
-                watermarks.get(ticker, {}).get("last_swept_at") is not None,
-                str(watermarks.get(ticker, {}).get("last_swept_at") or ""),
-                ticker,
-            ),
-        )
+
+        def rotation_key(ticker: str) -> tuple[bool, str, str]:
+            watermark = watermarks.get(ticker, {})
+            last_attempt = watermark.get("last_attempted_at") or watermark.get(
+                "last_swept_at"
+            )
+            return last_attempt is not None, str(last_attempt or ""), ticker
+
+        ordered = sorted(cleaned, key=rotation_key)
         return tuple(ordered[:limit])
 
     def record_ticker_sweep_batch(
@@ -822,27 +853,35 @@ class StateStore:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(_TICKER_SWEEP_WATERMARK_TABLE_DDL)
+            if not any(
+                row[1] == "last_attempted_at"
+                for row in conn.execute("PRAGMA table_info(ticker_sweep_watermarks)")
+            ):
+                conn.execute(
+                    "ALTER TABLE ticker_sweep_watermarks ADD COLUMN last_attempted_at TEXT"
+                )
             for ticker in cleaned:
                 if failed:
                     conn.execute(
                         """INSERT INTO ticker_sweep_watermarks
-                           (ticker, last_swept_at, last_filing_seen_date, consecutive_failures)
-                           VALUES (?, ?, ?, 1)
+                           (ticker, last_attempted_at, consecutive_failures)
+                           VALUES (?, ?, 1)
                            ON CONFLICT(ticker) DO UPDATE SET
-                               last_swept_at = excluded.last_swept_at,
+                               last_attempted_at = excluded.last_attempted_at,
                                consecutive_failures = ticker_sweep_watermarks.consecutive_failures + 1""",
-                        (ticker, stamp, last_filing_seen_date),
+                        (ticker, stamp),
                     )
                 else:
                     conn.execute(
                         """INSERT INTO ticker_sweep_watermarks
-                           (ticker, last_swept_at, last_filing_seen_date, consecutive_failures)
-                           VALUES (?, ?, ?, 0)
+                           (ticker, last_swept_at, last_attempted_at, last_filing_seen_date, consecutive_failures)
+                           VALUES (?, ?, ?, ?, 0)
                            ON CONFLICT(ticker) DO UPDATE SET
                                last_swept_at = excluded.last_swept_at,
+                               last_attempted_at = excluded.last_attempted_at,
                                last_filing_seen_date = COALESCE(excluded.last_filing_seen_date, ticker_sweep_watermarks.last_filing_seen_date),
                                consecutive_failures = 0""",
-                        (ticker, stamp, last_filing_seen_date),
+                        (ticker, stamp, stamp, last_filing_seen_date),
                     )
 
     def has_archived_filing_on_or_after(self, ticker: str, pub_date: date) -> bool:
@@ -862,6 +901,51 @@ class StateStore:
             (clean_ticker, iso_date),
         )
         return hit is not None
+
+    def get_fhsc_filing_period(self, filing_id: str, ticker: str) -> str | None:
+        """Resolve the provider fiscal year/quarter from an existing filing identity."""
+        if not self.path.is_file():
+            return None
+        row = self._read_one(
+            """
+            SELECT fiscal_year, fiscal_quarter, period_type FROM filings_manifest
+            WHERE filing_id = ? AND ticker_at_filing = ? AND source_provider = 'fhsc'
+            """,
+            (filing_id, ticker),
+        )
+        if row is None:
+            return None
+        year = row.get("fiscal_year")
+        quarter = row.get("fiscal_quarter")
+        if type(year) is not int:
+            return None
+        if row.get("period_type") == "ANNUAL":
+            return f"{year:04d}"
+        if row.get("period_type") == "SEMI_ANNUAL":
+            quarter = 2
+        if type(quarter) is int and 1 <= quarter <= 4:
+            return f"{year:04d}-Q{quarter}"
+        return None
+
+    def has_fhsc_successor_after(self, filing_id: str, fetched_after: datetime) -> bool:
+        """Check for a newer archived revision of the exact same FHSC statement."""
+        row = self._read_one(
+            """
+            SELECT 1 FROM filings_manifest AS original
+            JOIN filings_manifest AS newer ON newer.source_provider = original.source_provider
+              AND newer.issuer_id = original.issuer_id
+              AND newer.statement_type = original.statement_type
+              AND newer.statement_scope = original.statement_scope
+              AND newer.period_type = original.period_type
+              AND newer.period_end_date = original.period_end_date
+              AND newer.revision_no > original.revision_no
+            WHERE original.filing_id = ? AND original.source_provider = 'fhsc'
+              AND julianday(newer.fetched_at) >= julianday(?)
+            LIMIT 1
+            """,
+            (filing_id, self._normalize_utc(fetched_after).isoformat()),
+        )
+        return row is not None
 
     def _one(
         self, query: str, parameters: tuple[object, ...]

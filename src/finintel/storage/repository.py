@@ -1855,12 +1855,14 @@ class ParquetRepository:
                             [binding.catalog_alias, catalog_table, ver],
                         ).fetchall()
                         for row in listed:
-                            data_file = row[0]
+                            data_file = str(row[0]) if row[0] is not None else None
+                            # DuckDB/httpfs reads remote files using its configured secrets.
                             if (
                                 data_file is not None
-                                and _parquet_file_stat_key(Path(str(data_file))) is None
+                                and not data_file.startswith("s3://")
+                                and _parquet_file_stat_key(Path(data_file)) is None
                             ):
-                                raise FileNotFoundError(str(data_file))
+                                raise FileNotFoundError(data_file)
                         probe_col = (
                             f'"{resolved.columns[0]}"' if resolved.columns else "*"
                         )

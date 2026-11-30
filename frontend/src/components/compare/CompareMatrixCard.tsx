@@ -5,7 +5,7 @@ import { RiskTierBadge } from "@/components/financial/RiskBadge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import type { CompareEntry, CompareMatrixData } from "@/lib/compare-helpers";
 import { formatCreditTrio } from "@/lib/domain-labels";
-import { formatNumber, formatPeriodLabel, formatRatioValue } from "@/lib/format";
+import { formatDateVi, formatNumber, formatPeriodLabel, formatRatioValue } from "@/lib/format";
 import type { PeriodType } from "@/types/api";
 
 export function CompareMatrixCard({
@@ -31,8 +31,8 @@ export function CompareMatrixCard({
         <CardTitle className="text-[14px]">
           Ma trận chỉ số sức khỏe tài chính &amp; định lượng
           {periodEndDate
-            ? ` (${formatPeriodLabel(periodEndDate, periodType)})`
-            : " kỳ mới nhất"}
+            ? ` (${formatPeriodLabel(periodEndDate, periodType)} · ${formatDateVi(periodEndDate)})`
+            : ""}
         </CardTitle>
         <div className="inline-flex rounded-lg border border-border bg-canvas p-0.5 text-xs">
           <button
@@ -70,7 +70,7 @@ export function CompareMatrixCard({
                 >
                   Chỉ tiêu
                 </th>
-                {activeTickers.map((t) => (
+                {activeTickers.map((t, idx) => (
                   <th key={t} scope="col" className="min-w-[120px] px-3 py-2 text-right">
                     <Link
                       href={`/companies/${t}`}
@@ -78,6 +78,9 @@ export function CompareMatrixCard({
                     >
                       {t}
                     </Link>
+                    {!matrixData.latestMl[idx] ? (
+                      <span className="block pt-0.5 font-normal text-ink-muted">Chưa có điểm kỳ này</span>
+                    ) : null}
                   </th>
                 ))}
               </tr>
@@ -198,9 +201,9 @@ export function CompareMatrixCard({
                 {matrixData.latestFlagsCount.map((cnt, i) => (
                   <td
                     key={activeTickers[i]}
-                    className={`num px-3 py-2 text-right font-medium ${cnt >= 2 ? "text-risk-high" : "text-ink"}`}
+                    className={`num px-3 py-2 text-right font-medium ${cnt !== null && cnt >= 2 ? "text-risk-high" : "text-ink"}`}
                   >
-                    {cnt}
+                    {cnt ?? "N/A"}
                   </td>
                 ))}
               </tr>

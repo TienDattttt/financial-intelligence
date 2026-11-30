@@ -23,7 +23,7 @@ import {
 } from "@/lib/compare-helpers";
 import {
   PERIOD_TYPE_LABELS,
-  selectMlScoreForPeriod,
+  selectExactPeriodRow,
   STATEMENT_SCOPE_LABELS,
 } from "@/lib/domain-labels";
 import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
@@ -42,7 +42,6 @@ function CompareContent() {
     statementScope,
     periodType,
     periodEndDate,
-    queryPeriodEndDate = null,
     cacheSnapshotKey,
   } = useAppState();
   const { palette } = useChartTheme();
@@ -68,7 +67,7 @@ function CompareContent() {
     tickers,
     statementScope,
     periodType,
-    queryPeriodEndDate,
+    periodEndDate,
     cacheSnapshotKey,
   );
 
@@ -141,7 +140,7 @@ function CompareContent() {
       const res = await apiClient.getSuggestedPeers(suggestAnchorTicker, {
         statement_scope: statementScope,
         period_type: periodType,
-        period_end_date: queryPeriodEndDate,
+        period_end_date: periodEndDate,
         limit: 4,
       });
       if (res.peers.length === 0) {
@@ -167,7 +166,7 @@ function CompareContent() {
     } finally {
       setPeerSuggestLoading(false);
     }
-  }, [periodType, queryPeriodEndDate, setTickersUrl, statementScope, suggestAnchorTicker]);
+  }, [periodType, periodEndDate, setTickersUrl, statementScope, suggestAnchorTicker]);
 
   const quickStartPairs = React.useMemo(() => {
     const available = new Set((issuersQuery.data ?? []).map((i) => i.ticker.toUpperCase()));
@@ -225,14 +224,20 @@ function CompareContent() {
   const activeEntries = React.useMemo(
     () =>
       tickers
-        .map((ticker, idx) => ({
-          ticker,
-          idx,
-          profileQuery: profiles[idx],
-          summaryQuery: summaries[idx],
-        }))
+        .map((ticker, idx) => {
+          const summaryQuery = summaries[idx];
+          return {
+            ticker,
+            idx,
+            profileQuery: profiles[idx],
+            summaryQuery:
+              periodEndDate && summaryQuery?.data?.period_end_date === periodEndDate
+                ? summaryQuery
+                : undefined,
+          };
+        })
         .filter((entry) => !entry.profileQuery?.isError),
-    [profiles, summaries, tickers],
+    [periodEndDate, profiles, summaries, tickers],
   );
   const activeTickers = React.useMemo(
     () => activeEntries.map((e) => e.ticker),
@@ -380,7 +385,7 @@ function CompareContent() {
     }),
   ]);
 
-  // Extract latest ML score + summary metrics for each valid ticker
+  // Every matrix column represents the same reporting period.
   const matrixData = React.useMemo(() => {
     const ratioList = new Map<
       RatioName,
@@ -403,23 +408,25 @@ function CompareContent() {
     });
 
     const latestMl = activeEntries.map(({ profileQuery }) =>
-      selectMlScoreForPeriod(profileQuery?.data?.ml_scores, periodEndDate),
+      selectExactPeriodRow(profileQuery?.data?.ml_scores, periodEndDate),
     );
 
     const latestFlagsCount = activeEntries.map(({ profileQuery }, idx) => {
       const p = profileQuery?.data;
-      if (!p) return 0;
-      const targetDate = latestMl[idx]?.period_end_date ?? periodEndDate;
-      return targetDate
-        ? p.red_flags.filter((f) => f.period_end_date === targetDate).length
-        : p.red_flags.length;
+      const targetDate = latestMl[idx]?.period_end_date;
+      if (!p || !targetDate) return null;
+      return p.red_flags.filter((f) => f.period_end_date === targetDate).length;
     });
 
     return { ratioList, latestMl, latestFlagsCount };
   }, [activeEntries, periodEndDate]);
 
   const handleExportCsv = () => {
-    const csv = buildCompareCsv(activeTickers, activeEntries, matrixData, matrixMode);
+    const csv = buildCompareCsv(activeTickers, activeEntries, matrixData, matrixMode, {
+      periodEndDate,
+      periodType,
+      statementScope,
+    });
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -451,7 +458,7 @@ function CompareContent() {
           </p>
         </div>
         {activeTickers.length > 0 ? (
-          <Button variant="outline" size="sm" onClick={handleExportCsv}>
+          <Button variant="outline" size="sm" onClick={handleExportCsv} disabled={anyLoading || !periodEndDate}>
             <Download className="size-3.5" />
             Xuất CSV so sánh
           </Button>

@@ -21,7 +21,6 @@ import {
   type ScreenerOptionalColumnId,
 } from "@/lib/saved-screens-store";
 import { cn } from "@/lib/utils";
-import { toggleWatchlistTicker } from "@/lib/watchlist-store";
 import type { ScreenerItem, ScreenerSortField, SortDirection } from "@/types/api";
 
 export interface ScreenerColumnMeta {
@@ -69,6 +68,9 @@ export function buildScreenerColumns({
   selectedTickers,
   onToggleTickerCompare,
   watchlistSet,
+  onToggleWatchlist,
+  watchlistBusy,
+  watchlistName,
   visibleColumnSet,
 }: {
   density: "compact" | "comfortable";
@@ -78,6 +80,9 @@ export function buildScreenerColumns({
   selectedTickers: readonly string[];
   onToggleTickerCompare: (ticker: string) => void;
   watchlistSet: ReadonlySet<string>;
+  onToggleWatchlist: (ticker: string) => void;
+  watchlistBusy: boolean;
+  watchlistName: string;
   visibleColumnSet: ReadonlySet<ScreenerOptionalColumnId>;
 }): ColumnDef<ScreenerItem>[] {
   const optionalCols: Record<ScreenerOptionalColumnId, ColumnDef<ScreenerItem>> = {
@@ -719,7 +724,10 @@ export function buildScreenerColumns({
                   ? `Bỏ theo dõi ${item.ticker}`
                   : `Theo dõi ${item.ticker}`
               }
-              onClick={() => toggleWatchlistTicker(item.ticker)}
+              onClick={() => onToggleWatchlist(item.ticker)}
+              disabled={watchlistBusy}
+              title={watchlistName}
+              aria-pressed={watched}
               className={cn(
                 "inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-surface-muted",
                 watched ? "text-accent-ink" : "text-ink-subtle",

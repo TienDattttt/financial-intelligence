@@ -50,6 +50,7 @@ import {
   getWatchlistSnapshot,
   importWatchlistJson,
   removeWatchlistTicker,
+  selectWorkspaceWatchlist,
   subscribePreferences,
 } from "@/lib/watchlist-store";
 
@@ -74,12 +75,9 @@ export default function WatchlistPage() {
 
   const [selectedWatchlistId, setSelectedWatchlistId] = React.useState<string | null>(null);
   const activeServerWatchlist = React.useMemo(() => {
-    if (!isAuthenticated || serverWatchlists.length === 0) return null;
-    if (selectedWatchlistId) {
-      const found = serverWatchlists.find((w) => w.watchlist_id === selectedWatchlistId);
-      if (found) return found;
-    }
-    return serverWatchlists.find((w) => w.is_default) ?? serverWatchlists[0];
+    return isAuthenticated
+      ? selectWorkspaceWatchlist(serverWatchlists, selectedWatchlistId)
+      : null;
   }, [isAuthenticated, selectedWatchlistId, serverWatchlists]);
 
   const watchlist = isAuthenticated

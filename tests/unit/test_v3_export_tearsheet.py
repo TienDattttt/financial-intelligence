@@ -536,6 +536,23 @@ def test_export_api_endpoints_headers_404_and_row_cap(tmp_path: Path) -> None:
         wb = openpyxl.load_workbook(io.BytesIO(resp.content), data_only=False)
         assert tuple(wb.sheetnames) == COMPANY_SHEET_NAMES
 
+        historic = client.get(
+            "/api/v3/exports/companies/FPT.xlsx",
+            params={"period_end_date": "2025-06-30"},
+        )
+        assert historic.status_code == 200
+        assert "2025-06-30" in historic.headers["Content-Disposition"]
+        historical_workbook = openpyxl.load_workbook(io.BytesIO(historic.content))
+        historical_cells = [
+            str(value)
+            for sheet in historical_workbook
+            for row in sheet.iter_rows(values_only=True)
+            for value in row
+            if value is not None
+        ]
+        assert any("2025-06-30" in value for value in historical_cells)
+        assert not any("2025-12-31" in value for value in historical_cells)
+
         # Unknown ticker -> clean 404 without traceback
         missing = client.get("/api/v3/exports/companies/UNKNOWN99.xlsx")
         assert missing.status_code == 404

@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Literal
@@ -76,6 +77,7 @@ from finintel.pipeline.runner import (
 from finintel.pipeline.state_store import StateStore
 from finintel.ports.market_prices import validate_market_prices
 from finintel.ports.regulatory import validate_regulatory_events
+from finintel.quality.io import write_quarantine_forensics
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.manifest_export import (
     build_filings_manifest_snapshot,
@@ -596,13 +598,7 @@ def raw_fhsc_filings(
     paths: FinIntelPathsResource,
     state: StateStoreResource,
 ) -> Iterator[dg.AssetMaterialization | dg.Output[None]]:
-    """Ingest FHSC statements for one or more corporate ticker partitions.
-
-    Emits ``dg.AssetMaterialization`` immediately after each completed ticker so
-    a mid-batch ``RateLimitOrCircuitOpenError`` fails fast without losing prior
-    completed partitions. Early-stop pagination is disabled on backfills and
-    enabled on incremental syncs.
-    """
+    """Ingest FHSC pages and emit a materialization per ticker before continuing."""
     if config.mode not in ("sync", "backfill"):
         raise ContractViolationError(
             f"FhscIngestConfig.mode must be 'sync' or 'backfill', got {config.mode!r}."
@@ -682,8 +678,6 @@ def raw_fhsc_filings(
             ):
                 outcome = handler(step_ctx)
         except RateLimitOrCircuitOpenError:
-            if completed:
-                state_store.record_ticker_sweep_batch(completed)
             state_store.record_ticker_sweep_batch((ticker,), failed=True)
             state_store.record_disclosure_failure(
                 "fhsc_cooldown:api.fiinquant.vn",
@@ -702,26 +696,28 @@ def raw_fhsc_filings(
             )
             raise
         except Exception:
-            if completed:
-                state_store.record_ticker_sweep_batch(completed)
             state_store.record_ticker_sweep_batch((ticker,), failed=True)
             raise
 
-        completed.append(ticker)
+        incomplete = outcome.status == StepStatus.INCOMPLETE
+        state_store.record_ticker_sweep_batch((ticker,), failed=incomplete)
+        if not incomplete:
+            completed.append(ticker)
         yield dg.AssetMaterialization(
             asset_key=context.asset_key,
             partition=ticker,
             metadata={
                 "ticker": ticker,
                 "status": str(outcome.status),
+                "new_filings": outcome.new_filings,
+                "upgraded_filings": outcome.upgraded_filings,
+                "archive_revision": state_store.filing_manifest_revision(),
                 "mode": "backfill" if is_backfill else "sync",
                 "early_stop_enabled": not is_backfill,
                 "issuer_id": outcome.issuer_id or "",
             },
         )
 
-    if completed:
-        state_store.record_ticker_sweep_batch(completed)
     yield dg.Output(value=None)
 
 
@@ -868,6 +864,7 @@ def raw_public_disclosures(
         if (not online_enabled and not evidence_payloads)
         else "ENRICHED"
     )
+    archive_revision = state_store.filing_manifest_revision()
     for ticker in batch_tickers:
         yield dg.AssetMaterialization(
             asset_key=context.asset_key,
@@ -878,6 +875,7 @@ def raw_public_disclosures(
                 "enriched_filings": summary.upgraded_filings,
                 "matched_filings": summary.matched_filings,
                 "upgraded_filings": summary.upgraded_filings,
+                "archive_revision": archive_revision,
                 "unchanged_filings": summary.unchanged_filings,
                 "skipped_pre_period_end": summary.skipped_pre_period_end,
                 "attempted_fetches": attempted_fetches,
@@ -1049,6 +1047,7 @@ def published_financial_marts(
             },
             git_sha,
         )
+        quarantine_frames: list[pl.DataFrame] = []
         try:
             facts_path = _resolve_facts_path_for_publish(
                 paths=paths,
@@ -1144,6 +1143,7 @@ def published_financial_marts(
                     state_path=transform_state_path,
                     ml_config=ml_cfg,
                     quality_config=quality_cfg,
+                    on_quarantine=quarantine_frames.append,
                     market_prices=market_prices_df,
                     persist_state=False,
                 )
@@ -1253,6 +1253,11 @@ def published_financial_marts(
         except CriticalDataQualityError:
             record_wap_publish("quarantined")
             state_store.finish_run(pipeline_run_id, "FAILED")
+            if quarantine_frames:
+                write_quarantine_forensics(
+                    paths.resolved_curated_root() / "quality" / pipeline_run_id,
+                    quarantine_frames[0],
+                )
             raise
         except BaseException:
             record_wap_publish("error")
@@ -1262,6 +1267,7 @@ def published_financial_marts(
     return dg.MaterializeResult(
         metadata={
             "snapshot_id": snapshot_id,
+            "previous_snapshot_id": previous_snapshot_id or "",
             "run_id": pipeline_run_id,
             "backend": str(pub_info.get("backend", storage_cfg.backend)),
             "as_of": as_of.isoformat(),
@@ -1373,13 +1379,15 @@ def select_seasonal_ingestion_batch(
     target_date: date,
     max_partitions_per_run: int = DEFAULT_MAX_PARTITIONS_PER_RUN,
     state_store: StateStore | None = None,
+    exclude_tickers: AbstractSet[str] = frozenset(),
 ) -> tuple[str, ...]:
     """Select bounded ticker batch ordered by watermark or unmaterialized rotation."""
     if max_partitions_per_run < 1:
         return ()
-    all_tickers = sorted(
-        instance.get_dynamic_partitions(CORPORATE_TICKERS.name or "corporate_tickers")
+    partition_keys = instance.get_dynamic_partitions(
+        CORPORATE_TICKERS.name or "corporate_tickers"
     )
+    all_tickers = sorted(set(partition_keys) - exclude_tickers)
     if not all_tickers:
         return ()
     if state_store is not None and state_store.path.is_file():
@@ -1423,7 +1431,7 @@ quarterly_ml_retrain_job = dg.define_asset_job(
 @dg.schedule(
     name="seasonal_ingestion_schedule",
     job=fhsc_ingestion_job,
-    cron_schedule="*/30 * * * *",
+    cron_schedule=os.getenv("FININTEL_INGEST_CRON", "").strip() or "*/30 * * * *",
     execution_timezone="Asia/Ho_Chi_Minh",
     default_status=dg.DefaultScheduleStatus.RUNNING,
     description="30-min TT96-aware watermark sweep honoring SQLite cooldowns and 0.6 req/s pacing.",
@@ -1466,8 +1474,7 @@ def downstream_publish_sensor(
 def quarterly_ml_retrain_schedule(
     context: dg.ScheduleEvaluationContext,
     paths: FinIntelPathsResource,
-) -> dg.RunRequest:
-    """Emit quarterly ML retrain RunRequest with workspace-relative regulatory ledger path."""
+) -> dg.RunRequest | dg.SkipReason:
     from finintel.orchestration.definitions import _eval_quarterly_ml_retrain_schedule
 
     return _eval_quarterly_ml_retrain_schedule(context, paths)

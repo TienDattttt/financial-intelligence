@@ -35,6 +35,7 @@ export function buildCompanyXlsxExportUrl(
     statementScope?: StatementScope;
     periodType?: PeriodType;
     periodsLimit?: number;
+    periodEndDate?: string | null;
   },
 ): string {
   const cleanTicker = ticker.trim().toUpperCase();
@@ -42,6 +43,7 @@ export function buildCompanyXlsxExportUrl(
   if (opts?.statementScope) search.set("statement_scope", opts.statementScope);
   if (opts?.periodType) search.set("period_type", opts.periodType);
   if (opts?.periodsLimit) search.set("periods_limit", String(opts.periodsLimit));
+  if (opts?.periodEndDate) search.set("period_end_date", opts.periodEndDate);
   const qs = search.toString();
   const base = `/api/v3/exports/companies/${encodeURIComponent(cleanTicker)}.xlsx`;
   return qs ? `${base}?${qs}` : base;

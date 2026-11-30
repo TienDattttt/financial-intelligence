@@ -106,6 +106,7 @@ def create_exports_router() -> APIRouter:
         statement_scope: StatementScope = Query("CONSOLIDATED"),
         period_type: PeriodType = Query("QUARTER"),
         periods_limit: int = Query(20, ge=1, le=20),
+        period_end_date: date | None = Query(None),
         cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
         service: DashboardQueryService = Depends(get_query_service),
     ) -> Response:
@@ -129,6 +130,7 @@ def create_exports_router() -> APIRouter:
                     clean_ticker,
                     statement_scope=statement_scope,
                     period_view=period_view,
+                    period_end_on_or_before=period_end_date,
                     connection=cursor,
                 )
             except (ValueError, LookupError) as exc:
@@ -151,6 +153,7 @@ def create_exports_router() -> APIRouter:
                     statement_scope=statement_scope,
                     period_type=period_type,
                     periods_limit=periods_limit,
+                    period_end_on_or_before=period_end_date,
                     connection=cursor,
                 )
                 statements.append(
@@ -167,6 +170,7 @@ def create_exports_router() -> APIRouter:
                     clean_ticker,
                     statement_scope=statement_scope,
                     period_type=period_type,
+                    period_end_date=period_end_date,
                     metrics=list(RATIO_LINEAGE_CATALOG.keys()),
                     connection=cursor,
                 )
@@ -179,6 +183,8 @@ def create_exports_router() -> APIRouter:
                     clean_ticker,
                     statement_scope=statement_scope,
                     limit=100,
+                    period_type=period_type if period_end_date is not None else None,
+                    period_end_on_or_before=period_end_date,
                     connection=cursor,
                 )
             except (ValueError, LookupError):
@@ -189,6 +195,7 @@ def create_exports_router() -> APIRouter:
                 market_overlay = pinned_svc.get_company_market_overlay(
                     clean_ticker,
                     statement_scope=statement_scope,
+                    as_of=period_end_date,
                     port_data_root=service.repository._source,
                     connection=cursor,
                 )
@@ -207,11 +214,13 @@ def create_exports_router() -> APIRouter:
                 benchmarks_summary=benchmarks_summary,
                 filings=filings,
                 market_overlay=market_overlay,
+                period_end_date=period_end_date,
             )
         )
         safe_ticker = sanitize_filename_token(clean_ticker, fallback="company")
         short_snap = build_short_snapshot_id(snap_id)
-        filename = f"finintel-{safe_ticker}-{short_snap}.xlsx"
+        period_suffix = f"-{period_end_date.isoformat()}" if period_end_date else ""
+        filename = f"finintel-{safe_ticker}{period_suffix}-{short_snap}.xlsx"
         headers: dict[str, str] = {
             "Content-Disposition": f'attachment; filename="{filename}"',
             "Cache-Control": _EXPORT_CACHE_CONTROL,

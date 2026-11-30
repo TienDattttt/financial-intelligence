@@ -364,6 +364,51 @@ class PostgresOpsQaStore:
             else None
         )
 
+    def pending_approved_reingests(self, *, limit: int = 20) -> list[OpsTicketRecord]:
+        """Find the latest revision for each explicitly approved Ops ticket."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT t.ticket_id, t.issuer_id, t.ticker, t.filing_id, t.statement_scope,
+                           t.period_type, t.period_end_date, t.taxonomy_version, t.rule_code,
+                           t.severity, t.details_json, t.status, t.decision, t.assigned_to_user_id,
+                           t.root_cause_note, t.latest_revision_no, t.created_at, t.updated_at,
+                           t.resolved_at, t.resolved_by_user_id
+                    FROM ops_quarantine_tickets AS t
+                    JOIN ops_revision_submissions AS r ON r.ticket_id = t.ticket_id
+                       AND r.revision_no = t.latest_revision_no
+                    WHERE t.decision = 'APPROVE_REINGEST' AND r.revision_no >= 2
+                      AND r.reingest_status IN ('PENDING_REINGEST', 'TRIGGERED_DAGSTER')
+                    ORDER BY r.submitted_at LIMIT %s
+                    """,
+                    (limit,),
+                )
+                rows = cur.fetchall()
+                revisions = self._load_revisions(
+                    cur, [UUID(str(row[0])) for row in rows]
+                )
+        return [
+            self._row_to_ticket(row, revisions.get(UUID(str(row[0])), []))
+            for row in rows
+        ]
+
+    def track_reingest_run(
+        self, submission_id: UUID, *, status: str, dagster_run_id: str | None = None
+    ) -> None:
+        """Update execution metadata while leaving the source evidence immutable."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE ops_revision_submissions SET reingest_status = %s, dagster_run_id = %s
+                    WHERE submission_id = %s
+                      AND reingest_status IN ('PENDING_REINGEST', 'TRIGGERED_DAGSTER')
+                    """,
+                    (status, dagster_run_id, submission_id),
+                )
+            conn.commit()
+
     def list_lifecycle_events(
         self, *, ticker: str | None = None
     ) -> list[IssuerLifecycleEventRecord]:

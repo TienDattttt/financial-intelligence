@@ -11,7 +11,7 @@ import shutil
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import polars as pl
 
@@ -23,6 +23,8 @@ from finintel.quality.gate import (
 )
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.schemas import (
+    AUDIT_QUARANTINE_KEY,
+    AUDIT_QUARANTINE_SCHEMA,
     AUDIT_QUARANTINE_TABLE,
     BENCHMARKS_TABLE,
     ML_SCORES_TABLE,
@@ -85,9 +87,30 @@ def config_from_mapping(raw: Mapping[str, object]) -> QualityGateConfig:
     )
 
 
-def _write_quarantine_forensics(destination: Path, quarantine: pl.DataFrame) -> None:
+def write_quarantine_forensics(destination: Path, quarantine: pl.DataFrame) -> None:
+    """Persist a blocked batch's audit rows without moving the serving snapshot."""
     destination.mkdir(parents=True, exist_ok=True)
-    quarantine.write_parquet(destination / AUDIT_QUARANTINE_TABLE)
+    with NamedTemporaryFile(dir=destination, suffix=".parquet", delete=False) as temp:
+        staging = Path(temp.name)
+    try:
+        quarantine.write_parquet(staging)
+        staging.replace(destination / AUDIT_QUARANTINE_TABLE)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
+def read_quarantine_forensics(quality_root: Path) -> pl.DataFrame:
+    """Collect audit rows across retained quality runs."""
+    files = sorted(quality_root.glob(f"*/{AUDIT_QUARANTINE_TABLE}"))
+    if not files:
+        return pl.DataFrame(schema=AUDIT_QUARANTINE_SCHEMA)
+    return (
+        pl.scan_parquet(files)
+        .select(AUDIT_QUARANTINE_SCHEMA.names())
+        .sort("quarantined_at")
+        .unique(subset=AUDIT_QUARANTINE_KEY, keep="last")
+        .collect()
+    )
 
 
 def run_quality_gate_1_batch(
@@ -115,7 +138,7 @@ def run_quality_gate_1_batch(
 
     def _persist_on_trip(quarantine: pl.DataFrame) -> None:
         # Preserve forensic quarantine records on disk even when the circuit breaker trips.
-        _write_quarantine_forensics(output_dir, quarantine)
+        write_quarantine_forensics(output_dir, quarantine)
 
     result = evaluate_quality_gate(
         facts,

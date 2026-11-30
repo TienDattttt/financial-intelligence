@@ -1,7 +1,8 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { formatCreditTrio, getRiskTierMeta } from "@/lib/domain-labels";
+import { formatCreditTrio, getRiskTierMeta, PERIOD_TYPE_LABELS, STATEMENT_SCOPE_LABELS } from "@/lib/domain-labels";
 import {
   buildCsvContent,
+  formatDateVi,
   formatNumber,
   formatPercent,
   formatPeriodLabel,
@@ -12,7 +13,9 @@ import type {
   CompanyBenchmarksSummaryResponse,
   CompanyProfileResponse,
   MLScoreItem,
+  PeriodType,
   RatioName,
+  StatementScope,
 } from "@/types/api";
 
 export type CompareMetricKey =
@@ -115,7 +118,7 @@ export interface CompareMatrixData {
     }
   >;
   latestMl: (MLScoreItem | null)[];
-  latestFlagsCount: number[];
+  latestFlagsCount: (number | null)[];
 }
 
 export function buildCompareCsv(
@@ -123,9 +126,14 @@ export function buildCompareCsv(
   activeEntries: CompareEntry[],
   matrixData: CompareMatrixData,
   matrixMode: "VALUE" | "PERCENTILE",
+  context: { periodEndDate: string | null; periodType: PeriodType; statementScope: StatementScope },
 ): string {
   const headers = ["Chỉ tiêu", ...activeTickers];
   const rows: unknown[][] = [];
+  rows.push(["Ngày kết thúc kỳ", ...activeTickers.map(() => formatDateVi(context.periodEndDate))]);
+  rows.push(["Loại kỳ", ...activeTickers.map(() => PERIOD_TYPE_LABELS[context.periodType])]);
+  rows.push(["Phạm vi BCTC", ...activeTickers.map(() => STATEMENT_SCOPE_LABELS[context.statementScope])]);
+  rows.push(["Ngày kết thúc kỳ chấm điểm", ...matrixData.latestMl.map((row) => formatDateVi(row?.period_end_date))]);
   rows.push([
     "Altman Z″",
     ...matrixData.latestMl.map((m) =>
@@ -180,6 +188,7 @@ export function buildCompareCsv(
         }).liftLabel ?? "-",
     ),
   ]);
+  rows.push(["Số cờ đỏ đang kích hoạt", ...matrixData.latestFlagsCount.map((count) => count ?? "N/A")]);
 
   for (const [metricName, meta] of matrixData.ratioList.entries()) {
     rows.push([

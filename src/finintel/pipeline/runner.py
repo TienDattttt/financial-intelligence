@@ -125,6 +125,8 @@ class StepOutcome:
     issuer_id: str | None = None
     filing_id: str | None = None
     snapshot_id: str | None = None
+    new_filings: int = 0
+    upgraded_filings: int = 0
 
 
 @dataclass(frozen=True)

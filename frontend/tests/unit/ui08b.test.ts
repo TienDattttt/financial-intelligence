@@ -140,7 +140,7 @@ describe("UI-08b Split-View Audited PDF RAG Helpers, API Client & Anti-AI-Slop",
     ];
 
     const answer =
-      "Lỗ lũy kế 3.240,3 tỷ VND [HBC_FY2023_CONSOLIDATED_b0f2ff7892bc, trang 7] và phải thu khách hàng [Báo cáo tài chính hợp nhất năm 2023, Trang 9].";
+      "Lỗ lũy kế 3.240,3 tỷ VND [HBC_FY2023_CONSOLIDATED_b0f2ff7892bc, trang 7] và phải thu khách hàng [Báo cáo tài chính hợp nhất năm 2023 (đã kiểm toán), Trang 9].";
     const tokens = tokenizeAnswerWithCitations(answer, citations);
     const citationTokens = tokens.filter((t) => t.type === "citation");
     expect(citationTokens).toEqual([
@@ -152,6 +152,22 @@ describe("UI-08b Split-View Audited PDF RAG Helpers, API Client & Anti-AI-Slop",
       .map((t) => t.value)
       .join("");
     expect(joinedText).not.toContain("HBC_FY2023_CONSOLIDATED_b0f2ff7892bc");
+
+    const samePageDifferentFiling = {
+      ...citations[0],
+      filing_id: "HBC_FY2024_CONSOLIDATED_f1a2b3c4d5e6",
+      document_title: "Báo cáo tài chính hợp nhất năm 2024 (đã kiểm toán)",
+    };
+    const collisionTokens = tokenizeAnswerWithCitations(
+      `Khoản lỗ [${samePageDifferentFiling.document_title}, Trang 7].`,
+      [citations[0], samePageDifferentFiling],
+    );
+    expect(collisionTokens.filter((t) => t.type === "citation")).toEqual([
+      { type: "citation", citationIndex: 1, badgeNumber: 2, pageNo: 7 },
+    ]);
+    expect(getSafeDocumentUrl("https://example.com/report.pdf#zoom=125", 7)).toBe(
+      "https://example.com/report.pdf#page=7&zoom=125",
+    );
   });
 
   it("sanitizes abstention reasons and CHUNK markers in both answer and reason, and formats latency/similarity in vi-VN", () => {

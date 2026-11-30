@@ -642,7 +642,7 @@ def attach_observability(api: FastAPI) -> None:
         )
 
         @api.get("/metrics", include_in_schema=False)
-        async def prometheus_metrics() -> Response:
+        def prometheus_metrics() -> Response:
             repo = getattr(api.state, "repository", None)
             conn = getattr(api.state, "duckdb_conn", None)
             if repo is not None:

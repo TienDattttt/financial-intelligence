@@ -72,11 +72,11 @@ import {
 import {
   getDensityServerSnapshot,
   getDensitySnapshot,
-  getWatchlistServerSnapshot,
-  getWatchlistSnapshot,
   setTableDensity,
   subscribePreferences,
 } from "@/lib/watchlist-store";
+import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { WorkspaceWatchlistStatus } from "@/components/watchlist/WorkspaceWatchlistControls";
 import { cn } from "@/lib/utils";
 import type {
   ExchangeCode,
@@ -105,11 +105,9 @@ function ScreenerContent() {
     getDensitySnapshot,
     getDensityServerSnapshot,
   );
-  const watchlist = React.useSyncExternalStore(
-    subscribePreferences,
-    getWatchlistSnapshot,
-    getWatchlistServerSnapshot,
-  );
+  const watchlist = useWatchlistWorkspace();
+  const { targetName: watchlistName, toggleTicker: onToggleWatchlist } = watchlist;
+  const watchlistBusy = !watchlist.isReady || watchlist.isPending;
   const savedScreens = React.useSyncExternalStore(
     subscribeSavedScreens,
     getSavedScreensSnapshot,
@@ -121,7 +119,7 @@ function ScreenerContent() {
     getVisibleColumnsServerSnapshot,
   );
 
-  const watchlistSet = React.useMemo(() => new Set(watchlist), [watchlist]);
+  const watchlistSet = React.useMemo(() => new Set(watchlist.tickers), [watchlist.tickers]);
   const visibleColumnSet = React.useMemo(
     () => new Set<ScreenerOptionalColumnId>(visibleColumns),
     [visibleColumns],
@@ -331,16 +329,22 @@ function ScreenerContent() {
         selectedTickers,
         onToggleTickerCompare: toggleTickerCompare,
         watchlistSet,
+        onToggleWatchlist,
+        watchlistBusy,
+        watchlistName,
         visibleColumnSet,
       }),
     [
       density,
       handleSort,
+      onToggleWatchlist,
       selectedTickers,
       sortBy,
       sortDir,
       toggleTickerCompare,
       visibleColumnSet,
+      watchlistBusy,
+      watchlistName,
       watchlistSet,
     ],
   );
@@ -518,6 +522,7 @@ function ScreenerContent() {
 
   return (
     <div className="space-y-4">
+      {watchlist.error ? <WorkspaceWatchlistStatus workspace={watchlist} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-ink">

@@ -26,7 +26,6 @@ import logging
 import os
 import re
 import threading
-import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import date
@@ -371,7 +370,11 @@ def _mount_rag_router(
                 check_dsn = f"{check_dsn}{sep}connect_timeout=1"
             with psycopg_mod.connect(check_dsn) as conn:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT 1")
+                    cur.execute("SET LOCAL statement_timeout = '1s'")
+                    cur.execute("SELECT EXISTS (SELECT 1 FROM document_chunks)")
+                    row = cur.fetchone()
+                    if not row or not row[0]:
+                        return
         except Exception as exc:
             logger.info(
                 "RAG pre-warm skipped (Postgres unreachable or deps absent: %s).",
@@ -384,7 +387,7 @@ def _mount_rag_router(
                 return
             try:
                 api.state._rag_investigator = _build_investigator_sync(warm_models=True)
-                api.state._rag_probe_cache = (time.monotonic(), True)
+                api.state._rag_probe_cache = None
                 logger.info("RAG embedder and Gemini bundle pre-warmed successfully.")
             except Exception as exc:
                 logger.warning("RAG pre-warm failed (%s).", type(exc).__name__)
@@ -561,10 +564,10 @@ def create_app(
         request: Request,
         response: Response,
         cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
-        service: DashboardQueryService = Depends(get_query_service),
         cache: ValkeyResponseCache = Depends(get_response_cache),
     ) -> ReadinessResponse | JSONResponse:
         try:
+            service = get_query_service(request)
             with service.repository.snapshot_session(connection=cursor) as pinned:
                 meta = pinned.verify_active_snapshot_readable(connection=cursor)
         except (
@@ -615,9 +618,9 @@ def create_app(
         response: Response,
         if_none_match: str | None = Header(default=None, alias="If-None-Match"),
         cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
-        service: DashboardQueryService = Depends(get_query_service),
     ) -> HealthResponse | Response:
         try:
+            service = get_query_service(request)
             with service.repository.snapshot_session(connection=cursor) as pinned:
                 meta = pinned.verify_active_snapshot_readable(connection=cursor)
         except (FileNotFoundError, ContractViolationError, duckdb.Error, OSError):

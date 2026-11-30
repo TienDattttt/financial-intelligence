@@ -4,7 +4,6 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, FileSpreadsheet, Printer } from "lucide-react";
-import { resolveCrossFilteredMlScore } from "@/components/charts/ExplainWaterfallChart";
 import { formatLatestValuationCards } from "@/components/charts/PriceRiskOverlayChart";
 import { buildCompanyXlsxExportUrl } from "@/components/export/ExportActionMenu";
 import { RiskBadge, RiskTierBadge } from "@/components/financial/RiskBadge";
@@ -36,6 +35,7 @@ import {
   formatCreditTrio,
   formatPeerGroupLabel,
   formatRedFlagCodeLabel,
+  selectExactPeriodRow,
 } from "@/lib/domain-labels";
 import {
   MINUS_SIGN,
@@ -66,7 +66,6 @@ export default function CompanyTearSheetPage() {
     statementScope,
     periodType,
     periodEndDate,
-    queryPeriodEndDate = null,
     snapshotId,
     cacheSnapshotKey,
     publishedAt,
@@ -85,7 +84,7 @@ export default function CompanyTearSheetPage() {
     {
       statementScope,
       periodType,
-      periodEndDate: queryPeriodEndDate,
+      periodEndDate,
     },
     querySnapshotKey,
   );
@@ -94,10 +93,12 @@ export default function CompanyTearSheetPage() {
     { statementScope },
     querySnapshotKey,
   );
+  const activePeriodEnd = periodEndDate ?? summaryQuery.data?.period_end_date ?? null;
   const overlayQuery = useCompanyMarketOverlay(
     ticker,
     statementScope,
     querySnapshotKey,
+    activePeriodEnd,
   );
   const issuersQuery = useAllIssuers(querySnapshotKey);
   const dictQuery = useMetaDictionary(querySnapshotKey);
@@ -154,11 +155,7 @@ export default function CompanyTearSheetPage() {
     );
   }
 
-  const sortedMl = [...profile.ml_scores].sort((a, b) =>
-    a.period_end_date.localeCompare(b.period_end_date),
-  );
-  const { active: activeMl, defaultLatest: latestMl } =
-    resolveCrossFilteredMlScore(sortedMl, null, periodEndDate);
+  const latestMl = selectExactPeriodRow(profile.ml_scores, activePeriodEnd);
 
   const creditTrio = formatCreditTrio({
     risk_tier: latestMl?.risk_tier,
@@ -172,19 +169,19 @@ export default function CompanyTearSheetPage() {
   const beneishMeta =
     (latestMl?.beneish_flag && BENEISH_FLAG_META[latestMl.beneish_flag]) || null;
 
-  const activePeriodEnd =
-    latestMl?.period_end_date ??
-    summaryQuery.data?.period_end_date ??
-    periodEndDate ??
-    null;
   const activePeriodLabel = formatPeriodLabel(activePeriodEnd, periodType);
 
+  const marketValuation = overlayQuery.data?.latest_valuation;
   const valuationCards = formatLatestValuationCards(
-    overlayQuery.data?.latest_valuation,
+    activePeriodEnd && marketValuation && marketValuation.trade_date <= activePeriodEnd
+      ? marketValuation
+      : null,
   );
-  const benchmarkItems = (summaryQuery.data?.items ?? []).slice(0, 12);
+  const benchmarkItems = activePeriodEnd && summaryQuery.data?.period_end_date === activePeriodEnd
+    ? summaryQuery.data.items.slice(0, 12)
+    : [];
 
-  const shapData = activeMl?.shap_top_drivers ?? null;
+  const shapData = latestMl?.shap_top_drivers ?? null;
   const shapNarrative = buildShapNarrativeVi(shapData);
   const shapDrivers = [
     ...(shapData?.top_risk_increasing ?? []).slice(0, 3).map((d) => ({
@@ -199,14 +196,16 @@ export default function CompanyTearSheetPage() {
     })),
   ];
 
-  const activeRedFlags = activePeriodEnd
-    ? profile.red_flags.filter((rf) => rf.period_end_date === activePeriodEnd)
-    : profile.red_flags.slice(0, 6);
-  const latestFiling = filingsQuery.data?.items?.[0] ?? null;
+  const activeRedFlags = profile.red_flags.filter((rf) => rf.period_end_date === activePeriodEnd);
+  const periodFilings = (filingsQuery.data?.items ?? []).filter(
+    (filing) => filing.period_end_date === activePeriodEnd && filing.period_type === periodType,
+  );
+  const periodFiling = periodFilings.find((filing) => filing.filing_id === latestMl?.filing_id) ?? periodFilings[0];
   const xlsxUrl = buildCompanyXlsxExportUrl(ticker, {
     statementScope,
     periodType,
     periodsLimit: 20,
+    periodEndDate: activePeriodEnd,
   });
 
   return (
@@ -277,8 +276,8 @@ export default function CompanyTearSheetPage() {
                 · {STATEMENT_SCOPE_LABELS[statementScope] ?? statementScope} ·{" "}
                 {PERIOD_TYPE_LABELS[periodType] ?? periodType} · Kỳ{" "}
                 <strong className="text-ink">{activePeriodLabel}</strong>
-                {profile.latest_taxonomy_version
-                  ? ` · ${TAXONOMY_LABELS[profile.latest_taxonomy_version] ?? profile.latest_taxonomy_version}`
+                {periodFiling?.taxonomy_version
+                  ? ` · ${TAXONOMY_LABELS[periodFiling.taxonomy_version] ?? periodFiling.taxonomy_version}`
                   : ""}
               </p>
             </div>
@@ -513,9 +512,13 @@ export default function CompanyTearSheetPage() {
 
           <section aria-label="Cờ đỏ kế toán" className="break-inside-avoid">
             <h2 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-accent-ink">
-              4. Cờ đỏ kế toán đang ghi nhận ({activeRedFlags.length}/10)
+              4. Cờ đỏ kế toán{latestMl || activeRedFlags.length > 0 ? ` (${activeRedFlags.length}/10)` : ""}
             </h2>
-            {activeRedFlags.length === 0 ? (
+            {!latestMl && activeRedFlags.length === 0 ? (
+              <p className="rounded-md border border-border px-3 py-2 text-xs text-ink-muted">
+                Chưa có dữ liệu kiểm tra cờ đỏ cho kỳ này.
+              </p>
+            ) : activeRedFlags.length === 0 ? (
               <p className="rounded-md border border-risk-low/30 bg-risk-low-soft/40 px-3 py-2 text-xs text-risk-low">
                 Không ghi nhận cờ đỏ bất thường kế toán trong kỳ này.
               </p>
@@ -556,11 +559,11 @@ export default function CompanyTearSheetPage() {
               <strong className="text-ink">
                 {publishedAt ? formatDateVi(publishedAt) : activePeriodLabel}
               </strong>
-              {latestFiling?.audit_status
-                ? ` · ${AUDIT_STATUS_LABELS[latestFiling.audit_status] ?? latestFiling.audit_status}`
+              {periodFiling?.audit_status
+                ? ` · ${AUDIT_STATUS_LABELS[periodFiling.audit_status] ?? periodFiling.audit_status}`
                 : ""}
-              {latestFiling?.audit_opinion
-                ? ` (${AUDIT_OPINION_LABELS[latestFiling.audit_opinion] ?? latestFiling.audit_opinion})`
+              {periodFiling?.audit_opinion
+                ? ` (${AUDIT_OPINION_LABELS[periodFiling.audit_opinion] ?? periodFiling.audit_opinion})`
                 : ""}
             </span>
             <span>{COMPLIANCE_LAW_REFERENCES_VI.join(" · ")}</span>

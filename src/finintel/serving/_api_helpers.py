@@ -17,14 +17,12 @@ import io
 import logging
 import math
 import os
-import socket
 import threading
 import time
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import polars as pl
 from fastapi.responses import JSONResponse
@@ -153,18 +151,25 @@ def probe_rag_available(app_state: Any, *, ttl_seconds: float = 5.0) -> bool:
     ):
         app_state._rag_probe_cache = (now, False)
         return False
+    try:
+        psycopg = importlib.import_module("psycopg")
+    except ImportError:
+        app_state._rag_probe_cache = (now, False)
+        return False
     ok = False
     try:
         from finintel.rag.store import resolve_rag_pg_dsn
 
         dsn = resolve_rag_pg_dsn()
         if dsn:
-            parsed = urlparse(dsn)
-            host = parsed.hostname or "127.0.0.1"
-            port = parsed.port or 5432
-            with socket.create_connection((host, port), timeout=0.15):
-                ok = True
-    except (ImportError, OSError, ValueError):
+            with psycopg.connect(
+                dsn, connect_timeout=1, options="-c statement_timeout=1000"
+            ) as conn:
+                row = conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM document_chunks)"
+                ).fetchone()
+                ok = bool(row and row[0])
+    except (ImportError, OSError, ValueError, psycopg.Error):
         ok = False
     app_state._rag_probe_cache = (now, ok)
     return ok

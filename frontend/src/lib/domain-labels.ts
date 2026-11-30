@@ -814,6 +814,14 @@ export {
   formatRedFlagCodeLabel,
 } from "@/lib/red-flag-labels";
 
+export function selectExactPeriodRow<T extends { period_end_date: string }>(
+  rows: readonly T[] | null | undefined,
+  periodEndDate: string | null | undefined,
+): T | null {
+  if (!periodEndDate) return null;
+  return rows?.find((row) => row.period_end_date === periodEndDate) ?? null;
+}
+
 export function selectMlScoreForPeriod<T extends { period_end_date: string }>(
   scores: readonly T[] | null | undefined,
   periodEndDate: string | null | undefined,

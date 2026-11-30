@@ -27,6 +27,7 @@ from finintel.domain.schemas import (
 )
 from finintel.normalization.mapper import TaxonomyMapper
 from finintel.normalization.periods import compute_ttm
+from finintel.transform import MLTransformConfig, run_incremental_analytics_transform
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GOLDEN_PATH = REPO_ROOT / "tests/fixtures/golden_ratios/fpt_2025_golden_ratios.json"
@@ -231,6 +232,16 @@ def test_reconcile_fpt_2025_audited_ratios_and_ttm_against_golden_pdf() -> None:
 
     for flag_col, expected_flag in expected["expected_flags"].items():
         assert row[flag_col] == expected_flag
+
+    cold = run_incremental_analytics_transform(
+        facts,
+        _fpt_issuer(),
+        as_of=date(2026, 4, 1),
+        run_id="fpt-audited-cold-scoring",
+        ml_config=MLTransformConfig(mode="incremental_score"),
+    )
+    assert cold.ml_scores.height == 2
+    assert cold.ml_scores["calibrated_distress_prob"].null_count() == 2
 
 
 def test_reconcile_exact_boundary_status_flags() -> None:

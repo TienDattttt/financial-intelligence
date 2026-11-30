@@ -119,6 +119,7 @@ class CompanyExportPayload:
     benchmarks_summary: list[dict[str, object]] = field(default_factory=list)
     filings: list[dict[str, object]] = field(default_factory=list)
     market_overlay: dict[str, Any] | None = None
+    period_end_date: date | None = None
 
 
 @dataclass(frozen=True)
@@ -361,11 +362,15 @@ def _write_overview_sheet(
             f"{payload.icb_name_level2 or 'N/A'} / {payload.icb_name_level3 or 'N/A'}",
         ),
         ("Phạm vi báo cáo", f"{prof.statement_scope} · {prof.period_view}"),
-        ("Chuẩn mực kế toán mới nhất", prof.latest_taxonomy_version or "N/A"),
+        ("Chuẩn mực kế toán", prof.latest_taxonomy_version or "N/A"),
         ("Trạng thái kiểm soát chất lượng", prof.latest_quality_status or "N/A"),
         ("Mã snapshot dữ liệu", payload.snapshot_id or "N/A"),
         ("Thời điểm công bố snapshot", payload.published_at or "N/A"),
     ]
+    if payload.period_end_date is not None:
+        meta_rows.insert(
+            4, ("Ngày kết thúc kỳ báo cáo", payload.period_end_date.isoformat())
+        )
     ws.write_string(row, 0, "THÔNG TIN DOANH NGHIỆP & TRUY VẾT", formats["section"])
     row += 1
     for label, val in meta_rows:

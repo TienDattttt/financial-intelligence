@@ -209,7 +209,7 @@ def test_filings_manifest_snapshot_exports_vietcap_iq_lineage_rows(
     assert row["filing_id"] == "vci_note_AAA_2024Y_abcdef123456"
     assert row["source_provider"] == "vietcap_iq"
     assert len(row["canonical_content_sha256"]) == 64
-    assert len(row["payload_file_sha256"]) == 64
+    assert row["payload_file_sha256"] is None
 
 
 def test_vietcap_supplement_skips_non_calendar_annual_and_emits_anchor_reconciliation() -> (

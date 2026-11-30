@@ -1,6 +1,6 @@
 # FinIntel V2 Tier 1 Production Infrastructure & Observability Stack
 # Services:
-#   - postgres:   pgvector/pgvector:pg16 (ducklake_catalog + dagster_state + finintel_rag)
+#   - postgres:   pgvector/pgvector:pg16 (ducklake_catalog, dagster_state, finintel_rag, finintel_app)
 #   - valkey:     Valkey 8 shared L2 response cache across FastAPI serving
 #   - prometheus: RED metrics & Valkey cache scraper targeting FastAPI /metrics
 #   - tempo:      Grafana Tempo 2.7.2 OTLP trace backend (HTTP :4318 / gRPC :4317 / Query :3200)
@@ -12,6 +12,7 @@
 #   docker compose up -d
 #   $env:FININTEL_VALKEY_URL = "redis://127.0.0.1:6379/0"
 #   $env:FININTEL_DUCKLAKE_PG_DSN = "postgresql://finintel:finintel_dev@127.0.0.1:5432/ducklake_catalog"
+#   $env:FININTEL_APP_PG_DSN = "postgresql://finintel:finintel_dev@127.0.0.1:5432/finintel_app"
 #   $env:FININTEL_SERVER_ENGINE = "granian"
 #   $env:FININTEL_WORKERS = "1"
 #   $env:FININTEL_OTEL_ENABLED = "1"
@@ -32,10 +33,24 @@ services:
       - finintel_pg_data:/var/lib/postgresql/data
       - ./config/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${FININTEL_PG_USER:-finintel} -d dagster_state"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${FININTEL_PG_USER:-finintel} -d postgres"]
       interval: 5s
       timeout: 5s
       retries: 12
+
+  app-migrate:
+    image: pgvector/pgvector:pg16
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${FININTEL_PG_USER:-finintel}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:-finintel_dev}
+    volumes:
+      - ./config/migrations:/app/migrations:ro
+    entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -118,8 +133,8 @@ services:
     container_name: finintel-dagster-daemon
     restart: unless-stopped
     depends_on:
-      postgres:
-        condition: service_healthy
+      app-migrate:
+        condition: service_completed_successfully
     environment:
       DAGSTER_HOME: /app/dagster_home
       FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
@@ -130,6 +145,17 @@ services:
       FININTEL_PG_PORT: "5432"
       FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/ducklake_catalog
       FININTEL_RAG_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/finintel_rag
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/finintel_app
+      FHSC_API_KEY: ${FHSC_API_KEY:-}
+      VNSTOCK_FHSC_KEY_CREATED_AT: ${VNSTOCK_FHSC_KEY_CREATED_AT:-}
+      FININTEL_BCTC_FEED_URL: ${FININTEL_BCTC_FEED_URL:-}
+      FININTEL_INGEST_CRON: ${FININTEL_INGEST_CRON:-}
+      FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_TELEGRAM_BOT_TOKEN: ${FININTEL_TELEGRAM_BOT_TOKEN:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-https://finintel.vercel.app}
       FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-1}
       OTEL_SERVICE_NAME: finintel-dagster-daemon
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
