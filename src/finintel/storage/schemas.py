@@ -206,6 +206,7 @@ ML_SCORES_SCHEMA = pl.Schema(
         "anomaly_flag": pl.String,
         "distress_risk_score": pl.Float64,
         "calibrated_distress_prob": pl.Float64,
+        "pd_display_suppressed": pl.Boolean,
         "risk_tier": pl.String,
         "risk_market_percentile": pl.Float64,
         "market_base_rate": pl.Float64,
