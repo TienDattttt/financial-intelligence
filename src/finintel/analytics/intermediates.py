@@ -695,6 +695,11 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         pl.when(annual).then(c(EPS)).alias("eps_basic_reported"),
     )
     return result.with_columns(
+        pl.when(c("total_debt") > 0)
+        .then(c(ST_DEBT) / c("total_debt"))
+        .when(c("total_debt") == 0)
+        .then(0.0)
+        .alias("floating_debt_ratio"),
         pl.coalesce(
             "implied_weighted_shares",
             explicit_zero_treasury_shares,

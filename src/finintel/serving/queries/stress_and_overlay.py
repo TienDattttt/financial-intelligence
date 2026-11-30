@@ -173,6 +173,8 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
             stress_ratio_cols = list(
                 dict.fromkeys(("issuer_id", "ticker", *REQUIRED_STRESS_COLUMNS))
             )
+            if "floating_debt_ratio" in avail_ratio_cols:
+                stress_ratio_cols.append("floating_debt_ratio")
             ratios = pinned.read_table(
                 RATIOS_TABLE,
                 columns=stress_ratio_cols,
