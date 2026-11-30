@@ -207,7 +207,7 @@ CORPORATE = pl.col("accounting_regime") == "CORPORATE"
 
 DEBT_INPUTS = (ST_DEBT, LT_DEBT, BONDS)
 CASH_INPUTS = (CASH, INVESTMENTS)
-CAPITAL_INPUTS = (*DEBT_INPUTS, EQUITY, CASH)
+CAPITAL_INPUTS = (*DEBT_INPUTS, EQUITY, *CASH_INPUTS)
 PARENT_INPUTS = (EQUITY, NCI)
 EBIT_INPUTS = (EBT, INTEREST, BORROWING_COSTS)
 EBITDA_INPUTS = (*EBIT_INPUTS, DEPRECIATION)
@@ -359,6 +359,32 @@ def _synthesize_missing_selling_expenses(facts: pl.DataFrame) -> pl.DataFrame:
 def _period_amounts(
     facts: pl.DataFrame, stocks: tuple[str, ...], flows: tuple[str, ...]
 ) -> pl.DataFrame:
+    # Blank VAS deferred-tax lines mean zero only when the same filing has
+    # current tax. Resolve this before quarterly derivation/TTM so one blank
+    # quarter cannot erase nonzero deferred tax in the other three quarters.
+    filing_keys = [
+        "filing_id",
+        "issuer_id",
+        "statement_scope",
+        "period_type",
+        "period_end_date",
+    ]
+    blank_tax = (
+        facts.filter((METRIC == CURRENT_TAX) & pl.col("value").is_not_null())
+        .join(
+            facts.filter(
+                (METRIC == DEFERRED_TAX) & pl.col("value").is_not_null()
+            ).select(filing_keys),
+            on=filing_keys,
+            how="anti",
+            nulls_equal=True,
+        )
+        .with_columns(
+            pl.lit(DEFERRED_TAX).alias("metric_id"), pl.lit(0.0).alias("value")
+        )
+    )
+    if blank_tax.height:
+        facts = pl.concat([facts, blank_tax], how="vertical_relaxed")
     facts = _synthesize_missing_selling_expenses(facts)
     facts = coalesce_cross_provider_facts(facts)
     reports = facts.filter(
@@ -555,7 +581,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         pl.any_horizontal(*(c(name).is_not_null() for name in DEBT_INPUTS))
     ).then(c(ST_DEBT).fill_null(0) + c(LT_DEBT).fill_null(0) + c(BONDS).fill_null(0))
     ebt = c(EBT)
-    tax = c(CURRENT_TAX) + c(DEFERRED_TAX)
+    tax = c(CURRENT_TAX) + c(DEFERRED_TAX).fill_null(0)
     annual = c("period_type") == "ANNUAL"
     debt_cost = (
         pl.when(c("taxonomy_version") == "VAS_TT99_2025")
@@ -605,7 +631,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(debt)
         .alias("total_debt"),
         pl.when(c("statement_scope") == "CONSOLIDATED")
-        .then(c(EQUITY) - c(NCI))
+        .then(c(EQUITY) - c(NCI).fill_null(0))
         .otherwise(c(EQUITY))
         .alias("parent_equity"),
         pl.when(CORPORATE)
@@ -615,6 +641,16 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(c(CURRENT_ASSETS) - c(CURRENT_LIABILITIES))
         .alias("working_capital"),
         debt_cost.alias("_borrowing_cost_ttm"),
+        pl.when(
+            (c("taxonomy_version") == "VAS_TT99_2025")
+            & c(BORROWING_COSTS).is_null()
+            & debt_cost.is_not_null()
+        )
+        .then(pl.lit("MIXED_REGIME_BORROWING_COST"))
+        .when(debt_cost.is_null())
+        .then(pl.lit("MISSING_INPUT"))
+        .otherwise(pl.lit("VALID"))
+        .alias("borrowing_cost_flag"),
         pl.when(CORPORATE & ~input_has("mixed", INTEREST, BORROWING_COSTS))
         .then(debt_cost)
         .alias("borrowing_cost_ttm"),
@@ -672,7 +708,9 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(pl.lit("SHARES_OUTSTANDING_MARKET"))
         .alias("eps_estimate_basis"),
         (c("total_debt") - c("total_cash_and_st_investments")).alias("net_debt"),
-        (c("total_debt") + c(EQUITY) - c(CASH)).alias("invested_capital"),
+        ((c("total_debt") - c("total_cash_and_st_investments")) + c(EQUITY)).alias(
+            "invested_capital"
+        ),
         (c("ebit_ttm") + c(DEPRECIATION).abs()).alias("ebitda_ttm"),
         (c("ebit_ttm") * (1 - c("effective_tax_rate"))).alias("nopat_ttm"),
         _intermediate_flag("ebit_ttm", *EBIT_INPUTS).alias("ebit_flag"),

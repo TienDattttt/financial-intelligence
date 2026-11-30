@@ -117,6 +117,7 @@ RATIO_INTERMEDIATES = (
     "borrowing_cost_ttm",
 )
 RATIO_INTERMEDIATE_FLAGS = (
+    "borrowing_cost_flag",
     "ebitda_flag",
     "ebit_flag",
     "effective_tax_rate_flag",
