@@ -654,6 +654,9 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         pl.when(CORPORATE & ~input_has("mixed", INTEREST, BORROWING_COSTS))
         .then(debt_cost)
         .alias("borrowing_cost_ttm"),
+        pl.when(CORPORATE & ~input_has("mixed", PARENT_EARNINGS))
+        .then(c(PARENT_EARNINGS))
+        .alias("net_income_parent_ttm"),
         pl.when(CORPORATE & ~input_has("mixed", REVENUE))
         .then(c(REVENUE))
         .alias("net_revenue_ttm"),

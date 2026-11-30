@@ -95,6 +95,7 @@ FORENSIC_RATIOS = (
     "core_to_ebt_ratio",
 )
 RATIO_INTERMEDIATES = (
+    "net_income_parent_ttm",
     "floating_debt_ratio",
     "total_debt",
     "total_cash_and_st_investments",
@@ -143,6 +144,7 @@ FINANCIAL_RATIOS_SCHEMA = pl.Schema(
         "source_filing_ids": pl.List(pl.String),
         "eps_estimate_basis": pl.String,
         "shares_source": pl.String,
+        "available_at": pl.Date,
         **{name: pl.Float64 for name in RATIO_INTERMEDIATES},
         **{name: pl.String for name in RATIO_INTERMEDIATE_FLAGS},
         **{
