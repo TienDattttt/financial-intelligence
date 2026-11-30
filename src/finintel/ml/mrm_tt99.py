@@ -14,12 +14,43 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+import polars as pl
+
 from finintel.exceptions import ContractViolationError
 
 DEFAULT_MIN_SHADOW_SAMPLES = 30
 DEFAULT_MIN_GA_SAMPLES = 150
 DEFAULT_PSI_BREACH_THRESHOLD = 0.25
 DEFAULT_MISSING_JUMP_THRESHOLD = 0.15
+
+
+def enforce_tt99_public_gate(
+    scores: pl.DataFrame, taxonomies: pl.Series, gate: Mapping[str, Any] | None
+) -> pl.DataFrame:
+    """Suppress public PD/tier/lift for TT99 unless its current MRM evidence permits GA."""
+    if scores.height != len(taxonomies):
+        raise ContractViolationError("MRM taxonomies must align with scored rows.")
+    allowed = (
+        gate is not None
+        and gate.get("verdict") == "READY_FOR_GA"
+        and gate.get("shadow_mode_active") is False
+    )
+    suppressed = (taxonomies == "VAS_TT99_2025").fill_null(True) & (not allowed)
+    staged = scores.with_columns(suppressed.alias("pd_display_suppressed"))
+    return staged.with_columns(
+        pl.when(~pl.col("pd_display_suppressed"))
+        .then(pl.col(name))
+        .otherwise(None)
+        .alias(name)
+        for name in (
+            "distress_risk_score",
+            "calibrated_distress_prob",
+            "risk_tier",
+            "risk_market_percentile",
+            "relative_risk_lift",
+        )
+        if name in staged.columns
+    )
 
 
 class TT99GateVerdict(StrEnum):

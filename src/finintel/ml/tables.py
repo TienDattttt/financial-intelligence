@@ -1073,6 +1073,17 @@ def build_ml_artifacts(
         else eligible_with_z
     )
 
+    drift = compute_taxonomy_drift_psi(
+        eligible.filter(
+            (pl.col("taxonomy_version") == "VAS_TT200_2014")
+            & (pl.col("fiscal_year") >= 2024)
+        ),
+        eligible.filter(pl.col("taxonomy_version") == "VAS_TT99_2025"),
+        features=tuple(selected_features),
+        result=training,
+    )
+    training.tt99_mrm_gate.update(drift["tt99_mrm_gate"])
+    evaluation_report["taxonomy_drift_psi"] = drift
     unsupervised_out = archetypes.transform(eligible)
     supervised_out, shap_out = score_and_explain_with_pit_roles(
         training=training,

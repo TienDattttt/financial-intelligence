@@ -234,6 +234,10 @@ def build_distress_targets(
        ``(interest_coverage < 1.0 & current_ratio < 1.0)``.
     """
     resolved_mode = resolve_target_mode(mode, regulatory_events)
+    if resolved_mode == "REGULATORY_DISTRESS" and as_of is None:
+        raise ContractViolationError(
+            "REGULATORY_DISTRESS requires an explicit as_of cutoff."
+        )
     reg_df = (
         _prepare_regulatory_events(regulatory_events, as_of=as_of)
         if resolved_mode == "REGULATORY_DISTRESS"
@@ -346,7 +350,7 @@ def build_distress_targets(
 
         reg_positive = pl.col("_earliest_future_first_entry_date").is_not_null()
         horizon_end = pl.col("_period_available_at") + pl.duration(days=365)
-        horizon_complete = (horizon_end <= as_of) if as_of is not None else pl.lit(True)
+        horizon_complete = horizon_end <= as_of
         # B-01 Symmetric Horizon Completeness: BOTH y=1 and y=0 require a_t + 365d <= cutoff.
         positive_verified = reg_positive & horizon_complete
         negative_verified = ~reg_positive & horizon_complete
@@ -585,7 +589,7 @@ def build_distress_targets(
         | pl.col("_liquidity_4").fill_null(False)
         | pl.col("_loss_4").fill_null(False)
     )
-    mode_a_positive = quarters_present & event
+    mode_a_positive = event
     mode_a_negative = (
         quarters_present
         & ~event
@@ -598,7 +602,22 @@ def build_distress_targets(
             pl.col("_loss_known_4").fill_null(False),
         )
     )
-    mode_a_avail = pl.max_horizontal(*(pl.col(name) for name in future_available))
+    positive_dates = [
+        pl.when(pl.col(f"_equity_{offset}").fill_null(False)).then(
+            pl.col(f"_future_available_{offset}")
+        )
+        for offset in range(1, 5)
+    ]
+    positive_dates.append(
+        pl.when(
+            pl.col("_liquidity_4").fill_null(False) | pl.col("_loss_4").fill_null(False)
+        ).then(pl.col("_future_available_4"))
+    )
+    mode_a_avail = (
+        pl.when(mode_a_positive)
+        .then(pl.min_horizontal(*positive_dates))
+        .otherwise(pl.max_horizontal(*(pl.col(name) for name in future_available)))
+    )
     labeled_a = mode_a_positive | mode_a_negative
     label_available_a = (
         pl.when(labeled_a).then(mode_a_avail).otherwise(pl.lit(None, dtype=pl.Date))
@@ -620,8 +639,24 @@ def build_distress_targets(
                 for offset in range(1, 5)
             )
         )
+        positive_exact = pl.any_horizontal(
+            *(
+                pl.col(f"_equity_{offset}").fill_null(False)
+                & pl.col(f"_future_exact_{offset}").fill_null(False)
+                & (pl.col(f"_future_available_{offset}") == mode_a_avail)
+                for offset in range(1, 5)
+            ),
+            (
+                pl.col("_liquidity_4").fill_null(False)
+                | pl.col("_loss_4").fill_null(False)
+            )
+            & pl.col("_future_exact_4").fill_null(False)
+            & (pl.col("_future_available_4") == mode_a_avail),
+        )
         mode_a_output_exprs.append(
-            pl.when(labeled_a)
+            pl.when(mode_a_positive)
+            .then(positive_exact)
+            .when(mode_a_negative)
             .then(all_future_exact)
             .otherwise(None)
             .alias("_label_exact_filing_basis")

@@ -1387,4 +1387,6 @@ def prepare_periods(
             visible_facts,
             statutory_delay_days=statutory_delay_days,
         )
-    return assembled.sort(PERIOD)
+    return assembled.with_columns(
+        pl.col("_period_available_at").alias("available_at")
+    ).sort(PERIOD)
