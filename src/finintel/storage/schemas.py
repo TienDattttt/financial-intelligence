@@ -95,6 +95,7 @@ FORENSIC_RATIOS = (
     "core_to_ebt_ratio",
 )
 RATIO_INTERMEDIATES = (
+    "floating_debt_ratio",
     "total_debt",
     "total_cash_and_st_investments",
     "net_debt",

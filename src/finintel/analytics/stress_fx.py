@@ -158,15 +158,6 @@ def prepare_fx_revaluation_stage(
     )
 
 
-def fx_borrowing_cost_delta_expr() -> pl.Expr:
-    """Polars expression adding FX revaluation loss ONLY for issuers with disclosed FX debt."""
-    return (
-        pl.when(pl.col("fx_revaluation_loss_vnd").is_not_null())
-        .then(pl.col("fx_revaluation_loss_vnd"))
-        .otherwise(pl.lit(0.0))
-    )
-
-
 def evaluate_bond_liquidity_signal(
     *,
     outstanding_bond_vnd: float | None,
@@ -226,7 +217,6 @@ __all__ = [
     "FX_DEPRECIATION_BOUNDS",
     "attach_fx_debt_exposure_pit",
     "evaluate_bond_liquidity_signal",
-    "fx_borrowing_cost_delta_expr",
     "load_fx_debt_exposure_from_roots",
     "prepare_fx_revaluation_stage",
     "validate_fx_depreciation_pct",

@@ -16,7 +16,6 @@ from dataclasses import dataclass
 import polars as pl
 
 from finintel.analytics.stress_fx import (
-    fx_borrowing_cost_delta_expr,
     prepare_fx_revaluation_stage,
     validate_fx_depreciation_pct,
 )
@@ -61,6 +60,7 @@ class StressScenario:
     dso_shock_days: float = 0.0
     dio_shock_days: float = 0.0
     fx_depreciation_pct: float = 0.0
+    floating_debt_ratio: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -79,6 +79,15 @@ class StressScenario:
                     f"StressScenario parameter {field_name}={value!r} outside allowed bounds [{low}, {high}]."
                 )
         validate_fx_depreciation_pct(self.fx_depreciation_pct)
+        if self.floating_debt_ratio is not None and (
+            isinstance(self.floating_debt_ratio, bool)
+            or not isinstance(self.floating_debt_ratio, (int, float))
+            or not math.isfinite(self.floating_debt_ratio)
+            or not 0 <= self.floating_debt_ratio <= 1
+        ):
+            raise ContractViolationError(
+                "floating_debt_ratio must be finite and between 0 and 1."
+            )
 
 
 def simulate_financial_stress(
@@ -103,8 +112,24 @@ def simulate_financial_stress(
     dso_shock = float(scenario.dso_shock_days)
     dio_shock = float(scenario.dio_shock_days)
     fx_shock = float(scenario.fx_depreciation_pct)
-    fx_cols = {"net_fx_debt_vnd", "fx_revaluation_loss_vnd", "fx_coverage_status"}
+    fx_cols = {
+        "net_fx_debt_vnd",
+        "fx_revaluation_loss_vnd",
+        "fx_coverage_status",
+        "fx_principal_reval_loss",
+        "fx_cash_interest_shock",
+    }
     base_cols = [col for col in ratios_with_inputs.columns if col not in fx_cols]
+    if scenario.floating_debt_ratio is not None:
+        floating = pl.lit(scenario.floating_debt_ratio)
+    elif "floating_debt_ratio" in ratios_with_inputs.columns:
+        floating = c("floating_debt_ratio")
+    elif "BS_SHORT_TERM_BORROWINGS" in ratios_with_inputs.columns:
+        floating = pl.when(c("total_debt") > 0).then(
+            c("BS_SHORT_TERM_BORROWINGS") / c("total_debt")
+        )
+    else:
+        floating = pl.lit(None, dtype=pl.Float64)
 
     # Stage intermediate expressions sequentially so Polars builds a flat DAG
     # instead of duplicating nested sub-expressions across 12 output columns.
@@ -124,6 +149,29 @@ def simulate_financial_stress(
         )
         .pipe(prepare_fx_revaluation_stage, fx_depreciation_pct=fx_shock)
         .with_columns(
+            c("fx_revaluation_loss_vnd").alias("fx_principal_reval_loss"),
+            pl.when(pl.lit(fx_shock == 0))
+            .then(0.0)
+            .when(c("net_fx_debt_vnd").is_not_null() & (c("total_debt") > 0))
+            .then(
+                c("borrowing_cost_ttm")
+                * (c("net_fx_debt_vnd") / c("total_debt")).clip(0.0, 1.0)
+                * fx_shock
+            )
+            .alias("fx_cash_interest_shock"),
+            pl.when(pl.lit(ir_shock == 0))
+            .then(0.0)
+            .when(floating.is_finite() & floating.is_between(0.0, 1.0))
+            .then(c("total_debt") * floating * (ir_shock / 10000.0))
+            .alias("_rate_delta"),
+        )
+        .with_columns(
+            pl.when(c("_elig"))
+            .then(
+                c("total_debt")
+                + (pl.lit(0.0) if fx_shock == 0 else c("fx_principal_reval_loss"))
+            )
+            .alias("stressed_total_debt"),
             pl.when(c("_elig"))
             .then(c("net_revenue_ttm") * (1.0 + rev_shock))
             .cast(pl.Float64)
@@ -136,13 +184,15 @@ def simulate_financial_stress(
                 c("_elig")
                 & c("borrowing_cost_ttm").is_not_null()
                 & c("total_debt").is_not_null()
+                & c("_rate_delta").is_not_null()
+                & c("fx_cash_interest_shock").is_not_null()
             )
             .then(
                 pl.max_horizontal(
                     pl.lit(0.0),
                     c("borrowing_cost_ttm")
-                    + c("total_debt") * (ir_shock / 10000.0)
-                    + fx_borrowing_cost_delta_expr(),
+                    + c("_rate_delta")
+                    + c("fx_cash_interest_shock"),
                 )
             )
             .cast(pl.Float64)
@@ -171,17 +221,10 @@ def simulate_financial_stress(
                     c("stressed_net_revenue_ttm") - c("stressed_gross_profit_ttm"),
                 )
             )
-            .when(c("_elig") & c("ebit_ttm").is_not_null())
+            .when(c("_elig") & c("cogs_ttm").is_not_null())
             .then(
-                pl.max_horizontal(
-                    pl.lit(0.0),
-                    c("stressed_net_revenue_ttm")
-                    - (
-                        c("ebit_ttm")
-                        + c("ebit_ttm") * rev_shock
-                        + c("stressed_net_revenue_ttm") * gm_shock
-                    ),
-                )
+                c("cogs_ttm") * (1.0 + rev_shock)
+                - c("stressed_net_revenue_ttm") * gm_shock
             )
             .cast(pl.Float64)
             .alias("stressed_cogs_ttm"),
@@ -200,10 +243,18 @@ def simulate_financial_stress(
             (c("stressed_ebit_ttm") - c("stressed_borrowing_cost_ttm")).alias("_ebt_p"),
             (
                 -(c("stressed_net_revenue_ttm") / 365.0) * dso_shock
-                - (c("stressed_cogs_ttm") / 365.0) * dio_shock
+                - (
+                    pl.lit(0.0)
+                    if dio_shock == 0
+                    else (c("stressed_cogs_ttm") / 365.0) * dio_shock
+                )
             ).alias("_delta_wc"),
         )
         .with_columns(
+            (
+                c("_ebt_p")
+                - (pl.lit(0.0) if fx_shock == 0 else c("fx_principal_reval_loss"))
+            ).alias("stressed_ebt"),
             pl.when(~c("_corp"))
             .then(pl.lit("NOT_APPLICABLE_FOR_REGIME"))
             .when(
@@ -336,6 +387,10 @@ def simulate_financial_stress(
         "stressed_interest_coverage",
         "stressed_interest_coverage_flag",
         "stressed_cfo_ttm",
+        "stressed_total_debt",
+        "stressed_ebt",
+        "fx_principal_reval_loss",
+        "fx_cash_interest_shock",
         "baseline_debt_at_risk",
         "stressed_debt_at_risk",
         "net_fx_debt_vnd",
