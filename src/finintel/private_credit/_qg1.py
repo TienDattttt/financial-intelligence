@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import calendar
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -122,6 +123,21 @@ def facts_to_canonical_polars(
             start_month,
             1,
         )
+        if (
+            f.period_end_date.day
+            != calendar.monthrange(f.period_end_date.year, f.period_end_date.month)[1]
+            or (
+                period_type == "ANNUAL"
+                and start_month != f.period_end_date.month % 12 + 1
+            )
+            or (
+                period_type == "QUARTER"
+                and (f.period_end_date.month - start_month) % 3 != 2
+            )
+        ):
+            raise PrivateCreditValidationError(
+                422, "Ngày kết thúc kỳ không khớp loại kỳ và năm tài chính đã khai báo."
+            )
         quarter = (f.period_end_date.month - start_month) % 12 // 3 + 1
         quarter_month = (start_month - 1 + (quarter - 1) * 3) % 12 + 1
         period_start = (
@@ -142,7 +158,7 @@ def facts_to_canonical_polars(
                 "statement_type": f.statement_type,
                 "statement_scope": statement_scope,
                 "period_type": period_type,
-                "fiscal_year": f.fiscal_year,
+                "fiscal_year": fiscal_start.year,
                 "fiscal_quarter": quarter if period_type == "QUARTER" else None,
                 "fiscal_year_start_date": fiscal_start,
                 "period_start_date": period_start,
@@ -151,14 +167,14 @@ def facts_to_canonical_polars(
                 "taxonomy_version": taxonomy_version,
                 "revision_no": 1,
                 "filing_id": f"PRIV-{issuer_id}-{f.period_end_date.isoformat()}",
-                "published_at": received,
-                "published_at_basis": "EXACT_FILING",
+                "published_at": None,
+                "published_at_basis": "UNKNOWN",
                 "effective_available_at": received,
                 "revision_reason": "ORIGINAL",
                 "derivation_method": "REPORTED_DIRECTLY",
                 "audit_status": audit_status,
                 "audit_opinion": audit_opinion,
-                "is_filed_late": False,
+                "is_filed_late": None,
                 "value": f.value,
                 "ttm_value": f.value if period_type == "ANNUAL" else None,
                 "unit": meta.unit if meta is not None else "VND",

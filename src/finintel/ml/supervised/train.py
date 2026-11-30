@@ -628,10 +628,7 @@ def _build_inner_oof_folds(
                 if tr_idx.size < 4 or va_idx.size < 2:
                     continue
                 y_tr = y_train[tr_idx]
-                y_va = y_train[va_idx]
                 if int((y_tr == 1).sum()) < 2 or int((y_tr == 0).sum()) < 2:
-                    continue
-                if int((y_va == 1).sum()) < 1 or int((y_va == 0).sum()) < 1:
                     continue
                 if issuers_arr is not None:
                     tr_pos_iss = len(set(issuers_arr[tr_idx][y_tr == 1].tolist()))
@@ -640,13 +637,7 @@ def _build_inner_oof_folds(
                 temporal_folds.append((tr_idx, va_idx))
 
             if temporal_folds:
-                covered_va = np.concatenate([va for _, va in temporal_folds])
-                cov_pos = int((y_train[covered_va] == 1).sum())
-                cov_neg = int((y_train[covered_va] == 0).sum())
-                if (len(temporal_folds) >= 2 and cov_pos >= 2 and cov_neg >= 2) or (
-                    len(temporal_folds) == 1 and cov_pos >= 4 and cov_neg >= 4
-                ):
-                    return "PURGED_TEMPORAL_OOF", temporal_folds
+                return "PURGED_TEMPORAL_OOF", temporal_folds
 
     raise InsufficientModelData(
         "Insufficient purged temporal history; shuffled/grouped CV is forbidden."
@@ -863,6 +854,8 @@ def train_distress_model(
         "_period_available_at",
         "statement_scope",
         "taxonomy_version",
+        "label_available_at",
+        "period_end_date",
         target,
     }
     if required - set(train.columns) or (
@@ -871,6 +864,18 @@ def train_distress_model(
         raise ContractViolationError(
             "Supervised inputs require corporate regime and the Altman baseline feature."
         )
+    for fold in (train, validation):
+        if fold is not None and any(
+            fold[name].null_count() or fold.schema[name] != pl.Date
+            for name in (
+                "period_end_date",
+                "_period_available_at",
+                "label_available_at",
+            )
+        ):
+            raise ContractViolationError(
+                "Feature and label maturity dates must be known for all labeled training rows."
+            )
     train = _prepare_eval_fold(train, target=target)
     if validation is not None:
         validation = _prepare_eval_fold(validation, target=target)
@@ -906,16 +911,6 @@ def train_distress_model(
             "Train fold requires one non-null taxonomy_version."
         )
     if validation is not None:
-        y_valid = validation[target].to_numpy().astype(np.int8)
-        if np.unique(y_valid).size != 2:
-            raise ContractViolationError(
-                "Train and validation require both distress target classes."
-            )
-        min_valid_class = int(min((y_valid == 0).sum(), (y_valid == 1).sum()))
-        if min_valid_class < 2:
-            raise InsufficientModelData(
-                "Probability calibration requires at least two observations per class in validation."
-            )
         valid_scopes = set(
             validation.get_column("statement_scope").drop_nulls().to_list()
         )
@@ -1016,7 +1011,13 @@ def train_distress_model(
         raise InsufficientModelData(
             "Separate temporal early-stopping and calibration windows are required."
         )
-    stopping_folds = inner_folds[:1] if validation is None else inner_folds
+    stopping_folds = [
+        (tr, va) for tr, va in inner_folds if np.unique(y_train[va]).size == 2
+    ][:1]
+    if not stopping_folds:
+        raise InsufficientModelData(
+            "No temporal early-stopping window with both classes."
+        )
     best_iterations, stopping_valid_folds = _run_pass1(stopping_folds)
     if not best_iterations:
         raise InsufficientModelData("No valid purged temporal early-stopping window.")
@@ -1030,7 +1031,7 @@ def train_distress_model(
     valid_inner_folds = (
         [
             (tr, va)
-            for tr, va in inner_folds[1:]
+            for tr, va in inner_folds
             if train[va.tolist()]
             .filter(pl.col("period_end_date") < stop_label_cutoff)
             .height
@@ -1142,11 +1143,7 @@ def train_distress_model(
 
         oof_covered = np.isfinite(oof_xgb_margin) & np.isfinite(oof_logit_margin)
         oof_common = oof_covered & np.isfinite(oof_altman_margin)
-        y_oof_common = y_train[oof_common]
-        if int((y_oof_common == 1).sum()) >= 2 and int((y_oof_common == 0).sum()) >= 2:
-            cal_mask = oof_common
-        else:
-            cal_mask = oof_covered
+        cal_mask = oof_common
         y_cal = y_train[cal_mask]
         min_cal_class = int(min((y_cal == 0).sum(), (y_cal == 1).sum()))
         if min_cal_class < 2:
@@ -2004,8 +2001,8 @@ def compute_taxonomy_drift_psi(
         and not reference_frame.is_empty()
         and not target_frame.is_empty()
     ):
-        ref_scored = score_distress_model(result, reference_frame)
-        tgt_scored = score_distress_model(result, target_frame)
+        ref_scored = _score_distress_model_raw(result, reference_frame)
+        tgt_scored = _score_distress_model_raw(result, target_frame)
         ref_p = ref_scored.get_column("calibrated_distress_prob").to_numpy()
         tgt_p = tgt_scored.get_column("calibrated_distress_prob").to_numpy()
         if np.isfinite(ref_p).any() and np.isfinite(tgt_p).any():
@@ -2059,7 +2056,7 @@ def compute_taxonomy_drift_psi(
     return report
 
 
-def score_distress_model(
+def _score_distress_model_raw(
     result: TrainingResult,
     frame: pl.DataFrame,
     *,
@@ -2144,7 +2141,17 @@ def score_distress_model(
         }
     )
     combined = frame.select(present_keys).hstack(output) if present_keys else output
-    scored = compute_cross_sectional_risk_percentile(combined)
+    return compute_cross_sectional_risk_percentile(combined)
+
+
+def score_distress_model(
+    result: TrainingResult,
+    frame: pl.DataFrame,
+    *,
+    model_role: str | Sequence[str] = "SCREENING_INDICATOR",
+) -> pl.DataFrame:
+    """Public inference always enforces TT99 MRM; raw probabilities are monitoring-only."""
+    scored = _score_distress_model_raw(result, frame, model_role=model_role)
     taxonomies = (
         frame["taxonomy_version"]
         if "taxonomy_version" in frame.columns

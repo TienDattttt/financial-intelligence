@@ -152,6 +152,8 @@ def simulate_financial_stress(
             c("fx_revaluation_loss_vnd").alias("fx_principal_reval_loss"),
             pl.when(pl.lit(fx_shock == 0))
             .then(0.0)
+            .when(c("net_fx_debt_vnd") == 0.0)
+            .then(0.0)
             .when(c("net_fx_debt_vnd").is_not_null() & (c("total_debt") > 0))
             .then(
                 c("borrowing_cost_ttm")

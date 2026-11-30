@@ -47,6 +47,7 @@ from finintel.analytics.ratios import calculate_ratios
 from finintel.analytics.red_flags import detect_red_flags
 from finintel.analytics.valuation_mart import build_pit_valuation_mart
 from finintel.exceptions import ContractViolationError
+from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
 from finintel.quality.gate import evaluate_quality_gate
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.schemas import (
@@ -1266,6 +1267,9 @@ def _train_ml_with_bundle(
         else eligible_with_z
     )
 
+    evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
+        training, eligible, features=tuple(selected_features)
+    )
     unsupervised_out = archetypes.transform(eligible)
     role_values = [
         "OUT_OF_SAMPLE_LIVE"
@@ -1447,6 +1451,11 @@ def _score_ml_with_bundle(
         else "IN_SAMPLE_TRAIN"
         for pend in eligible["period_end_date"].cast(pl.Date).to_list()
     ]
+    refresh_tt99_mrm_gate(
+        artifact.training,
+        eligible,
+        features=tuple(artifact.training.preprocessor.features),
+    )
     unsupervised_out = artifact.archetypes.transform(eligible)
     supervised_out = score_distress_model(
         artifact.training, eligible, model_role=role_values

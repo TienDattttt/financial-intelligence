@@ -279,6 +279,10 @@ def build_pit_valuation_mart(
     pe_flag = (
         pl.when(~close_valid)
         .then(pl.lit("MISSING_PRICE"))
+        .when(~shares_valid)
+        .then(pl.lit("MISSING_SHARES"))
+        .when(~mcap_raw.is_finite())
+        .then(pl.lit("MISSING_PRICE"))
         .when(earnings.is_null() | ~earnings.is_finite())
         .then(
             pl.when(~shares_valid)

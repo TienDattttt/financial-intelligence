@@ -13,7 +13,9 @@ Verified Sources:
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from dataclasses import replace
+from zoneinfo import ZoneInfo
 from typing import Any, Literal
 
 import duckdb
@@ -61,6 +63,7 @@ from finintel.serving.queries._screener_filters import (
     apply_extended_screener_filters,
     extract_extended_filters,
     read_pit_valuation_slice,
+    resolve_pit_screener_period_date,
     validate_extended_filters,
 )
 from finintel.storage.repository import ParquetRepository
@@ -77,27 +80,6 @@ from finintel.storage.schemas import (
 
 class ScreenerQueryMixin(_QueryServiceBase):
     """Market screener, cohort peer comparison, and quality/quarantine table queries."""
-
-    @staticmethod
-    def _resolve_screener_period_date(
-        pinned: ParquetRepository,
-        *,
-        period_end_date: date | None,
-        statement_scope: str,
-        period_type: str,
-        snap_key: tuple[object, ...] | None,
-        connection: duckdb.DuckDBPyConnection | None,
-    ) -> date | None:
-        if period_end_date is not None:
-            return period_end_date
-        resolved_date, _ = resolve_latest_ratio_period(
-            pinned,
-            statement_scope=statement_scope,
-            period_type=period_type,
-            snap_key=snap_key,
-            connection=connection,
-        )
-        return resolved_date
 
     @staticmethod
     def _build_screener_frame(
@@ -170,6 +152,7 @@ class ScreenerQueryMixin(_QueryServiceBase):
             "ocf_to_total_liabilities",
             "revenue_growth_yoy",
             "accruals_to_assets",
+            "available_at",
             "core_operating_margin",
             "non_core_distortion_to_assets",
             "core_to_ebt_ratio",
@@ -190,6 +173,10 @@ class ScreenerQueryMixin(_QueryServiceBase):
         )
         if ratios.is_empty():
             return pl.DataFrame(schema=SCREENER_SCHEMA)
+        if extra_filters.as_of is not None:
+            if "available_at" not in ratios.columns:
+                return pl.DataFrame(schema=SCREENER_SCHEMA)
+            ratios = ratios.filter(pl.col("available_at") <= extra_filters.as_of)
         ratios = apply_d8_ratio_guards(ratios)
 
         for forensic_col in (
@@ -234,6 +221,7 @@ class ScreenerQueryMixin(_QueryServiceBase):
             if issuer_filter_map
             else None,
             connection=connection,
+            as_of=extra_filters.as_of,
         )
 
         joined = (
@@ -342,6 +330,12 @@ class ScreenerQueryMixin(_QueryServiceBase):
         """
         _validate_pagination(limit, offset, max_limit=200)
         resolved_ext = extract_extended_filters(extra_filters, extra_kwargs)
+        resolved_ext = replace(
+            resolved_ext,
+            as_of=resolved_ext.as_of
+            or period_end_date
+            or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date(),
+        )
         validate_extended_filters(resolved_ext)
         clean_q, effective_risk_tiers = validate_screener_filters(
             period_type=period_type,
@@ -369,9 +363,10 @@ class ScreenerQueryMixin(_QueryServiceBase):
                 return pl.DataFrame(schema=SCREENER_SCHEMA), 0
 
             snap_key = pinned._snapshot_cache_key()
-            resolved_date = self._resolve_screener_period_date(
+            resolved_date = resolve_pit_screener_period_date(
                 pinned,
                 period_end_date=period_end_date,
+                as_of=resolved_ext.as_of,
                 statement_scope=statement_scope,
                 period_type=period_type,
                 snap_key=snap_key,
@@ -472,6 +467,12 @@ class ScreenerQueryMixin(_QueryServiceBase):
     ) -> pl.DataFrame:
         """Return 100% of filtered & sorted screener rows without pagination cap (UI-05a)."""
         resolved_ext = extract_extended_filters(extra_filters, extra_kwargs)
+        resolved_ext = replace(
+            resolved_ext,
+            as_of=resolved_ext.as_of
+            or period_end_date
+            or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date(),
+        )
         validate_extended_filters(resolved_ext)
         clean_q, effective_risk_tiers = validate_screener_filters(
             period_type=period_type,
@@ -499,9 +500,10 @@ class ScreenerQueryMixin(_QueryServiceBase):
                 return pl.DataFrame(schema=SCREENER_SCHEMA)
 
             snap_key = pinned._snapshot_cache_key()
-            resolved_date = self._resolve_screener_period_date(
+            resolved_date = resolve_pit_screener_period_date(
                 pinned,
                 period_end_date=period_end_date,
+                as_of=resolved_ext.as_of,
                 statement_scope=statement_scope,
                 period_type=period_type,
                 snap_key=snap_key,

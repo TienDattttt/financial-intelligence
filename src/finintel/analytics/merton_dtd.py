@@ -176,9 +176,14 @@ def _prepare_wide_debt_disclosures(
     )
     st = _fc(_im.ST_DEBT)
     lt = _fc(_im.LT_DEBT)
-    debt_known = (st.is_finite() & (st >= 0) & lt.is_finite() & (lt >= 0)).fill_null(
-        False
-    )
+    debt_known = (
+        st.is_finite()
+        & (st >= 0)
+        & lt.is_finite()
+        & (lt >= 0)
+        & _fc(_im.BONDS).is_finite()
+        & (_fc(_im.BONDS) >= 0)
+    ).fill_null(False)
     # A zero-debt declaration cannot override positive debt evidence.
     zero_confirmed = zero_confirmed & ~(
         (st > 0).fill_null(False)
@@ -187,9 +192,7 @@ def _prepare_wide_debt_disclosures(
     )
     valid = valid & (debt_known | zero_confirmed)
     st_raw = pl.when(zero_confirmed).then(0.0).otherwise(st)
-    lt_raw = (
-        pl.when(zero_confirmed).then(0.0).otherwise(lt + _fc(_im.BONDS).fill_null(0.0))
-    )
+    lt_raw = pl.when(zero_confirmed).then(0.0).otherwise(lt + _fc(_im.BONDS))
     f_raw = st_raw + 0.5 * lt_raw
     eso, sh_e = _fc("estimated_shares_outstanding"), _fc(_im.SHARES)
     not_mkt_src = (

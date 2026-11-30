@@ -46,6 +46,26 @@ def test_actual_training_separates_early_stop_and_calibration_windows() -> None:
     assert np.isfinite(trained.oof_calibrated_probs).all()
 
 
+def test_sparse_actual_holdout_is_evaluation_only() -> None:
+    from finintel.ml.supervised.train import train_distress_model, evaluate_distress_models
+
+    panel = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
+    train = panel.filter(pl.col("label_available_at") <= date(2025, 1, 1))
+    holdout = panel.filter(pl.col("period_end_date") >= date(2025, 1, 1))
+    actual = holdout.filter(~pl.col("already_distressed_at_t"))
+    assert actual.filter(pl.col("distress_target") == 1).height == 1
+    trained = train_distress_model(train, holdout)
+    reference = _real_training()
+    assert trained.temporal_validation_windows == reference.temporal_validation_windows
+    assert trained.platt_slope == reference.platt_slope
+    assert trained.platt_intercept == reference.platt_intercept
+    expected = evaluate_distress_models(reference, holdout)["models"]
+    assert trained.validation_metrics == expected
+
+
 def test_tt99_drift_breach_suppresses_published_probability(tmp_path) -> None:
     from finintel.ml.supervised.train import score_distress_model
     from finintel.pipeline.state_store import StateStore

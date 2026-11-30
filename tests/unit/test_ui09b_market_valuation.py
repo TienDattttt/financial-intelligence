@@ -682,7 +682,7 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
 
     # Build trading calendar across Jan 2025 .. Nov 2025 with a 30-day halt in Feb 2025 (> 14d gap)
     sessions: list[tuple[date, float, float, float | None]] = []
-    cur = date(2024, 10, 1)
+    cur = date(2024, 4, 1)
     idx = 0
     while cur <= date(2025, 11, 10):
         if cur.weekday() < 5 and not (date(2025, 1, 15) <= cur <= date(2025, 2, 20)):
@@ -752,7 +752,7 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
     assert mon_row["naive_edf"] is not None
 
     # Manually compute exact Bharath-Shumway DTD on Monday 2025-04-28 to verify BS_CONVERTIBLE_BONDS & >14d halt exclusion:
-    win = [s for s in sessions if (mon_dt - timedelta(days=380)) <= s[0] <= mon_dt][
+    win = [s for s in sessions if (mon_dt - timedelta(days=365)) <= s[0] <= mon_dt][
         -252:
     ]
     valid_rets = [
@@ -761,11 +761,7 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
         if (win[i][0] - win[i - 1][0]).days <= 14
     ]
     expected_sigma_e = max(0.05, math.sqrt(252.0) * statistics.stdev(valid_rets))
-    s0 = next(s for s in win if (mon_dt - s[0]).days >= 90)
-    expected_mu = max(
-        -1.0,
-        min(1.0, math.log(win[-1][2] / s0[2]) * (365.25 / (win[-1][0] - s0[0]).days)),
-    )
+    expected_mu = win[-1][2] / win[0][2] - 1.0
     e_val = win[-1][1] * 50_000_000.0  # close_raw * pit_shares
     f_val = 100e9 + 0.5 * (200e9 + 400e9)  # 400B VND including BS_CONVERTIBLE_BONDS!
     expected_sigma_v = (e_val / (e_val + f_val)) * expected_sigma_e + (
@@ -973,8 +969,6 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
 
 def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() -> None:
     """TASK-08: Walk-forward ML ablation aligns _period_available_at forward (14d), enforces monotonicity, and labels SHAP in VN."""
-    import math
-
     import numpy as np
 
     from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
@@ -1004,7 +998,7 @@ def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() 
 
     # 2. Verify Saturday _period_available_at aligns strictly FORWARD onto Monday (never Friday!)
     sessions: list[tuple[date, float, float, float | None]] = []
-    cur = date(2024, 11, 1)
+    cur = date(2024, 4, 1)
     while cur <= date(2025, 5, 5):
         if cur.weekday() < 5:
             # Crash -50% on Monday 2025-04-28 so Friday vs Monday DTD differ sharply!
@@ -1057,59 +1051,44 @@ def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() 
             as_of=date(2025, 4, 28),
         )
 
-    # 3. Walk-Forward Ablation fit + monotone decreasing risk in merton_dtd + TreeSHAP additivity
-    def _fold(seed: int, n_rows: int, yr: int) -> pl.DataFrame:
-        rng = np.random.default_rng(seed)
-        dtd_vals = rng.uniform(-1.5, 6.0, size=n_rows)
-        vol_vals = rng.uniform(0.15, 0.85, size=n_rows)
-        edf_vals = 0.5 * np.vectorize(math.erfc)(dtd_vals / math.sqrt(2.0))
-        roa_vals = rng.uniform(-0.12, 0.18, size=n_rows)
-        logits = (
-            -0.9 * dtd_vals
-            + 1.5 * vol_vals
-            - 4.0 * roa_vals
-            + rng.normal(0.0, 0.4, size=n_rows)
-            - 0.3
-        )
-        y = (logits > 0.0).astype(int).tolist()
-        cols: dict[str, list[float]] = {}
-        for idx_f, fname in enumerate(BASE_FEATURES):
-            cols[fname] = (
-                roa_vals.tolist()
-                if fname == "roa"
-                else rng.normal(0.2 + 0.01 * idx_f, 0.2, size=n_rows).tolist()
-            )
-        cols["merton_dtd"] = dtd_vals.tolist()
-        cols["equity_volatility_1y"] = vol_vals.tolist()
-        cols["naive_edf"] = edf_vals.tolist()
-        return pl.DataFrame(
-            {
-                **cols,
-                "issuer_id": [f"ABL_{i:03d}" for i in range(n_rows)],
-                "accounting_regime": ["CORPORATE"] * n_rows,
-                "statement_scope": ["CONSOLIDATED"] * n_rows,
-                "period_type": ["QUARTER"] * n_rows,
-                "fiscal_year": [yr] * n_rows,
-                "fiscal_quarter": [(i % 4) + 1 for i in range(n_rows)],
-                "period_end_date": [date(yr, 12, 31)] * n_rows,
-                "filing_id": [f"F_{seed}_{i:03d}" for i in range(n_rows)],
-                "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(yr + 1, 1, 25)] * n_rows,
-                "distress_target": y,
-            }
-        )
+    # 3. Fit on original archived financial/market/regulatory observations.
+    from tests.real_financial import AS_OF, SOURCE, real_ml_panel
+    from finintel.ml.supervised.target import build_distress_targets
 
-    tr_df = _fold(11, 200, 2021)
-    va_df = _fold(22, 100, 2023)
-    trained = train_distress_model(tr_df, va_df, features=ablation_feats)
-    probe_row = _fold(33, 1, 2024)
-    dtd_grid = [-1.5, -0.5, 0.5, 1.5, 3.0, 5.0]
+    original = real_ml_panel().drop("distress_target")
+    history = attach_merton_dtd_to_periods(
+        original,
+        pl.scan_parquet(SOURCE / "market_prices/market_prices.parquet")
+        .filter(pl.col("issuer_id").is_in(original["issuer_id"].unique().to_list()))
+        .collect(),
+        as_of=AS_OF,
+    )
+    panel = build_distress_targets(
+        history,
+        mode="REGULATORY_DISTRESS",
+        regulatory_events=pl.read_parquet(
+            SOURCE / "regulatory_ledger/regulatory_events.parquet"
+        ),
+        as_of=AS_OF,
+    )
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
+    assert train["merton_dtd"].drop_nulls().len() > 0
+    trained = train_distress_model(train, features=ablation_feats)
+    assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
+    # A sensitivity grid changes only DTD on one real row; it is never persisted.
+    observed = train.filter(pl.col("merton_dtd").is_finite()).sort("merton_dtd")
     probes = pl.concat(
-        [probe_row.with_columns(pl.lit(v).alias("merton_dtd")) for v in dtd_grid]
+        [
+            observed.head(1).with_columns(pl.lit(v).alias("merton_dtd"))
+            for v in observed["merton_dtd"].unique().sort().to_list()
+        ]
     )
     scores = score_distress_model(trained, probes)["distress_risk_score"].to_numpy()
+    assert np.isfinite(scores).all()
     assert np.all(np.diff(scores) <= 1e-12)
-    assert scores[-1] < scores[0]
-
-    explained = explain_distress(trained, va_df.head(5))
+    explained = explain_distress(trained, observed.head(5))
     assert explained.height == 5

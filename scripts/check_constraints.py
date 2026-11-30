@@ -94,6 +94,27 @@ class Finding:
     detail: str
 
 
+# T3.1 explicitly authorizes these three VAS blank-line conventions. Their
+# parent-evidence guards are exercised by test_analytics_vas_fixes.py; every
+# other new zero-fill remains forbidden. This is not a file-wide exemption.
+_VAS_ZERO_LINE_EXPRESSIONS = frozenset(
+    {
+        (
+            "src/finintel/analytics/intermediates.py",
+            "tax = c(CURRENT_TAX) + c(DEFERRED_TAX).fill_null(0)",
+        ),
+        (
+            "src/finintel/analytics/intermediates.py",
+            ".then(c(EQUITY) - c(NCI).fill_null(0))",
+        ),
+        (
+            "src/finintel/analytics/ratios.py",
+            'c("total_cash_and_st_investments") + c(TRADE_RECEIVABLES).fill_null(0),',
+        ),
+    }
+)
+
+
 def _run_git(
     repo_root: Path, args: list[str], *, allow_diff_exit: bool = False
 ) -> str | None:
@@ -251,7 +272,11 @@ def check_diff_floor(
             added_suppressions.append((norm_path, text.strip()[:120]))
         if _is_test_file(norm_path) and _SKIP_TEST_RE.search(text):
             findings.append(Finding("test-skip-added", norm_path, text.strip()[:120]))
-        if norm_path.startswith("src/finintel/") and ".fill_null(0" in text:
+        if (
+            norm_path.startswith("src/finintel/")
+            and ".fill_null(0" in text
+            and (norm_path, text.strip()) not in _VAS_ZERO_LINE_EXPRESSIONS
+        ):
             findings.append(
                 Finding("blind-fill-null-zero", norm_path, text.strip()[:120])
             )
@@ -577,6 +602,23 @@ def _run_selftest() -> int:
     """Verify the checker catches deliberate violations and passes clean controls."""
     clean_added = [("src/finintel/example.py", "x = 1 + 2")]
     assert check_diff_floor(clean_added, [], []) == [], "Clean control must pass"
+
+    assert check_diff_floor(list(_VAS_ZERO_LINE_EXPRESSIONS), [], []) == [], (
+        "Contract-authorized VAS conventions must pass"
+    )
+    assert any(
+        f.rule == "blind-fill-null-zero"
+        for f in check_diff_floor(
+            [
+                (
+                    "src/finintel/analytics/intermediates.py",
+                    "cash = c(CASH).fill_null(0)",
+                )
+            ],
+            [],
+            [],
+        )
+    ), "Unknown cash must remain forbidden"
 
     sup_line = "x = 1  #" + " type: " + "ignore[assignment]"
     viol_sup = check_diff_floor([("src/finintel/example.py", sup_line)], [], [])

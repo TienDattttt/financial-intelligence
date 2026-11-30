@@ -207,6 +207,7 @@ class ScreenerExtraFilters:
 
     cluster_id: int | None = None
     anomaly_flag: bool | None = None
+    as_of: date | None = None
     min_roe_parent: float | None = None
     max_roe_parent: float | None = None
     min_roa: float | None = None
@@ -234,12 +235,15 @@ class ScreenerExtraFilters:
         return (
             self.cluster_id,
             self.anomaly_flag,
+            self.as_of,
             *(getattr(self, min_attr) for _, min_attr, _, _ in _RANGE_COLUMN_MAP),
             *(getattr(self, max_attr) for _, _, max_attr, _ in _RANGE_COLUMN_MAP),
         )
 
     def to_cache_dict(self) -> dict[str, object]:
         out: dict[str, object] = {}
+        if self.as_of is not None:
+            out["as_of"] = self.as_of.isoformat()
         if self.cluster_id is not None:
             out["cluster_id"] = self.cluster_id
         if self.anomaly_flag is not None:
@@ -271,6 +275,8 @@ def extract_extended_filters(
 
 def validate_extended_filters(ext: ScreenerExtraFilters) -> None:
     """Validate cluster_id, anomaly_flag, and all numeric range bounds."""
+    if ext.as_of is not None and not isinstance(ext.as_of, date):
+        raise ValueError("as_of must be a date.")
     if ext.cluster_id is not None and (
         isinstance(ext.cluster_id, bool)
         or not isinstance(ext.cluster_id, int)
@@ -288,6 +294,44 @@ def validate_extended_filters(ext: ScreenerExtraFilters) -> None:
                 or not math.isfinite(float(val))
             ):
                 raise ValueError(f"{attr} must be a finite numeric value.")
+
+
+def resolve_pit_screener_period_date(
+    pinned: ParquetRepository,
+    *,
+    period_end_date: date | None,
+    statement_scope: str,
+    period_type: str,
+    snap_key: tuple[object, ...] | None,
+    connection: duckdb.DuckDBPyConnection | None,
+    as_of: date | None = None,
+) -> date | None:
+    from finintel.serving.queries._helpers import resolve_latest_ratio_period
+
+    if period_end_date is not None:
+        return period_end_date
+    if as_of is not None:
+        columns = pinned.get_table_columns(RATIOS_TABLE, connection=connection)
+        if columns is None or "available_at" not in columns:
+            return None
+        periods = pinned.read_table(
+            RATIOS_TABLE,
+            columns=["period_end_date", "available_at"],
+            filters={"statement_scope": statement_scope, "period_type": period_type},
+            connection=connection,
+        )
+        known = periods.filter(
+            (pl.col("available_at") <= as_of) & (pl.col("period_end_date") <= as_of)
+        )["period_end_date"].max()
+        return known if isinstance(known, date) else None
+    resolved_date, _ = resolve_latest_ratio_period(
+        pinned,
+        statement_scope=statement_scope,
+        period_type=period_type,
+        snap_key=snap_key,
+        connection=connection,
+    )
+    return resolved_date
 
 
 def _find_market_prices_parquet(pinned: ParquetRepository) -> Path | None:
@@ -345,8 +389,6 @@ def _compute_pit_valuation_fallback(
             pl.scan_parquet(prices_path)
             .filter(pl.col("trade_date") <= cutoff)
             .sort(["issuer_id", "trade_date"])
-            .group_by("issuer_id")
-            .last()
             .collect()
         )
     except Exception:
@@ -372,6 +414,7 @@ def _compute_pit_valuation_fallback(
             "period_end_date",
             "parent_equity",
             "estimated_shares_outstanding",
+            "shares_source",
             "eps_ttm_estimated",
             "published_at",
             "effective_available_at",
@@ -400,7 +443,11 @@ def _compute_pit_valuation_fallback(
         periods.columns
     ):
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
-    dates = [pl.col(name).cast(pl.Date) for name in ("available_at", "effective_available_at", "published_at") if name in periods.columns]
+    dates = [
+        pl.col(name).cast(pl.Date)
+        for name in ("available_at", "effective_available_at", "published_at")
+        if name in periods.columns
+    ]
     periods = periods.filter(pl.coalesce(*dates) <= cutoff)
     if periods.is_empty():
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
