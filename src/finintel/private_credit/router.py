@@ -1,8 +1,8 @@
 """FastAPI router for isolated private-issuer VAS parsing & credit scoring (V3-28, V3-29)."""
 
 import importlib
-import os
 import threading
+from datetime import UTC, datetime
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -86,6 +86,8 @@ def _to_preview_response(
         for (stmt, code, mid, label), vals in grouped.items()
     ]
 
+    declaration = rec.qg1_report_json.get("declaration", {})
+    declaration = declaration if isinstance(declaration, dict) else {}
     return PrivateDossierPreviewResponse(
         dossier_id=rec.dossier_id,
         company_name=rec.company_name,
@@ -103,6 +105,11 @@ def _to_preview_response(
         retention_expires_at=rec.retention_expires_at,
         processing_mode="LOCAL_SERVER_ONLY",
         created_at=rec.created_at,
+        audit_status=str(declaration.get("audit_status", "UNAUDITED_PRIVATE")),
+        audit_opinion=str(declaration.get("audit_opinion", "UNKNOWN")),
+        period_type=cast(
+            Literal["ANNUAL", "QUARTER"], declaration.get("period_type", "ANNUAL")
+        ),
     )
 
 
@@ -111,24 +118,15 @@ def _resolve_ml_training_result(api_state: Any) -> Any | None:
     existing = getattr(api_state, "_ml_training_result", None)
     if existing is not None:
         return existing
-    if getattr(api_state, "_ml_training_checked", False):
-        return None
-    setattr(api_state, "_ml_training_checked", True)
+    from finintel.config import resolved_ml_models_dir
+    from finintel.serving.freshness import resolve_serving_data_root
 
-    raw_dir = os.getenv("FININTEL_ML_ARTIFACT_DIR", "").strip()
-    candidate_dir: Path | None = Path(raw_dir) if raw_dir else None
-    if candidate_dir is None:
-        svc = getattr(api_state, "query_service", None)
-        repo = getattr(svc, "repository", None)
-        source = getattr(repo, "_source", None)
-        if isinstance(source, Path):
-            from finintel.serving.freshness import resolve_serving_data_root
-
-            root = resolve_serving_data_root(source)
-            if root is not None:
-                candidate_dir = root / "ml_artifacts"
-
-    if candidate_dir is None or not candidate_dir.is_dir():
+    svc = getattr(api_state, "query_service", None)
+    source = getattr(getattr(svc, "repository", None), "_source", None)
+    root = resolve_serving_data_root(source) if isinstance(source, Path) else None
+    # A temporary miss must not disable discovery for the life of the worker.
+    candidate_dir = resolved_ml_models_dir(data_root=root)
+    if not candidate_dir.is_dir():
         return None
     try:
         inc_mod = importlib.import_module("finintel.transform.incremental")
@@ -221,6 +219,22 @@ def create_private_credit_router(
             raise HTTPException(
                 status_code=422, detail="Chuẩn mực kế toán VAS không hợp lệ."
             )
+        audit_status = fields.get("audit_status", "UNAUDITED_PRIVATE").upper()
+        audit_opinion = fields.get("audit_opinion", "UNKNOWN").upper()
+        period_type = fields.get("period_type", "ANNUAL").upper()
+        if period_type not in {"ANNUAL", "QUARTER"}:
+            raise HTTPException(status_code=422, detail="Loại kỳ báo cáo không hợp lệ.")
+        try:
+            fiscal_month = (
+                int(fields["fiscal_year_start_month"])
+                if fields.get("fiscal_year_start_month")
+                else None
+            )
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail="Tháng bắt đầu năm tài chính không hợp lệ."
+            ) from None
+        received = datetime.now(UTC).date()
         try:
             unit_mult = int(fields.get("unit_multiplier", "1"))
         except ValueError:
@@ -240,6 +254,11 @@ def create_private_credit_router(
                     Literal["VAS_TT200_2014", "VAS_TT99_2025", "AUTO"], raw_tax
                 ),
                 unit_multiplier=unit_mult,
+                audit_status=audit_status,
+                audit_opinion=audit_opinion,
+                period_type=cast(Literal["ANNUAL", "QUARTER"], period_type),
+                fiscal_year_start_month=fiscal_month,
+                available_at=received,
             )
         except PrivateCreditValidationError as exc:
             raise HTTPException(
@@ -247,6 +266,17 @@ def create_private_credit_router(
             ) from None
 
         qg1_json: dict[str, object] = {
+            "declaration": {
+                "audit_status": audit_status,
+                "audit_opinion": audit_opinion,
+                "period_type": period_type,
+                "fiscal_year_start_month": fiscal_month,
+                "available_at": received.isoformat(),
+                "audit_evidence": "USER_DECLARED_UNVERIFIED",
+                "fiscal_start_basis": "DECLARED_START_MONTH"
+                if fiscal_month
+                else "INFERRED_FROM_DECLARED_ANNUAL_END",
+            },
             "discrepancies": [
                 {
                     "period_end_date": d.period_end_date.isoformat(),

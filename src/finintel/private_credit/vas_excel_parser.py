@@ -127,6 +127,11 @@ def parse_vas_excel_workbook(
     statement_scope: StatementScopeStr = "SEPARATE",
     taxonomy_version: Literal["VAS_TT200_2014", "VAS_TT99_2025", "AUTO"] = "AUTO",
     unit_multiplier: int = 1,
+    audit_status: str = "UNAUDITED_PRIVATE",
+    audit_opinion: str = "UNKNOWN",
+    period_type: Literal["ANNUAL", "QUARTER"] = "ANNUAL",
+    fiscal_year_start_month: int | None = None,
+    available_at: date | None = None,
 ) -> ParsedVasWorkbook:
     """Validate and parse a 3-sheet (BS/IS/CF) multi-column VAS Excel workbook."""
     if unit_multiplier not in (1, 1000, 1_000_000, 1_000_000_000):
@@ -290,6 +295,11 @@ def parse_vas_excel_workbook(
             icb_code_level2=icb_code_level2.strip() if icb_code_level2 else None,
             statement_scope=statement_scope,
             taxonomy_version=resolved_taxonomy,
+            audit_status=audit_status,
+            audit_opinion=audit_opinion,
+            period_type=period_type,
+            fiscal_year_start_month=fiscal_year_start_month,
+            available_at=available_at,
         )
         qg1 = evaluate_private_qg1(facts_df, issuers_df)
 

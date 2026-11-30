@@ -41,6 +41,32 @@ DEFAULT_DATA_ROOT = DEFAULT_PROJECT_ROOT / "data"
 DEFAULT_SETTINGS_PATH = DEFAULT_PROJECT_ROOT / "config" / "settings.yaml"
 
 
+def resolved_ml_models_dir(
+    *,
+    data_root: Path | None = None,
+    metadata_dir: Path | None = None,
+    artifact_dir: str | Path | None = None,
+    project_root: Path | None = None,
+) -> Path:
+    """Shared artifact path for publishers and serving: explicit > env > metadata/ml_models."""
+    selected = (
+        str(artifact_dir).strip()
+        if artifact_dir is not None
+        else os.getenv("FININTEL_ML_ARTIFACT_DIR", "").strip()
+    )
+    if selected:
+        candidate = Path(selected)
+        return (
+            candidate
+            if candidate.is_absolute()
+            else (project_root or DEFAULT_PROJECT_ROOT) / candidate
+        ).resolve()
+    if metadata_dir is not None:
+        return (metadata_dir / "ml_models").resolve()
+    root = data_root if data_root is not None else resolve_runtime_config().data_root
+    return (root / "metadata" / "ml_models").resolve()
+
+
 @dataclass(frozen=True)
 class FinIntelRuntimeConfig:
     """Resolved storage, catalog, cache, and CORS configuration for FinIntel runtime."""

@@ -462,23 +462,24 @@ def _resolve_confined_regulatory_events_path(
 def _resolve_model_artifact_dir(
     config: PublishMartsConfig, *, paths: FinIntelPathsResource | None
 ) -> Path | None:
+    from finintel.config import resolved_ml_models_dir
+
     if config.ml_model_dir is not None:
         raw = config.ml_model_dir.strip()
         if not raw:
             raise ContractViolationError(
                 "PublishMartsConfig.ml_model_dir must be non-empty when specified."
             )
-        candidate = Path(raw)
-        if paths is None:
-            return candidate.resolve()
-        return (
-            candidate
-            if candidate.is_absolute()
-            else paths.resolved_project_root() / candidate
-        ).resolve()
+        return resolved_ml_models_dir(
+            artifact_dir=raw,
+            project_root=paths.resolved_project_root() if paths else None,
+        )
     if paths is not None:
-        return (paths.resolved_metadata_dir() / "ml_models").resolve()
-    return None
+        return resolved_ml_models_dir(
+            metadata_dir=paths.resolved_metadata_dir(),
+            project_root=paths.resolved_project_root(),
+        )
+    return resolved_ml_models_dir()
 
 
 def _resolve_ml_config(
