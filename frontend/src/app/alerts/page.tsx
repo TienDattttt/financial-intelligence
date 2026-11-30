@@ -83,6 +83,10 @@ export default function AlertsCenterPage() {
 
   const subData = subscriptionQuery.data;
   const watchlistId = draft.watchlistId ?? subData?.watchlist_id ?? "";
+  const serverWatchlists = watchlistsQuery.data?.watchlists ?? [];
+  const watchlistMissing = Boolean(
+    watchlistId && watchlistsQuery.data && !serverWatchlists.some((list) => list.watchlist_id === watchlistId),
+  );
   const eventTypes = draft.eventTypes ?? subData?.event_types ?? [
     "NEW_FILING_PUBLISHED",
     "RISK_TIER_UPGRADE",
@@ -117,6 +121,10 @@ export default function AlertsCenterPage() {
   const handleSaveSubscription = async (event: React.FormEvent) => {
     event.preventDefault();
     setSaveFeedback(null);
+    if (watchlistMissing) {
+      setSaveFeedback({ kind: "error", text: "Hãy chọn một danh mục theo dõi hiện có." });
+      return;
+    }
     const parsedThreshold = Number(mertonThreshold);
     if (!Number.isFinite(parsedThreshold) || parsedThreshold < 0 || parsedThreshold > 10) {
       setSaveFeedback({
@@ -448,13 +456,21 @@ export default function AlertsCenterPage() {
                     className="w-full"
                   >
                     <option value="">Tất cả danh mục theo dõi</option>
-                    {(watchlistsQuery.data?.watchlists ?? []).map((wl) => (
+                    {watchlistMissing ? (
+                      <option value={watchlistId} disabled>Danh mục đã không còn khả dụng</option>
+                    ) : null}
+                    {serverWatchlists.map((wl) => (
                       <option key={wl.watchlist_id} value={wl.watchlist_id}>
                         {wl.name} ({wl.items.length} mã)
                       </option>
                     ))}
                   </Select>
                 </label>
+                {watchlistsQuery.data && serverWatchlists.length === 0 ? (
+                  <p className="text-xs text-ink-muted">
+                    Thêm mã vào <Link href="/watchlist" className="text-accent-ink underline underline-offset-2">danh mục theo dõi</Link> để nhận cảnh báo.
+                  </p>
+                ) : null}
 
                 <fieldset className="space-y-2">
                   <legend className="text-xs font-medium text-ink">

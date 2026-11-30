@@ -441,26 +441,25 @@ def build_lifespan(
         try:
             duckdb_conn.execute(f"SET threads = {threads};")
             duckdb_conn.execute(f"SET memory_limit = '{memory_limit}';")
-            _attach_ducklake_read_only_if_applicable(duckdb_conn, repo)
             active_sid_init: str | None = None
             try:
+                _attach_ducklake_read_only_if_applicable(duckdb_conn, repo)
                 snap_meta = repo.get_snapshot_metadata(connection=duckdb_conn)
                 active_sid = snap_meta.get("snapshot_id")
                 if isinstance(active_sid, str) and active_sid.strip():
                     active_sid_init = active_sid.strip()
             except Exception as exc:
                 logger.warning(
-                    "Boot guard: unable to verify active_snapshot under data_root=%s (%s). "
-                    "If launching the 685-issuer demo, set FININTEL_DATA_ROOT=data/universe_600_800.",
+                    "Boot guard: published data is not ready under data_root=%s (%s).",
                     repo._source,
                     type(exc).__name__,
                 )
             else:
                 if active_sid_init is None:
                     logger.warning(
-                        "Boot guard: active_snapshot is empty under data_root=%s; API will serve "
-                        "empty datasets until a snapshot is published or FININTEL_DATA_ROOT is set "
-                        "(e.g., FININTEL_DATA_ROOT=data/universe_600_800).",
+                        "Boot guard: active_snapshot is empty under data_root=%s. "
+                        "Waiting for the first successful publication. "
+                        "Verify that serving and ingestion share FININTEL_DATA_ROOT.",
                         repo._source,
                     )
 

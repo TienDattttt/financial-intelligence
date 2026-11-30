@@ -64,6 +64,40 @@ BEGIN
 END
 """.strip()
 
+# Re-confirming a field updates receipt freshness without changing published data.
+_MATERIAL_CHANGE_FIELDS = (
+    "issuer_id",
+    "payload_nature",
+    *(field for field in MANIFEST_SIGNATURE_FIELDS if field != "provider_attrs_json"),
+)
+_MATERIAL_UPDATE_SQL = " OR ".join(
+    f"NEW.{field} IS NOT OLD.{field}" for field in _MATERIAL_CHANGE_FIELDS
+)
+_MANIFEST_WATERMARK_DDL = (
+    """CREATE TABLE IF NOT EXISTS filing_manifest_watermark (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        revision INTEGER NOT NULL
+    )""",
+    "INSERT OR IGNORE INTO filing_manifest_watermark VALUES (1, 0)",
+    *(
+        f"""CREATE TRIGGER IF NOT EXISTS filings_manifest_watermark_{event}
+        AFTER {operation} ON filings_manifest {condition}
+        BEGIN
+            UPDATE filing_manifest_watermark SET revision = revision + 1;
+        END"""
+        for event, operation, condition in (
+            ("insert", "INSERT", ""),
+            (
+                "update",
+                "UPDATE OF " + ", ".join(_MATERIAL_CHANGE_FIELDS),
+                "WHEN " + _MATERIAL_UPDATE_SQL,
+            ),
+            ("delete", "DELETE", ""),
+        )
+    ),
+)
+_MANIFEST_WATERMARK_SCHEMA = ";\n".join(_MANIFEST_WATERMARK_DDL)
+
 MANIFEST_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS filings_manifest (
     filing_id TEXT PRIMARY KEY,
@@ -104,6 +138,7 @@ ON filings_manifest (
 {_PROVIDER_TICKER_INDEX_SQL};
 {_PROVIDER_ISSUER_SIG_INDEX_SQL};
 {_INVALIDATE_SIG_TRIGGER_SQL};
+{_MANIFEST_WATERMARK_SCHEMA};
 """
 
 LATEST = f"""
@@ -438,6 +473,11 @@ class RawArchive:
             needs_trigger = (
                 "filings_manifest_invalidate_sig_on_update" not in master_names
             )
+            needs_watermark = not {
+                "filings_manifest_watermark_insert",
+                "filings_manifest_watermark_update",
+                "filings_manifest_watermark_delete",
+            }.issubset(master_names)
             needs_backfill = (
                 needs_col
                 or conn.execute(
@@ -450,6 +490,7 @@ class RawArchive:
                 or needs_ticker_idx
                 or needs_sig_idx
                 or needs_trigger
+                or needs_watermark
                 or needs_backfill
             ):
                 return
@@ -464,6 +505,25 @@ class RawArchive:
                 conn.execute(_PROVIDER_ISSUER_SIG_INDEX_SQL)
             if needs_trigger:
                 conn.execute(_INVALIDATE_SIG_TRIGGER_SQL)
+            if needs_watermark:
+                for statement in _MANIFEST_WATERMARK_DDL:
+                    conn.execute(statement)
+                active = None
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name = 'active_snapshot'"
+                    ).fetchone()
+                    is not None
+                ):
+                    active = conn.execute(
+                        "SELECT published_at FROM active_snapshot WHERE singleton = 1"
+                    ).fetchone()
+                # Recover existing unpublished inserts when upgrading an older archive.
+                conn.execute(
+                    "UPDATE filing_manifest_watermark SET revision = 1 WHERE revision = 0 "
+                    "AND EXISTS (SELECT 1 FROM filings_manifest WHERE fetched_at > ?)",
+                    (str(active[0]) if active is not None else "",),
+                )
             if needs_backfill:
                 _backfill_manifest_signatures(conn)
 

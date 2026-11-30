@@ -137,6 +137,7 @@ vi.mock("@/hooks/use-finintel-queries", () => ({
     data: {
       snapshot_id: "snap_v3_tear_001",
       ticker: "HBC",
+      period_end_date: "2025-12-31",
       items: [
         {
           metric_name: "roe_total",
@@ -162,6 +163,8 @@ vi.mock("@/hooks/use-finintel-queries", () => ({
       items: [
         {
           filing_id: "FIL_HBC_2025Q4",
+          period_type: "QUARTER",
+          period_end_date: "2025-12-31",
           audit_status: "AUDITED",
           audit_opinion: "QUALIFIED",
         },
@@ -172,7 +175,7 @@ vi.mock("@/hooks/use-finintel-queries", () => ({
     isLoading: false,
     data: {
       latest_valuation: {
-        trade_date: "2026-04-24",
+        trade_date: "2025-12-31",
         close_raw: 7200,
         close_adj: 7200,
         volume: 1500000,
@@ -241,6 +244,9 @@ describe("V3-15 ExportActionMenu & Institutional A4 Tear-Sheet", () => {
     ).toBe(
       "/api/v3/exports/companies/HBC.xlsx?statement_scope=CONSOLIDATED&period_type=QUARTER&periods_limit=20",
     );
+    expect(
+      buildCompanyXlsxExportUrl("hbc", { periodEndDate: "2025-12-31" }),
+    ).toBe("/api/v3/exports/companies/HBC.xlsx?period_end_date=2025-12-31");
 
     const scrUrl = buildScreenerXlsxExportUrl({
       statement_scope: "CONSOLIDATED",

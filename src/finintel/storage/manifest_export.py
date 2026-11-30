@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -269,16 +270,9 @@ def build_latest_facts_table(
 
 
 def _load_vietcap_payload_sha_map(state: StateStore) -> dict[tuple[str, str], str]:
-    """Load optional 64-char raw payload SHA-256 receipts from ``vietcap_supplement``."""
-    db_path = getattr(state, "db_path", None)
-    if not isinstance(db_path, Path):
-        return {}
-    manifest_file = (
-        db_path.parent.parent
-        / "raw_disclosures"
-        / "vietcap_supplement"
-        / "receipts_manifest.json"
-    )
+    """Verify raw receipt hashes against the archived provider response bytes."""
+    archive_dir = state.path.parent.parent / "raw_disclosures" / "vietcap_supplement"
+    manifest_file = archive_dir / "receipts_manifest.json"
     if not manifest_file.is_file():
         return {}
     try:
@@ -293,9 +287,19 @@ def _load_vietcap_payload_sha_map(state: StateStore) -> dict[tuple[str, str], st
         if not isinstance(item, dict):
             continue
         tk = str(item.get("ticker") or "").strip().upper()
-        sec = sec_tag_map.get(str(item.get("section") or ""))
+        section = str(item.get("section") or "")
+        sec = sec_tag_map.get(section)
         sha = str(item.get("sha256") or "").strip().lower()
-        if tk and sec and len(sha) == 64:
+        if sec is None or not re.fullmatch(r"[A-Z0-9]{1,16}", tk):
+            continue
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            continue
+        try:
+            with (archive_dir / section / f"{tk}.json").open("rb") as stream:
+                actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError:
+            continue
+        if actual_sha == sha:
             out[(sec, tk)] = sha
     return out
 
@@ -322,8 +326,10 @@ def _build_vietcap_fallback_manifest_rows(
         parts = fid.split("_")
         sec_tag = parts[1] if len(parts) >= 3 and parts[0] == "vci" else ""
         payload_sha = payload_sha_map.get((sec_tag, tk))
-        if payload_sha is None:
-            payload_sha = hashlib.sha256(f"payload:{fid}".encode()).hexdigest()
+        # Provider-derived filing IDs contain the digest prefix of the response
+        # used for derivation. A later response for the same ticker is distinct.
+        if payload_sha is not None and parts[-1] != payload_sha[:12]:
+            payload_sha = None
 
         metric_items = sorted(
             (

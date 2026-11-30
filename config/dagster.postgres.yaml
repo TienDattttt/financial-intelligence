@@ -17,13 +17,9 @@ storage:
       port:
         env: FININTEL_PG_PORT
 
-run_coordinator:
-  module: dagster._core.run_coordinator
-  class: QueuedRunCoordinator
-  config:
-    max_concurrent_runs: 4
-
 concurrency:
+  runs:
+    max_concurrent_runs: 4
   pools:
     granularity: "op"
     default_limit: 4

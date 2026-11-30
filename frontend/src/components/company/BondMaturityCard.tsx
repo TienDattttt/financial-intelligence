@@ -60,7 +60,7 @@ export function BondMaturityCard({
           <Landmark className="size-4 text-accent-ink" aria-hidden="true" />
           <span>Áp lực đáo hạn trái phiếu 12 tháng</span>
         </CardTitle>
-        {data && data.has_outstanding_bonds ? (
+        {data?.has_bond_data && data.has_outstanding_bonds ? (
           <RiskBadge tone={pressure.tone} label={pressure.label} />
         ) : null}
       </CardHeader>
@@ -76,7 +76,11 @@ export function BondMaturityCard({
             message={errorMessage ?? "Không thể tải dữ liệu trái phiếu doanh nghiệp."}
             onRetry={onRetry}
           />
-        ) : !data || !data.has_outstanding_bonds ? (
+        ) : !data?.has_bond_data || data.outstanding_bond_vnd == null ? (
+          <p className="rounded-md border border-border bg-surface-muted/40 p-3 text-ink-muted">
+            Chưa có dữ liệu trái phiếu cho doanh nghiệp này.
+          </p>
+        ) : !data.has_outstanding_bonds ? (
           <div className="flex items-center gap-2 rounded-md border border-border bg-surface-muted/40 p-3 text-xs text-ink-muted">
             <CheckCircle2 className="size-4 shrink-0 text-risk-low" aria-hidden="true" />
             <span>Không có dư nợ trái phiếu lưu hành</span>

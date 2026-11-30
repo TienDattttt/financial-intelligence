@@ -31,7 +31,7 @@ import logging
 import os
 import pickle
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -1478,6 +1478,7 @@ def run_incremental_analytics_transform(
     state_path: Path | None = None,
     ml_config: MLTransformConfig | None = None,
     quality_config: QualityGateConfig | None = None,
+    on_quarantine: Callable[[pl.DataFrame], None] | None = None,
     market_prices: pl.DataFrame | None = None,
     persist_state: bool = False,
 ) -> TransformBundle:
@@ -1518,6 +1519,7 @@ def run_incremental_analytics_transform(
         facts,
         issuers=issuers,
         config=effective_qg,
+        on_quarantine=on_quarantine,
         run_id=run_id,
     )
 
@@ -1923,7 +1925,15 @@ def run_incremental_analytics_transform(
                 "total_ml_rows": int(ml_scores.height),
             }
         else:
-            ml_scores = pl.DataFrame(schema=ML_SCORES_SCHEMA)
+            # Classical screening rows carry no supervised PD or risk tier.
+            ml_scores = _score_ml_classical_fallback(
+                qg1.clean_facts, issuers, as_of=as_of, market_prices=market_prices
+            )
+            ml_run_manifest = {
+                "cadence_mode": "classical_screening_pending_model",
+                "retrained": False,
+                "total_ml_rows": ml_scores.height,
+            }
     else:
         ml_scores = pl.DataFrame(schema=ML_SCORES_SCHEMA)
 

@@ -50,7 +50,10 @@ export function CompanyHeader({
   statementScope,
   periodType,
   activePeriodEnd,
+  exportPeriodEndDate,
   isWatched,
+  watchlistBusy = false,
+  watchlistName,
   onToggleWatchlist,
   activeTab,
   onChangeTab,
@@ -66,7 +69,10 @@ export function CompanyHeader({
   statementScope: StatementScope;
   periodType: PeriodType;
   activePeriodEnd?: string | null;
+  exportPeriodEndDate?: string | null;
   isWatched: boolean;
+  watchlistBusy?: boolean;
+  watchlistName?: string;
   onToggleWatchlist: () => void;
   activeTab: CompanyTab;
   onChangeTab: (tab: CompanyTab) => void;
@@ -121,6 +127,9 @@ export function CompanyHeader({
             variant={isWatched ? "default" : "outline"}
             size="xs"
             onClick={onToggleWatchlist}
+            disabled={watchlistBusy}
+            aria-pressed={isWatched}
+            title={watchlistName}
           >
             <Bookmark className={cn("size-3.5", isWatched && "fill-current")} />
             <span>{isWatched ? "Đang theo dõi" : "Theo dõi"}</span>
@@ -137,6 +146,7 @@ export function CompanyHeader({
               statementScope,
               periodType,
               periodsLimit: 20,
+              periodEndDate: exportPeriodEndDate,
             })}
             xlsxFallbackFilename={`finintel-${ticker}.xlsx`}
             tearSheetHref={`/companies/${ticker}/tear-sheet`}

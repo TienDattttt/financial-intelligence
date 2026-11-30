@@ -67,13 +67,22 @@ from finintel.ingestion.disclosure_enricher import (
 )
 from finintel.ingestion.fhsc_oapi_adapter import FhscOapiAdapter
 from finintel.ingestion.file_adapter import FileAdapter
-from finintel.ingestion.hasher import canonical_content_sha256
 from finintel.ingestion.ssrf_guard import (
     MAX_HTML_JSON_BYTES,
     validate_https_allowlisted_url,
     validate_https_url_and_resolve_global_ips,
 )
-from finintel.pipeline.runner import StepContext, StepOutcome, StepStatus, TriggerMode
+from finintel.pipeline.fhsc_history import (
+    history_stop_predicate,
+    history_watermark_status,
+)
+from finintel.pipeline.runner import (
+    RunRequest,
+    StepContext,
+    StepOutcome,
+    StepStatus,
+    TriggerMode,
+)
 from finintel.pipeline.state_store import StateStore
 
 logger = logging.getLogger("finintel.pipeline.ingest")
@@ -968,6 +977,13 @@ class IngestHandler:
         self._incremental_lookback_years = _int_setting(
             self.settings, "incremental_lookback_years", 2, minimum=0
         )
+        self._initial_history_years = (
+            _int_setting(
+                self.settings, "initial_history_years", 6, minimum=1, maximum=30
+            )
+            if "initial_history_years" in self.settings
+            else None
+        )
         if "as_of_year" in self.settings and self._as_of_year is None:
             self._as_of_year = _int_setting(
                 self.settings, "as_of_year", 2026, minimum=1, maximum=9999
@@ -1229,57 +1245,14 @@ class IngestHandler:
             return self._as_of_year
         return datetime.now(UTC).year
 
-    def _build_early_stop_predicate(
-        self,
-        *,
-        as_of_year: int,
-        lookback_years: int,
-    ) -> Callable[[tuple[RawFiling, ...]], bool]:
-        cutoff_year = as_of_year - lookback_years
-
-        def should_early_stop(filings: tuple[RawFiling, ...]) -> bool:
-            if not filings:
-                return False
-            for filing in filings:
-                if filing.metadata.fiscal_year >= cutoff_year:
-                    return False
-            if not self.state.path.exists():
-                return False
-            try:
-                with self.state.connection() as conn:
-                    for filing in filings:
-                        meta = filing.metadata
-                        canonical = canonical_content_sha256(
-                            filing.metrics,
-                            meta.statement_scope,
-                            meta.period_end_date,
-                        )
-                        row = conn.execute(
-                            """SELECT 1 FROM filings_manifest
-                               WHERE source_provider = 'fhsc'
-                                 AND issuer_id = ?
-                                 AND statement_type = ?
-                                 AND statement_scope = ?
-                                 AND period_type = ?
-                                 AND period_end_date = ?
-                                 AND canonical_content_sha256 = ?
-                               LIMIT 1""",
-                            (
-                                meta.issuer_id,
-                                str(meta.statement_type),
-                                str(meta.statement_scope),
-                                str(meta.period_type),
-                                meta.period_end_date.isoformat(),
-                                canonical,
-                            ),
-                        ).fetchone()
-                        if row is None:
-                            return False
-            except sqlite3.OperationalError:
-                return False
-            return True
-
-        return should_early_stop
+    def _initial_history_start(self, request: RunRequest) -> int | None:
+        if (
+            self._initial_history_years is None
+            or request.trigger_mode != TriggerMode.SCHEDULED_CRON
+            or request.period is not None
+        ):
+            return None
+        return self._effective_as_of_year() - self._initial_history_years
 
     def _load_manifest_period_end_dates(
         self, target_tickers: Sequence[str]
@@ -1581,11 +1554,18 @@ class IngestHandler:
                     and bundle.pagination_status in _TERMINAL_FHSC_STATUSES
                 ):
                     if bundle.pagination_status != "COMPLETE" or provider_deferred == 0:
+                        status = history_watermark_status(
+                            self.state,
+                            provider,
+                            bundle,
+                            self._initial_history_start(context.request),
+                            provider_deferred,
+                        )
                         self.state.record_fhsc_watermark(
                             provider.ticker,
                             str(provider.statement_type),
                             str(provider.period_type),
-                            bundle.pagination_status,
+                            status,
                             run_id=context.run_id,
                         )
                 for filing in bundle.filings:
@@ -1637,6 +1617,8 @@ class IngestHandler:
             status,
             issuer_id=next(iter(issuers)) if len(issuers) == 1 else None,
             filing_id=single_filing,
+            new_filings=new_filings,
+            upgraded_filings=enrichment_upgraded,
         )
 
     def _providers(self, context: StepContext) -> Iterator[FinancialStatementProvider]:
@@ -1670,6 +1652,7 @@ class IngestHandler:
             quarter = int(period[-1]) if "-Q" in period else None
             periods = (PeriodType.ANNUAL if quarter is None else PeriodType.QUARTER,)
         as_of_year = self._effective_as_of_year()
+        initial_history_start = self._initial_history_start(context.request)
         allow_early_stop = (
             context.request.trigger_mode != TriggerMode.BACKFILL and period is None
         )
@@ -1793,12 +1776,15 @@ class IngestHandler:
                     early_stop_pred: Callable[[tuple[RawFiling, ...]], bool] | None = (
                         None
                     )
-                    if allow_early_stop and self.state.has_complete_fhsc_watermark(
-                        ticker, str(statement), str(period_type)
-                    ):
-                        early_stop_pred = self._build_early_stop_predicate(
+                    if allow_early_stop:
+                        early_stop_pred = history_stop_predicate(
+                            self.state,
+                            ticker,
+                            statement,
+                            period_type,
                             as_of_year=as_of_year,
                             lookback_years=self._incremental_lookback_years,
+                            initial_history_start=initial_history_start,
                         )
 
                     checkpoint_path: Path | None = None

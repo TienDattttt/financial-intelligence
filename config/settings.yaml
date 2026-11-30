@@ -14,7 +14,11 @@ storage:
     min_snapshot_age_seconds: 3600
     curated_keep_runs: 2
   publish_unmapped: false
-ingestion: {}
+ingestion:
+  infer_calendar_schedule: true
+  default_statement_scope: CONSOLIDATED
+  # Bound the first scheduled sync. Dagster backfills can still collect full history.
+  initial_history_years: 6
 serving:
   cors_origins: []
   ducklake_pg_dsn_env: FININTEL_DUCKLAKE_PG_DSN
@@ -22,6 +26,7 @@ serving:
 orchestration:
   data_root_env: FININTEL_DATA_ROOT
   disclosure_fetch_online_env: FININTEL_DISCLOSURE_FETCH_ONLINE
+  # FININTEL_BCTC_FEED_URL can supply a vetted Vietcap/CafeF disclosure feed.
   universe_tickers_path: universe_tickers.yaml
   max_partitions_per_run: 5
   year_round_watermark_sweep: true

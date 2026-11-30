@@ -7,7 +7,15 @@ import {
   useMutation,
   useQuery,
 } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api-client";
 import { authApi, workspaceApi } from "@/lib/auth-api";
+import {
+  getWatchlistServerSnapshot,
+  getWatchlistSnapshot,
+  selectWorkspaceWatchlist,
+  subscribePreferences,
+  toggleWatchlistTicker,
+} from "@/lib/watchlist-store";
 
 export const AUTH_SESSION_QUERY_KEY = ["auth", "session"] as const;
 export const WORKSPACE_WATCHLISTS_QUERY_KEY = ["workspace", "watchlists"] as const;
@@ -47,6 +55,71 @@ export function useServerWatchlists(enabled: boolean) {
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
+}
+
+export function useWatchlistWorkspace() {
+  const client = useOptionalQueryClient();
+  const session = useAuthSession();
+  const isAuthenticated = session.data?.authenticated === true;
+  const isGuest = session.data?.authenticated === false || !client;
+  const lists = useServerWatchlists(isAuthenticated);
+  const localTickers = React.useSyncExternalStore(
+    subscribePreferences,
+    getWatchlistSnapshot,
+    getWatchlistServerSnapshot,
+  );
+  const defaultWatchlist = selectWorkspaceWatchlist(lists.data?.watchlists ?? []);
+  const lock = React.useRef(false);
+  const handleToggleMutation = useMutation({
+    mutationFn: async (ticker: string) => {
+      if (!defaultWatchlist) {
+        const { watchlist } = await workspaceApi.importLocalWatchlist([ticker]);
+        if (!watchlist.items.includes(ticker)) throw new Error("Danh mục theo dõi đã đầy.");
+      } else if (defaultWatchlist.items.includes(ticker)) {
+        await workspaceApi.removeTicker(defaultWatchlist.watchlist_id, ticker);
+      } else {
+        await workspaceApi.addTicker(defaultWatchlist.watchlist_id, ticker);
+      }
+    },
+    onSettled: async () => {
+      try {
+        await client?.invalidateQueries({ queryKey: WORKSPACE_WATCHLISTS_QUERY_KEY });
+      } finally {
+        lock.current = false;
+      }
+    },
+  }, client ?? FALLBACK_QUERY_CLIENT);
+  const isReady = isGuest || (isAuthenticated && lists.isSuccess);
+  const { mutate, isPending } = handleToggleMutation;
+  const toggleTicker = React.useCallback((ticker: string) => {
+    if (!isReady || lock.current) return;
+    if (isGuest) {
+      toggleWatchlistTicker(ticker);
+    } else {
+      lock.current = true;
+      mutate(ticker);
+    }
+  }, [isGuest, isReady, mutate]);
+
+  return {
+    defaultWatchlist,
+    serverWatchlists: isAuthenticated ? lists.data?.watchlists ?? [] : [],
+    tickers: isGuest ? localTickers : defaultWatchlist?.items ?? getWatchlistServerSnapshot(),
+    targetName: isGuest ? "Danh sách theo dõi trên trình duyệt" : defaultWatchlist?.name ?? "Danh sách mặc định",
+    isAuthenticated,
+    isGuest,
+    isReady,
+    isPending,
+    error: session.isError || (isAuthenticated && lists.isError)
+      ? "Không thể tải danh sách theo dõi."
+      : handleToggleMutation.error instanceof ApiError
+        ? handleToggleMutation.error.message
+        : handleToggleMutation.isError
+          ? "Không thể cập nhật danh sách theo dõi."
+          : null,
+    retry: isAuthenticated ? lists.refetch : session.refetch,
+    toggleTicker,
+  };
 }
 
 export function useTickerAnalystNotes(ticker: string | null, enabled: boolean) {

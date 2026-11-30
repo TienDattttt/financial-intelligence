@@ -28,6 +28,7 @@ from finintel.orchestration.assets import (  # noqa: E402
     quarterly_ml_retrain_job,
     quarterly_ml_retrain_schedule,
     raw_fhsc_filings,
+    raw_public_disclosures,
     seasonal_ingestion_schedule,
 )
 from finintel.orchestration.checks import ALL_ASSET_CHECKS  # noqa: E402
@@ -916,12 +917,24 @@ def test_task04_downstream_publish_sensor_caps_retries_at_3_on_qg2_failure(
     with dg.DagsterInstance.ephemeral() as instance:
         sync_corporate_ticker_partitions(instance, paths_res.resolved_issuers_path())
         instance.report_runless_asset_event(
-            dg.AssetMaterialization(asset_key=raw_fhsc_filings.key, partition="FPT")
+            dg.AssetMaterialization(
+                asset_key=raw_public_disclosures.key,
+                partition="FPT",
+                metadata={"status": "ENRICHED", "upgraded_filings": 1},
+            )
         )
 
         cursor: str | None = None
         emitted_keys: list[str] = []
         for attempt in (1, 2, 3):
+            if attempt > 1:
+                instance.report_runless_asset_event(
+                    dg.AssetMaterialization(
+                        asset_key=raw_fhsc_filings.key,
+                        partition="FPT",
+                        metadata={"status": "SKIPPED_UNCHANGED", "new_filings": 0},
+                    )
+                )
             ctx = dg.build_sensor_context(instance=instance, cursor=cursor)
             res = downstream_publish_sensor.evaluate_tick(ctx)
             assert res.run_requests is not None and len(res.run_requests) == 1, (
@@ -944,6 +957,92 @@ def test_task04_downstream_publish_sensor_caps_retries_at_3_on_qg2_failure(
         res_halted = downstream_publish_sensor.evaluate_tick(ctx_halted)
         assert res_halted.run_requests is not None and len(res_halted.run_requests) == 0
         assert res_halted.skip_message is not None and "3" in res_halted.skip_message
+
+
+def test_downstream_publish_ignores_noop_materializations() -> None:
+    with dg.DagsterInstance.ephemeral() as instance:
+        instance.report_runless_asset_event(
+            dg.AssetMaterialization(
+                asset_key=raw_fhsc_filings.key,
+                partition="FPT",
+                metadata={"status": "SUCCEEDED", "new_filings": 0},
+            )
+        )
+        instance.report_runless_asset_event(
+            dg.AssetMaterialization(
+                asset_key=raw_public_disclosures.key,
+                partition="FPT",
+                metadata={"status": "ENRICHED", "upgraded_filings": 0},
+            )
+        )
+        ctx = dg.build_sensor_context(instance=instance)
+        result = downstream_publish_sensor.evaluate_tick(ctx)
+        assert result.run_requests == []
+        assert result.cursor is not None
+
+
+def test_downstream_publish_recovers_durable_writes_after_incomplete_sweep() -> None:
+    with dg.DagsterInstance.ephemeral() as instance:
+        instance.report_runless_asset_event(
+            dg.AssetMaterialization(
+                asset_key=raw_fhsc_filings.key,
+                partition="FPT",
+                metadata={
+                    "status": "INCOMPLETE",
+                    "new_filings": 2,
+                    "archive_revision": 2,
+                },
+            )
+        )
+        result = downstream_publish_sensor.evaluate_tick(
+            dg.build_sensor_context(instance=instance)
+        )
+        assert result.run_requests == []
+
+        for status, revision, should_publish in [
+            ("SKIPPED_UNCHANGED", 2, True),
+            ("SUCCEEDED", 2, False),
+            ("SUCCEEDED", 3, True),
+        ]:
+            instance.report_runless_asset_event(
+                dg.AssetMaterialization(
+                    asset_key=raw_fhsc_filings.key,
+                    partition="FPT",
+                    metadata={
+                        "status": status,
+                        "new_filings": 0,
+                        "archive_revision": revision,
+                    },
+                )
+            )
+            result = downstream_publish_sensor.evaluate_tick(
+                dg.build_sensor_context(instance=instance, cursor=result.cursor)
+            )
+            assert bool(result.run_requests) == should_publish
+
+
+def test_initial_ml_schedule_waits_for_financial_data_on_a_fresh_instance(
+    tmp_path: Path,
+) -> None:
+    paths_res = FinIntelPathsResource(project_root=str(tmp_path), data_root="data")
+    state_res = StateStoreResource(
+        state_path=str(tmp_path / "data/metadata/state.sqlite")
+    )
+    with dg.DagsterInstance.ephemeral() as instance:
+        schedule = defs.get_schedule_def("initial_ml_retrain_schedule")
+        context = dg.build_schedule_context(
+            instance=instance,
+            scheduled_execution_time=datetime(
+                2026, 11, 29, 2, 15, tzinfo=timezone_vn()
+            ),
+            resources={"paths": paths_res, "state": state_res},
+            repository_def=defs.get_repository_def(),
+        )
+        result = schedule.evaluate_tick(context)
+        assert result.run_requests == []
+        assert (
+            result.skip_message is not None and "financial data" in result.skip_message
+        )
 
 
 def test_task04_ticker_sweep_watermarks_30min_covers_universe_deterministically(
@@ -982,6 +1081,12 @@ def test_task04_ticker_sweep_watermarks_30min_covers_universe_deterministically(
             res = seasonal_ingestion_schedule.evaluate_tick(ctx)
             assert res.run_requests is not None and len(res.run_requests) == 5
             batches.append([str(r.partition_key) for r in res.run_requests])
+            if slot_idx == 0:
+                assert state_store.list_ticker_sweep_watermarks() == {}
+            # A successful FHSC run, rather than a schedule evaluation, advances the sweep.
+            state_store.record_ticker_sweep_batch(
+                batches[-1], swept_at=t_exec.isoformat()
+            )
 
         assert batches[0] == ["T01", "T02", "T03", "T04", "T05"]
         assert batches[1] == ["T06", "T07", "T08", "T09", "T10"]

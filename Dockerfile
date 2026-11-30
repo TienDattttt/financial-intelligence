@@ -27,4 +27,4 @@ ENV PYTHONPATH=/app/src \
 
 USER finintel
 
-CMD ["uv", "run", "--no-sync", "dagster-daemon", "run", "-m", "finintel.orchestration.definitions"]
+CMD ["uv", "run", "--no-sync", "granian", "--interface", "asgi", "--host", "0.0.0.0", "--port", "8000", "finintel.serving.api:app"]

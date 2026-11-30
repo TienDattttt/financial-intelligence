@@ -55,10 +55,12 @@ from finintel.ops.schemas import (
     SuggestedPeerItem,
     SuggestedPeersResponse,
 )
+from finintel.quality.io import read_quarantine_forensics
 from finintel.serving.dependencies import get_db_cursor, get_query_service
 from finintel.serving.queries import DashboardQueryService, PeriodType, StatementScope
 from finintel.serving.queries.company import RATIO_LINEAGE_CATALOG
 from finintel.storage.schemas import (
+    AUDIT_QUARANTINE_KEY,
     AUDIT_QUARANTINE_TABLE,
     BENCHMARKS_TABLE,
     ML_SCORES_TABLE,
@@ -529,22 +531,40 @@ def create_ops_router(
         service: DashboardQueryService = Depends(get_query_service),
     ) -> OpsQaQueueResponse:
         qa_svc = _qa_service()
-        with service.repository.snapshot_session(connection=cursor) as pinned:
-            snap_meta = pinned.get_snapshot_metadata(connection=cursor)
-            snap_id = (
-                str(snap_meta["snapshot_id"])
-                if snap_meta.get("snapshot_id") is not None
-                else None
+        snap_id: str | None = None
+        quarantine, issuers = pl.DataFrame(), pl.DataFrame()
+        try:
+            with service.repository.snapshot_session(connection=cursor) as pinned:
+                snap_meta = pinned.get_snapshot_metadata(connection=cursor)
+                if snap_meta.get("snapshot_id") is not None:
+                    snap_id = str(snap_meta["snapshot_id"])
+                quarantine = _read_optional_table(
+                    pinned, AUDIT_QUARANTINE_TABLE, connection=cursor
+                )
+                issuers = _read_optional_table(
+                    pinned,
+                    "issuers.parquet",
+                    columns=["issuer_id", "ticker"],
+                    connection=cursor,
+                )
+        except FileNotFoundError:
+            pass
+
+        curated_root = service.repository._source / "curated"
+        retained = read_quarantine_forensics(curated_root / "quality")
+        if not retained.is_empty():
+            quarantine = (
+                retained
+                if quarantine.is_empty()
+                else pl.concat([quarantine, retained], how="diagonal_relaxed").unique(
+                    subset=AUDIT_QUARANTINE_KEY, keep="last"
+                )
             )
-            quarantine = _read_optional_table(
-                pinned, AUDIT_QUARANTINE_TABLE, connection=cursor
-            )
-            issuers = _read_optional_table(
-                pinned,
-                "issuers.parquet",
-                columns=["issuer_id", "ticker"],
-                connection=cursor,
-            )
+            if (
+                issuers.is_empty()
+                and (issuer_path := curated_root / "issuers.parquet").is_file()
+            ):
+                issuers = pl.read_parquet(issuer_path, columns=["issuer_id", "ticker"])
 
         ticker_by_id: dict[str, str] = {}
         if not issuers.is_empty():

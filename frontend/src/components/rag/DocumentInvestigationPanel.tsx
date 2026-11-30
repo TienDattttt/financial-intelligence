@@ -77,13 +77,18 @@ export function getRedFlagPresetQuestion(flagCode: string): string | null {
   return found ? found.question : null;
 }
 
-export function getSafeDocumentUrl(rawUrl: string | null | undefined): string | null {
+export function getSafeDocumentUrl(rawUrl: string | null | undefined, pageNo?: number): string | null {
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      if (pageNo && Number.isInteger(pageNo) && pageNo > 0) {
+        const params = new URLSearchParams(parsed.hash.slice(1));
+        params.delete("page");
+        parsed.hash = new URLSearchParams([["page", String(pageNo)], ...params]).toString();
+      }
       return parsed.toString();
     }
     return null;
@@ -139,7 +144,7 @@ export type AnswerToken =
 
 const INTERNAL_FILING_ID_RE = /\b[A-Z0-9]{1,16}_FY\d{4}_[A-Z]+_[0-9a-f]{8,}\b/g;
 const BRACKET_CITATION_RE = /\[([^\]]+)\]/g;
-const PAGE_IN_BRACKET_RE = /(?:trang|tr\.?|page)\s*(\d{1,4})/i;
+const PAGE_IN_BRACKET_RE = /^(.+?),\s*(?:trang|tr\.?|page)\s*(\d{1,4})\s*$/i;
 const INDEX_IN_BRACKET_RE = /^(\d{1,2})$/;
 
 export function tokenizeAnswerWithCitations(
@@ -166,8 +171,17 @@ export function tokenizeAnswerWithCitations(
     } else {
       const pageMatch = inner.match(PAGE_IN_BRACKET_RE);
       if (pageMatch) {
-        const pageNo = Number(pageMatch[1]);
-        matchedCitationIdx = citations.findIndex((c) => c.page_no === pageNo);
+        const identity = pageMatch[1].trim().replace(/\s+/g, " ").toLowerCase();
+        const pageNo = Number(pageMatch[2]);
+        const generic = identity === "tài liệu" || identity === "bctc";
+        const matching = citations.flatMap((citation, index) => (
+          citation.page_no === pageNo && (generic || [citation.filing_id, citation.document_title].some((value) => value.trim().replace(/\s+/g, " ").toLowerCase() === identity))
+            ? [{ index, filingId: citation.filing_id }]
+            : []
+        ));
+        if (new Set(matching.map((item) => item.filingId)).size === 1) {
+          matchedCitationIdx = matching[0].index;
+        }
       }
     }
 
@@ -819,7 +833,7 @@ export function DocumentInvestigationPanel({
                 {result.citations.map((cit, idx) => {
                   const isSelected = selectedCitationIndex === idx;
                   const sourceDoc = docByFilingId.get(cit.filing_id);
-                  const safeUrl = getSafeDocumentUrl(sourceDoc?.source_url);
+                  const safeUrl = getSafeDocumentUrl(sourceDoc?.source_url, cit.page_no);
                   const scopeLabel =
                     STATEMENT_SCOPE_LABELS[cit.statement_scope] ?? "Hợp nhất";
                   return (

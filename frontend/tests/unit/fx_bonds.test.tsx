@@ -232,6 +232,25 @@ describe("V3-33 FX Stress Test UI & BondMaturityCard", () => {
 
     rerender(
       <BondMaturityCard
+        data={makeBondSignal({
+          has_bond_data: false,
+          has_outstanding_bonds: false,
+          outstanding_bond_vnd: null,
+          bond_maturity_12m_vnd: null,
+          bond_maturity_to_cash_ratio: null,
+          bond_payment_delay_flag: false,
+          liquidity_pressure_status: "NO_BONDS",
+        })}
+        isLoading={false}
+        isError={false}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Chưa có dữ liệu trái phiếu cho doanh nghiệp này.")).toBeTruthy();
+    expect(screen.queryByText("Không có dư nợ trái phiếu lưu hành")).toBeNull();
+
+    rerender(
+      <BondMaturityCard
         data={undefined}
         isLoading={false}
         isError={true}

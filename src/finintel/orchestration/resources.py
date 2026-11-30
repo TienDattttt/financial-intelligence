@@ -31,6 +31,7 @@ import yaml  # type: ignore[import-untyped]
 from pydantic import PrivateAttr
 
 from finintel.exceptions import ContractViolationError
+from finintel.ingestion.issuer_bootstrap import bootstrap_issuer_reference
 from finintel.ingestion.ssrf_guard import MAX_HTML_JSON_BYTES
 from finintel.pipeline.ingest import (
     DEFAULT_CAFEF_URL_TEMPLATE,
@@ -883,15 +884,45 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional universe_tickers.yaml fallback path.",
     )
     parser.add_argument(
+        "--issuer-catalog",
+        type=Path,
+        help="Replay an archived FHSC issuer catalog for a new data root.",
+    )
+    parser.add_argument(
+        "--issuer-catalog-as-of",
+        type=date.fromisoformat,
+        help="Original industry snapshot date of the archived issuer catalog.",
+    )
+    parser.add_argument(
         "--prune-removed",
         action="store_true",
         help="Remove stale dynamic partitions absent from the ticker manifest.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
+    from finintel.orchestration.partitions import (
+        DEFAULT_UNIVERSE_TICKERS_PATH,
+        load_universe_tickers_yaml,
+    )
+
+    paths = FinIntelPathsResource()
+    issuers_path = args.issuers_path or paths.resolved_issuers_path()
+    universe_path = args.universe_tickers_path or DEFAULT_UNIVERSE_TICKERS_PATH
+    if not issuers_path.is_file():
+        lock_path = StateStoreResource().pipeline_lock_path()
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with pipeline_write_lock(lock_path):
+            if not issuers_path.is_file():
+                bootstrap_issuer_reference(
+                    issuers_path,
+                    tickers=load_universe_tickers_yaml(universe_path),
+                    state=StateStoreResource().get_store(),
+                    archived_catalog=args.issuer_catalog,
+                    archive_as_of=args.issuer_catalog_as_of,
+                )
     summary = bootstrap_dagster_instance(
         dagster_home=args.dagster_home,
-        issuers_path=args.issuers_path,
-        universe_tickers_path=args.universe_tickers_path,
+        issuers_path=issuers_path,
+        universe_tickers_path=universe_path,
         prune_removed=args.prune_removed,
     )
     print(json.dumps(summary, ensure_ascii=False))

@@ -20,11 +20,13 @@ from finintel.rag import _gemini
 from finintel.rag.investigator import (
     _INVESTIGATOR_SYSTEM_PROMPT,
     ABSTENTION_FALLBACK_VN,
+    CitationEvidence,
     GroundedDocumentInvestigator,
     PromptInjectionError,
     _build_grounded_user_prompt,
     build_rag_cache_key,
     sanitize_user_question,
+    verify_answer_grounding,
     verify_verbatim_excerpt,
 )
 from finintel.rag.parser import DEFAULT_PARSED_CACHE_DIR, detect_section_title
@@ -105,6 +107,30 @@ def _make_stub_investigator(
 # ---------------------------------------------------------------------------
 # P0-1: Verbatim Grounding, VAS Negative Sign Preservation, Page Check, Escape, Timeout
 # ---------------------------------------------------------------------------
+
+
+def test_citation_requires_verified_document_and_page_inline() -> None:
+    citation = CitationEvidence(
+        filing_id="POM_FY2022_CONSOLIDATED_15b83674821f",
+        document_title="Báo cáo tài chính hợp nhất năm 2022 (đã kiểm toán)",
+        fiscal_year=2022,
+        statement_scope="CONSOLIDATED",
+        page_no=7,
+        section_title="Báo cáo kết quả hoạt động kinh doanh hợp nhất",
+        unit_scale="VND",
+        verbatim_excerpt="Lợi nhuận sau thuế là (1.079.868.045.668) VND.",
+        vector_similarity=0.85,
+        rrf_score=0.03,
+    )
+    claim = "Lợi nhuận sau thuế là (1.079.868.045.668) VND"
+
+    assert not verify_answer_grounding(f"{claim}.", [citation])[0]
+    assert not verify_answer_grounding(
+        f"{claim} [Báo cáo năm 2023, Trang 7].", [citation]
+    )[0]
+    assert verify_answer_grounding(
+        f"{claim} [{citation.document_title}, Trang 7].", [citation]
+    )[0]
 
 
 def test_p0_1_verify_verbatim_excerpt_rejects_sign_flip_and_fuzzy_overlap() -> None:

@@ -168,6 +168,8 @@ class OverviewQueryMixin(_QueryServiceBase):
         *,
         statement_scope: str | None = None,
         limit: int = 100,
+        period_type: str | None = None,
+        period_end_on_or_before: date | None = None,
         connection: duckdb.DuckDBPyConnection | None = None,
     ) -> tuple[str, list[dict[str, object]]]:
         """Return audit status, audit opinion, and revision history for an issuer."""
@@ -218,6 +220,13 @@ class OverviewQueryMixin(_QueryServiceBase):
             filters: dict[str, object] = {"issuer_id": issuer_id}
             if statement_scope is not None and "statement_scope" in avail_cols:
                 filters["statement_scope"] = statement_scope
+            if period_type is not None and "period_type" in avail_cols:
+                filters["period_type"] = period_type
+            if (
+                period_end_on_or_before is not None
+                and "period_end_date" not in avail_cols
+            ):
+                return issuer_id, []
 
             df = pinned.read_table(
                 source_table,
@@ -227,6 +236,8 @@ class OverviewQueryMixin(_QueryServiceBase):
             )
             if df.is_empty():
                 return issuer_id, []
+            if period_end_on_or_before is not None:
+                df = df.filter(pl.col("period_end_date") <= period_end_on_or_before)
 
             unique_subset = [
                 col for col in ("filing_id", "statement_type") if col in df.columns

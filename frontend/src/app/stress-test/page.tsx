@@ -28,6 +28,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { Input } from "@/components/ui/primitives";
+import { WorkspaceWatchlistSelect, WorkspaceWatchlistStatus } from "@/components/watchlist/WorkspaceWatchlistControls";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
 import { apiClient } from "@/lib/api-client";
 import { PERIOD_TYPE_LABELS, STATEMENT_SCOPE_LABELS } from "@/lib/domain-labels";
@@ -50,11 +51,8 @@ import {
   type StressScope,
 } from "@/lib/stress-test-helpers";
 import { cn } from "@/lib/utils";
-import {
-  getWatchlistServerSnapshot,
-  getWatchlistSnapshot,
-  subscribePreferences,
-} from "@/lib/watchlist-store";
+import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { selectWorkspaceWatchlist } from "@/lib/watchlist-store";
 import type { StressScenarioRequest, StressTestResponse } from "@/types/api";
 
 const PRIORITY_CORPORATE_TICKERS = [
@@ -77,11 +75,8 @@ function StressTestContent() {
   const searchParams = useSearchParams();
   const { statementScope, periodType, queryPeriodEndDate = null, cacheSnapshotKey } = useAppState();
 
-  const localWatchlist = React.useSyncExternalStore(
-    subscribePreferences,
-    getWatchlistSnapshot,
-    getWatchlistServerSnapshot,
-  );
+  const watchlist = useWatchlistWorkspace();
+  const [selectedWatchlistId, setSelectedWatchlistId] = React.useState<string | null>(null);
 
   const [initialUrlParsed] = React.useState(() =>
     parseStressUrlParams(searchParams, STRESS_PRESETS[1].values),
@@ -122,16 +117,10 @@ function StressTestContent() {
 
   const issuersQuery = useAllIssuers(cacheSnapshotKey);
 
-  const effectiveWatchlistTickers = React.useMemo(
-    () => sharedWatchlistTickers ?? localWatchlist,
-    [localWatchlist, sharedWatchlistTickers],
-  );
-
-  const usingSharedWatchlist = React.useMemo(() => {
-    if (scope !== "WATCHLIST" || !sharedWatchlistTickers) return false;
-    if (sharedWatchlistTickers.length !== localWatchlist.length) return true;
-    return sharedWatchlistTickers.some((t, idx) => t !== localWatchlist[idx]);
-  }, [localWatchlist, scope, sharedWatchlistTickers]);
+  const selectedWatchlist = selectWorkspaceWatchlist(watchlist.serverWatchlists, selectedWatchlistId);
+  const personalWatchlistTickers = selectedWatchlist?.items ?? watchlist.tickers;
+  const effectiveWatchlistTickers = sharedWatchlistTickers ?? personalWatchlistTickers;
+  const usingSharedWatchlist = scope === "WATCHLIST" && sharedWatchlistTickers !== null;
 
   const activeTickers = React.useMemo<string[] | null>(() => {
     if (scope === "MARKET") return null;
@@ -149,7 +138,7 @@ function StressTestContent() {
     const nextParams = serializeStressUrlParams({
       scope,
       companyTicker,
-      watchlistTickers: effectiveWatchlistTickers,
+      watchlistTickers: sharedWatchlistTickers ?? [],
       shocks,
     });
     const nextQs = nextParams.toString();
@@ -159,7 +148,7 @@ function StressTestContent() {
     }
   }, [
     companyTicker,
-    effectiveWatchlistTickers,
+    sharedWatchlistTickers,
     pathname,
     router,
     scope,
@@ -374,7 +363,14 @@ function StressTestContent() {
 
   const handleCopyShareLink = async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const link = new URL(window.location.href);
+      link.search = serializeStressUrlParams({
+        scope,
+        companyTicker,
+        watchlistTickers: effectiveWatchlistTickers,
+        shocks,
+      }).toString();
+      await navigator.clipboard.writeText(link.href);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
     } catch {
@@ -662,10 +658,13 @@ function StressTestContent() {
 
           {scope === "WATCHLIST" ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-xs">
+              {!usingSharedWatchlist ? <WorkspaceWatchlistSelect lists={watchlist.serverWatchlists} selectedId={selectedWatchlist?.watchlist_id} onSelect={setSelectedWatchlistId} /> : null}
               <div className="flex flex-wrap items-center gap-1.5">
                 {effectiveWatchlistTickers.length > 0 ? (
                   <>
-                    <span className="text-ink-muted">Mã trong danh mục:</span>
+                    <span className="text-ink-muted">
+                      {usingSharedWatchlist ? "Mã từ liên kết chia sẻ" : "Mã trong danh mục"}
+                    </span>
                     {effectiveWatchlistTickers.slice(0, 12).map((t) => (
                       <Link
                         key={t}
@@ -681,11 +680,13 @@ function StressTestContent() {
                       </span>
                     ) : null}
                   </>
-                ) : (
+                ) : watchlist.isReady ? (
                   <span className="text-ink-muted">
-                    Danh sách theo dõi trên trình duyệt hiện đang trống.
+                    {watchlist.isGuest
+                      ? "Danh sách theo dõi trên trình duyệt hiện đang trống."
+                      : "Danh mục theo dõi hiện đang trống."}
                   </span>
-                )}
+                ) : <WorkspaceWatchlistStatus workspace={watchlist} />}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -696,7 +697,7 @@ function StressTestContent() {
                     size="xs"
                     onClick={() => setSharedWatchlistTickers(null)}
                   >
-                    Dùng Watchlist cá nhân ({localWatchlist.length} mã)
+                    Dùng danh mục cá nhân ({personalWatchlistTickers.length} mã)
                   </Button>
                 ) : null}
                 <Link

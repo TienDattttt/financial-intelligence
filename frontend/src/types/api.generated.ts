@@ -7623,6 +7623,7 @@ export interface operations {
                 statement_scope?: "CONSOLIDATED" | "SEPARATE";
                 period_type?: "QUARTER" | "ANNUAL";
                 periods_limit?: number;
+                period_end_date?: string | null;
             };
             header?: never;
             path: {

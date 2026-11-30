@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from datetime import date
 from pathlib import Path
@@ -165,6 +166,32 @@ def test_nfr04_health_live_ready_metrics_and_deleted_parquet_returns_503(
         r_health_down = client.get("/api/v1/health")
         assert r_health_down.status_code == 503
         assert r_health_down.json()["status"] == "degraded"
+
+
+def test_storage_health_returns_503_when_postgres_pointer_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("psycopg")
+    clear_repository_caches()
+    dsn_env = "FININTEL_TEST_UNREACHABLE_POINTER_DSN"
+    with socket.socket() as reserved_port:
+        reserved_port.bind(("127.0.0.1", 0))
+        port = reserved_port.getsockname()[1]
+        monkeypatch.setenv(dsn_env, f"postgresql://127.0.0.1:{port}/ducklake_catalog")
+        repository = ParquetRepository(
+            tmp_path,
+            backend="parquet",
+            catalog_driver="postgres",
+            postgres_dsn_env=dsn_env,
+        )
+        with TestClient(create_app(repository=repository, valkey_url="")) as client:
+            assert client.get("/health/live").status_code == 200
+            ready = client.get("/health/ready")
+            health = client.get("/api/v1/health")
+            assert ready.status_code == 503, ready.text
+            assert ready.json()["status"] == "unready"
+            assert health.status_code == 503, health.text
+            assert health.json()["status"] == "degraded"
 
 
 def test_nfr03_stress_bulkhead_middleware_and_liveness_non_blocking(

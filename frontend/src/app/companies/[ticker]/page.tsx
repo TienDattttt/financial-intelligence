@@ -48,14 +48,12 @@ import {
 import { formatCreditTrio } from "@/lib/domain-labels";
 import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPeriodLabel } from "@/lib/format";
+import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
 import {
   getDensityServerSnapshot,
   getDensitySnapshot,
-  getWatchlistServerSnapshot,
-  getWatchlistSnapshot,
   setLastViewedTicker,
   subscribePreferences,
-  toggleWatchlistTicker,
 } from "@/lib/watchlist-store";
 import type { RatioDictionaryItem, RatioName, StatementType } from "@/types/api";
 
@@ -106,17 +104,13 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   const isRagEnabled = ragAvailable ?? true;
   const { palette } = useChartTheme();
 
-  const watchlist = React.useSyncExternalStore(
-    subscribePreferences,
-    getWatchlistSnapshot,
-    getWatchlistServerSnapshot,
-  );
+  const watchlist = useWatchlistWorkspace();
   const density = React.useSyncExternalStore(
     subscribePreferences,
     getDensitySnapshot,
     getDensityServerSnapshot,
   );
-  const isWatched = watchlist.includes(ticker);
+  const isWatched = watchlist.tickers.includes(ticker);
 
   const rawTab = searchParams.get("tab") as CompanyTab | null;
   const activeTab: CompanyTab =
@@ -639,12 +633,26 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
         statementScope={statementScope}
         periodType={periodType}
         activePeriodEnd={activePeriodEnd}
+        exportPeriodEndDate={periodEndDate}
         isWatched={isWatched}
-        onToggleWatchlist={() => toggleWatchlistTicker(profile.ticker)}
+        watchlistBusy={!watchlist.isReady || watchlist.isPending}
+        watchlistName={watchlist.targetName}
+        onToggleWatchlist={() => watchlist.toggleTicker(profile.ticker)}
         activeTab={activeTab}
         onChangeTab={(tab) => setTabAndParams(tab)}
         ragAvailable={isRagEnabled}
       />
+
+      {watchlist.error ? (
+        <p className="text-xs text-risk-high" role="alert">
+          {watchlist.error}{" "}
+          {!watchlist.isReady ? (
+            <button type="button" className="underline underline-offset-2" onClick={() => void watchlist.retry()}>
+              Thử lại
+            </button>
+          ) : null}
+        </p>
+      ) : null}
 
       <DataCoverageNotice
         ticker={profile.ticker}

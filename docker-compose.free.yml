@@ -1,13 +1,13 @@
 # FinIntel V3.0 — Free Cloud Production Stack ($0/month, OCI Always Free)
 # Target Host: Oracle Cloud (OCI) Always Free Ampere A1 (2 ARM64 OCPUs / 12 GB RAM / 200 GB Disk)
-# Hard Memory Budget: 128M + 256M + 2048M + 2048M + 2560M + 512M = 7552M (< 8 GB),
+# Hard Memory Budget: 128M + 256M + 2048M + 2048M + 2560M + 512M + 64M = 7616M (< 8 GB),
 # leaving > 4 GB headroom for Linux OS, page cache, and DuckDB bursts.
 #
 # Security Invariants:
 #   - ONLY Caddy exposes public ports (80/443).
 #   - Postgres, Valkey, and dagster-webserver reside strictly inside `internal_net` (internal: true).
 #   - `api` and `dagster-daemon` join `internal_net` + `egress_net` (outbound R2/FHSC/Gemini, zero host ports).
-#   - Access Dagster UI strictly via SSH tunnel if needed (`ssh -L 3001:127.0.0.1:3001 ...`).
+#   - Dagster UI is available only on the internal Docker network.
 
 services:
   caddy:
@@ -52,10 +52,27 @@ services:
     networks:
       - internal_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${FININTEL_PG_USER:-finintel} -d ducklake_catalog"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${FININTEL_PG_USER:-finintel} -d postgres"]
       interval: 10s
       timeout: 5s
       retries: 12
+
+  app-migrate:
+    image: pgvector/pgvector:pg16
+    mem_limit: 64m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${FININTEL_PG_USER:-finintel}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:-change_me_in_env}
+    volumes:
+      - ./config/migrations:/app/migrations:ro
+    entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
+    networks:
+      - internal_net
 
   valkey:
     image: valkey/valkey:8-alpine
@@ -88,8 +105,8 @@ services:
     restart: unless-stopped
     mem_limit: 2048m
     depends_on:
-      postgres:
-        condition: service_healthy
+      app-migrate:
+        condition: service_completed_successfully
       valkey:
         condition: service_healthy
     environment:
@@ -98,7 +115,12 @@ services:
       FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
       FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/ducklake_catalog
       FININTEL_RAG_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/finintel_rag
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/finintel_app
       FININTEL_VALKEY_URL: redis://valkey:6379/0
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-https://finintel.vercel.app}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:-https://finintel.vercel.app}
       FININTEL_CORS_ALLOW_CREDENTIALS: ${FININTEL_CORS_ALLOW_CREDENTIALS:-1}
       FININTEL_SERVER_ENGINE: granian
@@ -154,8 +176,8 @@ services:
     restart: unless-stopped
     mem_limit: 2560m
     depends_on:
-      postgres:
-        condition: service_healthy
+      app-migrate:
+        condition: service_completed_successfully
     environment:
       DAGSTER_HOME: /app/dagster_home
       FININTEL_DATA_ROOT: /app/data
@@ -166,8 +188,20 @@ services:
       FININTEL_PG_PORT: "5432"
       FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/ducklake_catalog
       FININTEL_RAG_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/finintel_rag
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-change_me_in_env}@postgres:5432/finintel_app
+      FHSC_API_KEY: ${FHSC_API_KEY:-}
+      VNSTOCK_FHSC_KEY_CREATED_AT: ${VNSTOCK_FHSC_KEY_CREATED_AT:-}
+      FININTEL_BCTC_FEED_URL: ${FININTEL_BCTC_FEED_URL:-}
+      FININTEL_INGEST_CRON: ${FININTEL_INGEST_CRON:-}
+      FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_TELEGRAM_BOT_TOKEN: ${FININTEL_TELEGRAM_BOT_TOKEN:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-https://finintel.vercel.app}
       FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
       FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}
+      FININTEL_OBJECT_STORE_PREFIX: ${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}
       FININTEL_R2_ENDPOINT_URL: ${FININTEL_R2_ENDPOINT_URL:-}
       FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
       FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}

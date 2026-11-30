@@ -213,6 +213,7 @@ class DashboardQueryService(
         *,
         statement_scope: str = "CONSOLIDATED",
         period_view: PeriodView = "TTM",
+        period_end_on_or_before: date | None = None,
         connection: duckdb.DuckDBPyConnection | None = None,
     ) -> CompanyProfileData:
         """Fetch full company health profile with predicate & projection pushdown."""
@@ -226,7 +227,13 @@ class DashboardQueryService(
                 else None
             )
             profile_cache_key = (
-                (*snap_key, clean_ticker, statement_scope, period_view)
+                (
+                    *snap_key,
+                    clean_ticker,
+                    statement_scope,
+                    period_view,
+                    period_end_on_or_before,
+                )
                 if snap_key is not None
                 else None
             )
@@ -267,6 +274,10 @@ class DashboardQueryService(
                 },
                 connection=connection,
             ).sort("period_end_date")
+            if period_end_on_or_before is not None:
+                ratios = ratios.filter(
+                    pl.col("period_end_date") <= period_end_on_or_before
+                )
             # Gracefully expose V2 core/forensic columns as typed NULL on legacy snapshots.
             missing_v2_exprs = [
                 pl.lit(None, dtype=dtype).alias(col)
@@ -335,6 +346,10 @@ class DashboardQueryService(
                 },
                 connection=connection,
             ).sort(sort_fact_cols)
+            if period_end_on_or_before is not None:
+                company_facts = company_facts.filter(
+                    pl.col("period_end_date") <= period_end_on_or_before
+                )
 
             latest_quality_status: str | None = None
             latest_warnings: tuple[str, ...] = ()
@@ -356,14 +371,25 @@ class DashboardQueryService(
                     },
                     connection=connection,
                 ).sort("period_end_date")
+                if period_end_on_or_before is not None:
+                    q_filtered = q_filtered.filter(
+                        pl.col("period_end_date") == period_end_on_or_before
+                    )
                 if not q_filtered.is_empty():
                     q_last = q_filtered.row(-1, named=True)
                     latest_quality_status = str(q_last["quality_status"])
                     raw_warnings = q_last.get("warning_codes") or []
                     latest_warnings = tuple(str(code) for code in raw_warnings)
 
+            taxonomy_rows = (
+                ratios.filter(pl.col("period_end_date") == period_end_on_or_before)
+                if period_end_on_or_before is not None
+                else ratios
+            )
             latest_taxonomy: str | None = (
-                str(ratios["taxonomy_version"][-1]) if not ratios.is_empty() else None
+                taxonomy_rows["taxonomy_version"][-1]
+                if not taxonomy_rows.is_empty()
+                else None
             )
 
             flow_value_col = (
@@ -460,14 +486,20 @@ class DashboardQueryService(
             else:
                 red_flags = pl.DataFrame(schema=_EMPTY_RED_FLAGS_SCHEMA)
 
+            ml_scores_raw = self._read_ml_scores_for_issuer(
+                pinned,
+                issuer_id=issuer_id,
+                statement_scope=statement_scope,
+                period_type=target_period_type,
+                connection=connection,
+            )
+            if period_end_on_or_before is not None:
+                cutoff = pl.col("period_end_date") <= period_end_on_or_before
+                red_flags = red_flags.filter(cutoff)
+                ml_scores_raw = ml_scores_raw.filter(cutoff)
+
             ml_scores = enrich_ml_scores_piotroski_diagnostics(
-                self._read_ml_scores_for_issuer(
-                    pinned,
-                    issuer_id=issuer_id,
-                    statement_scope=statement_scope,
-                    period_type=target_period_type,
-                    connection=connection,
-                ),
+                ml_scores_raw,
                 ratios,
                 company_facts,
                 period_type=target_period_type,
@@ -706,6 +738,7 @@ class DashboardQueryService(
         statement_scope: str = "CONSOLIDATED",
         period_type: str = "QUARTER",
         periods_limit: int = 8,
+        period_end_on_or_before: date | None = None,
         connection: duckdb.DuckDBPyConnection | None = None,
     ) -> tuple[str, list[dict[str, object]], list[dict[str, object]]]:
         """Return multi-period normalized VAS statement lines for one issuer."""
@@ -780,6 +813,10 @@ class DashboardQueryService(
             )
             if facts.is_empty():
                 return issuer_id, [], []
+            if period_end_on_or_before is not None:
+                facts = facts.filter(
+                    pl.col("period_end_date") <= period_end_on_or_before
+                )
 
             sort_keys = [
                 col
