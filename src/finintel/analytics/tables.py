@@ -44,6 +44,9 @@ def build_analytics_tables(
     ratios = add_dupont(calculate_ratios(periods))
     financial_ratios = (
         ratios.with_columns(
+            pl.col("_period_available_at").alias("available_at"),
+        )
+        .with_columns(
             pl.when(pl.col(name).is_finite()).then(pl.col(name)).alias(name)
             for name in RATIO_INTERMEDIATES
         )

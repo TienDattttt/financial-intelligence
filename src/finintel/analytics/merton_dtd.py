@@ -23,6 +23,8 @@ from finintel.ports import market_prices as _mp
 DtdFlag = Literal[
     "VALID",
     "MISSING_BCTC_DEBT",
+    "MISSING_DEBT_DATA",
+    "MISSING_RISK_FREE_RATE",
     "ZERO_FINANCIAL_DEBT",
     "STALE_BCTC_DEBT",
     "INSUFFICIENT_TRADING_SESSIONS",
@@ -30,9 +32,9 @@ DtdFlag = Literal[
 ]
 
 DEFAULT_RISK_FREE_RATE, MIN_EQUITY_VOLATILITY = 0.045, 0.05
-MIN_VALID_RETURN_PAIRS, MAX_LOOKBACK_CALENDAR_DAYS = 60, 380
+MIN_VALID_RETURN_PAIRS, MAX_LOOKBACK_CALENDAR_DAYS = 179, 365
 MAX_TRAILING_SESSIONS, MAX_RETURN_GAP_DAYS = 252, 14
-MIN_DRIFT_SPAN_DAYS, STALE_DEBT_TOLERANCE_DAYS = 90, 180
+STALE_DEBT_TOLERANCE_DAYS = 180
 
 _SQRT_252, _SQRT_2 = math.sqrt(252.0), math.sqrt(2.0)
 _DTD_ATTACH_COLS = ("merton_dtd", "equity_volatility_1y", "naive_edf", "dtd_flag")
@@ -40,7 +42,7 @@ _BS_KEYS = "ASSETS LIABILITIES ST_DEBT LT_DEBT BONDS SHARES TREASURY_SHARES".spl
 _BS_METRICS: tuple[str, ...] = tuple(getattr(_im, k) for k in _BS_KEYS)
 _FLOAT_COLS = (
     "market_cap_vnd st_debt_vnd lt_debt_vnd default_point_vnd "
-    "equity_volatility_1y merton_dtd naive_edf"
+    "equity_volatility_1y merton_dtd naive_edf risk_free_rate"
 ).split()
 MERTON_SERIES_SCHEMA = pl.Schema(
     {"issuer_id": pl.String, "ticker": pl.String, "trade_date": pl.Date}
@@ -167,9 +169,26 @@ def _prepare_wide_debt_disclosures(
     assets_e, liab_e = _fc(_im.ASSETS), _fc(_im.LIABILITIES)
     valid = assets_e.is_finite() & (assets_e > 0.0) & liab_e.is_finite()
     z = pl.lit(0.0, dtype=pl.Float64)
-    st_raw = pl.max_horizontal(z, pl.coalesce(_fc(_im.ST_DEBT), z))
-    lt_raw = pl.max_horizontal(z, pl.coalesce(_fc(_im.LT_DEBT), z)) + pl.max_horizontal(
-        z, pl.coalesce(_fc(_im.BONDS), z)
+    zero_confirmed = (
+        pl.col("zero_debt_confirmed").fill_null(False)
+        if "zero_debt_confirmed" in wide.columns
+        else pl.lit(False)
+    )
+    st = _fc(_im.ST_DEBT)
+    lt = _fc(_im.LT_DEBT)
+    debt_known = (st.is_finite() & (st >= 0) & lt.is_finite() & (lt >= 0)).fill_null(
+        False
+    )
+    # A zero-debt declaration cannot override positive debt evidence.
+    zero_confirmed = zero_confirmed & ~(
+        (st > 0).fill_null(False)
+        | (lt > 0).fill_null(False)
+        | (_fc(_im.BONDS) > 0).fill_null(False)
+    )
+    valid = valid & (debt_known | zero_confirmed)
+    st_raw = pl.when(zero_confirmed).then(0.0).otherwise(st)
+    lt_raw = (
+        pl.when(zero_confirmed).then(0.0).otherwise(lt + _fc(_im.BONDS).fill_null(0.0))
     )
     f_raw = st_raw + 0.5 * lt_raw
     eso, sh_e = _fc("estimated_shares_outstanding"), _fc(_im.SHARES)
@@ -207,6 +226,11 @@ def _prepare_wide_debt_disclosures(
 
 
 def _attach_issuer_market_stats(sub: pl.DataFrame, r_f: float) -> pl.DataFrame:
+    """Use the simple trailing-year stock return as physical drift, without extrapolation.
+
+    ``r_f`` is retained for callers; risk-free inputs are separately aligned in
+    the public function and never replace missing historical return evidence.
+    """
     t_dts: list[date] = sub["trade_date"].to_list()
     c_adjs: list[float] = sub["close_adj"].to_list()
     vols: list[float] = sub["volume"].to_list()
@@ -243,15 +267,7 @@ def _attach_issuer_market_stats(sub: pl.DataFrame, r_f: float) -> pl.DataFrame:
         sigma_out[idx] = max(
             MIN_EQUITY_VOLATILITY, _SQRT_252 * math.sqrt(max(0.0, var_r))
         )
-        mu_val = r_f
-        for j in range(w0, len(act_dt)):
-            span = (act_dt[-1] - act_dt[j]).days
-            if span >= MIN_DRIFT_SPAN_DAYS:
-                mu_val = max(
-                    -1.0, min(1.0, math.log(act_px[-1] / act_px[j]) * (365.25 / span))
-                )
-                break
-        mu_out[idx] = mu_val
+        mu_out[idx] = act_px[-1] / act_px[w0] - 1.0
     return sub.with_columns(
         pl.Series("equity_volatility_1y", sigma_out, dtype=pl.Float64),
         pl.Series("_mu_t", mu_out, dtype=pl.Float64),
@@ -267,7 +283,7 @@ def compute_merton_dtd_series(
     issuer_id: str | None = None,
     statement_scope: str = "CONSOLIDATED",
     as_of: date | None = None,
-    risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
+    risk_free_rate: float | pl.DataFrame = DEFAULT_RISK_FREE_RATE,
 ) -> pl.DataFrame:
     """Compute daily PIT Naive Merton DTD, 1Y equity volatility, and EDF."""
     prices = _mp.validate_market_prices(market_prices)
@@ -281,6 +297,37 @@ def compute_merton_dtd_series(
         return pl.DataFrame(schema=MERTON_SERIES_SCHEMA)
 
     prices_sorted = prices.sort(["issuer_id", "trade_date"])
+    if isinstance(risk_free_rate, pl.DataFrame):
+        if not {"trade_date", "risk_free_rate"} <= set(risk_free_rate.columns):
+            raise ContractViolationError(
+                "VN 1Y rates require trade_date and risk_free_rate."
+            )
+        rates = risk_free_rate.select(
+            pl.col("trade_date").cast(pl.Date),
+            pl.col("risk_free_rate").cast(pl.Float64),
+        ).sort("trade_date")
+        if (
+            rates["trade_date"].null_count()
+            or rates["trade_date"].n_unique() != rates.height
+            or rates.filter(
+                ~pl.col("risk_free_rate").is_finite()
+                | pl.col("risk_free_rate").is_null()
+            ).height
+        ):
+            raise ContractViolationError(
+                "VN 1Y rates require unique dates and finite values."
+            )
+        prices_sorted = (
+            prices_sorted.sort("trade_date")
+            .join_asof(rates, on="trade_date", strategy="backward")
+            .sort(["issuer_id", "trade_date"])
+        )
+    else:
+        if isinstance(risk_free_rate, bool) or not math.isfinite(risk_free_rate):
+            raise ContractViolationError("risk_free_rate must be finite.")
+        prices_sorted = prices_sorted.with_columns(
+            pl.lit(float(risk_free_rate)).alias("risk_free_rate")
+        )
     disclosures = (
         _prepare_wide_debt_disclosures(
             financial_data, statement_scope=statement_scope, as_of=as_of
@@ -324,7 +371,7 @@ def compute_merton_dtd_series(
     )
 
     parts = [
-        _attach_issuer_market_stats(sub, risk_free_rate)
+        _attach_issuer_market_stats(sub, DEFAULT_RISK_FREE_RATE)
         for sub in joined.partition_by("issuer_id", maintain_order=True)
     ]
 
@@ -352,9 +399,13 @@ def compute_merton_dtd_series(
         .when(pl.col("effective_trade_date").is_null())
         .then(miss_bctc)
         .when(pl.col("_bctc_valid").is_null() | ~pl.col("_bctc_valid"))
-        .then(pl.lit("MISSING_BCTC_DEBT"))
-        .when(f_c.is_null() | (f_c <= 0.0))
+        .then(pl.lit("MISSING_DEBT_DATA"))
+        .when(f_c.is_null())
+        .then(pl.lit("MISSING_DEBT_DATA"))
+        .when(f_c == 0.0)
         .then(pl.lit("ZERO_FINANCIAL_DEBT"))
+        .when(pl.col("risk_free_rate").is_null())
+        .then(pl.lit("MISSING_RISK_FREE_RATE"))
         .when(e_c.is_null() | (e_c <= 0.0))
         .then(pl.lit("MISSING_SHARES"))
         .otherwise(pl.lit("VALID"))
