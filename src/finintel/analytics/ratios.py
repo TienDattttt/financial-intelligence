@@ -13,8 +13,8 @@ Verified Sources:
     Chow, J. T. S. (2015). "Stress Testing Corporate Balance Sheets in Emerging Markets."
     IMF Working Paper WP/15/216 (https://www.elibrary.imf.org).
     Reuse independent formula expressions. VAS rules require both equity
-    endpoints to be positive for ROE and disallow a nonpositive opening
-    equity when computing point-in-time leverage. Zero interest produces
+    endpoints to be positive for ROE; point-in-time leverage requires
+    positive current equity. Zero interest produces
     a dedicated flag. TT200/TT99 comparability comes from normalized facts.
     https://vanban.chinhphu.vn/?docid=178998&lang=vi&pageid=27160
     https://congbao.chinhphu.vn/van-ban/thong-tu-so-99-2025-tt-btc-46529/59658.htm
@@ -248,15 +248,8 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
     """
     c = pl.col
     equity_guard = (_has_bad_endpoint(EQUITY), Flag.NEGATIVE_OR_ZERO_EQUITY)
-    comparable_prior_equity = ~cross_taxonomy(EQUITY) & ~input_has(
-        "mixed", f"{EQUITY}_prior"
-    )
     leverage_equity_guard = (
-        c(EQUITY).is_not_null()
-        & (
-            (c(EQUITY) <= 0)
-            | (comparable_prior_equity & (c(f"{EQUITY}_prior") <= 0).fill_null(False))
-        ),
+        c(EQUITY) <= 0,
         Flag.NEGATIVE_OR_ZERO_EQUITY,
     )
     missing_ebitda_dep = c("ebitda_flag") == Flag.MISSING_DEPRECIATION_DIRECT_CF.value
@@ -345,7 +338,7 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
             ),
             *_ratio(
                 "quick_ratio",
-                c("total_cash_and_st_investments") + c(TRADE_RECEIVABLES),
+                c("total_cash_and_st_investments") + c(TRADE_RECEIVABLES).fill_null(0),
                 c(CURRENT_LIABILITIES),
                 *CASH_INPUTS,
                 TRADE_RECEIVABLES,
