@@ -50,7 +50,7 @@ class HitlService:
         clean_ticker = payload.ticker.strip().upper()
         clean_signal = payload.signal_code.strip().upper()
         clean_icb = (
-            (payload.icb_code_level2 or resolved_icb_level2 or "UNCLASSIFIED")
+            (resolved_icb_level2 or payload.icb_code_level2 or "UNCLASSIFIED")
             .strip()
             .upper()
         )
@@ -91,10 +91,23 @@ class HitlService:
     ) -> HitlSummaryResponse:
         clean_sig = signal_code.strip().upper() if signal_code else None
         clean_icb = icb_code_level2.strip().upper() if icb_code_level2 else None
-        records = self._store.list_feedback(
-            signal_code=clean_sig,
-            icb_code_level2=clean_icb,
-        )
+        # Deduplicate across submissions by keeping the latest verdict per (ticker, period_end_date, signal_code).
+        raw_records = self._store.list_feedback()
+        latest_by_event: dict[tuple[str, object, str], HitlFeedbackRecord] = {}
+        for rec in sorted(raw_records, key=lambda r: r.created_at, reverse=True):
+            event_key = (
+                rec.ticker.strip().upper(),
+                rec.period_end_date,
+                rec.signal_code.strip().upper(),
+            )
+            if event_key not in latest_by_event:
+                latest_by_event[event_key] = rec
+        records = [
+            rec
+            for rec in latest_by_event.values()
+            if (clean_sig is None or rec.signal_code == clean_sig)
+            and (clean_icb is None or rec.icb_code_level2 == clean_icb)
+        ]
         grouped: dict[tuple[str, str], list[HitlFeedbackRecord]] = defaultdict(list)
         for rec in records:
             grouped[(rec.signal_code, rec.icb_code_level2)].append(rec)

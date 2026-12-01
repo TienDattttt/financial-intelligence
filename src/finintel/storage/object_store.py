@@ -384,14 +384,17 @@ class ObjectStoreConfig:
         self,
         connection: duckdb.DuckDBPyConnection,
         *,
-        catalog_path: Path,
         catalog_alias: str,
-        catalog_driver: str,
+        catalog_driver: str = "postgres",
         postgres_dsn_env: str,
         read_only: bool = True,
         override_data_path: bool = False,
     ) -> None:
         """Attach DuckLake catalog backed by Cloudflare R2 / S3 object storage."""
+        if catalog_driver != "postgres":
+            raise ContractViolationError(
+                f"Only 'postgres' DuckLake catalog_driver is supported, got {catalog_driver!r}."
+            )
         safe_alias = _validate_identifier(catalog_alias, label="catalog_alias")
         existing = connection.execute(
             "SELECT database_name FROM duckdb_databases() WHERE database_name = ?",
@@ -403,51 +406,34 @@ class ObjectStoreConfig:
             connection, secret_name=f"_finintel_obj_{safe_alias}"
         )
         connection.execute("LOAD ducklake;")
-        if catalog_driver == "postgres":
-            connection.execute("LOAD postgres;")
-            stmts = self.build_remote_postgres_secret_statements(
-                postgres_dsn_env=postgres_dsn_env,
-                catalog_alias=safe_alias,
-                read_only=read_only,
-                override_data_path=override_data_path,
-            )
-            try:
-                for stmt in stmts:
-                    connection.execute(stmt)
-            except duckdb.Error:
-                raise ContractViolationError(
-                    f"Failed to attach PostgreSQL DuckLake catalog configured via {postgres_dsn_env}."
-                ) from None
-            return
-        connection.execute("LOAD sqlite;")
-        cat_sql = _escape_sql_literal(catalog_path.resolve().as_posix())
-        data_sql = _escape_sql_literal(self.duckdb_data_path())
-        opts = [f"DATA_PATH '{data_sql}'"]
-        if override_data_path:
-            opts.append("OVERRIDE_DATA_PATH true")
-        if read_only:
-            opts.append("READ_ONLY")
-        connection.execute(
-            f"ATTACH 'ducklake:sqlite:{cat_sql}' AS \"{safe_alias}\" ({', '.join(opts)});"
+        connection.execute("LOAD postgres;")
+        stmts = self.build_remote_postgres_secret_statements(
+            postgres_dsn_env=postgres_dsn_env,
+            catalog_alias=safe_alias,
+            read_only=read_only,
+            override_data_path=override_data_path,
         )
+        try:
+            for stmt in stmts:
+                connection.execute(stmt)
+        except duckdb.Error:
+            raise ContractViolationError(
+                f"Failed to attach PostgreSQL DuckLake catalog configured via {postgres_dsn_env}."
+            ) from None
 
     def open_rw_connection(self, store: object) -> duckdb.DuckDBPyConnection:
         """Open a read-write DuckDB connection for a ``DuckLakeStore`` using R2/S3."""
         from finintel.storage.ducklake_store import (
             DuckLakeStore,
             _resolve_override_data_path,
-            configure_sqlite_catalog,
         )
 
         if not isinstance(store, DuckLakeStore):
             raise TypeError("store must be a DuckLakeStore instance.")
-        if store.catalog_driver == "sqlite":
-            configure_sqlite_catalog(store.catalog_path)
         con = duckdb.connect(":memory:")
         try:
             self.attach_remote_ducklake(
                 con,
-                catalog_path=store.catalog_path,
                 catalog_alias=store.catalog_alias,
                 catalog_driver=store.catalog_driver,
                 postgres_dsn_env=store.postgres_dsn_env,

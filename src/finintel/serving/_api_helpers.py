@@ -12,16 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import importlib.util
 import io
 import logging
 import math
-import os
 import threading
-import time
 from collections.abc import Mapping
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -36,16 +32,12 @@ from finintel.serving.dictionary import (
     RATIO_DICTIONARY_META,
     RED_FLAG_DICTIONARY,
 )
-from finintel.serving.freshness import compose_etag_token
 from finintel.serving.queries import RATIO_LINEAGE_CATALOG
 
 logger = logging.getLogger("finintel.serving.api")
 
 STRESS_CACHE_CONTROL_HEADER = "private, no-store"
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
-_RAG_UNAVAILABLE_DETAIL = (
-    "Dịch vụ tra cứu Thuyết minh PDF hiện tạm thời chưa sẵn sàng. Vui lòng thử lại sau."
-)
 
 
 def _finite_frame(df: pl.DataFrame) -> pl.DataFrame:
@@ -123,68 +115,6 @@ def build_screener_cache_params(
     if extra_params:
         base.update(extra_params)
     return base
-
-
-def probe_rag_available(app_state: Any, *, ttl_seconds: float = 5.0) -> bool:
-    """Fast, bounded probe for whether Port 2 Document RAG is ready to serve."""
-    if not getattr(app_state, "_rag_router_mounted", False):
-        return False
-    if getattr(app_state, "_rag_injected", False):
-        return getattr(app_state, "_rag_investigator", None) is not None
-    if (
-        os.getenv("PYTEST_CURRENT_TEST")
-        and not os.getenv("FININTEL_RAG_PREWARM_IN_TEST")
-        and not os.getenv("FININTEL_RAG_PG_DSN", "").strip()
-    ):
-        return False
-    now = time.monotonic()
-    cached = getattr(app_state, "_rag_probe_cache", None)
-    if (
-        isinstance(cached, tuple)
-        and len(cached) == 2
-        and (now - float(cached[0])) < ttl_seconds
-    ):
-        return bool(cached[1])
-    if (
-        importlib.util.find_spec("psycopg") is None
-        or importlib.util.find_spec("pgvector") is None
-    ):
-        app_state._rag_probe_cache = (now, False)
-        return False
-    try:
-        psycopg = importlib.import_module("psycopg")
-    except ImportError:
-        app_state._rag_probe_cache = (now, False)
-        return False
-    ok = False
-    try:
-        from finintel.rag.store import resolve_rag_pg_dsn
-
-        dsn = resolve_rag_pg_dsn()
-        if dsn:
-            with psycopg.connect(
-                dsn, connect_timeout=1, options="-c statement_timeout=1000"
-            ) as conn:
-                row = conn.execute(
-                    "SELECT EXISTS (SELECT 1 FROM document_chunks)"
-                ).fetchone()
-                ok = bool(row and row[0])
-    except (ImportError, OSError, ValueError, psycopg.Error):
-        ok = False
-    app_state._rag_probe_cache = (now, ok)
-    return ok
-
-
-def health_etag_source(
-    snap_id: str | None, data_root: Path | None, rag_available: bool
-) -> str | None:
-    """Rotate health ETag when ``rag_available`` flips while preserving legacy ETag when False."""
-    if snap_id is None:
-        return None
-    if not rag_available:
-        return snap_id
-    base = compose_etag_token(snap_id, data_root) or snap_id
-    return f"{base}:rag1"
 
 
 def _frame_to_records(df: pl.DataFrame) -> list[dict[str, Any]]:
@@ -311,66 +241,6 @@ class StressBulkheadMiddleware:
             state_dict["_stress_permit_held"] = False
             thread_sem.release()
             async_sem.release()
-
-
-def _is_rag_unavailable_error(exc: Exception) -> bool:
-    """Return True when a RAG dependency, vector DB, or LLM backend is unavailable."""
-    if isinstance(
-        exc,
-        (ImportError, OSError, TimeoutError, ConnectionError, RuntimeError),
-    ):
-        return True
-    mod_name = type(exc).__module__ or ""
-    return mod_name.startswith(
-        (
-            "psycopg",
-            "pgvector",
-            "redis",
-            "httpx",
-            "google",
-            "torch",
-            "sentence_transformers",
-        )
-    )
-
-
-def _rag_unavailable_response() -> JSONResponse:
-    return JSONResponse(
-        status_code=503,
-        content={"detail": _RAG_UNAVAILABLE_DETAIL},
-        headers={
-            "Cache-Control": STRESS_CACHE_CONTROL_HEADER,
-            "Retry-After": "5",
-        },
-    )
-
-
-class RagAvailabilityMiddleware:
-    """Pure ASGI guard converting missing optional deps / unreachable Postgres into HTTP 503 on ``/api/v2/documents/*``."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        path = str(scope.get("path", ""))
-        if not path.startswith("/api/v2/documents/"):
-            await self.app(scope, receive, send)
-            return
-        try:
-            await self.app(scope, receive, send)
-        except Exception as exc:
-            if not _is_rag_unavailable_error(exc):
-                raise
-            logger.warning(
-                "RAG endpoint unavailable (%s): %s",
-                type(exc).__name__,
-                path,
-            )
-            resp = _rag_unavailable_response()
-            await resp(scope, receive, send)
 
 
 def build_meta_dictionary_kwargs() -> dict[str, Any]:

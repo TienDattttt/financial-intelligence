@@ -240,7 +240,7 @@ def _build_minimal_v2_tables() -> dict[str, pl.DataFrame]:
 @pytest.fixture()
 def v2_published_root(tmp_path: Path) -> tuple[Path, str]:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_v2_ext_001"
     snapshot_id = "snap_v2_ext_001"
@@ -284,11 +284,8 @@ def test_dictionary_and_yaml_catalog_completeness() -> None:
     assert catalog["IS_NET_REVENUE"].statement_type == "INCOME_STATEMENT"
 
 
-def test_v2_routes_are_sync_and_v1_route_count_preserved(
-    v2_published_root: tuple[Path, str],
-) -> None:
-    data_root, _ = v2_published_root
-    app = create_app(data_root=data_root)
+def test_v2_routes_are_sync_and_v1_route_count_preserved() -> None:
+    app = create_app()
     v1_routes = [
         r
         for r in app.routes
@@ -304,8 +301,8 @@ def test_v2_routes_are_sync_and_v1_route_count_preserved(
     for route in (*v1_routes, *v2_routes):
         assert not inspect.iscoroutinefunction(route.endpoint)
     openapi_paths = app.openapi()["paths"]
-    assert "/api/v2/documents/{ticker}/list" in openapi_paths
-    assert "/api/v2/documents/{ticker}/investigate" in openapi_paths
+    assert "/api/v2/companies/{ticker}/filings" in openapi_paths
+    assert not any(path.startswith("/api/v2/documents/") for path in openapi_paths)
 
 
 def test_all_7_v2_routes_etag_304_and_screener_extensions(
@@ -410,7 +407,7 @@ def test_all_7_v2_routes_etag_304_and_screener_extensions(
 
 def test_v2_routes_fallback_without_manifest_or_ml_tables(tmp_path: Path) -> None:
     data_root = tmp_path / "data_fallback"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_v2_fb_001"
     snapshot_id = "snap_v2_fb_001"

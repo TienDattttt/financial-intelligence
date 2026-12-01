@@ -11,9 +11,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import polars as pl
+import psycopg
 import pytest
 
-from finintel.auth._store import InMemoryAppStore
+from finintel.auth._pg_store import PostgresAppStore
 from finintel.auth.dependencies import (
     SESSION_COOKIE_NAME,
     AuthenticatedUser,
@@ -56,7 +57,7 @@ def _publish_minimal_snapshot(tmp_path: Path) -> Path:
         schema_overrides={"delisted_date": pl.Date},
     )
     snapshots_root = data_root / "published" / "snapshots"
-    store = StateStore(data_root / "metadata" / "state.sqlite")
+    store = StateStore(data_root=data_root)
     store.initialize()
     store.start_run("run-id-test", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(snapshots_root, state_store=store)
@@ -75,7 +76,7 @@ def test_postgres_init_and_migration_ddl_contracts() -> None:
     )
     assert "CREATE DATABASE finintel_app" in init_sql
     assert "CREATE DATABASE ducklake_catalog" in init_sql
-    assert "CREATE DATABASE finintel_rag" in init_sql
+    assert "CREATE DATABASE dagster_state" in init_sql
 
     ddl_path = REPO_ROOT / "config" / "migrations" / "app_v3_001_identity_workspace.sql"
     ddl = ddl_path.read_text(encoding="utf-8")
@@ -167,7 +168,7 @@ def test_auth_service_register_lockout_reset_and_erasure() -> None:
     """V3-10: Test registration consents, 5-attempt brute-force lockout, reset TTL, and erasure."""
     pytest.importorskip("argon2")
 
-    store = InMemoryAppStore()
+    store = PostgresAppStore(os.environ["FININTEL_APP_PG_DSN"])
     outbox = InMemoryEmailOutbox()
     limiter = AuthRateLimiter(max_attempts=5, window_seconds=900)
     svc = AuthService(store, rate_limiter=limiter, email_sender=outbox)
@@ -194,7 +195,6 @@ def test_auth_service_register_lockout_reset_and_erasure() -> None:
     assert consent_map == {
         ConsentPurpose.ACCOUNT_CORE: True,
         ConsentPurpose.ALERT_NOTIFICATIONS: False,
-        ConsentPurpose.CROSS_BORDER_LLM_RAG: False,
     }
 
     # 5 failed logins -> lockout on 5th/6th
@@ -279,8 +279,9 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
 
     from finintel.serving.api import create_app
 
-    monkeypatch.delenv("FININTEL_APP_PG_DSN", raising=False)
+    orig_app_dsn = os.environ["FININTEL_APP_PG_DSN"]
     data_root = _publish_minimal_snapshot(tmp_path)
+    monkeypatch.delenv("FININTEL_APP_PG_DSN", raising=False)
 
     # 1. Offline mode without FININTEL_APP_PG_DSN keeps anonymous routes working cleanly
     offline_app = create_app(data_root=data_root, valkey_url="")
@@ -302,9 +303,13 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
             == 503
         )
 
-    # 2. Full authenticated Auth + Workspace + RBAC flow with InMemoryAppStore
-    app = create_app(data_root=data_root, valkey_url="")
-    store = InMemoryAppStore()
+    # 2. Full authenticated Auth + Workspace + RBAC flow with live PostgresAppStore + Valkey
+    monkeypatch.setenv("FININTEL_APP_PG_DSN", orig_app_dsn)
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app = create_app(
+        data_root=data_root, valkey_url=os.environ.get("FININTEL_VALKEY_URL")
+    )
+    store = PostgresAppStore(app_dsn)
     outbox = InMemoryEmailOutbox()
     app.state._app_store = store
     app.state._email_sender = outbox
@@ -340,12 +345,15 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
         assert r_reg_b.status_code == 201
         user_b_id = r_reg_b.json()["user_id"]
 
-        # Promote User B in store to RESEARCHER
+        # Promote User B in Postgres to RESEARCHER
         user_b_rec = store.get_user_by_email("researcher@finintel.vn")
         assert user_b_rec is not None
-        store._users[user_b_rec.user_id] = type(user_b_rec)(
-            **{**user_b_rec.__dict__, "role": UserRole.RESEARCHER}
-        )
+        with psycopg.connect(app_dsn) as conn:
+            conn.execute(
+                "UPDATE users SET role = %s WHERE user_id = %s",
+                (UserRole.RESEARCHER.value, user_b_rec.user_id),
+            )
+            conn.commit()
 
         # Login User A & check cookie flags
         r_login_a = client_a.post(
@@ -532,7 +540,6 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
             json={
                 "consents": {
                     "ALERT_NOTIFICATIONS": True,
-                    "CROSS_BORDER_LLM_RAG": True,
                 }
             },
             headers=CSRF_HEADERS,
@@ -540,7 +547,6 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
         assert r_consent.status_code == 200
         c_status = {c["purpose"]: c["active"] for c in r_consent.json()["consents"]}
         assert c_status["ALERT_NOTIFICATIONS"] is True
-        assert c_status["CROSS_BORDER_LLM_RAG"] is True
 
         # Cannot withdraw ACCOUNT_CORE via PATCH -> 422
         assert (
@@ -569,7 +575,8 @@ def test_audit_metadata_strips_pii_and_reset_token_expiry() -> None:
     """Verify audit logger strips sensitive fields and expired reset tokens are rejected."""
     pytest.importorskip("argon2")
 
-    store = InMemoryAppStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    store = PostgresAppStore(app_dsn)
     rec = record_audit_event(
         store,
         actor_user_id=None,
@@ -597,9 +604,12 @@ def test_audit_metadata_strips_pii_and_reset_token_expiry() -> None:
     tok = outbox.sent[0].reset_token
     stored = store.get_reset_token_by_hash(sha256_hex(tok))
     assert stored is not None
-    store._reset_tokens[stored.reset_id] = type(stored)(
-        **{**stored.__dict__, "expires_at": datetime.now(UTC) - timedelta(minutes=1)}
-    )
+    with psycopg.connect(app_dsn) as conn:
+        conn.execute(
+            "UPDATE password_reset_tokens SET expires_at = %s WHERE reset_id = %s",
+            (datetime.now(UTC) - timedelta(minutes=1), stored.reset_id),
+        )
+        conn.commit()
     with pytest.raises(AuthError) as exc_exp:
         svc.confirm_password_reset(token=tok, new_password="NewExpiryPass!2026")
     assert exc_exp.value.status_code == 400
@@ -610,7 +620,8 @@ def test_auth_post_cooldown_resets_attempt_window_and_unifies_lockout_message() 
     """After 15m cooldown expires, failed_login_attempts resets to a fresh 5-attempt window."""
     pytest.importorskip("argon2")
 
-    store = InMemoryAppStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    store = PostgresAppStore(app_dsn)
     limiter = AuthRateLimiter(max_attempts=5, window_seconds=900)
     svc = AuthService(store, rate_limiter=limiter, email_sender=InMemoryEmailOutbox())
     profile = svc.register(
@@ -652,12 +663,12 @@ def test_auth_post_cooldown_resets_attempt_window_and_unifies_lockout_message() 
     # Simulate 15m cooldown expiry (locked_until <= now)
     user_rec = store.get_user_by_id(profile.user_id)
     assert user_rec is not None
-    store._users[profile.user_id] = type(user_rec)(
-        **{
-            **user_rec.__dict__,
-            "locked_until": datetime.now(UTC) - timedelta(seconds=1),
-        }
-    )
+    with psycopg.connect(app_dsn) as conn:
+        conn.execute(
+            "UPDATE users SET locked_until = %s WHERE user_id = %s",
+            (datetime.now(UTC) - timedelta(seconds=1), profile.user_id),
+        )
+        conn.commit()
 
     # User gets a fresh 5-attempt window from IP3 (4x 401 before re-lock on 5th)
     for idx in range(4):

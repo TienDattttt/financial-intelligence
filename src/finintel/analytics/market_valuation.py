@@ -90,7 +90,7 @@ class ModelRiskMarker(TypedDict):
     risk_tier: Literal["R4", "R5"]
     is_first_r4_or_r5: bool
     disclosure_date: date
-    date_basis: Literal["PIT_DISCLOSURE", "PERIOD_END_FALLBACK"]
+    date_basis: Literal["PIT_DISCLOSURE"]
     aligned_trade_date: date | None
     period_end_date: date
     close_adj_at_marker: float | None
@@ -172,9 +172,13 @@ def _resolve_disclosure_date_expr(
     frame: pl.DataFrame,
     *,
     available_date_col: str | None,
-) -> tuple[pl.Expr, Literal["PIT_DISCLOSURE", "PERIOD_END_FALLBACK"]]:
+) -> tuple[pl.Expr, Literal["PIT_DISCLOSURE"]]:
     """Resolve the PIT disclosure date expression without look-ahead."""
     if available_date_col is not None:
+        if available_date_col == "period_end_date":
+            raise ContractViolationError(
+                "Period end cannot establish a disclosure date."
+            )
         if available_date_col not in frame.columns:
             raise ContractViolationError(
                 f"Financial periods table is missing requested date column {available_date_col!r}."
@@ -183,12 +187,7 @@ def _resolve_disclosure_date_expr(
             raise ContractViolationError(
                 f"Disclosure date column {available_date_col!r} must have Polars Date dtype."
             )
-        basis: Literal["PIT_DISCLOSURE", "PERIOD_END_FALLBACK"] = (
-            "PERIOD_END_FALLBACK"
-            if available_date_col == "period_end_date"
-            else "PIT_DISCLOSURE"
-        )
-        return pl.col(available_date_col), basis
+        return pl.col(available_date_col), "PIT_DISCLOSURE"
 
     for candidate in (
         "available_at",
@@ -396,7 +395,7 @@ def compute_pit_valuation_series(
     est_shares_expr, est_source_expr = _resolve_b06_estimated_shares_exprs(periods)
     ni_expr = _resolve_optional_float_expr(
         periods,
-        ("IS_NET_INCOME_PARENT_TTM", "IS_NET_INCOME_PARENT", "net_income_parent_ttm"),
+        ("net_income_parent_ttm", "IS_NET_INCOME_PARENT_TTM", "IS_NET_INCOME_PARENT"),
     )
     equity_expr = _resolve_optional_float_expr(periods, ("parent_equity",))
     period_end_expr = (
@@ -761,7 +760,7 @@ def _extract_first_r4_r5_markers(
     if scoped.is_empty():
         return []
 
-    date_basis: Literal["PIT_DISCLOSURE", "PERIOD_END_FALLBACK"]
+    date_basis: Literal["PIT_DISCLOSURE"]
     if any(
         col in scoped.columns
         for col in (
@@ -799,19 +798,10 @@ def _extract_first_r4_r5_markers(
             fp_dates, on=["issuer_id", "period_end_date"], how="left"
         )
         with_dates = with_dates.with_columns(
-            pl.when(pl.col("_disclosure_date").is_not_null())
-            .then(pl.lit(date_basis))
-            .otherwise(pl.lit("PERIOD_END_FALLBACK"))
-            .alias("_date_basis"),
-            pl.coalesce("_disclosure_date", "period_end_date").alias(
-                "_disclosure_date"
-            ),
+            pl.lit(date_basis).alias("_date_basis"),
         )
     else:
-        with_dates = scoped.with_columns(
-            pl.col("period_end_date").cast(pl.Date).alias("_disclosure_date"),
-            pl.lit("PERIOD_END_FALLBACK").alias("_date_basis"),
-        )
+        return []
 
     if as_of is not None:
         with_dates = with_dates.filter(pl.col("_disclosure_date") <= as_of)
@@ -1034,7 +1024,7 @@ def build_price_risk_overlay(
                 "is_first_r4_or_r5": bool(row["is_first_r4_or_r5"]),
                 "disclosure_date": cast(date, row["disclosure_date"]),
                 "date_basis": cast(
-                    Literal["PIT_DISCLOSURE", "PERIOD_END_FALLBACK"],
+                    Literal["PIT_DISCLOSURE"],
                     row["date_basis"],
                 ),
                 "aligned_trade_date": aligned_td,

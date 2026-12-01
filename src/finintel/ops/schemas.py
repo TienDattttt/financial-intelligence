@@ -103,6 +103,11 @@ class OpsQaQueueResponse(BaseModel):
     items: list[OpsQuarantineTicketItem]
 
 
+class OpsQaSyncResponse(BaseModel):
+    snapshot_id: str | None = None
+    synced_count: int
+
+
 class OpsAssignTicketRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

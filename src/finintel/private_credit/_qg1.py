@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import calendar
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -75,11 +76,79 @@ def facts_to_canonical_polars(
     icb_code_level2: str | None,
     statement_scope: StatementScopeStr,
     taxonomy_version: TaxonomyVersionStr,
+    audit_status: str = "UNAUDITED_PRIVATE",
+    audit_opinion: str = "UNKNOWN",
+    period_type: Literal["ANNUAL", "QUARTER"] = "ANNUAL",
+    fiscal_year_start_month: int | None = None,
+    available_at: date | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Convert parsed private-credit rows into canonical Layer 2/4/6 Polars frames."""
     catalog = load_statement_metric_catalog()
+    from finintel.private_credit._xlsx_guards import PrivateCreditValidationError
+
+    if audit_status not in {
+        "UNAUDITED_PRIVATE",
+        "UNAUDITED",
+        "REVIEWED",
+        "AUDITED",
+        "UNKNOWN",
+    } or audit_opinion not in {
+        "UNKNOWN",
+        "UNMODIFIED",
+        "EXCEPT_FOR",
+        "ADVERSE",
+        "DISCLAIMER",
+        "NOT_APPLICABLE",
+    }:
+        raise PrivateCreditValidationError(
+            422, "Thông tin kiểm toán khai báo không hợp lệ."
+        )
+    if (
+        period_type not in {"ANNUAL", "QUARTER"}
+        or (
+            fiscal_year_start_month is not None
+            and not 1 <= fiscal_year_start_month <= 12
+        )
+        or (period_type == "QUARTER" and fiscal_year_start_month is None)
+    ):
+        raise PrivateCreditValidationError(
+            422, "Báo cáo quý cần khai báo tháng bắt đầu năm tài chính (1–12)."
+        )
+    received = available_at or date.today()
     rows: list[dict[str, object]] = []
     for f in facts:
+        start_month = fiscal_year_start_month or (f.period_end_date.month % 12 + 1)
+        fiscal_start = date(
+            f.period_end_date.year - int(start_month > f.period_end_date.month),
+            start_month,
+            1,
+        )
+        if (
+            f.period_end_date.day
+            != calendar.monthrange(f.period_end_date.year, f.period_end_date.month)[1]
+            or (
+                period_type == "ANNUAL"
+                and start_month != f.period_end_date.month % 12 + 1
+            )
+            or (
+                period_type == "QUARTER"
+                and (f.period_end_date.month - start_month) % 3 != 2
+            )
+        ):
+            raise PrivateCreditValidationError(
+                422, "Ngày kết thúc kỳ không khớp loại kỳ và năm tài chính đã khai báo."
+            )
+        quarter = (f.period_end_date.month - start_month) % 12 // 3 + 1
+        quarter_month = (start_month - 1 + (quarter - 1) * 3) % 12 + 1
+        period_start = (
+            fiscal_start
+            if period_type == "ANNUAL"
+            else date(
+                f.period_end_date.year - int(quarter_month > f.period_end_date.month),
+                quarter_month,
+                1,
+            )
+        )
         meta: StatementMetricMeta | None = catalog.get(f.metric_id)
         rows.append(
             {
@@ -88,32 +157,34 @@ def facts_to_canonical_polars(
                 "source_provider": "private_excel_upload",
                 "statement_type": f.statement_type,
                 "statement_scope": statement_scope,
-                "period_type": "ANNUAL",
-                "fiscal_year": f.fiscal_year,
-                "fiscal_quarter": None,
-                "fiscal_year_start_date": date(f.fiscal_year, 1, 1),
-                "period_start_date": date(f.fiscal_year, 1, 1),
+                "period_type": period_type,
+                "fiscal_year": fiscal_start.year,
+                "fiscal_quarter": quarter if period_type == "QUARTER" else None,
+                "fiscal_year_start_date": fiscal_start,
+                "period_start_date": period_start,
                 "period_end_date": f.period_end_date,
                 "metric_id": f.metric_id,
                 "taxonomy_version": taxonomy_version,
                 "revision_no": 1,
-                "filing_id": f"PRIV-{issuer_id}-{f.fiscal_year}",
-                "published_at": f.period_end_date,
-                "published_at_basis": "EXACT_FILING",
-                "effective_available_at": f.period_end_date,
+                "filing_id": f"PRIV-{issuer_id}-{f.period_end_date.isoformat()}",
+                "published_at": None,
+                "published_at_basis": "UNKNOWN",
+                "effective_available_at": received,
                 "revision_reason": "ORIGINAL",
                 "derivation_method": "REPORTED_DIRECTLY",
-                "audit_status": "AUDITED",
-                "audit_opinion": "UNMODIFIED",
-                "is_filed_late": False,
+                "audit_status": audit_status,
+                "audit_opinion": audit_opinion,
+                "is_filed_late": None,
                 "value": f.value,
-                "ttm_value": f.value,
+                "ttm_value": f.value if period_type == "ANNUAL" else None,
                 "unit": meta.unit if meta is not None else "VND",
                 "comparable_across_taxonomy": meta.comparable_across_taxonomy
                 if meta is not None
                 else True,
                 "computation_note": None,
-                "source_filing_ids": [f"PRIV-{issuer_id}-{f.fiscal_year}"],
+                "source_filing_ids": [
+                    f"PRIV-{issuer_id}-{f.period_end_date.isoformat()}"
+                ],
             }
         )
 
@@ -147,7 +218,7 @@ def facts_to_canonical_polars(
                 "icb_name_level2": None,
                 "icb_code_level3": None,
                 "icb_name_level3": None,
-                "industry_snapshot_date": date(2020, 1, 1),
+                "industry_snapshot_date": received,
                 "delisted_date": None,
             }
         ],

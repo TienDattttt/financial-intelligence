@@ -127,6 +127,11 @@ def parse_vas_excel_workbook(
     statement_scope: StatementScopeStr = "SEPARATE",
     taxonomy_version: Literal["VAS_TT200_2014", "VAS_TT99_2025", "AUTO"] = "AUTO",
     unit_multiplier: int = 1,
+    audit_status: str = "UNAUDITED_PRIVATE",
+    audit_opinion: str = "UNKNOWN",
+    period_type: Literal["ANNUAL", "QUARTER"] = "ANNUAL",
+    fiscal_year_start_month: int | None = None,
+    available_at: date | None = None,
 ) -> ParsedVasWorkbook:
     """Validate and parse a 3-sheet (BS/IS/CF) multi-column VAS Excel workbook."""
     if unit_multiplier not in (1, 1000, 1_000_000, 1_000_000_000):
@@ -197,6 +202,18 @@ def parse_vas_excel_workbook(
                             else:
                                 parsed_p = parse_period_header(row[idx])
                                 if parsed_p is not None:
+                                    if (
+                                        period_type == "QUARTER"
+                                        or fiscal_year_start_month not in (None, 1)
+                                    ) and re.fullmatch(
+                                        r"(?:năm\s*)?\d{4}",
+                                        str(row[idx]).strip(),
+                                        flags=re.IGNORECASE,
+                                    ):
+                                        raise PrivateCreditValidationError(
+                                            422,
+                                            "Báo cáo quý hoặc năm tài chính khác năm dương lịch cần ngày kết thúc kỳ đầy đủ.",
+                                        )
                                     period_cols.append((idx, parsed_p[0], parsed_p[1]))
                     continue
 
@@ -290,6 +307,11 @@ def parse_vas_excel_workbook(
             icb_code_level2=icb_code_level2.strip() if icb_code_level2 else None,
             statement_scope=statement_scope,
             taxonomy_version=resolved_taxonomy,
+            audit_status=audit_status,
+            audit_opinion=audit_opinion,
+            period_type=period_type,
+            fiscal_year_start_month=fiscal_year_start_month,
+            available_at=available_at,
         )
         qg1 = evaluate_private_qg1(facts_df, issuers_df)
 

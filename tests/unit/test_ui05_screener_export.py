@@ -12,185 +12,137 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from fastapi.testclient import TestClient  # noqa: E402
+from tests.live_http import live_api  # noqa: E402
 
 from finintel.pipeline.state_store import StateStore  # noqa: E402
-from finintel.serving.api import _sanitize_csv_cell, create_app  # noqa: E402
+from finintel.serving.api import _sanitize_csv_cell  # noqa: E402
 from finintel.storage.schemas import (
-    FINANCIAL_RATIOS_SCHEMA,
-    ISSUERS_SCHEMA,
     ML_SCORES_SCHEMA,
     ML_SCORES_TABLE,
-    OPTIONAL_ANALYTICS_SCHEMAS,
     RATIOS_TABLE,
-    RED_FLAGS_TABLE,
 )
-from finintel.storage.snapshot_publisher import SnapshotPublisher
 
 
 def _build_screener_export_fixture(
     tmp_path: Path, *, issuer_count: int = 240
 ) -> tuple[Path, str]:
-    data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    from uuid import uuid4
+    from finintel.analytics.tables import build_analytics_tables
+    from finintel.analytics.intermediates import prepare_periods
+    from finintel.analytics.ratios import calculate_ratios
+    from finintel.ml.classical_scores import add_classical_scores
+    from finintel.ml.supervised.train import score_distress_model
+    from finintel.storage.ducklake_store import DuckLakeStore
+    from finintel.storage.schemas import ML_SCORES_KEY
+    from tests.real_financial import AS_OF, SOURCE
+    from tests.unit.test_ml_phase3_contracts import _real_training
+
+    issuers = pl.read_parquet(SOURCE / "curated/issuers.parquet").filter(
+        pl.col("accounting_regime") == "CORPORATE"
+    )
+    original = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(
+            pl.col("issuer_id").is_in(issuers["issuer_id"].to_list())
+            & pl.col("fiscal_year").is_between(2023, 2025)
+        )
+        .collect()
+    )
+    ratios = build_analytics_tables(original, issuers, as_of=AS_OF)[RATIOS_TABLE]
+    candidates = ratios.filter(
+        (pl.col("period_type") == "QUARTER")
+        & (pl.col("statement_scope") == "CONSOLIDATED")
+        & pl.col("available_at").is_not_null()
+    )
+    common = (
+        candidates.group_by("period_end_date")
+        .agg(pl.col("issuer_id").n_unique().alias("count"))
+        .filter(pl.col("count") >= issuer_count)["period_end_date"]
+        .max()
+    )
+    assert isinstance(common, date)
+    ids = (
+        candidates.filter(pl.col("period_end_date") == common)["issuer_id"]
+        .unique()
+        .sort()
+        .head(issuer_count)
+        .to_list()
+    )
+    assert len(ids) == issuer_count
+    facts = original.filter(pl.col("issuer_id").is_in(ids))
+    issuers = issuers.filter(pl.col("issuer_id").is_in(ids))
+    analytics = build_analytics_tables(facts, issuers, as_of=AS_OF)
+    classical = add_classical_scores(
+        calculate_ratios(
+            prepare_periods(facts, issuers, as_of=AS_OF, include_ml_inputs=True)
+        )
+    ).filter(
+        (pl.col("period_type") == "QUARTER")
+        & (pl.col("statement_scope") == "CONSOLIDATED")
+        & (pl.col("period_end_date") == common)
+    )
+    predicted = score_distress_model(_real_training(), classical)
+    predicted_names = set(predicted.columns) - set(ML_SCORES_KEY)
+    joined = classical.join(
+        predicted.rename({name: f"_pred_{name}" for name in predicted_names}),
+        on=ML_SCORES_KEY,
+        how="left",
+    )
+    public = joined.select(
+        (
+            pl.col(f"_pred_{name}")
+            if name in predicted_names
+            else pl.col(name)
+            if name in joined.columns
+            else pl.lit("OUT_OF_SAMPLE_LIVE")
+            if name == "model_role"
+            else pl.lit(None)
+        )
+        .cast(dtype)
+        .alias(name)
+        for name, dtype in ML_SCORES_SCHEMA.items()
+    )
+    root = tmp_path / "data"
+    state = StateStore(data_root=root)
     state.initialize()
-    run_id = "run_ui05_001"
-    snapshot_id = "snap_ui05_001"
-    state.start_run(run_id, "MANUAL", {"source": "test"}, "sha_ui05")
-
-    period_end = date(2026, 9, 30)
-    tiers = ("R1", "R2", "R3", "R4", "R5")
-    zones = ("SAFE_ZONE", "GREY_ZONE", "DISTRESS_ZONE")
-    beneish_flags = ("VALID", "HIGH_MANIPULATION_RISK_SCREEN")
-
-    injection_names = {
-        0: "=CMD|'/C calc'!A0",
-        1: "+SUM(1,1)",
-        2: "-cmd|'/C whoami'!A0",
-        3: "@SUM(1+1)*cmd",
-        4: '\t=HYPERLINK("http://evil")',
-        5: "\r=1+1",
-    }
-
-    issuer_rows: list[dict[str, object]] = []
-    ratio_rows: list[dict[str, object]] = []
-    ml_rows: list[dict[str, object]] = []
-    rf_rows: list[dict[str, object]] = []
-
-    for idx in range(issuer_count):
-        ticker = f"T{idx:03d}"
-        is_tech = idx % 3 == 0
-        icb2 = "9500" if is_tech else "2300"
-        icb2_name = "Công nghệ thông tin" if is_tech else "Xây dựng"
-        tier = tiers[idx % len(tiers)]
-        zone = zones[idx % len(zones)]
-        b_flag = beneish_flags[idx % len(beneish_flags)]
-        # Ensure genuine negative numeric floats (including exact -15.4 on row 0)
-        roe = -15.4 if idx == 0 else round(-0.25 + (idx % 60) * 0.015, 4)
-        prob = round(0.01 + (idx % 50) * 0.01, 4)
-        f_score = (idx % 9) + 1
-
-        issuer_rows.append(
-            {
-                "issuer_id": ticker,
-                "ticker": ticker,
-                "exchange": "HOSE",
-                "company_name_vn": injection_names.get(idx, f"Doanh nghiệp {ticker}"),
-                "accounting_regime": "CORPORATE",
-                "icb_code_level2": icb2,
-                "icb_name_level2": icb2_name,
-                "icb_code_level3": f"{icb2}1",
-                "icb_name_level3": "Nhóm ngành con",
-                "industry_snapshot_date": date(2025, 1, 1),
-                "delisted_date": None,
-            }
-        )
-
-        ratio_row: dict[str, object] = {
-            col: None for col in FINANCIAL_RATIOS_SCHEMA.keys()
-        }
-        ratio_row.update(
-            {
-                "issuer_id": ticker,
-                "ticker": ticker,
-                "accounting_regime": "CORPORATE",
-                "statement_scope": "CONSOLIDATED",
-                "period_type": "QUARTER",
-                "fiscal_year": 2026,
-                "fiscal_quarter": 3,
-                "period_end_date": period_end,
-                "filing_id": f"{ticker}_2026Q3",
-                "taxonomy_version": "VAS_TT99_2025",
-                "source_filing_ids": [f"{ticker}_2026Q3"],
-                "roe_total": roe,
-                "roa": round(roe / 2.0, 4),
-                "net_revenue_ttm": 50_000_000_000.0,
-                "borrowing_cost_ttm": 2_000_000_000.0,
-                "ebit_margin": -0.12 if idx == 0 else 0.12,
-                "debt_to_equity": round(0.2 + (idx % 10) * 0.25, 2),
-                "interest_coverage": 4.5,
-                "accruals_to_assets": -0.03,
-                "core_operating_margin": 0.11,
-                "non_core_distortion_to_assets": 0.01,
-                "core_to_ebt_ratio": 0.85,
-            }
-        )
-        ratio_rows.append(ratio_row)
-
-        ml_rows.append(
-            {
-                "issuer_id": ticker,
-                "statement_scope": "CONSOLIDATED",
-                "period_type": "QUARTER",
-                "period_end_date": period_end,
-                "filing_id": f"{ticker}_2026Q3",
-                "model_role": "PRIMARY_CORPORATE",
-                "altman_z_double_prime": -1.2 if idx == 0 else 2.5,
-                "altman_em_score": 4.2,
-                "altman_zone": zone,
-                "piotroski_f_score": f_score,
-                "piotroski_valid_components_count": 9,
-                "beneish_m8_score": -2.35,
-                "beneish_flag": b_flag,
-                "pca_pc1": 0.0,
-                "pca_pc2": 0.0,
-                "pca_pc3": 0.0,
-                "cluster_id": 1,
-                "cluster_archetype_name": (
-                    "=1+1" if idx == 6 else "Sản xuất công nghiệp"
-                ),
-                "anomaly_score_raw": 0.1,
-                "anomaly_percentile_rank": 40.0,
-                "statistical_outlier_flag": False,
-                "anomaly_flag": "NORMAL",
-                "distress_risk_score": -2.0,
-                "calibrated_distress_prob": prob,
-                "risk_tier": tier,
-                "risk_market_percentile": round(prob * 100.0, 2),
-                "market_base_rate": 0.025,
-                "relative_risk_lift": round(prob / 0.025, 2),
-                "model_version": "v2.test",
-                "shap_top_drivers_json": None,
-            }
-        )
-
-        n_flags = idx % 4
-        for f_idx in range(n_flags):
-            rf_rows.append(
-                {
-                    "issuer_id": ticker,
-                    "statement_scope": "CONSOLIDATED",
-                    "period_type": "QUARTER",
-                    "period_end_date": period_end,
-                    "flag_code": f"RF_0{f_idx + 1}_TEST",
-                    "severity": "CRITICAL" if f_idx == 0 else "WARNING",
-                    "flag_title_vn": "Cờ kiểm tra",
-                    "explanation_text_vn": "Mô tả",
-                    "evidence_json": "{}",
-                    "filing_id": f"{ticker}_2026Q3",
-                }
-            )
-
-    tables: dict[str, pl.DataFrame] = {
-        "issuers.parquet": pl.DataFrame(issuer_rows, schema=ISSUERS_SCHEMA),
-        RATIOS_TABLE: pl.DataFrame(ratio_rows, schema=FINANCIAL_RATIOS_SCHEMA),
-        ML_SCORES_TABLE: pl.DataFrame(ml_rows, schema=ML_SCORES_SCHEMA),
-        RED_FLAGS_TABLE: pl.DataFrame(
-            rf_rows, schema=OPTIONAL_ANALYTICS_SCHEMAS[RED_FLAGS_TABLE]
-        ),
-    }
-
-    publisher = SnapshotPublisher(
-        data_root / "published" / "snapshots", state_store=state
-    )
-    publisher.publish(
+    snapshot_id = f"snap_export_{uuid4().hex}"
+    state.start_run("real-export-publish", "CLI_MANUAL", {}, None)
+    DuckLakeStore(
+        data_path=root / "lakehouse/data", state_store=state
+    ).publish_snapshot(
         snapshot_id,
-        tables,
-        run_id=run_id,
-        metadata={"dagster_run_id": run_id, "git_commit_sha": "sha_ui05"},
+        {
+            "financial_facts.parquet": facts,
+            "issuers.parquet": issuers,
+            **analytics,
+            ML_SCORES_TABLE: public,
+        },
+        run_id="real-export-publish",
     )
-    state.finish_run(run_id, "SUCCEEDED", snapshot_id)
-    return data_root, snapshot_id
+    return root, snapshot_id
+
+
+def test_csv_serialization_sanitizes_attack_vectors_and_preserves_numbers() -> None:
+    from finintel.serving._api_helpers import _dataframe_to_safe_csv_bytes
+
+    vectors = [
+        "=CMD|'/C calc'!A0",
+        "+SUM(1,1)",
+        "-cmd|'/C whoami'!A0",
+        "@SUM(1+1)*cmd",
+        '\t=HYPERLINK("http://evil")',
+        "\r=1+1",
+    ]
+    # Serialization security vectors are text inputs, not financial DB fixtures.
+    payload = _dataframe_to_safe_csv_bytes(
+        pl.DataFrame({"name": vectors, "amount": [-15.4] * len(vectors)})
+    )
+    assert payload.startswith(b"\xef\xbb\xbf")
+    serialized = list(csv.DictReader(io.StringIO(payload.decode("utf-8-sig"))))
+    assert [row["name"] for row in serialized] == [f"'{value}" for value in vectors]
+    assert [row["amount"] for row in serialized] == ["-15.4"] * len(vectors)
 
 
 def _parse_csv_response(raw: bytes) -> tuple[list[str], list[dict[str, str]]]:
@@ -221,9 +173,8 @@ def test_v1_screener_export_full_dataset_bom_headers_and_etag(
     tmp_path: Path,
 ) -> None:
     data_root, snapshot_id = _build_screener_export_fixture(tmp_path, issuer_count=240)
-    app = create_app(data_root=data_root)
 
-    with TestClient(app) as client:
+    with live_api(data_root) as client:
         # Paginated endpoint remains capped at limit=50 / max 200
         r_page = client.get("/api/v1/screener", params={"limit": 50})
         assert r_page.status_code == 200
@@ -258,9 +209,8 @@ def test_v1_screener_export_filter_sort_parity_and_formula_injection(
     tmp_path: Path,
 ) -> None:
     data_root, _ = _build_screener_export_fixture(tmp_path, issuer_count=160)
-    app = create_app(data_root=data_root)
 
-    with TestClient(app) as client:
+    with live_api(data_root) as client:
         # 1. Verify OWASP sanitization & negative numeric preservation on full export
         r_all = client.get(
             "/api/v1/screener/export",
@@ -271,18 +221,18 @@ def test_v1_screener_export_filter_sort_parity_and_formula_injection(
         assert len(rows_all) == 160
         by_ticker = {r["ticker"]: r for r in rows_all}
 
-        assert by_ticker["T000"]["company_name_vn"] == "'=CMD|'/C calc'!A0"
-        assert by_ticker["T001"]["company_name_vn"] == "'+SUM(1,1)"
-        assert by_ticker["T002"]["company_name_vn"] == "'-cmd|'/C whoami'!A0"
-        assert by_ticker["T003"]["company_name_vn"] == "'@SUM(1+1)*cmd"
-        assert by_ticker["T004"]["company_name_vn"] == '\'\t=HYPERLINK("http://evil")'
-        assert by_ticker["T005"]["company_name_vn"] == "'\r=1+1"
-        assert by_ticker["T006"]["cluster_archetype_name"] == "'=1+1"
-
-        # Genuine numeric negatives remain unprefixed!
-        assert by_ticker["T000"]["roe_total"] == "-15.4"
-        assert by_ticker["T000"]["altman_z_double_prime"] == "-1.2"
-        assert by_ticker["T000"]["ebit_margin"] == "-0.12"
+        # Formula attack vectors are exercised by the pure sanitizer test above.
+        # Preserve original company names and actual negative financial numbers here.
+        numeric_columns = ("roe_total", "altman_z_double_prime", "ebit_margin")
+        negatives = [
+            (row, name)
+            for row in rows_all
+            for name in numeric_columns
+            if row[name] and float(row[name]) < 0
+        ]
+        assert negatives
+        assert all(not row[name].startswith("'") for row, name in negatives)
+        assert len(by_ticker) == 160
 
         # 2. Verify exact filter & sort parity with /api/v1/screener
         filter_cases: list[dict[str, str | int]] = [
@@ -296,7 +246,7 @@ def test_v1_screener_export_filter_sort_parity_and_formula_injection(
                 "sort_by": "calibrated_distress_prob",
                 "sort_dir": "desc",
             },
-            {"q": "T01", "sort_by": "ticker", "sort_dir": "desc"},
+            {"q": rows_all[0]["ticker"], "sort_by": "ticker", "sort_dir": "desc"},
         ]
         for params in filter_cases:
             r_json = client.get("/api/v1/screener", params={**params, "limit": 200})

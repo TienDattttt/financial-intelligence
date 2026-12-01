@@ -3,10 +3,11 @@
 Launch FinIntel 685-issuer defense demo against data/universe_600_800 (read-only).
 
 .DESCRIPTION
-Pins FININTEL_DATA_ROOT=data/universe_600_800 so FastAPI never boots against the
-empty default data/metadata/state.sqlite (P1-5). Performs a read-only check on
-state.sqlite before starting Uvicorn (and optionally Next.js frontend). Never
-mutates data/ or triggers external EOD price collection.
+Pins FININTEL_DATA_ROOT=data/universe_600_800 so FastAPI never boots against an
+empty default data root (P1-5). Performs a read-only check against PostgreSQL
+`public.finintel_active_snapshot` / `pipeline_state.active_snapshot` before
+starting Uvicorn (and optionally Next.js frontend). Never mutates data/ or
+triggers external EOD price collection.
 #>
 [CmdletBinding()]
 param(
@@ -29,14 +30,13 @@ if ($env:FININTEL_DATA_ROOT -and $env:FININTEL_DATA_ROOT.Trim()) {
 } else {
     $DataRoot = Join-Path $RepoRoot "data\universe_600_800"
 }
-$StateSqlite = Join-Path $DataRoot "metadata\state.sqlite"
 $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $PythonExe)) {
     throw "Virtual environment Python not found at '$PythonExe'. Run 'uv sync --locked --group ml --group platform --dev' first."
 }
-if (-not (Test-Path $StateSqlite)) {
-    throw "685-issuer state.sqlite not found at '$StateSqlite'."
+if (-not (Test-Path $DataRoot)) {
+    throw "Data root not found at '$DataRoot'."
 }
 
 $env:FININTEL_DATA_ROOT = $DataRoot
@@ -44,23 +44,21 @@ if (-not $env:FININTEL_STORAGE_BACKEND) {
     $env:FININTEL_STORAGE_BACKEND = "ducklake"
 }
 if (-not $env:FININTEL_DUCKLAKE_CATALOG_DRIVER) {
-    $env:FININTEL_DUCKLAKE_CATALOG_DRIVER = "sqlite"
+    $env:FININTEL_DUCKLAKE_CATALOG_DRIVER = "postgres"
 }
 $env:PYTHONPATH = "$RepoRoot;$(Join-Path $RepoRoot 'src')"
 
 $activeSnap = & $PythonExe -c @"
-import sqlite3, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-with sqlite3.connect(f'{p.as_uri()}?mode=ro', uri=True, timeout=5) as conn:
-    row = conn.execute('SELECT snapshot_id FROM active_snapshot WHERE singleton = 1').fetchone()
-if row is None or not row[0]:
+import sys
+from finintel.storage.ducklake_store import DEFAULT_CATALOG_ALIAS, DEFAULT_POSTGRES_DSN_ENV, read_postgres_active_snapshot
+ptr = read_postgres_active_snapshot(postgres_dsn_env=DEFAULT_POSTGRES_DSN_ENV, catalog_alias=DEFAULT_CATALOG_ALIAS)
+if ptr is None or not ptr.snapshot_id:
     sys.exit(2)
-print(row[0])
-"@ $StateSqlite
+print(ptr.snapshot_id)
+"@
 
 if ($LASTEXITCODE -ne 0) {
-    throw "active_snapshot is empty in '$StateSqlite'. Refusing to start empty demo."
+    throw "active_snapshot is empty in PostgreSQL. Refusing to start empty demo."
 }
 
 Write-Host "[FinIntel Demo] FININTEL_DATA_ROOT=$env:FININTEL_DATA_ROOT"

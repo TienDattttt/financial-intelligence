@@ -10,6 +10,7 @@ import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateB
 import { useAppState } from "@/components/providers/app-providers";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
 import {
   useAllIssuers,
   useMarketChanges,
@@ -30,12 +31,6 @@ import {
   formatPeriodLabel,
   MINUS_SIGN,
 } from "@/lib/format";
-import {
-  addWatchlistTicker,
-  getWatchlistServerSnapshot,
-  getWatchlistSnapshot,
-  subscribePreferences,
-} from "@/lib/watchlist-store";
 
 const PREFERRED_SUGGESTIONS = ["HPG", "FPT", "VNM", "MWG", "GAS"];
 
@@ -52,11 +47,9 @@ export default function MarketOverviewPage() {
   } = useAppState();
   const effectiveCacheKey = cacheSnapshotKey ?? snapshotId;
 
-  const watchlist = React.useSyncExternalStore(
-    subscribePreferences,
-    getWatchlistSnapshot,
-    getWatchlistServerSnapshot,
-  );
+  const watchlistWorkspace = useWatchlistWorkspace();
+  const watchlist = watchlistWorkspace.tickers;
+  const watchlistBusy = !watchlistWorkspace.isReady || watchlistWorkspace.isPending;
 
   const sectorSummary = useSectorRiskSummary(
     { statementScope, periodType, periodEndDate: queryPeriodEndDate },
@@ -560,7 +553,9 @@ export default function MarketOverviewPage() {
                 Danh sách theo dõi ({watchlist.length})
               </CardTitle>
               <p className="mt-0.5 text-xs text-ink-muted">
-                Lưu trên trình duyệt cá nhân · Tự động cập nhật thay đổi theo kỳ
+                {watchlistWorkspace.isAuthenticated
+                  ? `Đồng bộ tài khoản (${watchlistWorkspace.targetName}) · Tự động cập nhật thay đổi theo kỳ`
+                  : "Lưu trên trình duyệt cá nhân · Tự động cập nhật thay đổi theo kỳ"}
               </p>
             </div>
             <Link
@@ -571,6 +566,14 @@ export default function MarketOverviewPage() {
             </Link>
           </CardHeader>
           <CardContent className="p-3.5">
+            {watchlistWorkspace.error ? (
+              <div className="mb-3">
+                <ErrorState
+                  message={watchlistWorkspace.error}
+                  onRetry={() => void watchlistWorkspace.retry()}
+                />
+              </div>
+            ) : null}
             {watchlist.length === 0 ? (
               <div className="space-y-3 rounded border border-dashed border-border bg-canvas p-4 text-center">
                 <p className="text-xs text-ink-muted">
@@ -583,7 +586,8 @@ export default function MarketOverviewPage() {
                       type="button"
                       variant="outline"
                       size="xs"
-                      onClick={() => addWatchlistTicker(t)}
+                      disabled={watchlistBusy}
+                      onClick={() => watchlistWorkspace.toggleTicker(t)}
                     >
                       <Plus className="size-3" />
                       <span className="font-mono">{t}</span>

@@ -55,7 +55,7 @@ def payload_file_sha256(content: bytes) -> str:
 
 
 def compute_manifest_sig_sha256(row: Mapping[str, object]) -> str:
-    """Compute bit-exact SHA-256 matching SQLite CAST(json_array(MANIFEST_SIGNATURE_FIELDS) AS BLOB)."""
+    """Compute deterministic SHA-256 over the canonical JSON array of ``MANIFEST_SIGNATURE_FIELDS``."""
     payload: list[object] = []
     for field in MANIFEST_SIGNATURE_FIELDS:
         val = row.get(field)

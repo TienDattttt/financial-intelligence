@@ -25,7 +25,6 @@ class ConsentPurpose(StrEnum):
 
     ACCOUNT_CORE = "ACCOUNT_CORE"
     ALERT_NOTIFICATIONS = "ALERT_NOTIFICATIONS"
-    CROSS_BORDER_LLM_RAG = "CROSS_BORDER_LLM_RAG"
 
 
 def _require_non_blank(value: str, field_name: str) -> str:
@@ -46,7 +45,7 @@ def _require_utc_datetime(value: datetime, field_name: str) -> datetime:
 
 @dataclass(frozen=True)
 class ConsentPolicyVersion:
-    """Versioned PDPL consent policy contract shared across Auth, Alerts, and RAG."""
+    """Versioned PDPL consent policy contract shared across Auth and Alerts."""
 
     version: str
     effective_date: date
@@ -68,10 +67,7 @@ class ConsentPolicyVersion:
             object.__setattr__(self, "tia_reference", ref)
 
     def requires_explicit_opt_in(self, purpose: ConsentPurpose) -> bool:
-        return purpose in (
-            ConsentPurpose.ALERT_NOTIFICATIONS,
-            ConsentPurpose.CROSS_BORDER_LLM_RAG,
-        )
+        return purpose == ConsentPurpose.ALERT_NOTIFICATIONS
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -234,7 +230,6 @@ CURRENT_CONSENT_POLICY_VERSION = ConsentPolicyVersion(
     purposes=(
         ConsentPurpose.ACCOUNT_CORE,
         ConsentPurpose.ALERT_NOTIFICATIONS,
-        ConsentPurpose.CROSS_BORDER_LLM_RAG,
     ),
     summary_vi="Chính sách xử lý dữ liệu cá nhân FinIntel V3.0 theo Luật 91/2025/QH15.",
     tia_reference="docs/compliance/VN_REGULATORY_COMPLIANCE.md#tia-dieu-20",

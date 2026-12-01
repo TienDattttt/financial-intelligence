@@ -301,25 +301,6 @@ export function useCompanyMarketOverlay(
   });
 }
 
-export function useCompanyDocuments(
-  ticker: string,
-  options?: { enabled?: boolean },
-) {
-  const cleanTicker = ticker.trim().toUpperCase();
-  return useQuery({
-    queryKey: ["company-documents", cleanTicker],
-    queryFn: ({ signal }) => apiClient.getCompanyDocuments(cleanTicker, signal),
-    enabled: (options?.enabled ?? true) && cleanTicker.length > 0,
-    retry: (failureCount, error) => {
-      if (error instanceof ApiError && error.status === 503) {
-        return false;
-      }
-      return shouldRetryFinintelQuery(failureCount, error);
-    },
-    staleTime: SNAPSHOT_STALE_MS,
-  });
-}
-
 export function useRatioLineage(
   opts: {
     ticker: string;

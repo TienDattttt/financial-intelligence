@@ -26,6 +26,7 @@ from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
+from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
 from finintel.ml.supervised.explain import explain_distress
 from finintel.ml.supervised.target import resolve_target_mode
 from finintel.ml.supervised.temporal_split import (
@@ -40,7 +41,6 @@ from finintel.ml.supervised.train import (
     TrainingResult,
     build_evaluation_report,
     compute_cross_sectional_risk_percentile,
-    compute_taxonomy_drift_psi,
     evaluate_risk_tier_reliability,
     export_calibrator_spec,
     export_risk_tier_cutoffs_spec,
@@ -608,6 +608,7 @@ def _format_psi_for_card(psi_raw: Mapping[str, Any]) -> dict[str, Any]:
         "mean_tgt_missing_rate": _finite_or_none(psi_raw.get("mean_tgt_missing_rate")),
         "score_drift": score_drift,
         "feature_drift": feat_list,
+        "tt99_mrm_gate": psi_raw.get("tt99_mrm_gate"),
     }
 
 
@@ -681,20 +682,13 @@ def build_model_card_payload(
             **oof_rel,
         }
 
-    ref_tt200 = eligible_scored_quarters.filter(
-        pl.col("taxonomy_version") == "VAS_TT200_2014"
-    )
-    ref_recent = ref_tt200.filter(pl.col("fiscal_year") >= 2024)
-    if ref_recent.height >= 10:
-        ref_tt200 = ref_recent
-    tgt_tt99 = eligible_scored_quarters.filter(
-        pl.col("taxonomy_version") == "VAS_TT99_2025"
-    )
-    psi_raw = compute_taxonomy_drift_psi(
-        ref_tt200,
-        tgt_tt99,
-        features=tuple(selected_features),
-        result=training,
+    recorded_drift = evaluation_report.get("taxonomy_drift_psi")
+    psi_raw = (
+        dict(recorded_drift)
+        if isinstance(recorded_drift, Mapping)
+        else refresh_tt99_mrm_gate(
+            training, eligible_scored_quarters, features=tuple(selected_features)
+        )
     )
     taxonomy_drift_psi = _format_psi_for_card(psi_raw)
 
@@ -1073,6 +1067,9 @@ def build_ml_artifacts(
         else eligible_with_z
     )
 
+    evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
+        training, eligible, features=tuple(selected_features)
+    )
     unsupervised_out = archetypes.transform(eligible)
     supervised_out, shap_out = score_and_explain_with_pit_roles(
         training=training,

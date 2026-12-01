@@ -29,7 +29,7 @@ from finintel.serving.observability import record_snapshot_freshness_age
 
 
 class DataFreshnessItem(BaseModel):
-    """Three-tier freshness summary across BCTC snapshot and Extension Ports 1/2/3."""
+    """Freshness summary across BCTC snapshot and Extension Ports."""
 
     bctc_snapshot_id: str | None = None
     bctc_published_at: str | None = None
@@ -38,8 +38,6 @@ class DataFreshnessItem(BaseModel):
     market_prices_updated_at: str | None = None
     regulatory_latest_event_date: date | None = None
     regulatory_updated_at: str | None = None
-    curated_pdfs_count: int = 0
-    curated_pdfs_updated_at: str | None = None
     extension_ports_digest: str
 
 
@@ -48,7 +46,6 @@ DEFAULT_DATA_ROOT: Path = Path(__file__).resolve().parents[3] / "data"
 
 _EXTENSION_PORT_REL_PATHS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("regulatory_events", ("regulatory_ledger", "regulatory_events.parquet")),
-    ("curated_pdfs", ("curated_pdfs", "curated_pdfs_manifest.parquet")),
     ("market_prices", ("market_prices", "market_prices.parquet")),
     ("corporate_bond_signals", ("bonds", "corporate_bond_signals.parquet")),
     ("fx_debt_exposure", ("bonds", "fx_debt_exposure.parquet")),
@@ -56,7 +53,7 @@ _EXTENSION_PORT_REL_PATHS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 _SERVER_LEAK_RE = re.compile(
     r"([A-Za-z]:\\|\\\\|/(?:[A-Za-z0-9_.-]+/)+"
-    r"|\.(?:parquet|sqlite|ducklake|json|py)\b"
+    r"|\.(?:parquet|ducklake|json|py)\b"
     r"|\bTraceback\b"
     r"|\b(?:postgres|postgresql|redis|valkey|valkeys)://"
     r"|\b(?:REGIME_FALLBACK|audit_quarantine|quality_summary|issuer_id)\b"
@@ -314,19 +311,9 @@ def collect_data_freshness(
         if reg_path is not None
         else None
     )
-    pdf_path = _resolve_port_file(
-        root, ("curated_pdfs", "curated_pdfs_manifest.parquet")
-    )
-    pdf_info = (
-        _inspect_parquet_port_cached(pdf_path, date_columns=())
-        if pdf_path is not None
-        else None
-    )
-
     for port_key, info in (
         ("market_prices", mp_info),
         ("regulatory_events", reg_info),
-        ("curated_pdfs", pdf_info),
     ):
         if info is not None:
             age_s = _parse_iso_age_seconds(info[2], now_epoch=now_epoch)
@@ -341,8 +328,6 @@ def collect_data_freshness(
         "market_prices_updated_at": mp_info[2] if mp_info is not None else None,
         "regulatory_latest_event_date": reg_info[0] if reg_info is not None else None,
         "regulatory_updated_at": reg_info[2] if reg_info is not None else None,
-        "curated_pdfs_count": pdf_info[1] if pdf_info is not None else 0,
-        "curated_pdfs_updated_at": pdf_info[2] if pdf_info is not None else None,
         "extension_ports_digest": digest,
     }
 

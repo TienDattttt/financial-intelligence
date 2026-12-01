@@ -63,7 +63,7 @@ def record_audit_event(
     metadata: dict[str, object] | None = None,
 ) -> AuditLogRecord:
     """Append an immutable event to ``user_audit_logs``."""
-    if outcome not in {"SUCCESS", "FAILURE", "DENIED"}:
+    if outcome not in {"SUCCESS", "FAILURE", "DENIED", "DELIVERY_FAILED"}:
         raise ValueError(f"Invalid audit outcome: {outcome!r}")
     if actor_user_id is not None:
         subject_hash = sha256_hex(str(actor_user_id))

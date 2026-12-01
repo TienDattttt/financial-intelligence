@@ -31,7 +31,7 @@ def test_p1_5_boot_guard_warns_loudly_when_active_snapshot_is_empty(
 ) -> None:
     """P1-5: booting FastAPI with empty active_snapshot logs a clear WARNING without breaking health routes."""
     data_root = tmp_path / "empty_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
 
     app = create_app(data_root=data_root, valkey_url="")
@@ -44,7 +44,8 @@ def test_p1_5_boot_guard_warns_loudly_when_active_snapshot_is_empty(
         rec.getMessage() for rec in caplog.records if rec.levelno >= logging.WARNING
     ]
     assert any(
-        "active_snapshot" in msg and "FININTEL_DATA_ROOT" in msg for msg in messages
+        "Boot guard: published data is not ready" in msg and str(data_root) in msg
+        for msg in messages
     ), f"Expected loud boot guard warning, got: {messages}"
 
 
@@ -56,7 +57,7 @@ def test_p1_5_boot_guard_silent_when_active_snapshot_exists(
     from finintel.storage.snapshot_publisher import SnapshotPublisher
 
     data_root = tmp_path / "populated_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-boot-ok", "MANUAL", {"source": "test"}, None)
     SnapshotPublisher(data_root / "published" / "snapshots", state_store=state).publish(
@@ -72,57 +73,6 @@ def test_p1_5_boot_guard_silent_when_active_snapshot_exists(
     assert not any(
         "active_snapshot is empty" in rec.getMessage() for rec in caplog.records
     )
-
-
-def test_p2_4_rag_prewarm_uses_resolve_rag_pg_dsn_when_env_unset(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """P2-4: _schedule_rag_prewarm / _prewarm_rag_worker use resolve_rag_pg_dsn() even when FININTEL_RAG_PG_DSN is unset."""
-    data_root = tmp_path / "prewarm_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
-    state.initialize()
-
-    monkeypatch.delenv("FININTEL_RAG_PG_DSN", raising=False)
-    monkeypatch.setenv("FININTEL_RAG_PREWARM_IN_TEST", "1")
-
-    called_dsns: list[str] = []
-
-    def fake_resolve(explicit: str | None = None) -> str:
-        _ = explicit
-        return "postgresql://finintel:finintel_dev@127.0.0.1:59998/finintel_rag"
-
-    def fake_connect(dsn: str, **_kwargs: object) -> object:
-        called_dsns.append(dsn)
-        raise ConnectionError("Postgres unreachable in unit test")
-
-    monkeypatch.setattr("finintel.rag.store.resolve_rag_pg_dsn", fake_resolve)
-    monkeypatch.setattr(
-        "finintel.serving.api.importlib.import_module",
-        lambda name: SimpleNamespace(connect=fake_connect)
-        if name == "psycopg"
-        else __import__(name),
-    )
-
-    spawned: list[object] = []
-    real_thread = __import__("threading").Thread
-
-    class _SyncThread(real_thread):  # type: ignore[misc, valid-type]
-        def start(self) -> None:
-            spawned.append(self)
-            self.run()
-
-    monkeypatch.setattr("finintel.serving.api.threading.Thread", _SyncThread)
-
-    app = create_app(data_root=data_root, valkey_url="")
-    with TestClient(app) as client:
-        assert client.get("/health/live").status_code == 200
-
-    assert len(spawned) == 1
-    assert called_dsns == [
-        "postgresql://finintel:finintel_dev@127.0.0.1:59998/finintel_rag?connect_timeout=1"
-    ]
-    assert getattr(app.state, "_rag_investigator", None) is None
 
 
 def test_p2_8_generate_metrics_payload_does_not_drop_metrics_when_multiproc_dir_has_no_db_files(
@@ -155,7 +105,7 @@ def test_p2_8_lifespan_shutdown_calls_mark_process_dead_when_multiproc_enabled(
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(mp_dir))
 
     data_root = tmp_path / "shutdown_data"
-    StateStore(data_root / "metadata" / "state.sqlite").initialize()
+    StateStore(data_root=data_root).initialize()
 
     dead_pids: list[int] = []
     from prometheus_client import multiprocess

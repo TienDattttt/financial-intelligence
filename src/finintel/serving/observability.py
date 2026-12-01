@@ -53,7 +53,6 @@ TRACER_NAME = "finintel.serving"
 SPAN_VALKEY_CACHE = "valkey.cache"
 SPAN_DUCKDB_QUERY = "duckdb.query"
 SPAN_ANALYTICS_STRESS_TEST = "analytics.stress_test"
-SPAN_RAG_INVESTIGATE = "rag.investigate"
 SPAN_INGEST_FETCH = "finintel.ingest.fetch"
 SPAN_TRANSFORM_INCREMENTAL = "finintel.transform.incremental"
 SPAN_STORAGE_PUBLISH = "finintel.storage.publish_snapshot"
@@ -69,7 +68,7 @@ VALID_INGESTION_PROVIDERS: frozenset[str] = frozenset(
     {"fhsc", "vietcap_iq", "cafef", "ssc", "hsx", "hnx", "vndirect", "other"}
 )
 VALID_FRESHNESS_PORTS: frozenset[str] = frozenset(
-    {"bctc_snapshot", "market_prices", "regulatory_events", "curated_pdfs"}
+    {"bctc_snapshot", "market_prices", "regulatory_events"}
 )
 VALID_WAP_OUTCOMES: frozenset[str] = frozenset(
     {"published", "quarantined", "skipped_unchanged", "error"}
@@ -279,7 +278,7 @@ def trace_span(
     """Create a custom OpenTelemetry span, degrading safely to a zero-overhead no-op.
 
     Supports standard FinIntel spans including ``valkey.cache``, ``duckdb.query``,
-    ``analytics.stress_test``, and ``rag.investigate``.
+    and ``analytics.stress_test``.
     """
     if not is_otel_enabled():
         yield None
@@ -356,12 +355,7 @@ def _sanitize_header_token(raw: str | None, *, max_len: int = 64) -> str | None:
 def _normalize_metric_path(path: str) -> str:
     """Collapse dynamic ticker segments to prevent Prometheus label cardinality explosion."""
     parts = path.split("/")
-    if (
-        len(parts) >= 5
-        and parts[1] == "api"
-        and parts[3] in {"companies", "documents"}
-        and parts[4]
-    ):
+    if len(parts) >= 5 and parts[1] == "api" and parts[3] == "companies" and parts[4]:
         parts[4] = "{ticker}"
         return "/".join(parts)
     return path

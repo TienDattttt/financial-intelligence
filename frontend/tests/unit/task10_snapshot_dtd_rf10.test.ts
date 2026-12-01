@@ -4,7 +4,6 @@ import {
   formatLatestValuationCards,
 } from "@/components/charts/PriceRiskOverlayChart";
 import { formatRedFlagEvidence } from "@/components/financial/RedFlagChecklist";
-import { getRedFlagPresetQuestion } from "@/components/rag/DocumentInvestigationPanel";
 import {
   apiClient,
   ApiError,
@@ -150,9 +149,8 @@ describe("TASK-10: X-Snapshot-ID atomic sync, Merton DTD card, and RF_10 forensi
     expect(rows[0]).toContain("3,64 σ");
   });
 
-  it("maps RF_10 evidence, preset PDF investigation query, ML Merton features, and provider reconciliation labels", () => {
+  it("maps RF_10 evidence, ML Merton features, and provider reconciliation labels", () => {
     expect(formatRedFlagCodeLabel("RF_10_POST_AUDIT_PROFIT_DOWNGRADE")).toBe("Quy tắc 10");
-    expect(getRedFlagPresetQuestion("RF_10_POST_AUDIT_PROFIT_DOWNGRADE")).toContain("kiểm toán");
 
     const evidence = formatRedFlagEvidence(
       JSON.stringify({

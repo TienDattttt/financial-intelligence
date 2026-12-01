@@ -378,40 +378,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2/documents/{ticker}/list": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Company Documents */
-        get: operations["list_company_documents_api_v2_documents__ticker__list_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v2/documents/{ticker}/investigate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Investigate Company Documents */
-        post: operations["investigate_company_documents_api_v2_documents__ticker__investigate_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v3/auth/register": {
         parameters: {
             query?: never;
@@ -923,23 +889,6 @@ export interface paths {
         };
         /** Get My Quota */
         get: operations["get_my_quota_api_v3_quota_me_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v3/ops/quota/system-budget": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get System Budget */
-        get: operations["get_system_budget_api_v3_ops_quota_system_budget_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1651,7 +1600,7 @@ export interface components {
              */
             prefix_mode: "res" | "live";
             /** Scopes */
-            scopes?: ("read:derived_risk" | "write:webhooks" | "read:rag" | "read:raw_statements")[];
+            scopes?: ("read:derived_risk" | "write:webhooks" | "read:raw_statements")[];
             /** Expires In Days */
             expires_in_days?: number | null;
         };
@@ -2031,29 +1980,6 @@ export interface components {
             /** Total Debt */
             total_debt?: number | null;
         };
-        /** CitationItem */
-        CitationItem: {
-            /** Filing Id */
-            filing_id: string;
-            /** Document Title */
-            document_title: string;
-            /** Fiscal Year */
-            fiscal_year: number;
-            /** Statement Scope */
-            statement_scope: string;
-            /** Page No */
-            page_no: number;
-            /** Section Title */
-            section_title: string;
-            /** Unit Scale */
-            unit_scale: string;
-            /** Verbatim Excerpt */
-            verbatim_excerpt: string;
-            /** Vector Similarity */
-            vector_similarity: number;
-            /** Rrf Score */
-            rrf_score: number;
-        };
         /**
          * CompanyBenchmarksResponse
          * @description Route 5 response: cross-sectional ICB peer benchmark + optional history trajectory.
@@ -2348,7 +2274,7 @@ export interface components {
          * @description Granular processing purposes under PDPL Law 91/2025/QH15.
          * @enum {string}
          */
-        ConsentPurpose: "ACCOUNT_CORE" | "ALERT_NOTIFICATIONS" | "CROSS_BORDER_LLM_RAG";
+        ConsentPurpose: "ACCOUNT_CORE" | "ALERT_NOTIFICATIONS";
         /** ConsentStatusItem */
         ConsentStatusItem: {
             purpose: components["schemas"]["ConsentPurpose"];
@@ -2422,7 +2348,7 @@ export interface components {
         };
         /**
          * DataFreshnessItem
-         * @description Three-tier freshness summary across BCTC snapshot and Extension Ports 1/2/3.
+         * @description Freshness summary across BCTC snapshot and Extension Ports.
          */
         DataFreshnessItem: {
             /** Bctc Snapshot Id */
@@ -2439,13 +2365,6 @@ export interface components {
             regulatory_latest_event_date?: string | null;
             /** Regulatory Updated At */
             regulatory_updated_at?: string | null;
-            /**
-             * Curated Pdfs Count
-             * @default 0
-             */
-            curated_pdfs_count: number;
-            /** Curated Pdfs Updated At */
-            curated_pdfs_updated_at?: string | null;
             /** Extension Ports Digest */
             extension_ports_digest: string;
         };
@@ -2455,50 +2374,6 @@ export interface components {
             current_password: string;
             /** Reason */
             reason?: string | null;
-        };
-        /** DocumentFileItem */
-        DocumentFileItem: {
-            /** Filing Id */
-            filing_id: string;
-            /** Issuer Id */
-            issuer_id: string;
-            /** Ticker */
-            ticker: string;
-            /** Fiscal Year */
-            fiscal_year: number;
-            /** Fiscal Quarter */
-            fiscal_quarter: number | null;
-            /** Statement Scope */
-            statement_scope: string;
-            /** Doc Type */
-            doc_type: string;
-            /** Cohort */
-            cohort: string;
-            /** Source Title */
-            source_title: string;
-            /** Source Url */
-            source_url: string;
-            /** Pdf Sha256 */
-            pdf_sha256: string;
-            /** File Size Bytes */
-            file_size_bytes: number;
-            /** Total Pages */
-            total_pages: number;
-            /** Digital Pages */
-            digital_pages: number;
-            /** Ocr Pages */
-            ocr_pages: number;
-            /** Chunk Count */
-            chunk_count: number;
-        };
-        /** DocumentListResponse */
-        DocumentListResponse: {
-            /** Ticker */
-            ticker: string;
-            /** Total Documents */
-            total_documents: number;
-            /** Documents */
-            documents: components["schemas"]["DocumentFileItem"][];
         };
         /**
          * DrawdownWindowMetricsItem
@@ -2644,11 +2519,6 @@ export interface components {
             active_snapshot_id: string | null;
             /** Storage Backend */
             storage_backend: string;
-            /**
-             * Rag Available
-             * @default false
-             */
-            rag_available: boolean;
         };
         /**
          * HistoricalCaseStudyItem
@@ -2830,55 +2700,6 @@ export interface components {
             skipped_duplicates: number;
             /** Truncated By Limit */
             truncated_by_limit: number;
-        };
-        /** InvestigateRequest */
-        InvestigateRequest: {
-            /** Question */
-            question: string;
-            /** Fiscal Year */
-            fiscal_year?: number | null;
-            /**
-             * Statement Scope
-             * @default CONSOLIDATED
-             */
-            statement_scope: string | null;
-            /**
-             * Top K
-             * @default 6
-             */
-            top_k: number;
-            /**
-             * Use Cache
-             * @default true
-             */
-            use_cache: boolean;
-        };
-        /** InvestigateResponse */
-        InvestigateResponse: {
-            /** Ticker */
-            ticker: string;
-            /** Question */
-            question: string;
-            /** Answer */
-            answer: string;
-            /** Abstained */
-            abstained: boolean;
-            /** Abstention Reason */
-            abstention_reason: string | null;
-            /** Citations */
-            citations: components["schemas"]["CitationItem"][];
-            /** Retrieved Chunks Count */
-            retrieved_chunks_count: number;
-            /** Top Vector Similarity */
-            top_vector_similarity: number;
-            /** Cached */
-            cached: boolean;
-            /** Latency Ms */
-            latency_ms: number;
-            /** Model Used */
-            model_used: string | null;
-            /** Disclaimer */
-            disclaimer: string;
         };
         /**
          * IssuerItem
@@ -3407,12 +3228,6 @@ export interface components {
              * Format: date-time
              */
             reset_at: string;
-            /** Cross Border Rag Consent */
-            cross_border_rag_consent: boolean;
-            /** Circuit Breaker Open */
-            circuit_breaker_open: boolean;
-            /** Circuit Breaker Reopen At */
-            circuit_breaker_reopen_at?: string | null;
             /** Meters */
             meters: components["schemas"]["QuotaMeterStatus"][];
         };
@@ -4377,7 +4192,7 @@ export interface components {
              * Meter
              * @enum {string}
              */
-            meter: "rag_query" | "xlsx_export" | "api_call";
+            meter: "xlsx_export" | "api_call";
             /** Used */
             used: number;
             /** Limit */
@@ -4589,11 +4404,6 @@ export interface components {
              * @default false
              */
             accept_alert_notifications: boolean;
-            /**
-             * Accept Cross Border Llm Rag
-             * @default false
-             */
-            accept_cross_border_llm_rag: boolean;
         };
         /**
          * RegulatoryEventMarkerItem
@@ -5329,40 +5139,6 @@ export interface components {
             peer_basis: string;
             /** Peers */
             peers: components["schemas"]["SuggestedPeerItem"][];
-        };
-        /** SystemBudgetResponse */
-        SystemBudgetResponse: {
-            /**
-             * Budget Date
-             * Format: date
-             */
-            budget_date: string;
-            /**
-             * Timezone
-             * @constant
-             */
-            timezone: "Asia/Ho_Chi_Minh";
-            /**
-             * Reset At
-             * Format: date-time
-             */
-            reset_at: string;
-            /** Gemini Requests Used */
-            gemini_requests_used: number;
-            /** Gemini Requests Cap */
-            gemini_requests_cap: number;
-            /** Gemini Utilization Ratio */
-            gemini_utilization_ratio: number;
-            /** Circuit Breaker Ratio */
-            circuit_breaker_ratio: number;
-            /** Circuit Breaker Open */
-            circuit_breaker_open: boolean;
-            /** Vision Pages Used */
-            vision_pages_used: number;
-            /** Vision Pages Cap */
-            vision_pages_cap: number;
-            /** Vision Pages Remaining */
-            vision_pages_remaining: number;
         };
         /**
          * TT99MrmGateItem
@@ -6501,72 +6277,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MarketChangesResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_company_documents_api_v2_documents__ticker__list_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                ticker: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DocumentListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    investigate_company_documents_api_v2_documents__ticker__investigate_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                ticker: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["InvestigateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["InvestigateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7785,26 +7495,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MyQuotaResponse"];
-                };
-            };
-        };
-    };
-    get_system_budget_api_v3_ops_quota_system_budget_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SystemBudgetResponse"];
                 };
             };
         };

@@ -1,383 +1,376 @@
-"""End-to-end integration tests covering all 6 pipeline stages and Layer 5 Lineage Traceability."""
+"""Six pipeline stages and real HTTP/cache reads over unchanged archived filings."""
 
 from __future__ import annotations
 
+import hashlib
 import json
-from datetime import date
+import os
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
+import duckdb
+import httpx
 import polars as pl
-import yaml  # type: ignore[import-untyped]
+import redis
 
-from finintel.pipeline.cli import main
+from finintel.domain.schemas import (
+    FilingMetadata,
+    RawFiling,
+    RawFilingBundle,
+    RawPayload,
+)
+from finintel.ingestion.archive import RawArchive
+from finintel.ingestion.hasher import canonical_content_sha256
+from finintel.pipeline.analytics import AnalyticsHandler
+from finintel.pipeline.normalize import NormalizeHandler
+from finintel.pipeline.publish import PublishHandler
+from finintel.pipeline.quality import QualityGate1Handler, QualityGate2Handler
+from finintel.pipeline.runner import (
+    Runner,
+    RunRequest,
+    RunResult,
+    RunStatus,
+    Stage,
+    StepContext,
+    StepOutcome,
+)
 from finintel.pipeline.state_store import StateStore
 from finintel.serving.queries import ALL_RATIOS, DashboardQueryService
 from finintel.storage.repository import ParquetRepository
-from finintel.storage.schemas import (
-    AUDIT_QUARANTINE_TABLE,
-    BENCHMARKS_TABLE,
-    FILINGS_MANIFEST_TABLE,
-    QUALITY_SUMMARY_TABLE,
-    RATIOS_TABLE,
-    RED_FLAGS_TABLE,
-)
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = ROOT / "data" / "universe_600_800"
+CONFIG = ROOT / "config"
 
 
-def _write_json_filing(path: Path, metrics: dict[str, float]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = [
-        {"raw_metric_key": code, "raw_value": value} for code, value in metrics.items()
-    ]
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-
-def _build_offline_slice_config(
-    workspace: Path,
-) -> tuple[Path, list[dict[str, object]]]:
-    """Create a complete 2-year quarterly + annual offline dataset for 2 peers (FPT, CMG)."""
-    input_dir = workspace / "inputs"
-    curated_dir = workspace / "data" / "curated"
-    curated_dir.mkdir(parents=True, exist_ok=True)
-
-    issuers = pl.DataFrame(
-        {
-            "issuer_id": ["FPT", "CMG"],
-            "ticker": ["FPT", "CMG"],
-            "exchange": ["HOSE", "HOSE"],
-            "company_name_vn": ["Công ty Cổ phần FPT", "Tập đoàn Công nghệ CMC"],
-            "accounting_regime": ["CORPORATE", "CORPORATE"],
-            "icb_code_level2": ["9500", "9500"],
-            "icb_name_level2": ["Công nghệ thông tin", "Công nghệ thông tin"],
-            "icb_code_level3": ["9530", "9530"],
-            "icb_name_level3": ["Phần mềm", "Phần mềm"],
-            "industry_snapshot_date": [date(2025, 1, 1), date(2025, 1, 1)],
-            "delisted_date": [None, None],
-        }
-    )
-    issuers.write_parquet(curated_dir / "issuers.parquet")
-
-    quarter_windows = [
-        (1, "01-01", "03-31", "04-20"),
-        (2, "04-01", "06-30", "07-20"),
-        (3, "07-01", "09-30", "10-20"),
-        (4, "10-01", "12-31", "01-25"),
-    ]
-    files_cfg: list[dict[str, object]] = []
-    norm_filings_cfg: dict[str, dict[str, object]] = {}
-
-    for ticker, scale in (("FPT", 1.0), ("CMG", 0.15)):
-        for year in (2024, 2025):
-            # Annual Balance Sheet + Income Statement + Cash Flow
-            bs_metrics = {
-                "100": 50_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "110": 10_000_000_000_000.0 * scale,
-                "120": 5_000_000_000_000.0 * scale,
-                "130": 14_000_000_000_000.0 * scale,
-                "131": 12_000_000_000_000.0 * scale,
-                "137": -500_000_000_000.0 * scale,
-                "140": 2_000_000_000_000.0 * scale,
-                "200": 30_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "210": 500_000_000_000.0 * scale,
-                "211": 0.0,
-                "219": -50_000_000_000.0 * scale,
-                "270": 80_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "300": 40_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "310": 30_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "311": 3_500_000_000_000.0 * scale,
-                "320": 12_000_000_000_000.0 * scale,
-                "330": 10_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "338": 4_000_000_000_000.0 * scale,
-                "339": 0.0,
-                "400": 40_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-                "411a": 17_000_000_000_000.0 * scale,
-                "415": 0.0,
-                "429": 6_000_000_000_000.0 * scale,
-                "440": 80_000_000_000_000.0 * scale * (1.1 if year == 2025 else 1.0),
-            }
-            is_metrics = {
-                "10": 60_000_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "11": 36_000_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "20": 24_000_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "23": 700_000_000_000.0 * scale,
-                "30": 11_000_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "50": 11_500_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "51": 1_800_000_000_000.0 * scale,
-                "52": -100_000_000_000.0 * scale,
-                "60": 9_800_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "61": 8_200_000_000_000.0 * scale * (1.15 if year == 2025 else 1.0),
-                "70": 5000.0,
-            }
-            cf_metrics = {
-                "02": 2_500_000_000_000.0 * scale,
-                "20": 10_500_000_000_000.0 * scale,
-                "21": -4_000_000_000_000.0 * scale,
-            }
-            for stmt, data_dict, suf in (
-                ("BALANCE_SHEET", bs_metrics, "bs"),
-                ("INCOME_STATEMENT", is_metrics, "is"),
-                ("CASH_FLOW", cf_metrics, "cf"),
-            ):
-                fp = input_dir / f"{ticker}_{year}_annual_{suf}.json"
-                _write_json_filing(fp, data_dict)
-                files_cfg.append(
-                    {
-                        "path": str(fp),
-                        "source_provider": "hose_pdf_extract",
-                        "metadata": {
-                            "issuer_id": ticker,
-                            "ticker_at_filing": ticker,
-                            "statement_type": stmt,
-                            "period_type": "ANNUAL",
-                            "fiscal_year": year,
-                            "fiscal_year_start_date": f"{year}-01-01",
-                            "period_start_date": f"{year}-01-01",
-                            "period_end_date": f"{year}-12-31",
-                            "statement_scope": "CONSOLIDATED",
-                            "published_at": f"{year + 1}-03-20",
-                            "audit_status": "AUDITED",
-                            "audit_opinion": "UNMODIFIED",
-                        },
-                    }
-                )
-
-            # Quarterly discrete Balance Sheet, Income Statement, and Cash Flow for 4 quarters
-            for q_num, q_start, q_end, pub_md in quarter_windows:
-                pub_year = year + 1 if q_num == 4 else year
-                q_bs = {
-                    k: (v if k not in {"415"} else 0.0) for k, v in bs_metrics.items()
-                }
-                q_is = {
-                    k: (v / 4.0 if k != "70" else 1250.0) for k, v in is_metrics.items()
-                }
-                q_cf = {k: v / 4.0 for k, v in cf_metrics.items()}
-                for stmt, data_dict, suf in (
-                    ("BALANCE_SHEET", q_bs, "bs"),
-                    ("INCOME_STATEMENT", q_is, "is"),
-                    ("CASH_FLOW", q_cf, "cf"),
-                ):
-                    fp = input_dir / f"{ticker}_{year}_q{q_num}_{suf}.json"
-                    _write_json_filing(fp, data_dict)
-                    files_cfg.append(
-                        {
-                            "path": str(fp),
-                            "source_provider": "hose_pdf_extract",
-                            "metadata": {
-                                "issuer_id": ticker,
-                                "ticker_at_filing": ticker,
-                                "statement_type": stmt,
-                                "period_type": "QUARTER",
-                                "fiscal_year": year,
-                                "fiscal_quarter": q_num,
-                                "fiscal_year_start_date": f"{year}-01-01",
-                                "period_start_date": f"{year}-{q_start}",
-                                "period_end_date": f"{year}-{q_end}",
-                                "statement_scope": "CONSOLIDATED",
-                                "published_at": f"{pub_year}-{pub_md}",
-                                "audit_status": "UNAUDITED",
-                                "audit_opinion": "NOT_APPLICABLE",
-                            },
-                        }
-                    )
-
-    # Pre-compute deterministic filing IDs for unit_multiplier & cash_flow_method settings.
-    from finintel.ingestion.archive import deterministic_filing_id
-
-    for entry in files_cfg:
-        meta = entry["metadata"]
-        assert isinstance(meta, dict)
-        fid = deterministic_filing_id(
-            str(entry["source_provider"]),
-            str(meta["issuer_id"]),
-            str(meta["statement_type"]),
-            str(meta["statement_scope"]),
-            str(meta["period_type"]),
-            str(meta["period_end_date"]),
-            1,
+def _archived_bundles(
+    ticker: str = "FPT", first_year: int = 2023, last_year: int = 2025
+) -> list[RawFilingBundle]:
+    """Reconstruct filing metadata from the published archive, verify original hashes."""
+    facts = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
         )
-        setting: dict[str, object] = {"unit_multiplier": 1}
-        if meta["statement_type"] == "CASH_FLOW":
-            setting["cash_flow_method"] = "INDIRECT"
-        norm_filings_cfg[fid] = setting
-
-    config_dir = workspace / "config"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    config_path = config_dir / "settings.yaml"
-    config_payload = {
-        "state_path": "../data/metadata/state.sqlite",
-        "min_free_bytes": 0,
-        "tickers": ["FPT", "CMG"],
-        "ingestion": {"files": files_cfg},
-        "normalization": {"filings": norm_filings_cfg},
-        "analytics": {
-            "issuers_path": "../data/curated/issuers.parquet",
-            "as_of": "2026-06-01",
-        },
-        "quality": {"max_critical_issuer_ratio": 0.10},
-    }
-    config_path.write_text(
-        yaml.safe_dump(config_payload, sort_keys=False), encoding="utf-8"
+        .filter(
+            (pl.col("issuer_id") == ticker)
+            & pl.col("fiscal_year").is_between(first_year, last_year)
+            & (pl.col("source_provider") == "fhsc")
+        )
+        .collect()
+        .unique("filing_id")
     )
-    return config_path, files_cfg
+    manifest_path = max(
+        (SOURCE / "lakehouse/data/main/filings_manifest").glob("*.parquet"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    manifest = pl.read_parquet(manifest_path)
+    entries = facts.join(
+        manifest.select("filing_id", "payload_file_sha256", "canonical_content_sha256"),
+        on="filing_id",
+        how="inner",
+    ).to_dicts()
+    assert entries, "Real financial archive is required; no generated-data fallback."
+    return _bundles_from_entries(entries)
+
+
+def _bundles_from_entries(entries: list[dict[str, object]]) -> list[RawFilingBundle]:
+    metadata_keys = (
+        "issuer_id",
+        "ticker_at_filing",
+        "statement_type",
+        "statement_scope",
+        "period_type",
+        "fiscal_year",
+        "fiscal_quarter",
+        "fiscal_year_start_date",
+        "period_start_date",
+        "period_end_date",
+        "published_at",
+        "audit_status",
+        "audit_opinion",
+        "revision_reason",
+    )
+    bundles = []
+    for entry in entries:
+        digest = entry["payload_file_sha256"]
+        assert isinstance(digest, str) and len(digest) == 64
+        source_path = SOURCE / "raw/sha256" / digest[:2] / f"{digest}.json"
+        content = source_path.read_bytes()
+        assert hashlib.sha256(content).hexdigest() == digest
+        rows = json.loads(content)["data"]
+        index, raw = next(
+            (index, row)
+            for index, row in enumerate(rows)
+            if row["year"] == entry["fiscal_year"]
+            and row.get("quarter") == entry["fiscal_quarter"]
+        )
+        metrics = {
+            key: value for key, value in raw.items() if key not in {"year", "quarter"}
+        }
+        metadata = FilingMetadata.from_mapping(
+            {key: entry[key] for key in metadata_keys}
+        )
+        assert (
+            canonical_content_sha256(
+                metrics, metadata.statement_scope, metadata.period_end_date
+            )
+            == entry["canonical_content_sha256"]
+        )
+        payload = RawPayload(
+            content,
+            "json",
+            "fhsc",
+            "fhsc_archive_replay",
+            "PROVIDER_RAW_JSON",
+            datetime.now(UTC),
+            {"source_archive": str(source_path), "original_payload_sha256": digest},
+        )
+        bundles.append(
+            RawFilingBundle(payload, (RawFiling(metadata, metrics, f"/data/{index}"),))
+        )
+    return bundles
+
+
+def _run_real_slice(
+    tmp_path: Path, bundles: list[RawFilingBundle], tickers: tuple[str, ...] = ("FPT",)
+) -> tuple[StateStore, RunResult]:
+    """Use real financial bytes, real PostgreSQL/DuckLake, real TCP HTTP and Valkey."""
+    data_root = tmp_path / "data"
+    curated = data_root / "curated"
+    curated.mkdir(parents=True, exist_ok=True)
+    pl.read_parquet(SOURCE / "curated/issuers.parquet").filter(
+        pl.col("ticker").is_in(tickers)
+    ).write_parquet(curated / "issuers.parquet")
+    state = StateStore(data_root=data_root)
+    archive = RawArchive(data_root / "raw", state)
+
+    def ingest(context: StepContext) -> StepOutcome:
+        # Replay immutable provider bytes through the production CAS/manifest writer.
+        # There is no HTTP transport substitute or financial-data generation here.
+        for bundle in bundles:
+            archive.store(bundle, run_id=context.run_id)
+        return StepOutcome()
+
+    normalize_handler = NormalizeHandler(state, CONFIG, {}, {})
+
+    def normalize(context: StepContext) -> StepOutcome:
+        # An offline Runner request needs the FHSC mapper for these archived bytes.
+        return normalize_handler(
+            replace(context, request=replace(context.request, source="fhsc"))
+        )
+
+    analytics = {"as_of": "2026-06-01"}
+    storage = {"backend": "ducklake", "catalog": {"driver": "postgres"}}
+    result = Runner(
+        state,
+        {
+            Stage.INGEST: ingest,
+            Stage.NORMALIZE: normalize,
+            Stage.QUALITY_GATE_1: QualityGate1Handler(state, CONFIG, analytics, {}),
+            Stage.ANALYTICS: AnalyticsHandler(state, CONFIG, analytics),
+            Stage.QUALITY_GATE_2: QualityGate2Handler(state, CONFIG, analytics),
+            Stage.PUBLISH: PublishHandler(
+                state, CONFIG, analytics, storage_settings=storage
+            ),
+        },
+        min_free_bytes=0,
+    ).run(RunRequest(source="file"))
+    return state, result
 
 
 def test_full_end_to_end_6_stage_pipeline_and_lineage_traceability(
     tmp_path: Path,
 ) -> None:
-    """DoD #2: Full 6-stage CLI run -> atomic snapshot -> zero-orphan Lineage Card for EVERY ratio."""
-    config_path, _ = _build_offline_slice_config(tmp_path)
-
-    exit_code = main(["--config", str(config_path), "run", "--source", "file"])
-    assert exit_code == 0
-
+    bundles = _archived_bundles()
+    assert len(bundles) >= 30
+    state, result = _run_real_slice(tmp_path, bundles)
     data_root = tmp_path / "data"
-    store = StateStore(data_root / "metadata" / "state.sqlite")
-    active = store.active_snapshot()
-    assert active is not None
-    snapshot_id = str(active["snapshot_id"])
-    assert snapshot_id.startswith("snap_")
-
-    # Verify all published tables exist and are readable via ParquetRepository.
+    assert result.status == RunStatus.SUCCEEDED
+    assert result.run_id is not None
+    steps = state.list_steps(result.run_id)
+    assert len(steps) == 6
+    assert {step["status"] for step in steps} == {"SUCCEEDED"}
     repo = ParquetRepository(data_root=data_root)
-    assert repo.snapshot_id == snapshot_id
-    for table_name in (
-        "issuers.parquet",
-        "financial_facts.parquet",
-        "latest_facts.parquet",
-        RATIOS_TABLE,
-        BENCHMARKS_TABLE,
-        RED_FLAGS_TABLE,
-        QUALITY_SUMMARY_TABLE,
-        AUDIT_QUARANTINE_TABLE,
-        FILINGS_MANIFEST_TABLE,
+    assert repo.snapshot_id is not None
+    assert repo.read_table("financial_facts").height > 0
+    assert repo.read_table("financial_ratios").height > 0
+    assert repo.read_table("filings_manifest").height >= 30
+    manifest = {
+        row["filing_id"]: row for row in repo.read_table("filings_manifest").to_dicts()
+    }
+    # Trace every published ratio using one pinned real DuckLake connection.
+    with (
+        duckdb.connect(":memory:") as connection,
+        repo.snapshot_session(connection=connection) as pinned,
     ):
-        df = repo.read_table(table_name)
-        assert isinstance(df, pl.DataFrame)
-
-    ratios_df = repo.read_table(RATIOS_TABLE)
-    assert not ratios_df.is_empty()
-    assert repo.read_table(AUDIT_QUARANTINE_TABLE).is_empty()
-
-    # DoD #2 — Lineage Traceability: check EVERY ratio row & ratio in published snapshot.
-    service = DashboardQueryService(repo)
-    overview = service.get_snapshot_overview()
-    assert overview.snapshot_id == snapshot_id
-    assert overview.total_issuers == 2
-    assert overview.quarantined_rows == 0
-    assert overview.pass_periods > 0
-
-    for row in ratios_df.to_dicts():
-        ticker = str(row["ticker"])
-        scope = str(row["statement_scope"])
-        p_type = str(row["period_type"])
-        p_end = row["period_end_date"]
-
-        for ratio_name in ALL_RATIOS:
-            card = service.get_ratio_lineage(
-                ticker,
-                statement_scope=scope,
-                period_type=p_type,
-                period_end_date=p_end,
-                ratio_name=ratio_name,
-            )
-            # Zero orphan filing references across EVERY published ratio.
-            assert card.orphan_filing_ids == (), (
-                f"Orphan filing IDs found for {ticker} {p_type} {p_end} {ratio_name}: {card.orphan_filing_ids}"
-            )
-            assert card.anchor_filing_id in card.source_filing_ids
-            assert card.formula
-
-            if row[ratio_name] is not None:
-                assert len(card.numerator_components) > 0, (
-                    f"Missing numerator lineage for {ticker} {p_type} {p_end} {ratio_name}"
+        service = DashboardQueryService(pinned)
+        ratios = pinned.read_table("financial_ratios", connection=connection)
+        for row in ratios.to_dicts():
+            for ratio_name in ALL_RATIOS:
+                card = service.get_ratio_lineage(
+                    str(row["ticker"]),
+                    statement_scope=str(row["statement_scope"]),
+                    period_type=str(row["period_type"]),
+                    period_end_date=row["period_end_date"],
+                    ratio_name=ratio_name,
+                    connection=connection,
                 )
-                assert len(card.denominator_components) > 0, (
-                    f"Missing denominator lineage for {ticker} {p_type} {p_end} {ratio_name}"
+                assert card.orphan_filing_ids == ()
+                assert card.anchor_filing_id in card.source_filing_ids
+                assert card.formula
+                assert set(card.source_filing_ids).issubset(manifest)
+                if row[ratio_name] is not None:
+                    assert card.numerator_components
+                    assert card.denominator_components
+                    for component in (
+                        *card.numerator_components,
+                        *card.denominator_components,
+                    ):
+                        assert component.filing_id in card.source_filing_ids
+                        assert component.source_provider == "fhsc"
+                        assert component.connector_name == "fhsc_archive_replay"
+                        assert (
+                            component.canonical_content_sha256
+                            == manifest[component.filing_id]["canonical_content_sha256"]
+                        )
+                        assert len(component.canonical_content_sha256) == 64
+
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
+    cache = redis.Redis.from_url(valkey_url, decode_responses=True)
+    assert cache.ping()
+    with socket.socket() as bound:
+        bound.bind(("127.0.0.1", 0))
+        port = bound.getsockname()[1]
+    # Prometheus selects its value implementation at import time. Isolate the
+    # real server's environment before import rather than patching client objects.
+    server_env = dict(os.environ)
+    server_env.update(
+        FININTEL_DATA_ROOT=str(data_root),
+        FININTEL_STORAGE_BACKEND="ducklake",
+        FININTEL_VALKEY_URL=valkey_url,
+        FININTEL_METRICS_ENABLED="1",
+        FININTEL_OTEL_ENABLED="0",
+        PYTHONPATH=os.pathsep.join(
+            filter(None, (str(ROOT / "src"), os.environ.get("PYTHONPATH")))
+        ),
+    )
+    server_env.pop("PROMETHEUS_MULTIPROC_DIR", None)
+    server_env.pop("prometheus_multiproc_dir", None)
+    server_log = tmp_path / "serving.log"
+    with server_log.open("w", encoding="utf-8") as output:
+        server = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "finintel.serving.api:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--log-level",
+                "error",
+            ],
+            cwd=ROOT,
+            env=server_env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", timeout=20
+            ) as client:
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline and server.poll() is None:
+                    try:
+                        ready = client.get("/api/v1/health", timeout=1)
+                        if ready.status_code == 200:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    raise AssertionError(
+                        f"Real HTTP server failed to start: {server_log.read_text(encoding='utf-8')}"
+                    )
+                first = client.get("/api/v1/snapshot/overview")
+                assert first.status_code == 200, first.text
+                assert first.headers["X-Cache"] == "MISS"
+                second = client.get("/api/v1/snapshot/overview")
+                assert second.status_code == 200, second.text
+                assert first.headers["X-Snapshot-ID"] == repo.snapshot_id
+                assert second.headers["X-Cache"] == "HIT"
+                assert first.json() == second.json()
+                keys = list(cache.scan_iter(match=f"finintel:v1:{repo.snapshot_id}*"))
+                assert keys, "The response must be persisted in real Valkey."
+                cached_snapshot_ids = set()
+                for key in keys:
+                    payload = cache.get(key)
+                    assert payload is not None, "Real Valkey response disappeared."
+                    cached_snapshot_ids.add(json.loads(payload)["snapshot_id"])
+                assert repo.snapshot_id in cached_snapshot_ids
+                metrics = client.get("/metrics")
+                assert metrics.status_code == 200, metrics.text
+                metric_body = metrics.text
+                assert (
+                    'http_requests_total{handler="/api/v1/snapshot/overview",'
+                    'method="GET",status="200"} 2.0' in metric_body
                 )
-                for comp in (*card.numerator_components, *card.denominator_components):
-                    assert comp.filing_id in card.source_filing_ids
-                    assert comp.source_provider == "hose_pdf_extract"
-                    assert comp.connector_name == "file_adapter_v1"
-                    assert comp.published_at_basis == "EXACT_FILING"
-                    assert comp.canonical_content_sha256 is not None
-                    assert len(comp.canonical_content_sha256) == 64
-
-    # Verify Q4 2025 ROE TTM Lineage Card specifically traces 4 quarterly numerators & 2 equity endpoints.
-    roe_q4 = service.get_ratio_lineage(
-        "FPT",
-        statement_scope="CONSOLIDATED",
-        period_type="QUARTER",
-        period_end_date=date(2025, 12, 31),
-        ratio_name="roe_total",
+                assert "http_request_duration_seconds_bucket" in metric_body
+                assert "http_requests_in_progress" in metric_body
+                for cache_result in ("hit", "miss"):
+                    assert (
+                        "finintel_valkey_cache_requests_total{"
+                        f'handler="/api/v1/snapshot/overview",result="{cache_result}"}} 1.0'
+                        in metric_body
+                    )
+                paths = client.get("/openapi.json").json()["paths"]
+                assert not any(path.startswith("/api/v2/documents/") for path in paths)
+                for suffix in ("list", "investigate"):
+                    removed = client.get(f"/api/v2/documents/FPT/{suffix}")
+                    assert removed.status_code == 404, removed.text
+        finally:
+            if server.poll() is None:
+                server.terminate()
+            try:
+                server.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait(timeout=10)
+            keys = list(cache.scan_iter(match=f"finintel:v1:{repo.snapshot_id}*"))
+            if keys:
+                cache.delete(*keys)
+            cache.close()
+    print(
+        f"Real FPT: {len(bundles)} filings, 6 stages, snapshot={repo.snapshot_id}, HTTP=200, cache=HIT"
     )
-    assert len(roe_q4.numerator_components) == 4
-    assert len(roe_q4.denominator_components) == 2
-    assert roe_q4.status_flag == "VALID"
-    assert roe_q4.orphan_filing_ids == ()
-
-    # Verify Page 1 (Company Profile) & Page 2 (Industry Comparison) serving data directly.
-    for view in ("TTM", "Quarterly", "Annual"):
-        profile = service.get_company_profile("FPT", period_view=view)
-        assert profile.latest_taxonomy_version == "VAS_TT200_2014"
-        assert profile.latest_quality_status == "PASS"
-        assert not profile.growth_series.is_empty()
-        assert "IS_NET_REVENUE" in profile.growth_series.columns
-        assert not profile.capital_structure_series.is_empty()
-        assert "total_debt" in profile.capital_structure_series.columns
-        assert not profile.dupont_series.is_empty()
-
-    comparison = service.get_industry_comparison(
-        "FPT",
-        statement_scope="CONSOLIDATED",
-        period_type="ANNUAL",
-        period_end_date=date(2025, 12, 31),
-        metric_name="roe_total",
-    )
-    assert comparison.peer_count == 2
-    assert comparison.industry_snapshot_date == date(2025, 1, 1)
-    assert comparison.peer_median is not None
-    assert comparison.company_value is not None
-    assert comparison.peer_ranking.height == 2
-
-    # Ensure ALL_RATIOS catalog is 100% consistent.
-    assert len(ALL_RATIOS) == 39
 
 
 def test_end_to_end_cli_circuit_breaker_preserves_prior_active_snapshot(
     tmp_path: Path,
 ) -> None:
-    """When a subsequent run trips the >10% CRITICAL gate, CLI fails and prior snapshot stays active."""
-    config_path, _ = _build_offline_slice_config(tmp_path)
-    assert main(["--config", str(config_path), "run", "--source", "file"]) == 0
-
-    data_root = tmp_path / "data"
-    repo = ParquetRepository(data_root=data_root)
-    prior_snapshot_id = repo.snapshot_id
-    assert prior_snapshot_id is not None
-
-    # Corrupt CMG 2025 annual Balance Sheet so 1/2 issuers (50% > 10%) fails BS_IDENTITY_MISMATCH.
-    corrupt_bs = tmp_path / "inputs" / "CMG_2025_annual_bs.json"
-    raw = json.loads(corrupt_bs.read_text(encoding="utf-8"))
-    for item in raw:
-        if item["raw_metric_key"] == "270":
-            item["raw_value"] = float(item["raw_value"]) * 1.5
-    corrupt_bs.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-
-    # Add the revision 2 normalization entry for CMG 2025 annual BS.
-    from finintel.ingestion.archive import deterministic_filing_id
-
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    rev2_fid = deterministic_filing_id(
-        "hose_pdf_extract",
-        "CMG",
-        "BALANCE_SHEET",
-        "CONSOLIDATED",
-        "ANNUAL",
-        "2025-12-31",
-        2,
+    """Incomplete real statements must trip the quality gate without changing the public snapshot."""
+    state, initial = _run_real_slice(tmp_path, _archived_bundles())
+    assert initial.status == RunStatus.SUCCEEDED
+    prior = ParquetRepository(data_root=tmp_path / "data").snapshot_id
+    incomplete = [
+        bundle
+        for bundle in _archived_bundles("VNM")
+        if bundle.filings[0].metadata.statement_type == "BALANCE_SHEET"
+    ]
+    assert incomplete
+    _, failed = _run_real_slice(tmp_path, incomplete, ("FPT", "VNM"))
+    assert failed.exit_code != 0
+    assert failed.run_id is not None
+    steps = state.list_steps(failed.run_id)
+    assert any(
+        step["stage_name"] == "QUALITY_GATE_1" and step["status"] == "FAILED"
+        for step in steps
     )
-    cfg["normalization"]["filings"][rev2_fid] = {"unit_multiplier": 1}
-    config_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
-
-    # Pipeline must halt with exit_code=1 and preserve the prior active snapshot untouched.
-    assert main(["--config", str(config_path), "run", "--source", "file"]) == 1
-    assert ParquetRepository(data_root=data_root).snapshot_id == prior_snapshot_id
+    assert not any(step["stage_name"] == "PUBLISH" for step in steps)
+    assert ParquetRepository(data_root=tmp_path / "data").snapshot_id == prior

@@ -14,19 +14,14 @@ from prometheus_client.mmap_dict import MmapedDict, mmap_key
 
 pytest.importorskip("fastapi")
 
-from fastapi import FastAPI, Response  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-
 from finintel.serving import observability  # noqa: E402
 from finintel.serving.observability import (  # noqa: E402
     DEFAULT_OTEL_EXPORTER_OTLP_ENDPOINT,
     DEFAULT_OTEL_SERVICE_NAME,
     SPAN_ANALYTICS_STRESS_TEST,
     SPAN_DUCKDB_QUERY,
-    SPAN_RAG_INVESTIGATE,
     SPAN_VALKEY_CACHE,
     _normalize_metric_path,
-    attach_observability,
     configure_otel_tracing,
     generate_metrics_payload,
     resolve_otlp_traces_endpoint,
@@ -70,18 +65,17 @@ def test_observability_module_has_zero_top_level_platform_imports() -> None:
     [
         ("/api/v1/companies/VNM/profile", "/api/v1/companies/{ticker}/profile"),
         ("/api/v2/companies/FPT/statements", "/api/v2/companies/{ticker}/statements"),
+        ("/api/v2/companies/HPG/filings", "/api/v2/companies/{ticker}/filings"),
         (
-            "/api/v2/documents/VNM/investigate",
-            "/api/v2/documents/{ticker}/investigate",
+            "/api/v2/companies/MWG/market-overlay",
+            "/api/v2/companies/{ticker}/market-overlay",
         ),
-        ("/api/v2/documents/HPG", "/api/v2/documents/{ticker}"),
-        ("/api/v2/documents/MWG/filings", "/api/v2/documents/{ticker}/filings"),
-        ("/api/v2/documents/", "/api/v2/documents/"),
+        ("/api/v2/companies/", "/api/v2/companies/"),
         ("/api/v2/screener", "/api/v2/screener"),
         ("/health/ready", "/health/ready"),
     ],
 )
-def test_normalize_metric_path_collapses_companies_and_documents_tickers(
+def test_normalize_metric_path_collapses_company_tickers(
     raw_path: str, expected: str
 ) -> None:
     assert _normalize_metric_path(raw_path) == expected
@@ -136,46 +130,6 @@ def test_generate_metrics_payload_multiprocess_aggregates_workers(
     )
 
 
-def test_attach_observability_exposes_red_and_valkey_cache_metrics(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
-    monkeypatch.setenv("FININTEL_OTEL_ENABLED", "0")
-    monkeypatch.setenv("FININTEL_METRICS_ENABLED", "1")
-
-    app = FastAPI()
-    attach_observability(app)
-
-    @app.get("/api/v2/documents/{ticker}/investigate")
-    def investigate_stub(ticker: str, response: Response) -> dict[str, str]:
-        response.headers["X-Cache"] = "HIT" if ticker == "VNM" else "MISS"
-        return {"ticker": ticker}
-
-    with TestClient(app) as client:
-        r1 = client.get("/api/v2/documents/VNM/investigate")
-        r2 = client.get("/api/v2/documents/FPT/investigate")
-        assert r1.status_code == 200
-        assert r2.status_code == 200
-
-        metrics_resp = client.get("/metrics")
-        assert metrics_resp.status_code == 200
-        body = metrics_resp.text
-        assert (
-            'http_requests_total{handler="/api/v2/documents/{ticker}/investigate",'
-            'method="GET",status="200"} 2.0' in body
-        )
-        assert "http_request_duration_seconds_bucket" in body
-        assert "http_requests_in_progress" in body
-        assert (
-            'finintel_valkey_cache_requests_total{handler="/api/v2/documents/{ticker}/investigate",'
-            'result="hit"} 1.0' in body
-        )
-        assert (
-            'finintel_valkey_cache_requests_total{handler="/api/v2/documents/{ticker}/investigate",'
-            'result="miss"} 1.0' in body
-        )
-
-
 def test_trace_span_noop_when_otel_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FININTEL_OTEL_ENABLED", "0")
     with trace_span(SPAN_VALKEY_CACHE, {"cache.operation": "get"}) as span:
@@ -206,21 +160,17 @@ def test_trace_span_records_active_otel_spans(
             pass
     with trace_span(SPAN_ANALYTICS_STRESS_TEST, {"stress.issuer_count": 42}):
         pass
-    with trace_span(SPAN_RAG_INVESTIGATE, {"rag.ticker": "VNM"}):
-        pass
 
     spans = exporter.get_finished_spans()
     names = [s.name for s in spans]
     assert SPAN_DUCKDB_QUERY in names
     assert SPAN_VALKEY_CACHE in names
     assert SPAN_ANALYTICS_STRESS_TEST in names
-    assert SPAN_RAG_INVESTIGATE in names
 
     by_name = {s.name: dict(s.attributes or {}) for s in spans}
     assert by_name[SPAN_VALKEY_CACHE]["cache.hit"] is True
     assert by_name[SPAN_DUCKDB_QUERY]["db.table"] == "financial_ratios.parquet"
     assert by_name[SPAN_ANALYTICS_STRESS_TEST]["stress.issuer_count"] == 42
-    assert by_name[SPAN_RAG_INVESTIGATE]["rag.ticker"] == "VNM"
 
 
 def test_resolve_otlp_traces_endpoint_precedence(
@@ -289,7 +239,11 @@ def test_observability_config_files_are_valid_and_complete() -> None:
     assert services["grafana"]["image"] == "grafana/grafana:11.5.2"
     grafana_ports = " ".join(services["grafana"]["ports"])
     assert "3001}:3000" in grafana_ports
-    assert services["grafana"]["environment"]["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
+    assert services["grafana"]["environment"]["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
+    assert (
+        "FININTEL_GRAFANA_PASSWORD:?"
+        in services["grafana"]["environment"]["GF_SECURITY_ADMIN_PASSWORD"]
+    )
 
     prom_cfg = yaml.safe_load(
         (REPO_ROOT / "config" / "prometheus.yml").read_text("utf-8")

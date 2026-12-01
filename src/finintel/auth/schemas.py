@@ -19,7 +19,6 @@ class RegisterRequest(BaseModel):
     accepted_consent_version: str = Field(..., min_length=1, max_length=32)
     accept_account_core: bool
     accept_alert_notifications: bool = False
-    accept_cross_border_llm_rag: bool = False
 
 
 class LoginRequest(BaseModel):

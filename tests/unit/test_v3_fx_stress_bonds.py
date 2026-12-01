@@ -238,10 +238,9 @@ def test_ducklake_publish_snapshot_preserves_port4_tables_b03(tmp_path: Path) ->
     assert MANAGED_MART_CATALOG_TABLES.isdisjoint(EXTENSION_PORT_CATALOG_TABLES)
 
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -290,7 +289,6 @@ def test_ducklake_publish_snapshot_preserves_port4_tables_b03(tmp_path: Path) ->
     try:
         ensure_ducklake_attached(
             con_ro,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -525,20 +523,25 @@ def test_fx_stress_test_zero_regression_exact_math_and_null_preservation() -> No
     assert disclosed["fx_coverage_status"] == "REPORTED"
     assert disclosed["net_fx_debt_vnd"] == pytest.approx(1_000.0 * bn)
     assert disclosed["fx_revaluation_loss_vnd"] == pytest.approx(100.0 * bn)
-    # Borrowing cost: 100B + 100B = 200B; EBIT: 180B -> ICR = 180 / 200 = 0.90x < 1.0 -> newly distressed!
-    assert disclosed["stressed_borrowing_cost_ttm"] == pytest.approx(200.0 * bn)
-    assert disclosed["stressed_interest_coverage"] == pytest.approx(0.90)
+    # Principal revaluation is non-cash; only the FX interest share reprices
+    # borrowing cost (100 / 3000 annual rate applied to the 100B FX loss).
+    expected_interest = (100.0 + 100.0 * (100.0 / 3000.0)) * bn
+    assert disclosed["stressed_borrowing_cost_ttm"] == pytest.approx(expected_interest)
+    assert disclosed["stressed_interest_coverage"] == pytest.approx(
+        180.0 * bn / expected_interest
+    )
+    assert disclosed["stressed_total_debt"] == pytest.approx(3100.0 * bn)
     assert disclosed["baseline_debt_at_risk"] is False
-    assert disclosed["stressed_debt_at_risk"] is True
-    assert disclosed["newly_distressed_under_shock"] is True
+    assert disclosed["stressed_debt_at_risk"] is False
+    assert disclosed["newly_distressed_under_shock"] is False
 
-    # Undisclosed issuer: NULL preserved, NOT_DISCLOSED, zero NaN, zero FX impact
+    # Undisclosed FX exposure stays unknown, including the shocked debt service.
     undisclosed = rows["FX_UNDISCLOSED"]
     assert undisclosed["fx_coverage_status"] == "NOT_DISCLOSED"
     assert undisclosed["net_fx_debt_vnd"] is None
     assert undisclosed["fx_revaluation_loss_vnd"] is None
-    assert undisclosed["stressed_borrowing_cost_ttm"] == pytest.approx(50.0 * bn)
-    assert undisclosed["stressed_interest_coverage"] == pytest.approx(16.0)
+    assert undisclosed["stressed_borrowing_cost_ttm"] is None
+    assert undisclosed["stressed_interest_coverage"] is None
     for val in undisclosed.values():
         if isinstance(val, float):
             assert math.isfinite(val)
@@ -671,7 +674,7 @@ def test_serving_fx_stress_and_v3_bond_signals_endpoint(tmp_path: Path) -> None:
     qg1 = evaluate_quality_gate(facts, issuers=issuers)
     tables = build_analytics_tables(qg1.clean_facts, issuers, as_of=date(2026, 4, 1))
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-srv-1", "CLI_MANUAL", {}, None)
     pub = SnapshotPublisher(data_root / "published" / "snapshots", state_store=state)

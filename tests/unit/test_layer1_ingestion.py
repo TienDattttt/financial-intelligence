@@ -1,6 +1,5 @@
 import hashlib
 import json
-import sqlite3
 import threading
 import zipfile
 from calendar import monthrange
@@ -12,6 +11,7 @@ from decimal import Decimal
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import httpx
 import polars as pl
@@ -94,16 +94,17 @@ def fixture(name: str) -> bytes:
     return (FIXTURES / name).read_bytes()
 
 
-def read_manifest(store: StateStore) -> list[sqlite3.Row]:
+def read_manifest(store: StateStore) -> list[dict[str, Any]]:
     with store.connection() as conn:
-        return conn.execute(
+        rows: list[dict[str, Any]] = conn.execute(
             "SELECT * FROM filings_manifest ORDER BY fiscal_quarter, revision_no"
         ).fetchall()
+        return rows
 
 
 @pytest.fixture
 def archive(tmp_path: Path) -> RawArchive:
-    return RawArchive(tmp_path / "raw", StateStore(tmp_path / "metadata/state.sqlite"))
+    return RawArchive(tmp_path / "raw", StateStore(data_root=tmp_path))
 
 
 @pytest.fixture
@@ -349,7 +350,7 @@ def test_file_cli_archives_original_bytes_and_exact_publication(tmp_path: Path) 
     config = tmp_path / "settings.yaml"
     config.write_text(
         f"""
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: raw
@@ -385,7 +386,7 @@ ingestion:
     ]
     assert main(args) == 0
     assert main(args) == 0
-    store = StateStore(tmp_path / "metadata/state.sqlite")
+    store = StateStore(data_root=tmp_path)
     (row,) = read_manifest(store)
     assert row["published_at_basis"] == "EXACT_FILING"
     assert row["effective_available_at"] == "2026-04-01"
@@ -700,8 +701,7 @@ def test_legacy_manifest_with_no_publication_gets_recovery_revision(
 ) -> None:
     original = FIXTURES / "fpt_2025_balance_sheet_extract.json"
     with archive.state.connection() as conn:
-        for event in ("insert", "update", "delete"):
-            conn.execute(f"DROP TRIGGER filings_manifest_watermark_{event}")
+        conn.execute("DROP TRIGGER filings_manifest_watermark_bump ON filings_manifest")
         conn.execute("DROP TABLE filing_manifest_watermark")
 
     adapter = FileAdapter(original, metadata(), source_provider="manual_audit")
@@ -1062,7 +1062,7 @@ def test_ingest_handler_resumes_from_failed_page_on_transient_retry(
     config = tmp_path / "settings.yaml"
     config.write_text(
         """
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: raw
@@ -1091,7 +1091,7 @@ ingestion:
         encoding="utf-8",
     )
     settings = load_settings(config)
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     handler = IngestHandler(store, config.parent, settings.ingestion)
     context = StepContext(
         run_id="run_resume",
@@ -1128,7 +1128,7 @@ def test_ingest_handler_reports_incomplete_when_periods_are_deferred_or_empty(
     config = tmp_path / "settings.yaml"
     config.write_text(
         """
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: raw
@@ -1137,7 +1137,7 @@ ingestion:
         encoding="utf-8",
     )
     settings = load_settings(config)
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     handler = IngestHandler(store, config.parent, settings.ingestion)
     outcome = handler(
         StepContext(
@@ -1163,7 +1163,7 @@ def test_ingest_handler_records_archived_tickers_and_runner_gates_incomplete_sco
     config = tmp_path / "settings.yaml"
     config.write_text(
         """
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: raw
@@ -1172,7 +1172,7 @@ ingestion:
         encoding="utf-8",
     )
     settings = load_settings(config)
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     handler = IngestHandler(store, config.parent, settings.ingestion)
     downstream_called = False
 
@@ -1327,7 +1327,7 @@ def test_path_confinement_rejects_traversal_and_symlinks(tmp_path: Path) -> None
     config = workspace / "settings.yaml"
     config.write_text(
         """
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: ../escaped_raw
@@ -1335,7 +1335,7 @@ ingestion:
         encoding="utf-8",
     )
     settings = load_settings(config)
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     with pytest.raises(ContractViolationError, match="outside the allowed workspace"):
         IngestHandler(store, config.parent, settings.ingestion)
 
@@ -1506,14 +1506,15 @@ def test_statutory_deadline_handles_date_max_overflow(
         _ = exact_max_deadline.effective_available_at
 
 
-def test_state_store_uses_wal_and_synchronous_normal(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+def test_state_store_uses_postgres_durability(tmp_path: Path) -> None:
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     with store.connection() as conn:
-        journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
-        synchronous = conn.execute("PRAGMA synchronous").fetchone()[0]
-    assert str(journal_mode).lower() == "wal"
-    assert int(synchronous) == 1
+        assert conn.execute("SHOW fsync").fetchone()["fsync"] == "on"
+        assert (
+            conn.execute("SHOW synchronous_commit").fetchone()["synchronous_commit"]
+            == "on"
+        )
 
 
 def test_fhsc_adapter_request_rate_pacing_defaults_to_spec_rate(
@@ -1722,7 +1723,7 @@ def test_ingest_handler_early_stop_requires_complete_watermark_and_non_backfill(
         "issuer_id_map": {"FPT": "VN_FPT"},
         "incremental_lookback_years": 2,
     }
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     handler = IngestHandler(store, tmp_path, settings_dict, as_of_year=2026)
 
     # Run 1 (no COMPLETE watermark yet): must paginate all the way to empty page 3
@@ -1830,7 +1831,7 @@ def test_ingest_handler_infer_calendar_schedule_overrides_and_disclosure_enrichm
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
 
     # UNKNOWN scope must be rejected when infer_calendar_schedule=True
     with pytest.raises(ContractViolationError, match="UNKNOWN is forbidden"):
@@ -1973,7 +1974,7 @@ def test_ingest_handler_disclosure_security_confinement_ssrf_symlink_size_and_er
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    store = StateStore(workspace / "metadata" / "state.sqlite")
+    store = StateStore(data_root=workspace)
 
     # 1. Path confinement rejects traversal in raw_disclosures_dir
     with pytest.raises(ContractViolationError, match="outside the allowed workspace"):

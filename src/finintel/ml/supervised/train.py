@@ -3,7 +3,7 @@
 Verified Sources:
     https://xgboost.readthedocs.io/en/stable/tutorials/monotonic.html
     https://scikit-learn.org/stable/modules/calibration.html
-    https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.StratifiedGroupKFold.html
+    https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html
     https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LogisticRegression.html
     Platt, J. C. (1999). "Probabilistic Outputs for Support Vector Machines and Comparisons
         to Regularized Likelihood Methods." Advances in Large Margin Classifiers, MIT Press, pp. 61-74.
@@ -19,7 +19,7 @@ Verified Sources:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -35,13 +35,11 @@ from sklearn.metrics import (  # type: ignore[import-untyped]
     precision_recall_curve,
     roc_auc_score,
 )
-from sklearn.model_selection import (  # type: ignore[import-untyped]
-    StratifiedGroupKFold,
-    StratifiedKFold,
-)
-
 from finintel.exceptions import ContractViolationError
-from finintel.ml.mrm_tt99 import evaluate_tt99_gate_from_psi_report
+from finintel.ml.mrm_tt99 import (
+    evaluate_tt99_gate_from_psi_report,
+    enforce_tt99_public_gate,
+)
 from finintel.ml.supervised.temporal_split import (
     SECTOR_RAW_TO_Z,
     build_expanding_walk_forward_splits,
@@ -207,12 +205,15 @@ class MarginPlattCalibrator:
         y_valid: NDArray[np.int8],
         *,
         groups: NDArray[Any] | list[Any] | None = None,
+        temporal_frame: pl.DataFrame | None = None,
     ) -> "MarginPlattCalibrator":
         """Compute OOF calibrated probabilities on validation and fit final Platt parameters."""
         raw_margin = np.asarray(
             self.classifier.predict(x_valid, output_margin=True), dtype=np.float64
         )
-        return self.fit_margins(raw_margin, y_valid, groups=groups)
+        return self.fit_margins(
+            raw_margin, y_valid, groups=groups, temporal_frame=temporal_frame
+        )
 
     def fit_margins(
         self,
@@ -220,6 +221,7 @@ class MarginPlattCalibrator:
         y_valid: NDArray[np.int8],
         *,
         groups: NDArray[Any] | list[Any] | None = None,
+        temporal_frame: pl.DataFrame | None = None,
     ) -> "MarginPlattCalibrator":
         """Fit OOF and full-fold unpenalized Platt scaling directly on a 1D raw_margin vector."""
         margins = np.asarray(raw_margin, dtype=np.float64).reshape(-1)
@@ -234,39 +236,18 @@ class MarginPlattCalibrator:
                 "Probability calibration requires at least two observations per class in validation."
             )
 
-        oof_prob = np.empty(len(targets), dtype=np.float64)
-        split_indices: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
-        if groups is not None:
-            group_arr = np.asarray(groups)
-            if group_arr.size == len(targets) and not any(g is None for g in group_arr):
-                pos_groups = set(group_arr[targets == 1].tolist())
-                neg_groups = set(group_arr[targets == 0].tolist())
-                all_groups = set(group_arr.tolist())
-                n_pos_groups = len(pos_groups)
-                n_neg_groups = len(neg_groups)
-                if n_pos_groups >= 2 and n_neg_groups >= 2 and len(all_groups) >= 2:
-                    k_group = min(5, n_pos_groups, n_neg_groups, len(all_groups))
-                    if k_group >= 2:
-                        sgkf = StratifiedGroupKFold(n_splits=k_group)
-                        split_indices = list(
-                            sgkf.split(margins[:, None], targets, group_arr)
-                        )
-
-        if not split_indices:
-            k_strat = max(2, min(5, min_valid_class))
-            skf = StratifiedKFold(n_splits=k_strat, shuffle=True, random_state=42)
-            split_indices = list(skf.split(margins[:, None], targets))
-
-        for tr_idx, te_idx in split_indices:
-            y_tr = targets[tr_idx]
-            m_tr = margins[tr_idx]
-            m_te = margins[te_idx]
-            if np.unique(y_tr).size < 2:
-                base_rate = float(np.mean(y_tr)) if y_tr.size > 0 else 0.5
-                oof_prob[te_idx] = np.full(len(te_idx), base_rate, dtype=np.float64)
-            else:
-                fold_a, fold_b = _fit_platt_params(m_tr, y_tr)
-                oof_prob[te_idx] = _sigmoid(fold_a * m_te + fold_b)
+        oof_prob = np.full(len(targets), np.nan, dtype=np.float64)
+        if temporal_frame is not None:
+            if temporal_frame.height != len(targets):
+                raise ContractViolationError(
+                    "Calibration temporal frame must align with margins."
+                )
+            _, split_indices = _build_inner_oof_folds(
+                temporal_frame, targets, calibration=True
+            )
+            for tr_idx, te_idx in split_indices:
+                fold_a, fold_b = _fit_platt_params(margins[tr_idx], targets[tr_idx])
+                oof_prob[te_idx] = _sigmoid(fold_a * margins[te_idx] + fold_b)
 
         self.slope, self.intercept = _fit_platt_params(margins, targets)
         self.oof_probabilities = oof_prob
@@ -332,6 +313,8 @@ class TrainingResult:
     logit_platt_slope: float = 1.0
     logit_platt_intercept: float = 0.0
     risk_tier_cutoffs: tuple[float, float, float, float] = DEFAULT_RISK_TIER_CUTOFFS
+    temporal_validation_windows: dict[str, list[str]] = field(default_factory=dict)
+    tt99_mrm_gate: dict[str, Any] = field(default_factory=dict)
 
 
 def compute_ttc_risk_tier_cutoffs(
@@ -604,49 +587,13 @@ def _make_logit_classifier() -> Any:
     )
 
 
-def _build_group_or_stratified_oof_folds(
-    train: pl.DataFrame,
-    y_train: NDArray[np.int8],
-) -> tuple[str, list[tuple[NDArray[np.intp], NDArray[np.intp]]]]:
-    """Build issuer-grouped StratifiedGroupKFold (or StratifiedKFold) inner OOF folds."""
-    n_rows = len(y_train)
-    if "issuer_id" in train.columns:
-        groups = train.get_column("issuer_id").to_numpy()
-        if groups.size == n_rows and not any(g is None for g in groups):
-            pos_groups = set(groups[y_train == 1].tolist())
-            neg_groups = set(groups[y_train == 0].tolist())
-            all_groups = set(groups.tolist())
-            if len(pos_groups) >= 2 and len(neg_groups) >= 2 and len(all_groups) >= 2:
-                k_group = min(5, len(pos_groups), len(neg_groups), len(all_groups))
-                if k_group >= 2:
-                    sgkf = StratifiedGroupKFold(n_splits=k_group)
-                    group_folds = [
-                        (tr_idx, va_idx)
-                        for tr_idx, va_idx in sgkf.split(
-                            np.zeros((n_rows, 1)), y_train, groups
-                        )
-                        if np.unique(y_train[tr_idx]).size == 2
-                        and np.unique(y_train[va_idx]).size == 2
-                    ]
-                    if group_folds:
-                        return "STRATIFIED_GROUP_OOF", group_folds
-
-    min_class = int(min((y_train == 0).sum(), (y_train == 1).sum()))
-    k_strat = max(2, min(5, min_class))
-    skf = StratifiedKFold(n_splits=k_strat, shuffle=True, random_state=42)
-    strat_folds = [
-        (tr_idx, va_idx)
-        for tr_idx, va_idx in skf.split(np.zeros((n_rows, 1)), y_train)
-        if np.unique(y_train[tr_idx]).size == 2 and np.unique(y_train[va_idx]).size == 2
-    ]
-    return "STRATIFIED_OOF", strat_folds
-
-
 def _build_inner_oof_folds(
     train: pl.DataFrame,
     y_train: NDArray[np.int8],
+    *,
+    calibration: bool = False,
 ) -> tuple[str, list[tuple[NDArray[np.intp], NDArray[np.intp]]]]:
-    """Build inner Purged Temporal OOF folds inside train, with issuer-grouped fallback."""
+    """Build inner Purged Temporal OOF folds inside train, without any shuffled/grouped fallback."""
     n_rows = len(y_train)
     all_idx = np.arange(n_rows, dtype=np.intp)
 
@@ -664,7 +611,7 @@ def _build_inner_oof_folds(
                 if "issuer_id" in train.columns
                 else None
             )
-            n_blocks = min(5, max(2, int(unique_dates.size // 2)))
+            n_blocks = min(40, unique_dates.size)
             blocks = [b for b in np.array_split(unique_dates, n_blocks) if b.size > 0]
             temporal_folds: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
             for block in blocks[1:]:
@@ -681,10 +628,7 @@ def _build_inner_oof_folds(
                 if tr_idx.size < 4 or va_idx.size < 2:
                     continue
                 y_tr = y_train[tr_idx]
-                y_va = y_train[va_idx]
                 if int((y_tr == 1).sum()) < 2 or int((y_tr == 0).sum()) < 2:
-                    continue
-                if int((y_va == 1).sum()) < 1 or int((y_va == 0).sum()) < 1:
                     continue
                 if issuers_arr is not None:
                     tr_pos_iss = len(set(issuers_arr[tr_idx][y_tr == 1].tolist()))
@@ -693,15 +637,11 @@ def _build_inner_oof_folds(
                 temporal_folds.append((tr_idx, va_idx))
 
             if temporal_folds:
-                covered_va = np.concatenate([va for _, va in temporal_folds])
-                cov_pos = int((y_train[covered_va] == 1).sum())
-                cov_neg = int((y_train[covered_va] == 0).sum())
-                if (len(temporal_folds) >= 2 and cov_pos >= 2 and cov_neg >= 2) or (
-                    len(temporal_folds) == 1 and cov_pos >= 4 and cov_neg >= 4
-                ):
-                    return "PURGED_TEMPORAL_OOF", temporal_folds
+                return "PURGED_TEMPORAL_OOF", temporal_folds
 
-    return _build_group_or_stratified_oof_folds(train, y_train)
+    raise InsufficientModelData(
+        "Insufficient purged temporal history; shuffled/grouped CV is forbidden."
+    )
 
 
 def _optimal_f2_threshold(y: NDArray[np.int8], score: NDArray[np.float64]) -> float:
@@ -874,7 +814,7 @@ def train_distress_model(
     """Fit anti-overfit Monotone XGBoost, clipped Logit, and fair 3-model Platt calibration.
 
     Primary 2-Way mode (``validation is None``, B-02):
-      - Runs inner Purged Temporal OOF CV inside ``train`` (issuer-grouped fallback if short span).
+      - Runs inner Purged Temporal OOF CV inside ``train`` (fail closed on insufficient history).
       - Pass 1 activates real ``early_stopping_rounds`` (``eval_metric="aucpr"``) to select
         ``best_n_estimators``.
       - Pass 2 computes clean inner OOF margins for all 3 models (Altman Z'', Shumway Logit
@@ -884,7 +824,7 @@ def train_distress_model(
 
     Legacy 3-Way mode (``validation is not None``):
       - Selects ``best_n_estimators`` via inner OOF inside ``train``, fits final models on
-        ``train``, and calibrates all 3 models identically on ``validation``.
+        ``train``; the explicit validation holdout is evaluated without fitting on it.
     """
     if train.is_empty():
         raise ContractViolationError(
@@ -914,6 +854,8 @@ def train_distress_model(
         "_period_available_at",
         "statement_scope",
         "taxonomy_version",
+        "label_available_at",
+        "period_end_date",
         target,
     }
     if required - set(train.columns) or (
@@ -922,6 +864,18 @@ def train_distress_model(
         raise ContractViolationError(
             "Supervised inputs require corporate regime and the Altman baseline feature."
         )
+    for fold in (train, validation):
+        if fold is not None and any(
+            fold[name].null_count() or fold.schema[name] != pl.Date
+            for name in (
+                "period_end_date",
+                "_period_available_at",
+                "label_available_at",
+            )
+        ):
+            raise ContractViolationError(
+                "Feature and label maturity dates must be known for all labeled training rows."
+            )
     train = _prepare_eval_fold(train, target=target)
     if validation is not None:
         validation = _prepare_eval_fold(validation, target=target)
@@ -957,16 +911,6 @@ def train_distress_model(
             "Train fold requires one non-null taxonomy_version."
         )
     if validation is not None:
-        y_valid = validation[target].to_numpy().astype(np.int8)
-        if np.unique(y_valid).size != 2:
-            raise ContractViolationError(
-                "Train and validation require both distress target classes."
-            )
-        min_valid_class = int(min((y_valid == 0).sum(), (y_valid == 1).sum()))
-        if min_valid_class < 2:
-            raise InsufficientModelData(
-                "Probability calibration requires at least two observations per class in validation."
-            )
         valid_scopes = set(
             validation.get_column("statement_scope").drop_nulls().to_list()
         )
@@ -988,6 +932,28 @@ def train_distress_model(
             raise ContractViolationError(
                 "Train and validation require compatible taxonomy versions."
             )
+
+    if validation is not None:
+        # An explicit holdout is evaluation-only. All hyperparameter selection
+        # and calibration remain on purged temporal windows inside train.
+        valid_start = validation["period_end_date"].min()
+        if (
+            not isinstance(valid_start, date)
+            or "label_available_at" not in train.columns
+            or train.filter(pl.col("label_available_at") > valid_start).height
+        ):
+            raise ContractViolationError(
+                "Training labels must mature before holdout observation time."
+            )
+        trained = train_distress_model(
+            train,
+            None,
+            features=features,
+            target=target,
+            min_unique_positive_issuers=min_unique_positive_issuers,
+        )
+        evaluated = evaluate_distress_models(trained, validation, target=target)
+        return replace(trained, validation_metrics=evaluated["models"])
 
     pos_count = int((y_train == 1).sum())
     neg_count = int((y_train == 0).sum())
@@ -1041,23 +1007,66 @@ def train_distress_model(
         return iters, valid_folds
 
     oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
-    best_iterations, valid_inner_folds = _run_pass1(inner_folds)
-    if oof_strategy == "PURGED_TEMPORAL_OOF":
-        cov_va = (
-            np.concatenate([va for _, va in valid_inner_folds])
-            if valid_inner_folds
-            else np.empty(0, dtype=np.intp)
+    if validation is None and len(inner_folds) < 2:
+        raise InsufficientModelData(
+            "Separate temporal early-stopping and calibration windows are required."
         )
-        cov_min_class = (
-            int(min((y_train[cov_va] == 0).sum(), (y_train[cov_va] == 1).sum()))
-            if cov_va.size > 0
-            else 0
+    stopping_folds = [
+        (tr, va) for tr, va in inner_folds if np.unique(y_train[va]).size == 2
+    ][:1]
+    if not stopping_folds:
+        raise InsufficientModelData(
+            "No temporal early-stopping window with both classes."
         )
-        if cov_min_class < 2:
-            oof_strategy, fallback_folds = _build_group_or_stratified_oof_folds(
-                train, y_train
-            )
-            best_iterations, valid_inner_folds = _run_pass1(fallback_folds)
+    best_iterations, stopping_valid_folds = _run_pass1(stopping_folds)
+    if not best_iterations:
+        raise InsufficientModelData("No valid purged temporal early-stopping window.")
+    stop_label_cutoff = train[stopping_valid_folds[0][1].tolist()][
+        "label_available_at"
+    ].max()
+    if not isinstance(stop_label_cutoff, date):
+        raise InsufficientModelData(
+            "Early-stopping labels require known maturity dates."
+        )
+    valid_inner_folds = (
+        [
+            (tr, va)
+            for tr, va in inner_folds
+            if train[va.tolist()]
+            .filter(pl.col("period_end_date") < stop_label_cutoff)
+            .height
+            == 0
+        ]
+        if validation is None
+        else stopping_valid_folds
+    )
+    if not valid_inner_folds:
+        raise InsufficientModelData(
+            "Calibration must follow maturity of early-stopping labels."
+        )
+    temporal_windows = {
+        "early_stopping_labels_available_at": [str(stop_label_cutoff)],
+        "early_stopping": sorted(
+            {
+                str(day)
+                for _, va in stopping_valid_folds
+                for day in train[va.tolist()]["period_end_date"].to_list()
+            }
+        ),
+        "calibration": sorted(
+            {
+                str(day)
+                for _, va in valid_inner_folds
+                for day in train[va.tolist()]["period_end_date"].to_list()
+            }
+        )
+        if validation is None
+        else sorted({str(day) for day in validation["period_end_date"].to_list()}),
+    }
+    if max(temporal_windows["early_stopping"]) >= min(temporal_windows["calibration"]):
+        raise ContractViolationError(
+            "Early-stopping and calibration windows must be disjoint and chronological."
+        )
 
     best_n_estimators = (
         int(
@@ -1134,11 +1143,7 @@ def train_distress_model(
 
         oof_covered = np.isfinite(oof_xgb_margin) & np.isfinite(oof_logit_margin)
         oof_common = oof_covered & np.isfinite(oof_altman_margin)
-        y_oof_common = y_train[oof_common]
-        if int((y_oof_common == 1).sum()) >= 2 and int((y_oof_common == 0).sum()) >= 2:
-            cal_mask = oof_common
-        else:
-            cal_mask = oof_covered
+        cal_mask = oof_common
         y_cal = y_train[cal_mask]
         min_cal_class = int(min((y_cal == 0).sum(), (y_cal == 1).sum()))
         if min_cal_class < 2:
@@ -1151,11 +1156,18 @@ def train_distress_model(
             else None
         )
 
+        all_cal_indices = np.flatnonzero(cal_mask).tolist()
         calibrated = MarginPlattCalibrator(classifier).fit_margins(
-            oof_xgb_margin[cal_mask], y_cal, groups=cal_groups
+            oof_xgb_margin[cal_mask],
+            y_cal,
+            groups=cal_groups,
+            temporal_frame=train[all_cal_indices],
         )
         calibrated_logit = MarginPlattCalibrator(None).fit_margins(
-            oof_logit_margin[cal_mask], y_cal, groups=cal_groups
+            oof_logit_margin[cal_mask],
+            y_cal,
+            groups=cal_groups,
+            temporal_frame=train[all_cal_indices],
         )
         alt_cal_mask = cal_mask & np.isfinite(oof_altman_margin)
         y_alt_cal = y_train[alt_cal_mask]
@@ -1166,7 +1178,10 @@ def train_distress_model(
         )
         calibrated_altman = (
             MarginPlattCalibrator(None).fit_margins(
-                oof_altman_margin[alt_cal_mask], y_alt_cal, groups=alt_groups
+                oof_altman_margin[alt_cal_mask],
+                y_alt_cal,
+                groups=alt_groups,
+                temporal_frame=train[np.flatnonzero(alt_cal_mask).tolist()],
             )
             if int(min((y_alt_cal == 0).sum(), (y_alt_cal == 1).sum())) >= 2
             else None
@@ -1243,10 +1258,11 @@ def train_distress_model(
             scale_pos_weight=scale_pos_weight,
             min_child_weight=min_child_weight,
             oof_strategy=oof_strategy,
-            oof_sample_count=int(cal_mask.sum()),
-            oof_positive_count=int((y_cal == 1).sum()),
-            oof_calibrated_probs=oof_xgb_prob.copy(),
-            oof_targets=y_cal.copy(),
+            temporal_validation_windows=temporal_windows,
+            oof_sample_count=int(common_eval.sum()),
+            oof_positive_count=int((y_cal[common_eval] == 1).sum()),
+            oof_calibrated_probs=oof_xgb_prob[common_eval].copy(),
+            oof_targets=y_cal[common_eval].copy(),
             altman_platt_slope=calibrated_altman.slope
             if calibrated_altman is not None
             else 1.0,
@@ -1257,148 +1273,6 @@ def train_distress_model(
             logit_platt_intercept=calibrated_logit.intercept,
             risk_tier_cutoffs=tier_cutoffs,
         )
-
-    # Legacy 3-Way path (validation hold-out explicitly supplied): fair 3-model Platt calibration
-    x_valid = prep.transform(validation).select(model_features).to_numpy()
-    x_valid_logit = logit_prep.transform(validation).select(model_features).to_numpy()
-    y_valid = validation[target].to_numpy().astype(np.int8)
-    valid_groups = (
-        validation.get_column("issuer_id").to_numpy()
-        if "issuer_id" in validation.columns
-        else None
-    )
-    calibrated = MarginPlattCalibrator(classifier).fit(
-        x_valid, y_valid, groups=valid_groups
-    )
-    valid_logit_margin = np.asarray(
-        baseline.decision_function(x_valid_logit), dtype=np.float64
-    )
-    calibrated_logit = MarginPlattCalibrator(None).fit_margins(
-        valid_logit_margin, y_valid, groups=valid_groups
-    )
-    raw_altman_valid = np.asarray(
-        validation.get_column("altman_z_double_prime").to_numpy(), dtype=np.float64
-    )
-    alt_valid_mask = np.isfinite(raw_altman_valid)
-    y_alt_valid = y_valid[alt_valid_mask]
-    alt_valid_groups = (
-        valid_groups[alt_valid_mask] if valid_groups is not None else None
-    )
-    calibrated_altman = (
-        MarginPlattCalibrator(None).fit_margins(
-            _altman_margin(raw_altman_valid[alt_valid_mask]),
-            y_alt_valid,
-            groups=alt_valid_groups,
-        )
-        if int(min((y_alt_valid == 0).sum(), (y_alt_valid == 1).sum())) >= 2
-        else None
-    )
-
-    preliminary = TrainingResult(
-        model_features,
-        prep,
-        classifier,
-        calibrated,
-        baseline,
-        {},
-        platt_slope=calibrated.slope,
-        platt_intercept=calibrated.intercept,
-        logit_preprocessor=logit_prep,
-        calibrated_altman=calibrated_altman,
-        calibrated_logit=calibrated_logit,
-        train_prevalence=train_prevalence,
-        best_n_estimators=best_n_estimators,
-        scale_pos_weight=scale_pos_weight,
-        min_child_weight=min_child_weight,
-        oof_strategy=f"VALIDATION_HOLD_OUT({oof_strategy})",
-    )
-    y_val, alt_prob, log_prob, xgb_prob, common = _score_three_models(
-        preliminary, validation, target=target
-    )
-    oof_xgb_prob = calibrated.oof_probabilities
-    oof_log_prob = calibrated_logit.oof_probabilities
-    oof_alt_prob = np.full(len(y_val), np.nan, dtype=np.float64)
-    if calibrated_altman is not None:
-        oof_alt_prob[alt_valid_mask] = calibrated_altman.oof_probabilities
-    else:
-        oof_alt_prob = alt_prob
-    common_oof = (
-        common
-        & np.isfinite(oof_alt_prob)
-        & np.isfinite(oof_xgb_prob)
-        & np.isfinite(oof_log_prob)
-    )
-    thresholds = {
-        "Baseline_1_AltmanZ": _optimal_f2_threshold(
-            y_val[common_oof], oof_alt_prob[common_oof]
-        ),
-        "Baseline_2_Logit": _optimal_f2_threshold(
-            y_val[common_oof], oof_log_prob[common_oof]
-        ),
-        "XGBoost": _optimal_f2_threshold(y_val[common_oof], oof_xgb_prob[common_oof]),
-    }
-    oof_metrics = _metrics(
-        y_val[common_oof],
-        oof_xgb_prob[common_oof],
-        f2_threshold=thresholds["XGBoost"],
-        reference_prevalence=train_prevalence,
-    )
-    scores = {
-        "Baseline_1_AltmanZ": _metrics(
-            y_val[common],
-            alt_prob[common],
-            f2_threshold=thresholds["Baseline_1_AltmanZ"],
-            reference_prevalence=train_prevalence,
-        ),
-        "Baseline_2_Logit": _metrics(
-            y_val[common],
-            log_prob[common],
-            f2_threshold=thresholds["Baseline_2_Logit"],
-            reference_prevalence=train_prevalence,
-        ),
-        "XGBoost": _metrics(
-            y_val[common],
-            xgb_prob[common],
-            f2_threshold=thresholds["XGBoost"],
-            reference_prevalence=train_prevalence,
-        ),
-    }
-    tier_cutoffs = compute_ttc_risk_tier_cutoffs(
-        oof_xgb_prob, base_rate=train_prevalence
-    )
-    return TrainingResult(
-        model_features,
-        prep,
-        classifier,
-        calibrated,
-        baseline,
-        scores,
-        thresholds,
-        platt_slope=calibrated.slope,
-        platt_intercept=calibrated.intercept,
-        oof_validation_metrics=oof_metrics,
-        logit_preprocessor=logit_prep,
-        calibrated_altman=calibrated_altman,
-        calibrated_logit=calibrated_logit,
-        train_prevalence=train_prevalence,
-        best_n_estimators=best_n_estimators,
-        scale_pos_weight=scale_pos_weight,
-        min_child_weight=min_child_weight,
-        oof_strategy=f"VALIDATION_HOLD_OUT({oof_strategy})",
-        oof_sample_count=int(len(y_valid)),
-        oof_positive_count=int((y_valid == 1).sum()),
-        oof_calibrated_probs=oof_xgb_prob.copy(),
-        oof_targets=y_valid.copy(),
-        altman_platt_slope=calibrated_altman.slope
-        if calibrated_altman is not None
-        else 1.0,
-        altman_platt_intercept=calibrated_altman.intercept
-        if calibrated_altman is not None
-        else 0.0,
-        logit_platt_slope=calibrated_logit.slope,
-        logit_platt_intercept=calibrated_logit.intercept,
-        risk_tier_cutoffs=tier_cutoffs,
-    )
 
 
 def evaluate_distress_models(
@@ -2127,38 +2001,39 @@ def compute_taxonomy_drift_psi(
         and not reference_frame.is_empty()
         and not target_frame.is_empty()
     ):
-        ref_scored = score_distress_model(result, reference_frame)
-        tgt_scored = score_distress_model(result, target_frame)
+        ref_scored = _score_distress_model_raw(result, reference_frame)
+        tgt_scored = _score_distress_model_raw(result, target_frame)
         ref_p = ref_scored.get_column("calibrated_distress_prob").to_numpy()
         tgt_p = tgt_scored.get_column("calibrated_distress_prob").to_numpy()
-        ref_r4_r5 = float(
-            ref_scored.select(
-                pl.col("risk_tier").is_in(["R4", "R5"]).fill_null(False).mean()
-            ).item()
-            or 0.0
-        )
-        tgt_r4_r5 = float(
-            tgt_scored.select(
-                pl.col("risk_tier").is_in(["R4", "R5"]).fill_null(False).mean()
-            ).item()
-            or 0.0
-        )
-        p90_cut = float(np.nanquantile(ref_p, 0.90))
-        p95_cut = float(np.nanquantile(ref_p, 0.95))
-        score_drift = {
-            "score_psi": _population_stability_index(ref_p, tgt_p),
-            "ref_mean_pd": float(np.nanmean(ref_p)),
-            "tgt_mean_pd": float(np.nanmean(tgt_p)),
-            "ref_r4_r5_share": ref_r4_r5,
-            "tgt_r4_r5_share": tgt_r4_r5,
-            "r4_r5_share_delta": tgt_r4_r5 - ref_r4_r5,
-            "ref_p90_cutoff": p90_cut,
-            "ref_share_above_p90": float(np.mean(ref_p >= p90_cut)),
-            "tgt_share_above_p90": float(np.mean(tgt_p >= p90_cut)),
-            "ref_p95_cutoff": p95_cut,
-            "ref_share_above_p95": float(np.mean(ref_p >= p95_cut)),
-            "tgt_share_above_p95": float(np.mean(tgt_p >= p95_cut)),
-        }
+        if np.isfinite(ref_p).any() and np.isfinite(tgt_p).any():
+            ref_r4_r5 = float(
+                ref_scored.select(
+                    pl.col("risk_tier").is_in(["R4", "R5"]).fill_null(False).mean()
+                ).item()
+                or 0.0
+            )
+            tgt_r4_r5 = float(
+                tgt_scored.select(
+                    pl.col("risk_tier").is_in(["R4", "R5"]).fill_null(False).mean()
+                ).item()
+                or 0.0
+            )
+            p90_cut = float(np.nanquantile(ref_p, 0.90))
+            p95_cut = float(np.nanquantile(ref_p, 0.95))
+            score_drift = {
+                "score_psi": _population_stability_index(ref_p, tgt_p),
+                "ref_mean_pd": float(np.nanmean(ref_p)),
+                "tgt_mean_pd": float(np.nanmean(tgt_p)),
+                "ref_r4_r5_share": ref_r4_r5,
+                "tgt_r4_r5_share": tgt_r4_r5,
+                "r4_r5_share_delta": tgt_r4_r5 - ref_r4_r5,
+                "ref_p90_cutoff": p90_cut,
+                "ref_share_above_p90": float(np.mean(ref_p >= p90_cut)),
+                "tgt_share_above_p90": float(np.mean(tgt_p >= p90_cut)),
+                "ref_p95_cutoff": p95_cut,
+                "ref_share_above_p95": float(np.mean(ref_p >= p95_cut)),
+                "tgt_share_above_p95": float(np.mean(tgt_p >= p95_cut)),
+            }
 
     report: dict[str, Any] = {
         "reference_rows": int(reference_frame.height),
@@ -2181,7 +2056,7 @@ def compute_taxonomy_drift_psi(
     return report
 
 
-def score_distress_model(
+def _score_distress_model_raw(
     result: TrainingResult,
     frame: pl.DataFrame,
     *,
@@ -2200,6 +2075,7 @@ def score_distress_model(
                 "relative_risk_lift": pl.Float64,
                 "model_version": pl.String,
                 "model_role": pl.String,
+                "pd_display_suppressed": pl.Boolean,
             }
         )
         return (
@@ -2266,6 +2142,24 @@ def score_distress_model(
     )
     combined = frame.select(present_keys).hstack(output) if present_keys else output
     return compute_cross_sectional_risk_percentile(combined)
+
+
+def score_distress_model(
+    result: TrainingResult,
+    frame: pl.DataFrame,
+    *,
+    model_role: str | Sequence[str] = "SCREENING_INDICATOR",
+) -> pl.DataFrame:
+    """Public inference always enforces TT99 MRM; raw probabilities are monitoring-only."""
+    scored = _score_distress_model_raw(result, frame, model_role=model_role)
+    taxonomies = (
+        frame["taxonomy_version"]
+        if "taxonomy_version" in frame.columns
+        else pl.Series([None] * frame.height, dtype=pl.String)
+    )
+    return enforce_tt99_public_gate(
+        scored, taxonomies, getattr(result, "tt99_mrm_gate", None)
+    )
 
 
 def format_walk_forward_summary_table(

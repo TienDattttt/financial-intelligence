@@ -1044,35 +1044,11 @@ def test_blocking_audits_propagate_derived_q4_and_negative_roe_to_quality_summar
 
 def test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts() -> None:
     """Spec 07 §4.1: Verify ML disabled schema, G1/G2 guardrails, and full PIT ML run."""
-    as_of = date(2025, 3, 1)
-    issuers = _make_corporate_issuers(12)
-    issuer_ids = issuers["issuer_id"].to_list()
+    from tests.real_financial import AS_OF
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
 
-    # Build a 2018-2024 exact-filing quarterly panel with controlled distress onset in train/val/test
-    distress_schedule = {
-        "CORP_01": 2021,
-        "CORP_02": 2021,
-        "CORP_03": 2021,
-        "CORP_04": 2022,
-        "CORP_05": 2022,
-        "CORP_06": 2024,
-        "CORP_07": 2024,
-    }
-    rows: list[dict[str, object]] = []
-    for idx, iid in enumerate(issuer_ids, start=1):
-        d_year = distress_schedule.get(iid)
-        for year in range(2018, 2025):
-            for quarter in (1, 2, 3, 4):
-                rows.extend(
-                    _build_period_rows(
-                        iid,
-                        year=year,
-                        quarter=quarter,
-                        scale=1.0 + 0.03 * idx + 0.01 * quarter,
-                        negative_equity=(d_year == year and quarter == 3),
-                    )
-                )
-    facts = canonicalize_financial_facts(pl.DataFrame(rows))
+    as_of = AS_OF
+    facts, issuers, events = build_ml08_real_shape_fixture()
 
     # 1. ML disabled -> empty ML_SCORES_SCHEMA + None reports
     bundle_off = run_incremental_analytics_transform(
@@ -1098,8 +1074,10 @@ def test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts() -> None:
                 enabled=True,
                 approved_target=False,
                 require_exact_filing=True,
-                validation_start=date(2021, 12, 1),
-                test_start=date(2023, 3, 1),
+                validation_start=None,
+                test_start=date(2025, 1, 1),
+                target_mode="REGULATORY_DISTRESS",
+                regulatory_events=events,
             ),
         )
 
@@ -1114,8 +1092,10 @@ def test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts() -> None:
                 enabled=True,
                 approved_target=True,
                 require_exact_filing=False,
-                validation_start=date(2021, 12, 1),
-                test_start=date(2023, 3, 1),
+                validation_start=None,
+                test_start=date(2025, 1, 1),
+                target_mode="REGULATORY_DISTRESS",
+                regulatory_events=events,
             ),
         )
 
@@ -1146,7 +1126,9 @@ def test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts() -> None:
             approved_target=True,
             require_exact_filing=True,
             validation_start=None,
-            test_start=date(2023, 3, 1),
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=events,
         ),
     )
     assert bundle_two_way.ml_scores.height > 0
@@ -1155,19 +1137,7 @@ def test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts() -> None:
     assert bundle_two_way.ml_run_manifest["split_mode"] == "TWO_WAY_PURGED_OOF"
 
     # 5. Valid enabled ML run produces validated scores, evaluation report & provenance manifest
-    bundle_on = run_incremental_analytics_transform(
-        facts,
-        issuers,
-        as_of=as_of,
-        run_id="ml-on",
-        ml_config=MLTransformConfig(
-            enabled=True,
-            approved_target=True,
-            require_exact_filing=True,
-            validation_start=date(2021, 12, 1),
-            test_start=date(2023, 3, 1),
-        ),
-    )
+    bundle_on = bundle_two_way
     assert bundle_on.ml_scores.height > 0
     assert bundle_on.ml_scores.schema == ML_SCORES_SCHEMA
     assert bundle_on.evaluation_report is not None

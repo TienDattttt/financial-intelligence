@@ -165,9 +165,9 @@ test.describe("M3 P0/P1 Audit Regression E2E", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
 
     const healthJson = (await (await request.get("/api/v1/health")).json()) as {
-      rag_available?: boolean;
+      status?: string;
     };
-    expect(typeof healthJson.rag_available).toBe("boolean");
+    expect(healthJson.status).toBe("ok");
 
     // 1. /companies/HPG: U1, F8, U2, V2, D6, V3
     await page.goto("/companies/HPG", { waitUntil: "networkidle" });
@@ -217,7 +217,7 @@ test.describe("M3 P0/P1 Audit Regression E2E", () => {
     }
     await page.keyboard.press("Escape");
 
-    // 2. /companies/HBC: D1 zero 503 when rag_available=false
+    // 2. /companies/HBC: zero 503 on load
     const hbc503s: string[] = [];
     const hbcListener = (res: { url: () => string; status: () => number }) => {
       if (res.url().includes("/api/") && res.status() === 503) {
@@ -227,12 +227,7 @@ test.describe("M3 P0/P1 Audit Regression E2E", () => {
     page.on("response", hbcListener);
     await page.goto("/companies/HBC", { waitUntil: "networkidle" });
     page.off("response", hbcListener);
-    if (!healthJson.rag_available) {
-      expect(hbc503s).toEqual([]);
-      await expect(
-        page.getByRole("tab", { name: /Điều tra Thuyết minh/i }),
-      ).toHaveAttribute("aria-disabled", "true");
-    }
+    expect(hbc503s).toEqual([]);
 
     // 3. /companies/VCB: F4 non-retry (<=1 per URL), 0 422/500/503, U6 corporate scope notice
     const vcbCounts = new Map<string, number>();

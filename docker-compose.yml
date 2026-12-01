@@ -1,37 +1,34 @@
-# FinIntel V2 Tier 1 Production Infrastructure & Observability Stack
-# Services:
-#   - postgres:   pgvector/pgvector:pg16 (ducklake_catalog, dagster_state, finintel_rag, finintel_app)
-#   - valkey:     Valkey 8 shared L2 response cache across FastAPI serving
-#   - prometheus: RED metrics & Valkey cache scraper targeting FastAPI /metrics
-#   - tempo:      Grafana Tempo 2.7.2 OTLP trace backend (HTTP :4318 / gRPC :4317 / Query :3200)
-#   - grafana:    Grafana 11.5.2 auto-provisioned RED + Trace-to-Metrics dashboard (:3001)
+# FinIntel Production & Local One-Click E2E Docker Compose Stack
 #
-# Quick start (M-01 demo config: pin FININTEL_WORKERS=1 with multi-threaded DuckDB
-# so Prometheus rate() curves on Grafana stay smooth and monotonic; set
-# PROMETHEUS_MULTIPROC_DIR when scaling FININTEL_WORKERS > 1):
-#   docker compose up -d
-#   $env:FININTEL_VALKEY_URL = "redis://127.0.0.1:6379/0"
-#   $env:FININTEL_DUCKLAKE_PG_DSN = "postgresql://finintel:finintel_dev@127.0.0.1:5432/ducklake_catalog"
-#   $env:FININTEL_APP_PG_DSN = "postgresql://finintel:finintel_dev@127.0.0.1:5432/finintel_app"
-#   $env:FININTEL_SERVER_ENGINE = "granian"
-#   $env:FININTEL_WORKERS = "1"
-#   $env:FININTEL_OTEL_ENABLED = "1"
-#   $env:OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://127.0.0.1:4318/v1/traces"
+# Launch full E2E stack:
+#   docker compose up -d --build
+#
+# Launch with optional observability (Prometheus + Tempo + Grafana):
+#   docker compose --profile observability up -d --build
+#
+# Security & Architecture Invariants:
+#   - Zero hardcoded passwords: FININTEL_PG_PASSWORD and FININTEL_GRAFANA_PASSWORD fail fast if unset.
+#   - Only Caddy exposes public ports (80/443). Datastore & admin ports bind strictly to 127.0.0.1.
+#   - PostgreSQL 16 (postgres:16-alpine) is the Single Source of Truth (ducklake_catalog, dagster_state, finintel_app).
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: postgres:16-alpine
     container_name: finintel-postgres
     restart: unless-stopped
+    mem_limit: 2048m
     environment:
       POSTGRES_USER: ${FININTEL_PG_USER:-finintel}
-      POSTGRES_PASSWORD: ${FININTEL_PG_PASSWORD:-finintel_dev}
+      POSTGRES_PASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
       POSTGRES_DB: postgres
     ports:
       - "127.0.0.1:${FININTEL_PG_PORT:-5432}:5432"
     volumes:
       - finintel_pg_data:/var/lib/postgresql/data
       - ./config/postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal_net
+      - local_bind_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${FININTEL_PG_USER:-finintel} -d postgres"]
       interval: 5s
@@ -39,7 +36,9 @@ services:
       retries: 12
 
   app-migrate:
-    image: pgvector/pgvector:pg16
+    image: postgres:16-alpine
+    container_name: finintel-app-migrate
+    mem_limit: 64m
     depends_on:
       postgres:
         condition: service_healthy
@@ -47,19 +46,22 @@ services:
       PGHOST: postgres
       PGPORT: "5432"
       PGUSER: ${FININTEL_PG_USER:-finintel}
-      PGPASSWORD: ${FININTEL_PG_PASSWORD:-finintel_dev}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
     volumes:
       - ./config/migrations:/app/migrations:ro
     entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
+    networks:
+      - internal_net
 
   valkey:
     image: valkey/valkey:8-alpine
     container_name: finintel-valkey
     restart: unless-stopped
+    mem_limit: 256m
     command:
       - valkey-server
       - --maxmemory
-      - 256mb
+      - 192mb
       - --maxmemory-policy
       - allkeys-lru
       - --save
@@ -68,63 +70,107 @@ services:
       - "no"
     ports:
       - "127.0.0.1:${FININTEL_VALKEY_PORT:-6379}:6379"
+    networks:
+      - internal_net
+      - local_bind_net
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  prometheus:
-    image: prom/prometheus:v2.55.1
-    container_name: finintel-prometheus
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: finintel-api
     restart: unless-stopped
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    ports:
-      - "127.0.0.1:${FININTEL_PROMETHEUS_PORT:-9090}:9090"
-    volumes:
-      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - finintel_prom_data:/prometheus
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.retention.time=7d
-      - --web.enable-lifecycle
-      - --enable-feature=exemplar-storage
-
-  tempo:
-    image: grafana/tempo:2.7.2
-    container_name: finintel-tempo
-    restart: unless-stopped
-    command:
-      - -config.file=/etc/tempo.yaml
-    ports:
-      - "127.0.0.1:${FININTEL_TEMPO_PORT:-3200}:3200"
-      - "127.0.0.1:${FININTEL_OTLP_GRPC_PORT:-4317}:4317"
-      - "127.0.0.1:${FININTEL_OTLP_HTTP_PORT:-4318}:4318"
-    volumes:
-      - ./config/tempo.yml:/etc/tempo.yaml:ro
-      - finintel_tempo_data:/var/tempo
-
-  grafana:
-    image: grafana/grafana:11.5.2
-    container_name: finintel-grafana
-    restart: unless-stopped
+    mem_limit: 2048m
     depends_on:
-      - prometheus
-      - tempo
+      app-migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
     environment:
-      GF_AUTH_ANONYMOUS_ENABLED: "true"
-      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
-      GF_SECURITY_ADMIN_USER: ${FININTEL_GRAFANA_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${FININTEL_GRAFANA_PASSWORD:-finintel_dev}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor"
-    ports:
-      - "127.0.0.1:${FININTEL_GRAFANA_PORT:-3001}:3000"
+      FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_STORAGE_BACKEND: ducklake
+      FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
+      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/finintel_app
+      FININTEL_VALKEY_URL: redis://valkey:6379/0
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-http://localhost}
+      FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:-http://localhost,http://127.0.0.1}
+      FININTEL_CORS_ALLOW_CREDENTIALS: ${FININTEL_CORS_ALLOW_CREDENTIALS:-1}
+      FININTEL_TRUSTED_PROXIES: ${FININTEL_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
+      FININTEL_SERVER_ENGINE: granian
+      FININTEL_WORKERS: ${FININTEL_WORKERS:-2}
+      FININTEL_DUCKDB_THREADS: ${FININTEL_DUCKDB_THREADS:-2}
+      FININTEL_DUCKDB_MEMORY_LIMIT: ${FININTEL_DUCKDB_MEMORY_LIMIT:-1GB}
+      FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
+      FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}
+      FININTEL_OBJECT_STORE_PREFIX: ${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}
+      FININTEL_R2_ENDPOINT_URL: ${FININTEL_R2_ENDPOINT_URL:-}
+      FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
+      FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}
+      FININTEL_S3_SECRET_ACCESS_KEY: ${FININTEL_S3_SECRET_ACCESS_KEY:-}
+      FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
+      OTEL_SERVICE_NAME: finintel-api
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+      PROMETHEUS_MULTIPROC_DIR: /tmp/finintel_prom_multiproc
     volumes:
-      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - finintel_grafana_data:/var/lib/grafana
+      - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data:ro
+    networks:
+      - internal_net
+      - egress_net
+    command:
+      - sh
+      - -c
+      - mkdir -p /tmp/finintel_prom_multiproc && exec uv run --no-sync granian --interface asgi --host 0.0.0.0 --port 8000 --workers "${FININTEL_WORKERS:-2}" finintel.serving.api:app
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "uv",
+          "run",
+          "--no-sync",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        FININTEL_API_ORIGIN: http://api:8000
+    container_name: finintel-frontend
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      FININTEL_API_ORIGIN: http://api:8000
+    networks:
+      - internal_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
 
   dagster-daemon:
     build:
@@ -132,40 +178,55 @@ services:
       dockerfile: Dockerfile
     container_name: finintel-dagster-daemon
     restart: unless-stopped
+    mem_limit: 2048m
     depends_on:
       app-migrate:
         condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
     environment:
       DAGSTER_HOME: /app/dagster_home
       FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_DUCKDB_MEMORY_LIMIT: 1GB
+      FININTEL_DUCKDB_THREADS: "2"
+      FININTEL_DUCKDB_TEMP_DIR: /tmp/finintel_duckdb_tmp
       FININTEL_PG_USER: ${FININTEL_PG_USER:-finintel}
-      FININTEL_PG_PASSWORD: ${FININTEL_PG_PASSWORD:-finintel_dev}
+      FININTEL_PG_PASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
       FININTEL_PG_HOST: postgres
       FININTEL_DAGSTER_PG_DB: dagster_state
       FININTEL_PG_PORT: "5432"
-      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/ducklake_catalog
-      FININTEL_RAG_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/finintel_rag
-      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:-finintel_dev}@postgres:5432/finintel_app
+      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/finintel_app
+      FININTEL_VALKEY_URL: redis://valkey:6379/0
       FHSC_API_KEY: ${FHSC_API_KEY:-}
       VNSTOCK_FHSC_KEY_CREATED_AT: ${VNSTOCK_FHSC_KEY_CREATED_AT:-}
       FININTEL_BCTC_FEED_URL: ${FININTEL_BCTC_FEED_URL:-}
       FININTEL_INGEST_CRON: ${FININTEL_INGEST_CRON:-}
       FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-false}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
       FININTEL_TELEGRAM_BOT_TOKEN: ${FININTEL_TELEGRAM_BOT_TOKEN:-}
       FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
-      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-https://finintel.vercel.app}
-      FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-1}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-http://localhost}
+      FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
+      FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}
+      FININTEL_OBJECT_STORE_PREFIX: ${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}
+      FININTEL_R2_ENDPOINT_URL: ${FININTEL_R2_ENDPOINT_URL:-}
+      FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
+      FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}
+      FININTEL_S3_SECRET_ACCESS_KEY: ${FININTEL_S3_SECRET_ACCESS_KEY:-}
+      FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
       OTEL_SERVICE_NAME: finintel-dagster-daemon
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
-      PROMETHEUS_MULTIPROC_DIR: /app/data/.prom_multiproc
+      PROMETHEUS_MULTIPROC_DIR: /tmp/finintel_prom_multiproc
     volumes:
       - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data
+    networks:
+      - internal_net
+      - egress_net
     command:
       - sh
       - -c
-      - mkdir -p /app/data/.prom_multiproc && uv run --no-sync python -m finintel.orchestration.resources --universe-tickers-path /app/config/universe_tickers.yaml && exec uv run --no-sync dagster-daemon run -m finintel.orchestration.definitions
+      - mkdir -p /tmp/finintel_prom_multiproc && uv run --no-sync python -m finintel.orchestration.resources --universe-tickers-path /app/config/universe_tickers.yaml && exec uv run --no-sync dagster-daemon run -m finintel.orchestration.definitions
     healthcheck:
       test: ["CMD", "uv", "run", "--no-sync", "dagster-daemon", "liveness-check"]
       interval: 30s
@@ -177,17 +238,19 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: finintel-dagster-webserver
-    profiles:
-      - dagster-ui
     restart: unless-stopped
+    mem_limit: 512m
     depends_on:
-      postgres:
-        condition: service_healthy
+      app-migrate:
+        condition: service_completed_successfully
     environment:
       DAGSTER_HOME: /app/dagster_home
       FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_DUCKDB_MEMORY_LIMIT: 1GB
+      FININTEL_DUCKDB_THREADS: "2"
+      FININTEL_DUCKDB_TEMP_DIR: /tmp/finintel_duckdb_tmp
       FININTEL_PG_USER: ${FININTEL_PG_USER:-finintel}
-      FININTEL_PG_PASSWORD: ${FININTEL_PG_PASSWORD:-finintel_dev}
+      FININTEL_PG_PASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
       FININTEL_PG_HOST: postgres
       FININTEL_DAGSTER_PG_DB: dagster_state
       FININTEL_PG_PORT: "5432"
@@ -195,6 +258,9 @@ services:
       - "127.0.0.1:${FININTEL_DAGSTER_PORT:-3002}:3000"
     volumes:
       - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data:ro
+    networks:
+      - internal_net
+      - local_bind_net
     command:
       - uv
       - run
@@ -207,9 +273,177 @@ services:
       - "3000"
       - -m
       - finintel.orchestration.definitions
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "uv",
+          "run",
+          "--no-sync",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/server_info', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 4
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: finintel-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    ports:
+      - "${FININTEL_HTTP_PORT:-80}:80"
+      - "${FININTEL_HTTPS_PORT:-443}:443"
+      - "${FININTEL_HTTPS_PORT:-443}:443/udp"
+    environment:
+      FININTEL_SITE_ADDRESS: ${FININTEL_SITE_ADDRESS:-:80}
+    volumes:
+      - ./config/gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - finintel_caddy_data:/data
+      - finintel_caddy_config:/config
+    networks:
+      - edge_net
+      - internal_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2020/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backup:
+    image: postgres:16-alpine
+    container_name: finintel-backup
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${FININTEL_PG_USER:-finintel}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
+      BACKUP_INTERVAL_SECONDS: ${FININTEL_BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${FININTEL_BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - finintel_backup_data:/backups
+    networks:
+      - internal_net
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /backups
+        while true; do
+          stamp="$$(date -u +%Y%m%dT%H%M%SZ)"
+          dir="/backups/$$stamp"
+          mkdir -p "$$dir"
+          for db in ducklake_catalog dagster_state finintel_app; do
+            pg_dump --format=custom --no-owner --no-privileges --file="$$dir/$$db.dump" "$$db"
+          done
+          (cd "$$dir" && sha256sum *.dump > SHA256SUMS)
+          find /backups -mindepth 1 -maxdepth 1 -type d -mtime +"$$BACKUP_RETENTION_DAYS" -exec rm -rf {} +
+          sleep "$$BACKUP_INTERVAL_SECONDS"
+        done
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h postgres -U ${FININTEL_PG_USER:-finintel} -d postgres"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: finintel-prometheus
+    profiles:
+      - observability
+    restart: unless-stopped
+    mem_limit: 512m
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${FININTEL_PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - finintel_prom_data:/prometheus
+    networks:
+      - internal_net
+      - local_bind_net
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle
+      - --enable-feature=exemplar-storage
+
+  tempo:
+    image: grafana/tempo:2.7.2
+    container_name: finintel-tempo
+    profiles:
+      - observability
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - -config.file=/etc/tempo.yaml
+    ports:
+      - "127.0.0.1:${FININTEL_TEMPO_PORT:-3200}:3200"
+      - "127.0.0.1:${FININTEL_OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${FININTEL_OTLP_HTTP_PORT:-4318}:4318"
+    volumes:
+      - ./config/tempo.yml:/etc/tempo.yaml:ro
+      - finintel_tempo_data:/var/tempo
+    networks:
+      - internal_net
+      - local_bind_net
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    container_name: finintel-grafana
+    profiles:
+      - observability
+    restart: unless-stopped
+    mem_limit: 512m
+    depends_on:
+      - prometheus
+      - tempo
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_USER: ${FININTEL_GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${FININTEL_GRAFANA_PASSWORD:?FININTEL_GRAFANA_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_FEATURE_TOGGLES_ENABLE: "traceqlEditor"
+    ports:
+      - "127.0.0.1:${FININTEL_GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - finintel_grafana_data:/var/lib/grafana
+    networks:
+      - internal_net
+      - local_bind_net
+
+networks:
+  edge_net:
+    driver: bridge
+  egress_net:
+    driver: bridge
+  local_bind_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+    internal: true
 
 volumes:
   finintel_pg_data:
+  finintel_caddy_data:
+  finintel_caddy_config:
+  finintel_backup_data:
   finintel_prom_data:
   finintel_tempo_data:
   finintel_grafana_data:

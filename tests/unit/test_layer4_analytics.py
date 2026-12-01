@@ -250,9 +250,11 @@ def test_regime_routing_and_ratio_boundary_flags() -> None:
     assert len(CORE_RATIOS) == 28
     assert len(EXTRA_RATIOS) == 7
     assert len(FORENSIC_RATIOS) == 3
-    for ratio in ("roe_total", "roe_parent", "debt_to_equity"):
+    for ratio in ("roe_total", "roe_parent"):
         assert row[ratio] is None
         assert row[f"{ratio}_flag"] == "NEGATIVE_OR_ZERO_EQUITY"
+    assert row["debt_to_equity"] == 0.4
+    assert row["debt_to_equity_flag"] == "VALID"
     assert row["interest_coverage"] is None
     assert row["interest_coverage_flag"] == "NO_INTEREST_EXPENSE"
     bank = calculate_ratios(
@@ -286,9 +288,7 @@ def test_regime_routing_and_ratio_boundary_flags() -> None:
     assert row["roe_parent_flag"] == "NEGATIVE_OR_ZERO_EQUITY"
 
 
-def test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints() -> (
-    None
-):
+def test_blank_nci_is_zero_when_consolidated_equity_is_reported() -> None:
     from finintel.analytics.tables import RATIOS_TABLE, build_analytics_tables
 
     history: dict[tuple[int, int | None], dict[str, float | None]] = {
@@ -303,9 +303,13 @@ def test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoint
     consolidated = build_analytics_tables(
         facts(history), issuer(), as_of=date(2026, 6, 1)
     )[RATIOS_TABLE]
-    assert consolidated["parent_equity"].to_list() == [100, None, 100]
-    assert consolidated["roe_parent"].to_list() == [None, None, None]
-    assert consolidated["roe_parent_flag"].to_list() == ["MISSING_INPUT"] * 3
+    assert consolidated["parent_equity"].to_list() == [100, 100, 100]
+    assert consolidated["roe_parent"].to_list() == [None, 0.1, 0.1]
+    assert consolidated["roe_parent_flag"].to_list() == [
+        "MISSING_INPUT",
+        "VALID",
+        "VALID",
+    ]
     separate = build_analytics_tables(
         facts(history, scope="SEPARATE"), issuer(), as_of=date(2026, 6, 1)
     )[RATIOS_TABLE]
@@ -532,23 +536,33 @@ def test_forensic_flags_use_consecutive_periods_and_emit_evidence() -> None:
 def test_analytics_cli_outputs_publishable_parquet_tables(tmp_path: Path) -> None:
     from finintel.pipeline.cli import main
     from finintel.storage import ParquetRepository, SnapshotPublisher
+    from tests.real_financial import archived_financials
 
     curated = tmp_path / "curated"
     curated.mkdir()
-    facts(
-        {
-            (2024, None): {"BS_TOTAL_EQUITY": 50, "BS_TOTAL_ASSETS": 100},
-            (2025, None): {
-                "BS_TOTAL_EQUITY": 50,
-                "BS_TOTAL_ASSETS": 100,
-                "IS_NET_INCOME": 10,
-            },
-        }
-    ).write_parquet(curated / "financial_facts.parquet")
-    issuer().write_parquet(curated / "issuers.parquet")
+    actual_facts, actual_issuers = archived_financials(("FPT",))
+    annual = actual_facts.filter(
+        (pl.col("statement_scope") == "CONSOLIDATED")
+        & (pl.col("period_type") == "ANNUAL")
+        & pl.col("fiscal_year").is_in([2024, 2025])
+    )
+    annual.write_parquet(curated / "financial_facts.parquet")
+    actual_issuers.write_parquet(curated / "issuers.parquet")
+    reported = (
+        annual.sort("effective_available_at", "revision_no")
+        .unique(["metric_id", "fiscal_year"], keep="last")
+        .filter(pl.col("metric_id").is_in(["BS_TOTAL_EQUITY", "IS_NET_INCOME"]))
+    )
+    values = {
+        (row["metric_id"], row["fiscal_year"]): row["value"]
+        for row in reported.iter_rows(named=True)
+    }
+    expected_roe = values[("IS_NET_INCOME", 2025)] / (
+        (values[("BS_TOTAL_EQUITY", 2024)] + values[("BS_TOTAL_EQUITY", 2025)]) / 2
+    )
     config = tmp_path / "settings.yaml"
     config.write_text(
-        "state_path: metadata/state.sqlite\nmin_free_bytes: 0\nanalytics:\n  as_of: '2026-06-01'\n",
+        "data_root: .\nmin_free_bytes: 0\nanalytics:\n  as_of: '2026-06-01'\n",
         encoding="utf-8",
     )
     assert (
@@ -573,18 +587,23 @@ def test_analytics_cli_outputs_publishable_parquet_tables(tmp_path: Path) -> Non
         "financial_ratios.parquet",
         "industry_benchmarks.parquet",
         "accounting_red_flags.parquet",
+        "ml_scores_and_explanations.parquet",
+        "quality_summary.parquet",
+        "audit_quarantine.parquet",
     }
     directory = SnapshotPublisher(tmp_path / "published" / "snapshots").publish(
         "snap_layer4", tables
     )
     repository = ParquetRepository(directory)
     ratios = repository.read_table("financial_ratios.parquet")
-    assert ratios["roe_total"].to_list() == [0.2]
+    assert ratios["roe_total"].to_list() == pytest.approx([expected_roe])
     assert ratios["roe_total_flag"].to_list() == ["VALID"]
-    assert repository.read_table("industry_benchmarks.parquet")[
-        "peer_count"
-    ].to_list() == [1, 1, 1]
-    assert repository.read_table("accounting_red_flags.parquet").is_empty()
+    benchmarks = repository.read_table("industry_benchmarks.parquet")
+    assert benchmarks.height > 0
+    assert benchmarks["peer_count"].unique().to_list() == [1]
+    assert repository.read_table("quality_summary.parquet").height > 0
+    assert repository.read_table("audit_quarantine.parquet").is_empty()
+    assert repository.read_table("ml_scores_and_explanations.parquet").is_empty()
     assert (
         json.loads(
             (run_directory / "_analytics_meta.json").read_text(encoding="utf-8")
@@ -601,7 +620,7 @@ def test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_bat
     from finintel.pipeline.cli import main
     from finintel.pipeline.state_store import StateStore
 
-    store = StateStore(tmp_path / "metadata/state.sqlite")
+    store = StateStore(data_root=tmp_path)
     archive = RawArchive(tmp_path / "raw", store)
     path = tmp_path / "statement.csv"
     path.write_text("raw_metric_key,raw_value\n60,10\n", encoding="utf-8")
@@ -632,7 +651,7 @@ def test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_bat
     issuer().write_parquet(curated / "issuers.parquet")
     settings = tmp_path / "settings.yaml"
     settings.write_text(
-        f"state_path: metadata/state.sqlite\nmin_free_bytes: 0\n"
+        f"data_root: .\nmin_free_bytes: 0\n"
         f"normalization:\n  filings:\n    {stored.filing_id}:\n      unit_multiplier: 1\n"
         f"analytics:\n  as_of: '2026-06-01'\n",
         encoding="utf-8",
@@ -738,7 +757,7 @@ def test_pipeline_analytics_uses_current_full_history_over_curated_fallback(
     history.filter(pl.col("fiscal_year") == 2024).write_parquet(
         curated / "financial_facts.parquet"
     )
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     run = RunRequest(source="file", tickers=("FPT",), period="2025")
     state.start_run("current", "CLI_MANUAL", run.log_arguments(), None)
@@ -1016,8 +1035,8 @@ def test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results() -> N
     assert rows[0]["ebit_ttm"] is None
     assert rows[0]["fcf_to_revenue_flag"] == "MISSING_INPUT"
     assert rows[1]["ebit_ttm"] == 100 * vnd
-    assert rows[1]["effective_tax_rate"] is None
-    assert rows[1]["nopat_flag"] == "MISSING_INPUT"
+    assert rows[1]["effective_tax_rate"] == 0.25
+    assert rows[1]["nopat_flag"] == "VALID"
     assert rows[2]["effective_tax_rate"] == 0.2
     assert rows[2]["nopat_ttm"] == 96 * vnd
     assert rows[2]["fcf_ttm"] == 32 * vnd

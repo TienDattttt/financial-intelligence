@@ -28,12 +28,8 @@ def test_consent_purpose_enum_and_policy_version_contracts() -> None:
     assert [p.value for p in ConsentPurpose] == [
         "ACCOUNT_CORE",
         "ALERT_NOTIFICATIONS",
-        "CROSS_BORDER_LLM_RAG",
     ]
     assert CURRENT_CONSENT_POLICY_VERSION.version == "2026.01"
-    assert CURRENT_CONSENT_POLICY_VERSION.requires_explicit_opt_in(
-        ConsentPurpose.CROSS_BORDER_LLM_RAG
-    )
     assert CURRENT_CONSENT_POLICY_VERSION.requires_explicit_opt_in(
         ConsentPurpose.ALERT_NOTIFICATIONS
     )
@@ -68,7 +64,7 @@ def test_consent_record_and_data_deletion_contracts() -> None:
     """V3-01: ConsentRecord tracks active/withdrawn state and DataDeletionRequest enforces UTC."""
     granted_at = datetime(2026, 1, 15, 8, 30, tzinfo=UTC)
     record = ConsentRecord(
-        purpose=ConsentPurpose.CROSS_BORDER_LLM_RAG,
+        purpose=ConsentPurpose.ALERT_NOTIFICATIONS,
         policy_version="2026.01",
         granted=True,
         recorded_at=granted_at,
@@ -76,12 +72,12 @@ def test_consent_record_and_data_deletion_contracts() -> None:
     )
     assert record.is_active() is True
     payload = record.to_dict()
-    assert payload["purpose"] == "CROSS_BORDER_LLM_RAG"
+    assert payload["purpose"] == "ALERT_NOTIFICATIONS"
     assert payload["granted"] is True
     assert payload["withdrawn_at"] is None
 
     withdrawn = ConsentRecord(
-        purpose=ConsentPurpose.CROSS_BORDER_LLM_RAG,
+        purpose=ConsentPurpose.ALERT_NOTIFICATIONS,
         policy_version="2026.01",
         granted=True,
         recorded_at=granted_at,
@@ -136,7 +132,6 @@ def test_compliance_notice_and_legal_docs_are_consistent_and_clean() -> None:
         "56/2024/QH15",
         "91/2025/QH15",
         "Điều 20",
-        "CROSS_BORDER_LLM_RAG",
         "TT99/2025",
     ):
         assert required_token in doc_text
@@ -220,7 +215,7 @@ def test_tt99_mrm_gate_verdicts_boundaries_and_nan_inf_guard() -> None:
     assert rep_miss_breach.verdict == TT99GateVerdict.DRIFT_BREACH
     assert rep_miss_breach.breached_missing_features == ("roa",)
 
-    # NaN / inf guard: finite metrics still evaluated and JSON stays strictly finite
+    # Incomplete/non-finite evidence fails closed even when finite metrics pass.
     rep_nan = evaluate_tt99_mrm_gate(
         tt99_sample_count=200,
         feature_psi={
@@ -230,7 +225,9 @@ def test_tt99_mrm_gate_verdicts_boundaries_and_nan_inf_guard() -> None:
         },
         missing_rate_delta={"roa": float("-inf"), "roe_parent": 0.03},
     )
-    assert rep_nan.verdict == TT99GateVerdict.READY_FOR_GA
+    assert rep_nan.verdict == TT99GateVerdict.DRIFT_BREACH
+    assert rep_nan.shadow_mode_active is True
+    assert rep_nan.auto_promote_allowed is False
     assert rep_nan.max_feature_psi == pytest.approx(0.12)
     assert rep_nan.max_missing_jump == pytest.approx(0.03)
     assert rep_nan.non_finite_features == ("ebit_margin", "roa")
@@ -264,3 +261,66 @@ def test_tt99_mrm_gate_wires_into_psi_model_card_and_serving_schema() -> None:
     assert gate_item.verdict == "INSUFFICIENT_TT99_SAMPLES"
     assert gate_item.shadow_mode_active is True
     assert "tt99_mrm_gate" in ModelCardResponse.model_fields
+
+
+def test_refresh_tt99_mrm_gate_hydrates_legacy_frozen_training_without_attribute() -> (
+    None
+):
+    """Legacy frozen pickles missing ``tt99_mrm_gate`` still hydrate READY_FOR_GA cleanly."""
+    import numpy as np
+    import polars as pl
+    import xgboost as xgb
+    from sklearn.linear_model import LogisticRegression
+
+    from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
+    from finintel.ml.supervised.train import (
+        CrossSectionalPreprocessor,
+        MarginPlattCalibrator,
+        TrainingResult,
+        score_distress_model,
+    )
+
+    rng = np.random.default_rng(7)
+    ref_vals = [float(0.02 + 0.01 * rng.normal()) for _ in range(180)]
+    tgt_vals = [float(0.02 + 0.01 * rng.normal()) for _ in range(180)]
+    eligible = pl.DataFrame(
+        {
+            "issuer_id": [f"ISS{i % 20}" for i in range(360)],
+            "accounting_regime": ["CORPORATE"] * 360,
+            "statement_scope": ["CONSOLIDATED"] * 360,
+            "period_type": ["QUARTER"] * 360,
+            "period_end_date": [date(2024, 12, 31)] * 180 + [date(2026, 9, 30)] * 180,
+            "filing_id": [f"F{i}" for i in range(360)],
+            "taxonomy_version": ["VAS_TT200_2014"] * 180 + ["VAS_TT99_2025"] * 180,
+            "fiscal_year": [2024] * 180 + [2026] * 180,
+            "roa": ref_vals + tgt_vals,
+        }
+    )
+    prep = CrossSectionalPreprocessor(("roa",)).fit(eligible)
+    X = prep.transform(eligible).select(("roa",)).to_numpy()
+    y = np.array([1 if v < 0.015 else 0 for v in ref_vals + tgt_vals], dtype=np.int64)
+    clf = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=7).fit(X, y)
+    cal = MarginPlattCalibrator(clf).fit(X, y)
+    logit = LogisticRegression().fit(X, y)
+    training = TrainingResult(
+        features=("roa",),
+        preprocessor=prep,
+        classifier=clf,
+        calibrated=cal,
+        baseline_logit=logit,
+        validation_metrics={},
+    )
+    object.__delattr__(training, "tt99_mrm_gate")
+
+    report = refresh_tt99_mrm_gate(training, eligible, features=("roa",))
+    assert report["tt99_mrm_gate"]["verdict"] == "READY_FOR_GA"
+    hydrated = getattr(training, "tt99_mrm_gate", None)
+    assert isinstance(hydrated, dict)
+    assert hydrated["verdict"] == "READY_FOR_GA"
+    assert hydrated["shadow_mode_active"] is False
+
+    scored = score_distress_model(training, eligible, model_role="OUT_OF_SAMPLE_LIVE")
+    tt99_rows = scored.tail(180)
+    assert tt99_rows["pd_display_suppressed"].to_list() == [False] * 180
+    assert tt99_rows["risk_tier"].null_count() == 0
+    assert tt99_rows["calibrated_distress_prob"].null_count() == 0

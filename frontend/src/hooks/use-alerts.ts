@@ -35,6 +35,7 @@ export function useAlertNotifications(
       enabled: enabled && client !== undefined,
       retry: false,
       staleTime: 15_000,
+      refetchInterval: 60_000,
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );

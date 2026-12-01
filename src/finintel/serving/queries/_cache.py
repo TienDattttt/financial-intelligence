@@ -408,17 +408,16 @@ def _l1b_root_and_snapshot(
     if not cache_key:
         return None
     kind = cache_key[0]
-    if kind == "ducklake" and len(cache_key) >= 9:
-        # ("ducklake", cat_path, cat_id, lake_data, alias, driver, dsn_env, snap_id, ver, ...)
+    if kind == "ducklake" and len(cache_key) >= 7:
+        # ("ducklake", lake_data, alias, driver, dsn_env, snap_id, ver, ...)
         root = (
             "ducklake",
             cache_key[1],
+            cache_key[2],
             cache_key[3],
             cache_key[4],
-            cache_key[5],
-            cache_key[6],
         )
-        return (root, (cache_key[2], cache_key[7], cache_key[8]))
+        return (root, (cache_key[5], cache_key[6]))
     if kind == "parquet_dir" and len(cache_key) >= 3 and isinstance(cache_key[1], str):
         return (("parquet_dir", str(Path(cache_key[1]).parent)), cache_key[2])
     if kind == "parquet_snap" and len(cache_key) >= 3:
@@ -459,7 +458,8 @@ def clear_query_caches() -> None:
 
 def _can_use_query_result_cache(repo: ParquetRepository) -> bool:
     return (
-        type(repo).read_table is ParquetRepository.read_table
+        not getattr(repo, "_is_explicit_pin", False)
+        and type(repo).read_table is ParquetRepository.read_table
         and ParquetRepository.read_table is _DEFAULT_READ_TABLE
     )
 
@@ -506,7 +506,6 @@ def _pinned_table_source(
                 return
             ensure_ducklake_attached(
                 con,
-                catalog_path=binding.catalog_path,
                 data_path=binding.data_path,
                 catalog_alias=binding.catalog_alias,
                 catalog_driver=pinned._catalog_driver,

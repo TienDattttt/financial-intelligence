@@ -6,9 +6,7 @@ import ast
 import hashlib
 from collections.abc import Sequence
 from datetime import date
-from io import BytesIO
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import duckdb
 import polars as pl
@@ -21,22 +19,15 @@ from finintel.orchestration.assets import PublishMartsConfig, _resolve_ml_config
 from finintel.orchestration.resources import FinIntelPathsResource  # noqa: E402
 from finintel.pipeline.state_store import StateStore
 from finintel.ports import (
-    DOCUMENT_CHUNKS_CONTRACT,
     MARKET_PRICES_SCHEMA,
     MARKET_PRICES_TABLE,
-    PDF_CDN_ALLOWED_HOSTS,
     PIT_PRICE_JOIN_STRATEGY,
     REGULATORY_EVENTS_SCHEMA,
     REGULATORY_EVENTS_TABLE,
-    DocumentChunk,
-    DocumentRetriever,
     MarketPriceProvider,
     RegulatoryEventProvider,
     align_events_to_market_prices_pit,
-    extract_pdf_members_from_zip,
-    validate_document_chunks,
     validate_market_prices,
-    validate_pdf_cdn_url,
     validate_regulatory_events,
 )
 from finintel.storage.ducklake_store import (
@@ -136,10 +127,9 @@ def test_ducklake_publish_snapshot_never_drops_extension_port_tables(
     assert MANAGED_MART_CATALOG_TABLES.isdisjoint(EXTENSION_PORT_CATALOG_TABLES)
 
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -215,7 +205,6 @@ def test_ducklake_publish_snapshot_never_drops_extension_port_tables(
 
         ensure_ducklake_attached(
             con_ro,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -360,155 +349,6 @@ def test_publish_marts_config_unlocks_target_mode_and_confined_regulatory_events
     assert resolved.target_mode == "REGULATORY_DISTRESS"
     assert resolved.regulatory_events is not None
     assert resolved.regulatory_events.height == 2
-
-
-# ---------------------------------------------------------------------------
-# Port 2: Document AI / RAG Contract, CDN Allowlist & ZIP Controls (H-02 / H-08)
-# ---------------------------------------------------------------------------
-
-
-def test_port2_document_chunks_contract_and_protocol() -> None:
-    expected_cols = {
-        "filing_id",
-        "issuer_id",
-        "fiscal_year",
-        "fiscal_quarter",
-        "statement_scope",
-        "doc_type",
-        "page_no",
-        "section_title",
-        "unit_scale",
-        "text_content",
-        "content_sha256",
-    }
-    assert set(DOCUMENT_CHUNKS_CONTRACT.names()) == expected_cols
-
-    chunks_df = pl.DataFrame(
-        {
-            "filing_id": ["f-1", "f-2"],
-            "issuer_id": ["VN_HBC", "VN_HBC"],
-            "fiscal_year": [2024, 2024],
-            "fiscal_quarter": pl.Series([None, 2], dtype=pl.Int32),
-            "statement_scope": ["CONSOLIDATED", "SEPARATE"],
-            "doc_type": ["AUDITED_ANNUAL_PDF", "REVIEWED_SEMIANNUAL_PDF"],
-            "page_no": [14, 7],
-            "section_title": ["Thuyet minh 12 - Phai thu kho doi", "Bao cao kiem toan"],
-            "unit_scale": ["VND", "MILLION_VND"],
-            "text_content": [
-                "Du phong phai thu ngan han kho doi...",
-                "Y kien kiem toan...",
-            ],
-            "content_sha256": [_sha256("c1"), _sha256("c2")],
-        }
-    )
-    validated = validate_document_chunks(chunks_df)
-    assert validated.height == 2
-
-    # H-08: UNKNOWN or mixed statement_scope must be rejected.
-    with pytest.raises(ContractViolationError, match="statement_scope"):
-        validate_document_chunks(
-            chunks_df.with_columns(pl.lit("UNKNOWN").alias("statement_scope"))
-        )
-
-    # Invalid fiscal_quarter or page_no < 1 must be rejected.
-    with pytest.raises(ContractViolationError, match="fiscal_quarter"):
-        validate_document_chunks(
-            chunks_df.with_columns(pl.lit(5).cast(pl.Int32).alias("fiscal_quarter"))
-        )
-    with pytest.raises(ContractViolationError, match="page_no"):
-        validate_document_chunks(
-            chunks_df.with_columns(pl.lit(0).cast(pl.Int32).alias("page_no"))
-        )
-
-    class _StubRetriever:
-        def retrieve(
-            self,
-            *,
-            issuer_id: str,
-            query: str,
-            statement_scope: str | None = None,
-            fiscal_year: int | None = None,
-            fiscal_quarter: int | None = None,
-            limit: int = 5,
-        ) -> Sequence[DocumentChunk]:
-            _ = (query, fiscal_year, fiscal_quarter, limit)
-            return [
-                DocumentChunk(
-                    filing_id="f-1",
-                    issuer_id=issuer_id,
-                    fiscal_year=2024,
-                    fiscal_quarter=None,
-                    statement_scope=statement_scope or "CONSOLIDATED",
-                    doc_type="AUDITED_ANNUAL_PDF",
-                    page_no=14,
-                    section_title="Thuyet minh 12",
-                    unit_scale="VND",
-                    text_content="Noi dung trich dan",
-                    content_sha256=_sha256("c1"),
-                    score=0.91,
-                )
-            ]
-
-    assert isinstance(_StubRetriever(), DocumentRetriever)
-
-
-def test_port2_pdf_cdn_allowlist_and_zip_controls() -> None:
-    assert PDF_CDN_ALLOWED_HOSTS == frozenset(
-        {"images1.cafef.vn", "cafef1.mediacdn.vn", "staticfile.hsx.vn"}
-    )
-    for host in PDF_CDN_ALLOWED_HOSTS:
-        url = f"https://{host}/reports/sample.pdf"
-        assert validate_pdf_cdn_url(url) == url
-
-    for bad_url in (
-        "http://images1.cafef.vn/reports/sample.pdf",
-        "https://user:pass@staticfile.hsx.vn/reports/sample.pdf",
-        "https://staticfile.hsx.vn:8443/reports/sample.pdf",
-        "https://169.254.169.254/latest/meta-data",
-        "https://cafef.vn/reports/sample.pdf",
-    ):
-        with pytest.raises(ContractViolationError):
-            validate_pdf_cdn_url(bad_url)
-
-    # Valid ZIP containing a PDF.
-    good_buf = BytesIO()
-    with ZipFile(good_buf, "w", compression=ZIP_DEFLATED) as zf:
-        zf.writestr("2024/FPT_BCTC.pdf", b"%PDF-1.7\nvalid-body")
-    extracted = extract_pdf_members_from_zip(good_buf.getvalue())
-    assert list(extracted) == ["2024/FPT_BCTC.pdf"]
-    assert extracted["2024/FPT_BCTC.pdf"].startswith(b"%PDF-")
-
-    # Traversal ZIP rejected.
-    traversal_buf = BytesIO()
-    with ZipFile(traversal_buf, "w") as zf:
-        zf.writestr("../escape.pdf", b"%PDF-1.7\nbody")
-    with pytest.raises(ContractViolationError, match="path-traversal"):
-        extract_pdf_members_from_zip(traversal_buf.getvalue())
-
-    # Non-PDF member rejected.
-    non_pdf_buf = BytesIO()
-    with ZipFile(non_pdf_buf, "w") as zf:
-        zf.writestr("malware.exe", b"MZ...")
-    with pytest.raises(ContractViolationError, match="non-PDF"):
-        extract_pdf_members_from_zip(non_pdf_buf.getvalue())
-
-    # Symlink member rejected.
-    symlink_buf = BytesIO()
-    with ZipFile(symlink_buf, "w") as zf:
-        info = ZipInfo("link.pdf")
-        info.external_attr = (0o120777) << 16
-        zf.writestr(info, b"%PDF-1.7\n")
-    with pytest.raises(ContractViolationError, match="symbolic links"):
-        extract_pdf_members_from_zip(symlink_buf.getvalue())
-
-    # Zip bomb / uncompressed limit rejected.
-    bomb_buf = BytesIO()
-    with ZipFile(bomb_buf, "w", compression=ZIP_DEFLATED) as zf:
-        zf.writestr("huge.pdf", b"%PDF-1.4\n" + b"A" * 10_000)
-    with pytest.raises(ContractViolationError, match="compression ratio|size|limit"):
-        extract_pdf_members_from_zip(
-            bomb_buf.getvalue(), max_member_bytes=1_000, max_compression_ratio=2.0
-        )
 
 
 # ---------------------------------------------------------------------------

@@ -1,11 +1,12 @@
-state_path: ../data/metadata/state.sqlite
+data_root: ../data
+state_pg_dsn_env: FININTEL_APP_PG_DSN
+state_schema: pipeline_state
 min_free_bytes: 104857600
 tickers: []
 storage:
   backend: ducklake
   catalog:
-    driver: sqlite
-    sqlite_path: ../data/metadata/ducklake_catalog.sqlite
+    driver: postgres
     postgres_dsn_env: FININTEL_DUCKLAKE_PG_DSN
   data_path: ../data/lakehouse/data
   catalog_alias: finintel_lake

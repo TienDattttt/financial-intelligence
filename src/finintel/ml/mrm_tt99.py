@@ -14,12 +14,68 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+import polars as pl
+
 from finintel.exceptions import ContractViolationError
 
 DEFAULT_MIN_SHADOW_SAMPLES = 30
 DEFAULT_MIN_GA_SAMPLES = 150
 DEFAULT_PSI_BREACH_THRESHOLD = 0.25
 DEFAULT_MISSING_JUMP_THRESHOLD = 0.15
+
+
+def refresh_tt99_mrm_gate(
+    training: Any, eligible: pl.DataFrame, *, features: tuple[str, ...]
+) -> dict[str, Any]:
+    """Compute one current report for publication, persistence and Model Card evidence."""
+    from finintel.ml.supervised.train import compute_taxonomy_drift_psi
+
+    reference = eligible.filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    recent = reference.filter(pl.col("fiscal_year") >= 2024)
+    if recent.height >= 10:
+        reference = recent
+    report = compute_taxonomy_drift_psi(
+        reference,
+        eligible.filter(pl.col("taxonomy_version") == "VAS_TT99_2025"),
+        result=training,
+        features=features,
+    )
+    gate = getattr(training, "tt99_mrm_gate", None)
+    if isinstance(gate, dict):
+        gate.clear()
+        gate.update(report["tt99_mrm_gate"])
+    else:
+        object.__setattr__(training, "tt99_mrm_gate", dict(report["tt99_mrm_gate"]))
+    return report
+
+
+def enforce_tt99_public_gate(
+    scores: pl.DataFrame, taxonomies: pl.Series, gate: Mapping[str, Any] | None
+) -> pl.DataFrame:
+    """Suppress public PD/tier/lift for TT99 unless its current MRM evidence permits GA."""
+    if scores.height != len(taxonomies):
+        raise ContractViolationError("MRM taxonomies must align with scored rows.")
+    allowed = (
+        gate is not None
+        and gate.get("verdict") == "READY_FOR_GA"
+        and gate.get("shadow_mode_active") is False
+    )
+    suppressed = (taxonomies == "VAS_TT99_2025").fill_null(True) & (not allowed)
+    staged = scores.with_columns(suppressed.alias("pd_display_suppressed"))
+    return staged.with_columns(
+        pl.when(~pl.col("pd_display_suppressed"))
+        .then(pl.col(name))
+        .otherwise(None)
+        .alias(name)
+        for name in (
+            "distress_risk_score",
+            "calibrated_distress_prob",
+            "risk_tier",
+            "risk_market_percentile",
+            "relative_risk_lift",
+        )
+        if name in staged.columns
+    )
 
 
 class TT99GateVerdict(StrEnum):
@@ -143,7 +199,15 @@ def evaluate_tt99_mrm_gate(
             f"Chưa đủ mẫu BCTC TT99/2025 ({tt99_sample_count}/{min_shadow_samples} tối thiểu): "
             "giữ chế độ giám sát song song (Shadow), không tự động nâng cấp lên GA."
         )
-    elif breached_psi or breached_missing:
+    elif (
+        breached_psi
+        or breached_missing
+        or non_finite
+        or not feature_psi
+        or set(feature_psi) != set(missing_rate_delta)
+        or any(value is None for value in feature_psi.values())
+        or any(value is None for value in missing_rate_delta.values())
+    ):
         verdict = TT99GateVerdict.DRIFT_BREACH
         summary_vi = (
             f"Phát hiện dịch chuyển phân bố TT200→TT99 vượt ngưỡng MRM "
@@ -198,16 +262,14 @@ def evaluate_tt99_gate_from_psi_report(psi_report: Mapping[str, Any]) -> dict[st
     if isinstance(raw_drift, Mapping):
         for fname, fdata in raw_drift.items():
             if isinstance(fdata, Mapping):
-                feature_psi[str(fname)] = _finite_float(fdata.get("psi"))
-                missing_delta[str(fname)] = _finite_float(
-                    fdata.get("missing_rate_delta")
-                )
+                feature_psi[str(fname)] = fdata.get("psi")
+                missing_delta[str(fname)] = fdata.get("missing_rate_delta")
     elif isinstance(raw_drift, list):
         for entry in raw_drift:
             if isinstance(entry, Mapping) and entry.get("feature"):
                 fname = str(entry["feature"])
-                feature_psi[fname] = _finite_float(entry.get("psi"))
-                missing_delta[fname] = _finite_float(entry.get("missing_rate_delta"))
+                feature_psi[fname] = entry.get("psi")
+                missing_delta[fname] = entry.get("missing_rate_delta")
 
     if not feature_psi and psi_report.get("max_feature_psi") is not None:
         feature_psi["__summary__"] = _finite_float(psi_report.get("max_feature_psi"))

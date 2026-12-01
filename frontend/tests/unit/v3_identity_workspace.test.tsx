@@ -126,10 +126,8 @@ describe("V3-12 Identity & Server-Backed Workspace Frontend", () => {
 
     const coreCheckbox = screen.getByLabelText(/Bắt buộc:/i) as HTMLInputElement;
     const alertsCheckbox = screen.getByLabelText(/Nhận cảnh báo rủi ro/i) as HTMLInputElement;
-    const ragCheckbox = screen.getByLabelText(/Cho phép truy vấn đối chiếu/i) as HTMLInputElement;
     expect(coreCheckbox.checked).toBe(false);
     expect(alertsCheckbox.checked).toBe(false);
-    expect(ragCheckbox.checked).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: /Tạo tài khoản/i }));
     await waitFor(() => {

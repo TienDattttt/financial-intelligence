@@ -40,7 +40,7 @@ from finintel.domain.schemas import (
     StatementType,
 )
 from finintel.exceptions import ContractViolationError
-from finintel.ingestion.archive import MANIFEST_SCHEMA, RawArchive
+from finintel.ingestion.archive import RawArchive
 from finintel.ingestion.file_adapter import FileAdapter
 from finintel.ingestion.hasher import canonical_content_sha256, payload_file_sha256
 from finintel.normalization.archive import (
@@ -417,7 +417,7 @@ def test_map_batch_bit_exact_equivalence_and_contract_errors(
     csv_path.write_text(
         "raw_metric_key,raw_value,prior\n10,150,120\n24,8,7\n", encoding="utf-8"
     )
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     raw_root = tmp_path / "raw"
     archive = RawArchive(raw_root, state)
     (stored_file,) = archive.store(
@@ -471,7 +471,7 @@ def test_batch_boundary_integrity_never_splits_issuer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     mapper = TaxonomyMapper(CONFIG_DIR)
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     raw_root = tmp_path / "raw"
     archive = RawArchive(raw_root, state)
 
@@ -518,7 +518,7 @@ def test_incremental_early_cutoff_mutation_deletion_and_invalidation(
     local_config = tmp_path / "config"
     shutil.copytree(CONFIG_DIR, local_config)
 
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     raw_root = tmp_path / "raw"
     archive = RawArchive(raw_root, state)
@@ -610,7 +610,7 @@ def test_incremental_early_cutoff_mutation_deletion_and_invalidation(
     deleted_filing_id = stored_by_issuer["INC01"][0]
     with state.connection() as conn:
         conn.execute(
-            "DELETE FROM filings_manifest WHERE filing_id = ?", (deleted_filing_id,)
+            "DELETE FROM filings_manifest WHERE filing_id = %s", (deleted_filing_id,)
         )
 
     run3_dir, meta3 = _run_handler("run-003")
@@ -642,7 +642,7 @@ def test_incremental_early_cutoff_mutation_deletion_and_invalidation(
     # Metadata-only change (e.g., published_at / is_filed_late) on 1 issuer invalidates ONLY that issuer.
     with state.connection() as conn:
         conn.execute(
-            "UPDATE filings_manifest SET is_filed_late = 1 WHERE filing_id = ?",
+            "UPDATE filings_manifest SET is_filed_late = TRUE WHERE filing_id = %s",
             (stored_by_issuer["INC02"][0],),
         )
     _, meta3b = _run_handler("run-003b")
@@ -877,7 +877,7 @@ def test_bs_cip_long_term_tt200_242_tt99_252_and_fixture() -> None:
 
 def test_offline_synthetic_37_issuer_benchmark(tmp_path: Path) -> None:
     """Benchmark 37 issuers x 150 filings (5,550 filings) completely offline."""
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     raw_root = tmp_path / "raw"
     curated_root = tmp_path / "curated/financial_facts"
@@ -974,9 +974,7 @@ def test_offline_synthetic_37_issuer_benchmark(tmp_path: Path) -> None:
                             meta.effective_available_at.isoformat(),
                             meta.audit_status.value,
                             meta.audit_opinion.value,
-                            int(meta.is_filed_late)
-                            if meta.is_filed_late is not None
-                            else None,
+                            meta.is_filed_late,
                             1,
                             RevisionReason.ORIGINAL.value,
                             now_iso,
@@ -989,9 +987,9 @@ def test_offline_synthetic_37_issuer_benchmark(tmp_path: Path) -> None:
                     )
 
     assert len(manifest_rows) == 5_550
-    with state.connection() as conn:
-        conn.executescript(MANIFEST_SCHEMA)
-        conn.executemany(
+    state.initialize()
+    with state.connection() as conn, conn.cursor() as cur:
+        cur.executemany(
             """
             INSERT INTO filings_manifest (
                 filing_id, issuer_id, ticker_at_filing, source_provider, connector_name,
@@ -1002,7 +1000,8 @@ def test_offline_synthetic_37_issuer_benchmark(tmp_path: Path) -> None:
                 payload_file_sha256, canonical_content_sha256, raw_archive_path,
                 raw_record_locator, provider_attrs_json
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
             )
             """,
             manifest_rows,
@@ -1049,7 +1048,7 @@ def test_offline_synthetic_37_issuer_benchmark(tmp_path: Path) -> None:
     # 3. Incremental 1-dirty-issuer benchmark -> must be < 1.5s.
     with state.connection() as conn:
         conn.execute(
-            "UPDATE filings_manifest SET is_filed_late = 1 "
+            "UPDATE filings_manifest SET is_filed_late = TRUE "
             "WHERE filing_id = (SELECT filing_id FROM filings_manifest WHERE issuer_id = 'BENCH00' LIMIT 1)"
         )
     tracemalloc.start()
@@ -1089,7 +1088,7 @@ def test_streaming_batch_normalization_parity_and_bounded_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """DEFECT-B6-02 regression: streaming chunked ParquetWriter preserves exact parity and bounds RAM."""
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     raw_root = tmp_path / "raw"
     archive = RawArchive(raw_root, state)
@@ -1197,8 +1196,8 @@ def test_streaming_batch_normalization_parity_and_bounded_memory(
     dirty_ids = [f"STR{idx:03d}" for idx in range(10)]
     with state.connection() as conn:
         conn.execute(
-            f"UPDATE filings_manifest SET is_filed_late = 1 "
-            f"WHERE issuer_id IN ({', '.join('?' for _ in dirty_ids)})",
+            f"UPDATE filings_manifest SET is_filed_late = TRUE "
+            f"WHERE issuer_id IN ({', '.join('%s' for _ in dirty_ids)})",
             dirty_ids,
         )
     inc_multi = normalize_archive_incremental(
@@ -1233,8 +1232,11 @@ def test_streaming_batch_normalization_parity_and_bounded_memory(
     )
 
     # Edge case: 0-row unmapped_metrics.parquet transitioning to non-empty via incremental update.
-    empty_u_state = StateStore(tmp_path / "empty_u/state.sqlite")
+    empty_u_state = StateStore(
+        data_root=tmp_path / "empty_u", schema="pipeline_empty_unmapped"
+    )
     empty_u_state.initialize()
+    empty_u_state.truncate_all()
     empty_u_raw = tmp_path / "empty_u/raw"
     empty_u_archive = RawArchive(empty_u_raw, empty_u_state)
     _store_fhsc_page(

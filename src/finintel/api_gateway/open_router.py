@@ -254,6 +254,8 @@ def create_open_research_router(
             gross_margin_shock_pp=body.gross_margin_shock_pp,
             dso_shock_days=body.dso_shock_days,
             dio_shock_days=body.dio_shock_days,
+            fx_depreciation_pct=body.fx_depreciation_pct,
+            floating_debt_ratio=body.floating_debt_ratio,
         )
         if inputs_df.is_empty():
             record_open_api_hit(

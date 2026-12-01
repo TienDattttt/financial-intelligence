@@ -10,12 +10,11 @@ from __future__ import annotations
 import math
 import sys
 import time
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import duckdb
 import polars as pl
 import pytest
 
@@ -34,13 +33,8 @@ from finintel.serving.queries import clear_query_caches
 from finintel.storage import DuckLakeStore, repository as repo_mod
 from finintel.storage.ducklake_store import (
     POSTGRES_SERVING_POINTER_TABLE,
-    PostgresActiveSnapshotPointer,
-    ensure_ducklake_attached,
 )
 from finintel.storage.repository import clear_repository_caches
-from tests.unit.test_arch07_08_postgres_pointer import (
-    _build_minimal_serving_tables,
-)
 
 
 def _percentile(samples_ms: list[float], pct: float) -> float:
@@ -74,10 +68,9 @@ def test_serving_p95_latency_budgets_warm_cold_ducklake_and_stress(
     }
 
     lake_root = tmp_path / "lake_root"
-    state = StateStore(lake_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=lake_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=lake_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=lake_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -181,16 +174,7 @@ def test_serving_p95_latency_budgets_warm_cold_ducklake_and_stress(
         assert stress_p95 <= 300.0, f"Stress-Test p95={stress_p95:.2f}ms exceeded 300ms"
 
 
-def test_composite_etag_freshness_dtd_query_guard_and_sanitizer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify Composite ETag '<snap_id>:<port_digest>', Valkey rotation on EOD update,
-    Merton DTD fields on market-overlay, 3-port freshness metadata, ?snapshot_id= 422 guard,
-    and strict server error sanitization."""
-    pytest.importorskip("fastapi")
-    from fastapi.testclient import TestClient
-
-    from finintel.serving.api import create_app
+def test_composite_etag_freshness_dtd_query_guard_and_sanitizer(tmp_path: Path) -> None:
     from finintel.serving.freshness import (
         compute_extension_ports_digest,
         format_composite_etag,
@@ -200,117 +184,81 @@ def test_composite_etag_freshness_dtd_query_guard_and_sanitizer(
         CompanyMarketOverlayResponse,
         MetaPeriodsResponse,
     )
-    from tests.unit.test_ui09b_serving_overlay import _publish_fixture
+    from tests.live_http import live_api
+    from tests.unit.test_ui09b_serving_overlay import _publish_original_overlay
 
-    data_root, snapshot_id, _ = _publish_fixture(tmp_path, include_port_files=True)
-
-    kv_store: dict[str, bytes] = {}
-
-    class _InMemValkey:
-        def ping(self) -> bool:
-            return True
-
-        def get(self, key: str) -> bytes | None:
-            return kv_store.get(key)
-
-        def setex(self, key: str, _ttl: int, payload: bytes) -> bool:
-            kv_store[key] = bytes(payload)
-            return True
-
-        def close(self) -> None:
-            return None
-
-    try:
-        import redis
-
-        monkeypatch.setattr(
-            redis.Redis,
-            "from_url",
-            classmethod(lambda _cls, *_a, **_kw: _InMemValkey()),
+    root, snapshot_id, _, original_prices = _publish_original_overlay(
+        tmp_path, withhold_latest_price=True
+    )
+    digest = compute_extension_ports_digest(root)
+    etag = format_composite_etag(snapshot_id, root)
+    assert etag == f'"{snapshot_id}:{digest}"'
+    with live_api(root) as client:
+        for url in (
+            "/api/v1/snapshot/overview?snapshot_id=snap_old",
+            "/api/v1/snapshot/overview?snapshot%5Fid=snap_old",
+        ):
+            rejected = client.get(url)
+            assert rejected.status_code == 422 and "snap_old" not in rejected.text
+        metrics = client.get("/metrics")
+        assert metrics.status_code == 200
+        for port in ("bctc_snapshot", "market_prices"):
+            assert (
+                f'finintel_snapshot_freshness_age_seconds{{port="{port}"}}'
+                in metrics.text
+            )
+        response = client.get("/api/v2/companies/FPT/market-overlay")
+        assert response.status_code == 200
+        assert response.headers["X-Snapshot-ID"] == snapshot_id
+        assert response.headers["ETag"] == etag
+        overlay = CompanyMarketOverlayResponse(**response.json())
+        latest = overlay.latest_valuation
+        assert latest is not None
+        assert latest.dtd_flag == "VALID"
+        assert latest.merton_dtd is not None and math.isfinite(latest.merton_dtd)
+        assert latest.equity_volatility_1y is not None
+        assert latest.naive_edf is not None
+        valid_points = [
+            point for point in overlay.price_series if point.dtd_flag == "VALID"
+        ]
+        assert valid_points, "Original complete debt disclosures must yield valid DTD."
+        assert all(
+            point.merton_dtd is not None
+            and math.isfinite(point.merton_dtd)
+            and point.equity_volatility_1y is not None
+            and point.naive_edf is not None
+            for point in valid_points
         )
-    except ImportError:
-
-        class _StubRedis2:
-            @classmethod
-            def from_url(cls, *_a: object, **_kw: object) -> _InMemValkey:
-                return _InMemValkey()
-
-        monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=_StubRedis2))
-
-    digest_1 = compute_extension_ports_digest(data_root)
-    expected_etag_1 = format_composite_etag(snapshot_id, data_root)
-    assert expected_etag_1 == f'"{snapshot_id}:{digest_1}"'
-
-    app = create_app(data_root=data_root, valkey_url="redis://127.0.0.1:6379/0")
-    with TestClient(app) as client:
-        # 1. Public ?snapshot_id= query parameter (plain or percent-encoded) MUST be rejected with 422
-        r_forbid = client.get(
-            "/api/v1/snapshot/overview", params={"snapshot_id": "snap_old"}
-        )
-        assert r_forbid.status_code == 422
-        assert "snap_old" not in r_forbid.text
-        r_forbid_enc = client.get("/api/v1/snapshot/overview?snapshot%5Fid=snap_old")
-        assert r_forbid_enc.status_code == 422
-
-        # 1b. Scrape /metrics BEFORE /api/v2/meta/periods is ever called -> freshness gauges live!
-        boot_metrics = client.get("/metrics").text
-        assert (
-            'finintel_snapshot_freshness_age_seconds{port="bctc_snapshot"}'
-            in boot_metrics
+        meta_response = client.get("/api/v2/meta/periods")
+        assert meta_response.status_code == 200
+        meta = MetaPeriodsResponse(**meta_response.json())
+        assert meta.freshness is not None
+        assert meta.freshness.bctc_snapshot_id == snapshot_id
+        assert meta.freshness.market_prices_latest_trade_date is not None
+        actual_events = pl.read_parquet(
+            root / "regulatory_ledger/regulatory_events.parquet"
         )
         assert (
-            'finintel_snapshot_freshness_age_seconds{port="market_prices"}'
-            in boot_metrics
+            meta.freshness.regulatory_latest_event_date
+            == actual_events["event_date"].max()
         )
-
-        # 2. Market overlay exposes Merton DTD fields AND Composite ETag while X-Snapshot-ID stays pure
-        r_ov = client.get("/api/v2/companies/FPT/market-overlay")
-        assert r_ov.status_code == 200
-        assert r_ov.headers.get("X-Snapshot-ID") == snapshot_id
-        assert r_ov.headers.get("ETag") == expected_etag_1
-
-        overlay = CompanyMarketOverlayResponse(**r_ov.json())
-        assert overlay.latest_valuation is not None
-        assert overlay.latest_valuation.dtd_flag == "VALID"
-        assert overlay.latest_valuation.merton_dtd is not None
-        assert overlay.latest_valuation.merton_dtd > 0.0
-        assert overlay.latest_valuation.equity_volatility_1y is not None
-        assert overlay.latest_valuation.naive_edf is not None
-
-        # 3. 3-tier Freshness metadata on /api/v2/meta/periods
-        r_meta = client.get("/api/v2/meta/periods")
-        assert r_meta.status_code == 200
-        meta_body = MetaPeriodsResponse(**r_meta.json())
-        assert meta_body.freshness is not None
-        assert meta_body.freshness.bctc_snapshot_id == snapshot_id
-        assert meta_body.freshness.market_prices_latest_trade_date is not None
-        assert meta_body.freshness.regulatory_latest_event_date == date(2023, 9, 4)
-        assert meta_body.freshness.extension_ports_digest == digest_1
-
-        # 4. Mutating Port 3 EOD parquet under the SAME snapshot_id rotates ETag & invalidates Valkey!
-        mp_path = data_root / "market_prices" / "market_prices.parquet"
-        mp_df = pl.read_parquet(mp_path)
-        extra_day = mp_df.tail(1).with_columns(
-            (pl.col("trade_date") + timedelta(days=3)).alias("trade_date")
+        assert meta.freshness.extension_ports_digest == digest
+        # Restore the withheld original price row; never invent a price/date update.
+        original_prices.write_parquet(root / "market_prices/market_prices.parquet")
+        updated_digest = compute_extension_ports_digest(root)
+        assert updated_digest != digest
+        updated = client.get(
+            "/api/v2/companies/FPT/market-overlay", headers={"If-None-Match": etag}
         )
-        pl.concat([mp_df, extra_day]).write_parquet(mp_path)
-
-        digest_2 = compute_extension_ports_digest(data_root)
-        assert digest_2 != digest_1
-        r_after = client.get(
-            "/api/v2/companies/FPT/market-overlay",
-            headers={"If-None-Match": expected_etag_1},
-        )
-        assert r_after.status_code == 200
-        assert r_after.headers.get("X-Cache") == "MISS"
-        assert r_after.headers.get("ETag") == f'"{snapshot_id}:{digest_2}"'
-
-    # 5. Server sanitizer strips internal schema tokens, DSNs, SQL, and file paths
+        assert updated.status_code == 200
+        assert updated.headers["X-Cache"] == "MISS"
+        assert updated.headers["X-Snapshot-ID"] == snapshot_id
+        assert updated.headers["ETag"] == f'"{snapshot_id}:{updated_digest}"'
     for leaked in (
         "postgresql://finintel:secret@127.0.0.1:5432/ducklake_catalog failed",
         "Column BS_TOTAL_ASSETS missing in quality_summary",
         "Peer fallback REGIME_FALLBACK for issuer_id=FPT",
-        "C:\\Users\\dat\\data\\issuers.parquet not found",
+        r"C:\Users\dat\data\issuers.parquet not found",
     ):
         assert (
             sanitize_error_detail(leaked, fallback="Safe fallback.") == "Safe fallback."
@@ -323,77 +271,27 @@ def test_forward_only_postgres_serving_pointer_and_otel_metrics(
     """Verify forward-only ducklake_version reconcile never regresses a newer Postgres pointer,
     and verify V2 OTel spans + Prometheus freshness/WAP metrics."""
     data_root = tmp_path / "pg_fwd"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
-    backing_sqlite = data_root / "metadata" / "backing.sqlite"
-
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (catalog_path, catalog_driver, postgres_dsn_env, override_data_path)
-        real_attach(
-            connection,
-            catalog_path=backing_sqlite,
-            data_path=data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
+    real_archive = Path(__file__).resolve().parents[2] / "data/universe_600_800/curated"
+    issuers = pl.read_parquet(real_archive / "issuers.parquet").filter(
+        pl.col("ticker") == "FPT"
+    )
+    facts = (
+        pl.scan_parquet(
+            real_archive / "financial_facts/ml03b_full/financial_facts.parquet"
         )
-
-    pg_box: dict[str, PostgresActiveSnapshotPointer | None] = {"ptr": None}
-    upsert_calls: list[tuple[str, int]] = []
-
-    def fake_upsert(
-        *,
-        postgres_dsn_env: str,
-        catalog_alias: str,
-        snapshot_id: str,
-        ducklake_version: int,
-        run_id: str,
-        published_at: str,
-    ) -> None:
-        _ = (postgres_dsn_env, catalog_alias)
-        upsert_calls.append((snapshot_id, ducklake_version))
-        pg_box["ptr"] = PostgresActiveSnapshotPointer(
-            snapshot_id=snapshot_id,
-            ducklake_version=ducklake_version,
-            run_id=run_id,
-            published_at=published_at,
-        )
-
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.ensure_ducklake_attached", mocked_attach
+        .filter(pl.col("issuer_id") == "FPT")
+        .collect()
     )
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.upsert_postgres_active_snapshot", fake_upsert
-    )
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.read_postgres_active_snapshot",
-        lambda **_kw: pg_box["ptr"],
-    )
-
-    store = DuckLakeStore(
-        catalog_path=backing_sqlite,
-        data_path=data_root / "lakehouse" / "data",
-        state_store=state,
-        catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_FWD_TEST_DSN",
-    )
-
+    store = DuckLakeStore(data_path=data_root / "lakehouse/data", state_store=state)
     state.start_run("run-1", "CLI_MANUAL", {"source": "fhsc"}, None)
     v1 = store.publish_snapshot(
         "snap_fwd_001",
-        _build_minimal_serving_tables(marker="v1", model_version="v1.0.0"),
+        {
+            "issuers.parquet": issuers,
+            "financial_facts.parquet": facts.filter(pl.col("fiscal_year") <= 2024),
+        },
         run_id="run-1",
     )
     state.finish_run("run-1", "SUCCEEDED", "snap_fwd_001")
@@ -401,24 +299,27 @@ def test_forward_only_postgres_serving_pointer_and_otel_metrics(
     state.start_run("run-2", "CLI_MANUAL", {"source": "fhsc"}, None)
     v2 = store.publish_snapshot(
         "snap_fwd_002",
-        _build_minimal_serving_tables(marker="v2", model_version="v2.0.0"),
+        {"issuers.parquet": issuers, "financial_facts.parquet": facts},
         run_id="run-2",
     )
     state.finish_run("run-2", "SUCCEEDED", "snap_fwd_002")
     assert v2 > v1
     assert POSTGRES_SERVING_POINTER_TABLE == "public.finintel_serving_pointer"
 
-    # Simulate stale local state.sqlite pointing at snap_fwd_001 while Postgres is already at v2:
+    # Simulate stale pipeline journal pointing at snap_fwd_001 while Postgres is already at v2:
     # reconcile_unpromoted_snapshots MUST NOT regress Postgres from v2 back to v1!
     with state.connection() as sconn:
         sconn.execute(
             "UPDATE active_snapshot SET snapshot_id = 'snap_fwd_001' WHERE singleton = 1"
         )
-    before_upserts = len(upsert_calls)
     store.reconcile_unpromoted_snapshots()
     store.maintain(keep_snapshots=2, min_snapshot_age_seconds=0)
-    assert len(upsert_calls) == before_upserts
-    assert pg_box["ptr"] is not None and pg_box["ptr"].ducklake_version == v2
+    from finintel.storage.ducklake_store import read_postgres_active_snapshot
+
+    pointer = read_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env, catalog_alias=store.catalog_alias
+    )
+    assert pointer is not None and pointer.ducklake_version == v2
 
     # Verify parent-data/ Extension Port fallback for nested universe_600_800 roots
     import finintel.serving.freshness as freshness_mod

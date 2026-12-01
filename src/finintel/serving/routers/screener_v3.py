@@ -10,6 +10,7 @@ Verified Sources:
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
 from fastapi import Query
@@ -105,6 +106,7 @@ class ScreenerExtendedQueryParams:
 
     def __init__(
         self,
+        as_of: date | None = Query(None),
         cluster_id: int | None = Query(None, ge=0),
         anomaly_flag: bool | None = Query(None),
         min_roe_parent: float | None = Query(None),
@@ -131,6 +133,7 @@ class ScreenerExtendedQueryParams:
         max_market_cap_bn_vnd: float | None = Query(None, ge=0.0),
     ) -> None:
         self.filters = ScreenerExtraFilters(
+            as_of=as_of,
             cluster_id=cluster_id,
             anomaly_flag=anomaly_flag,
             min_roe_parent=min_roe_parent,

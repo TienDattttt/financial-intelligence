@@ -3,7 +3,6 @@
 import * as React from "react";
 import {
   CheckCircle2,
-  FileSearch,
   Link2,
   RotateCcw,
   ShieldAlert,
@@ -23,7 +22,6 @@ import { ScoreDots } from "@/components/financial/ScoreDots";
 import { SparklineSvg } from "@/components/financial/SparklineSvg";
 import { VerdictCard } from "@/components/financial/VerdictCard";
 import { EmptyState, ErrorState } from "@/components/layout/StateBlocks";
-import { getRedFlagPresetQuestion } from "@/components/rag/DocumentInvestigationPanel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
@@ -109,7 +107,6 @@ export function OverviewTab({
   periodType,
   periodEndDate,
   onNavigateTab,
-  onInvestigateRedFlag,
   onOpenSourceDrawer,
   bondSignals,
   bondLoading = false,
@@ -157,7 +154,6 @@ export function OverviewTab({
   periodType: PeriodType;
   periodEndDate: string | null;
   onNavigateTab: (tab: CompanyTab, extra?: Record<string, string | null>) => void;
-  onInvestigateRedFlag: (flagCode: string, presetQuestion: string) => void;
   onOpenSourceDrawer: (req: {
     ticker: string;
     ratioName: RatioName;
@@ -443,8 +439,6 @@ export function OverviewTab({
                 <ul className="divide-y divide-border overflow-hidden rounded-md border border-border">
                   {activeRedFlags.slice(0, 4).map((rf) => {
                     const sev = SEVERITY_META[rf.severity] ?? SEVERITY_META.MEDIUM;
-                    const shortCode = rf.flag_code.split("_").slice(0, 2).join("_");
-                    const presetQ = getRedFlagPresetQuestion(shortCode);
                     return (
                       <li
                         key={`${rf.flag_code}-${rf.period_end_date}`}
@@ -460,21 +454,6 @@ export function OverviewTab({
                           <p className="mt-1 text-[11px] leading-4 text-ink-muted">
                             {rf.explanation_text_vn}
                           </p>
-                        ) : null}
-                        {presetQ ? (
-                          <div className="mt-2">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              onClick={() =>
-                                onInvestigateRedFlag(shortCode, presetQ)
-                              }
-                            >
-                              <FileSearch className="size-3" aria-hidden="true" />
-                              <span>Kiểm tra Thuyết minh gốc</span>
-                            </Button>
-                          </div>
                         ) : null}
                       </li>
                     );
