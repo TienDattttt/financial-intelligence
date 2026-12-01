@@ -1,9 +1,0 @@
-Real FPT: 45 filings, 6 stages, snapshot=snap_20261201T032632Z_8bb21381-c363-4a5a-8f89-, HTTP=200, cache=HIT
-.
-============================== warnings summary ===============================
-tests/integration/test_end_to_end_slice.py::test_full_end_to_end_6_stage_pipeline_and_lineage_traceability
-  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
-    self._client.setex(key, ttl, payload)
-
--- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-1 passed, 1 warning in 26.66s

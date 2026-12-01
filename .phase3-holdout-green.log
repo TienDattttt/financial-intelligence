@@ -1,2 +1,0 @@
-Actual training rows/positives/positive issuers: 1086 69 16
-PASS: actual 2025 sparse holdout evaluated; fit/calibration unchanged.
