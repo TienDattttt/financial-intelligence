@@ -3,24 +3,21 @@
 from __future__ import annotations
 
 import shutil
-import sys
 from datetime import date
 from pathlib import Path
-from types import SimpleNamespace
 
-import duckdb
 import pytest
 
 pytest.importorskip("fastapi")
 
-from fastapi.testclient import TestClient  # noqa: E402
 
 from finintel.ml.tables import build_ml_artifacts  # noqa: E402
 from finintel.pipeline.state_store import StateStore  # noqa: E402
-from finintel.serving.api import create_app  # noqa: E402
 from finintel.serving.schemas import ModelCardResponse, StressScenarioRequest  # noqa: E402
 from finintel.storage.ducklake_store import DuckLakeStore
 from finintel.storage.repository import ParquetRepository
+from tests.live_http import live_api
+from uuid import uuid4
 from finintel.storage.schemas import (
     BENCHMARKS_TABLE,
     ML_SCORES_TABLE,
@@ -40,7 +37,7 @@ def ml08_ducklake_root(tmp_path: Path) -> tuple[Path, str, str]:
     facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
     as_of = date(2026, 8, 15)
     run_id = "run_serving_ml08_001"
-    snapshot_id = "snap_serving_ml08_001"
+    snapshot_id = f"snap_serving_ml08_{uuid4().hex}"
 
     analytics = build_analytics_tables(facts, issuers, as_of=as_of)
     ml_artifacts = build_ml_artifacts(
@@ -48,7 +45,7 @@ def ml08_ducklake_root(tmp_path: Path) -> tuple[Path, str, str]:
         issuers,
         as_of=as_of,
         validation_start=None,
-        test_start=date(2024, 1, 1),
+        test_start=date(2025, 1, 1),
         approved_target=True,
         require_exact_filing=True,
         feature_set="sector_adjusted",
@@ -62,12 +59,11 @@ def ml08_ducklake_root(tmp_path: Path) -> tuple[Path, str, str]:
     assert ml_artifacts.model_card_meta is not None
 
     data_root = tmp_path / "lake_data_root"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run(run_id, "MANUAL", {"source": "test"}, "abcdef123456")
 
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -80,15 +76,12 @@ def ml08_ducklake_root(tmp_path: Path) -> tuple[Path, str, str]:
         ML_SCORES_TABLE: ml_artifacts.scores_table,
         MODEL_CARD_META_TABLE: ml_artifacts.model_card_meta,
     }
-    try:
-        store.publish_snapshot(
-            snapshot_id,
-            tables,
-            run_id=run_id,
-            metadata={"dagster_run_id": run_id, "git_commit_sha": "abcdef123456"},
-        )
-    except duckdb.Error as exc:
-        pytest.skip(f"DuckLake extension unavailable in this environment: {exc}")
+    store.publish_snapshot(
+        snapshot_id,
+        tables,
+        run_id=run_id,
+        metadata={"dagster_run_id": run_id, "git_commit_sha": "abcdef123456"},
+    )
     state.finish_run(run_id, "SUCCEEDED", snapshot_id)
 
     # Confirm no data/metadata/ml_runs or ml_models exist on disk (H-04)
@@ -99,50 +92,11 @@ def ml08_ducklake_root(tmp_path: Path) -> tuple[Path, str, str]:
 
 def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
     ml08_ducklake_root: tuple[Path, str, str],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """GET /api/v2/meta/model-card serves full real DuckLake payload with Valkey L2, ETag 304, and lineage."""
     data_root, snapshot_id, run_id = ml08_ducklake_root
 
-    kv_store: dict[str, bytes] = {}
-
-    class _InMemoryRedisClient:
-        def ping(self) -> bool:
-            return True
-
-        def get(self, key: str) -> bytes | None:
-            return kv_store.get(key)
-
-        def setex(self, key: str, _ttl: int, payload: bytes) -> bool:
-            kv_store[key] = bytes(payload)
-            return True
-
-        def close(self) -> None:
-            return None
-
-    try:
-        import redis
-
-        monkeypatch.setattr(
-            redis.Redis,
-            "from_url",
-            classmethod(lambda _cls, *_args, **_kwargs: _InMemoryRedisClient()),
-        )
-    except ImportError:
-
-        class _StubRedis:
-            @classmethod
-            def from_url(
-                cls, *_args: object, **_kwargs: object
-            ) -> _InMemoryRedisClient:
-                return _InMemoryRedisClient()
-
-        monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=_StubRedis))
-
-    repo = ParquetRepository(data_root=data_root, backend="ducklake")
-    app = create_app(repository=repo, valkey_url="redis://127.0.0.1:6379/0")
-
-    with TestClient(app) as client:
+    with live_api(data_root) as client:
         r1 = client.get("/api/v2/meta/model-card")
         assert r1.status_code == 200
         assert r1.headers.get("X-Cache") == "MISS"
@@ -166,7 +120,13 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         assert parsed.snapshot_id == snapshot_id
         assert parsed.run_id == run_id
         assert parsed.feature_count == 23
-        assert parsed.walk_forward.test_years == [2021, 2022, 2023, 2024, 2025]
+        walk_forward = r1.json()["walk_forward"]
+        assert sorted(
+            [*walk_forward["test_years"], *walk_forward["skipped_years"]]
+        ) == [2021, 2022, 2023, 2024, 2025]
+        assert [item["year"] for item in walk_forward["per_year"]] == (
+            parsed.walk_forward.test_years
+        )
         assert {m.model for m in parsed.walk_forward.summary_all_oos} == {
             "Baseline_1_AltmanZ",
             "Baseline_2_Logit",
@@ -195,7 +155,7 @@ def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> Non
     facts, issuers, _ = build_ml08_real_shape_fixture()
     analytics = build_analytics_tables(facts, issuers, as_of=date(2026, 8, 15))
     data_root = tmp_path / "no_card_root"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run_nocard", "MANUAL", {"source": "test"}, None)
     publisher = SnapshotPublisher(
@@ -214,8 +174,7 @@ def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> Non
     )
     state.finish_run("run_nocard", "SUCCEEDED", "snap_nocard_001")
 
-    app = create_app(data_root=data_root)
-    with TestClient(app) as client:
+    with live_api(data_root, backend="parquet") as client:
         resp = client.get("/api/v2/meta/model-card")
         assert resp.status_code == 404
 
@@ -231,7 +190,21 @@ def test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_co
         shutil.rmtree(ml_dir)
 
     repo = ParquetRepository(data_root=data_root, backend="ducklake")
-    app = create_app(repository=repo)
+    import polars as pl
+
+    ratios = repo.read_table(RATIOS_TABLE)
+    common_period = (
+        ratios.filter(
+            (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "QUARTER")
+            & pl.col("ticker").is_in(["FPT", "VNM", "HPG"])
+        )
+        .group_by("period_end_date")
+        .agg(pl.col("ticker").n_unique().alias("count"))
+        .filter(pl.col("count") == 3)["period_end_date"]
+        .max()
+    )
+    assert isinstance(common_period, date)
 
     # Request DTO normalization & validation
     req_norm = StressScenarioRequest(
@@ -242,16 +215,16 @@ def test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_co
         dso_shock_days=15.0,
         dio_shock_days=10.0,
         top_n=10,
-        tickers=[" hbc ", "safe01", "HBC"],
+        tickers=[" fpt ", "vnm", "FPT"],
     )
-    assert req_norm.tickers == ["HBC", "SAFE01"]
+    assert req_norm.tickers == ["FPT", "VNM"]
 
-    with TestClient(app) as client:
+    with live_api(data_root) as client:
         base_payload = {
             "scenario_name": "Macro Shock",
             "statement_scope": "CONSOLIDATED",
             "period_type": "QUARTER",
-            "period_end_date": "2026-06-30",
+            "period_end_date": common_period.isoformat(),
             "revenue_shock_pct": -0.25,
             "gross_margin_shock_pp": -0.05,
             "interest_rate_shock_bps": 300.0,
@@ -260,11 +233,18 @@ def test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_co
             "top_n": 50,
         }
 
-        # 1. Backward compatibility (tickers omitted / None) -> evaluates full universe (24 issuers)
+        # Omitted tickers evaluate the actual published corporate-quarter slice.
         r_all = client.post("/api/v1/stress-test", json=base_payload)
         assert r_all.status_code == 200
         all_json = r_all.json()
-        assert all_json["total_issuers_evaluated"] == 24
+        eligible = ratios.filter(
+            (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "QUARTER")
+            & (pl.col("period_end_date") == common_period)
+            & (pl.col("accounting_regime") == "CORPORATE")
+        )
+        assert eligible.height > 0
+        assert all_json["total_issuers_evaluated"] == eligible["issuer_id"].n_unique()
         r_none = client.post(
             "/api/v1/stress-test", json={**base_payload, "tickers": None}
         )
@@ -274,13 +254,13 @@ def test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_co
         # 2. Single company (normalized lowercase -> uppercase)
         r_one = client.post(
             "/api/v1/stress-test",
-            json={**base_payload, "tickers": ["  hbc "]},
+            json={**base_payload, "tickers": ["  fpt "]},
         )
         assert r_one.status_code == 200
         one_json = r_one.json()
         assert one_json["total_issuers_evaluated"] == 1
         assert len(one_json["top_stressed_issuers"]) == 1
-        assert one_json["top_stressed_issuers"][0]["ticker"] == "HBC"
+        assert one_json["top_stressed_issuers"][0]["ticker"] == "FPT"
         hbc_debt = one_json["top_stressed_issuers"][0]["total_debt"]
         assert one_json["total_debt_sum"] == pytest.approx(hbc_debt)
         assert len(one_json["sector_summary"]) == 1
@@ -289,13 +269,13 @@ def test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_co
         # 3. Multi-ticker watchlist (mixed case + duplicate)
         r_watch = client.post(
             "/api/v1/stress-test",
-            json={**base_payload, "tickers": ["hbc", "safe01", "HBC", "POM"]},
+            json={**base_payload, "tickers": ["fpt", "vnm", "FPT", "HPG"]},
         )
         assert r_watch.status_code == 200
         watch_json = r_watch.json()
         assert watch_json["total_issuers_evaluated"] == 3
         watch_tickers = {row["ticker"] for row in watch_json["top_stressed_issuers"]}
-        assert watch_tickers == {"HBC", "SAFE01", "POM"}
+        assert watch_tickers == {"FPT", "VNM", "HPG"}
         expected_sum = sum(
             row["total_debt"]
             for row in watch_json["top_stressed_issuers"]

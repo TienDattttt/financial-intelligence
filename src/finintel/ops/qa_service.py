@@ -7,6 +7,8 @@ Verified Sources:
 
 from __future__ import annotations
 
+import importlib
+import os
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -142,6 +144,16 @@ class OpsQaStoreProtocol(Protocol):
         status: str,
         recorded_by_user_id: UUID | None,
     ) -> IssuerLifecycleEventRecord: ...
+    def list_queued_lifecycle_events(
+        self, *, limit: int = 100
+    ) -> list[IssuerLifecycleEventRecord]: ...
+    def update_lifecycle_event_status(
+        self,
+        *,
+        event_id: UUID,
+        status: str,
+        notes_append: str | None = None,
+    ) -> IssuerLifecycleEventRecord | None: ...
 
 
 def _ticket_key(row: Mapping[str, object]) -> tuple[str, str, str, str, date, str, str]:
@@ -387,6 +399,50 @@ class InMemoryOpsQaStore:
             self._lifecycle.append(rec)
             return rec
 
+    def list_queued_lifecycle_events(
+        self, *, limit: int = 100
+    ) -> list[IssuerLifecycleEventRecord]:
+        with self._lock:
+            queued = [e for e in self._lifecycle if e.status == "QUEUED_FOR_SYNC"]
+        queued.sort(key=lambda e: (e.effective_date, e.created_at))
+        return queued[: max(1, limit)]
+
+    def update_lifecycle_event_status(
+        self,
+        *,
+        event_id: UUID,
+        status: str,
+        notes_append: str | None = None,
+    ) -> IssuerLifecycleEventRecord | None:
+        with self._lock:
+            for idx, existing in enumerate(self._lifecycle):
+                if existing.event_id != event_id:
+                    continue
+                extra = notes_append.strip() if notes_append else ""
+                new_notes = (
+                    existing.notes
+                    if not extra
+                    else (f"{existing.notes}\n{extra}" if existing.notes else extra)
+                )
+                updated = IssuerLifecycleEventRecord(
+                    event_id=existing.event_id,
+                    issuer_id=existing.issuer_id,
+                    ticker=existing.ticker,
+                    exchange=existing.exchange,
+                    event_type=existing.event_type,
+                    effective_date=existing.effective_date,
+                    fy_end_month=existing.fy_end_month,
+                    previous_exchange=existing.previous_exchange,
+                    source_url=existing.source_url,
+                    notes=new_notes,
+                    status=status,
+                    recorded_by_user_id=existing.recorded_by_user_id,
+                    created_at=existing.created_at,
+                )
+                self._lifecycle[idx] = updated
+                return updated
+        return None
+
 
 class OpsQaService:
     """INTERNAL_OPS QA queue workflow with immutable append-only revisions and 100% audit logging."""
@@ -431,12 +487,18 @@ class OpsQaService:
     def list_queue(
         self,
         *,
-        snapshot_quarantine_rows: Sequence[Mapping[str, object]] = (),
         status: OpsTicketStatus | None = None,
     ) -> list[OpsTicketRecord]:
-        for row in snapshot_quarantine_rows:
-            self._qa.upsert_quarantine_ticket(row)
         return self._qa.list_tickets(status=status)
+
+    def sync_quarantine_tickets(
+        self,
+        *,
+        snapshot_quarantine_rows: Sequence[Mapping[str, object]] = (),
+    ) -> list[OpsTicketRecord]:
+        return [
+            self._qa.upsert_quarantine_ticket(row) for row in snapshot_quarantine_rows
+        ]
 
     def assign_ticket(
         self,
@@ -574,3 +636,69 @@ class OpsQaService:
             },
         )
         return updated
+
+
+def build_quarantine_seed_rows(
+    quarantine_rows: Sequence[Mapping[str, object]],
+    issuer_rows: Sequence[Mapping[str, object]] = (),
+) -> list[dict[str, object]]:
+    """Enrich quarantine table rows with resolved tickers for QA ticket seeding."""
+    ticker_by_id: dict[str, str] = {}
+    for irow in issuer_rows:
+        iid = str(irow.get("issuer_id") or "")
+        tkr = str(irow.get("ticker") or "")
+        if iid and tkr:
+            ticker_by_id[iid] = tkr
+
+    seed_rows: list[dict[str, object]] = []
+    for qrow in quarantine_rows:
+        iid = str(qrow.get("issuer_id") or "")
+        enriched_row: dict[str, object] = dict(qrow)
+        existing_ticker = enriched_row.get("ticker")
+        if not existing_ticker:
+            enriched_row["ticker"] = ticker_by_id.get(iid, iid)
+        else:
+            enriched_row["ticker"] = ticker_by_id.get(iid, str(existing_ticker))
+        seed_rows.append(enriched_row)
+    return seed_rows
+
+
+def _coerce_table_dicts(table: object) -> list[dict[str, object]]:
+    if table is None:
+        return []
+    if hasattr(table, "to_dicts"):
+        return list(table.to_dicts())
+    if hasattr(table, "is_file") and callable(table.is_file) and table.is_file():
+        pl_mod = importlib.import_module("polars")
+        return list(pl_mod.read_parquet(table).to_dicts())
+    return []
+
+
+def sync_ops_qa_queue_from_tables(
+    *,
+    tables: Mapping[str, object],
+    pg_dsn: str | None = None,
+    store: OpsQaStoreProtocol | None = None,
+) -> int:
+    """Seed Ops QA quarantine tickets into PostgreSQL post-publish (never inside GET)."""
+    quarantine_dicts = _coerce_table_dicts(tables.get("audit_quarantine.parquet"))
+    if not quarantine_dicts:
+        return 0
+
+    issuer_dicts = _coerce_table_dicts(tables.get("issuers.parquet"))
+
+    resolved_store = store
+    if resolved_store is None:
+        resolved_dsn = (
+            pg_dsn if pg_dsn is not None else os.getenv("FININTEL_APP_PG_DSN", "")
+        ).strip()
+        if not resolved_dsn:
+            return 0
+        pg_mod = importlib.import_module("finintel.ops._pg_store")
+        resolved_store = pg_mod.PostgresOpsQaStore(resolved_dsn)
+
+    seed_rows = build_quarantine_seed_rows(quarantine_dicts, issuer_dicts)
+    synced = OpsQaService(resolved_store).sync_quarantine_tickets(
+        snapshot_quarantine_rows=seed_rows
+    )
+    return len(synced)

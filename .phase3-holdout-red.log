@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "<stdin>", line 2, in <module>
+  File "D:\KiCuoiCung\DATN\financial-intelligence\tests\unit\test_ml_phase3_contracts.py", line 60, in test_sparse_actual_holdout_is_evaluation_only
+    trained = train_distress_model(train, holdout)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 921, in train_distress_model
+    raise InsufficientModelData(
+finintel.ml.unsupervised.InsufficientModelData: Probability calibration requires at least two observations per class in validation.

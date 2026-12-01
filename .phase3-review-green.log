@@ -1,0 +1,17 @@
+....F.........                                                           [100%]
+================================== FAILURES ===================================
+___________ test_zero_event_evaluation_quarter_is_still_scored_oof ____________
+tests\unit\test_phase3_review_contracts.py:28: in test_zero_event_evaluation_quarter_is_still_scored_oof
+    assert panel.filter(pl.col("period_end_date") == last)["distress_target"].sum() == 0
+E   AssertionError: assert 1 == 0
+E    +  where 1 = sum()
+E    +    where sum = shape: (29,)\nSeries: 'distress_target' [i8]\n[\n	0\n	0\n	0\n	0\n	0\n	�\n	0\n	0\n	0\n	0\n	0\n].sum
+============================== warnings summary ===============================
+tests/integration/test_phase3_private_credit_live.py::test_real_private_upload_score_and_metadata_integrity
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_phase3_review_contracts.py::test_zero_event_evaluation_quarter_is_still_scored_oof
+1 failed, 13 passed, 1 warning in 45.48s

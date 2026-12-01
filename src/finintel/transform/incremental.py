@@ -48,6 +48,10 @@ from finintel.analytics.red_flags import detect_red_flags
 from finintel.analytics.valuation_mart import build_pit_valuation_mart
 from finintel.exceptions import ContractViolationError
 from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
+from finintel.transform._ml_context import (
+    _attach_cross_sectional_sector_z_for_subset as _attach_cross_sectional_sector_z_for_subset,
+    _attach_pit_icb as _attach_pit_icb,
+)
 from finintel.quality.gate import evaluate_quality_gate
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.schemas import (
@@ -580,29 +584,6 @@ def write_transform_state(
     return state_path
 
 
-def _attach_pit_icb(
-    ratios_df: pl.DataFrame, issuers: pl.DataFrame, *, as_of: date
-) -> pl.DataFrame:
-    """Attach PIT-visible ICB codes matching ``prepare_periods`` semantics."""
-    classification_visible = (
-        pl.col("industry_snapshot_date").cast(pl.Date) <= as_of
-        if "industry_snapshot_date" in issuers.columns
-        else pl.lit(True)
-    )
-    icb_lookup = issuers.select(
-        pl.col("issuer_id").cast(pl.String),
-        *(
-            pl.when(classification_visible)
-            .then(pl.col(name).cast(pl.String))
-            .alias(name)
-            if name in issuers.columns
-            else pl.lit(None, dtype=pl.String).alias(name)
-            for name in ("icb_code_level2", "icb_code_level3")
-        ),
-    )
-    return ratios_df.join(icb_lookup, on="issuer_id", how="left", validate="m:1")
-
-
 def _compute_ratios_and_red_flags(
     facts_subset: pl.DataFrame,
     issuers: pl.DataFrame,
@@ -1020,46 +1001,6 @@ def load_ml_artifact_bundle(
     return loaded
 
 
-def _attach_cross_sectional_sector_z_for_subset(
-    eligible_quarters: pl.DataFrame,
-    *,
-    financial_ratios: pl.DataFrame,
-    issuers: pl.DataFrame,
-    as_of: date,
-    statement_scope: str,
-    scored_taxonomies: tuple[str, ...],
-    peer_standardization_mode: Literal["PIT_ICB", "PIT_REGIME_SYMMETRIC"],
-) -> pl.DataFrame:
-    """Attach cross-sectional ``sector_z_*`` features using full universe slices."""
-    from finintel.ml.supervised.temporal_split import (
-        SECTOR_RAW_TO_Z,
-        attach_pit_sector_z_features,
-    )
-
-    z_cols = list(SECTOR_RAW_TO_Z.values())
-    if eligible_quarters.is_empty():
-        return eligible_quarters.with_columns(
-            *(pl.lit(None, dtype=pl.Float64).alias(col) for col in z_cols)
-        )
-
-    slice_dates = eligible_quarters.select("period_end_date").unique()
-    universe_slice = financial_ratios.filter(
-        (pl.col("statement_scope") == statement_scope)
-        & (pl.col("period_type") == "QUARTER")
-        & pl.col("taxonomy_version").is_in(list(scored_taxonomies))
-    ).join(slice_dates, on="period_end_date", how="semi")
-    universe_with_icb = _attach_pit_icb(universe_slice, issuers, as_of=as_of)
-    universe_with_z = attach_pit_sector_z_features(
-        universe_with_icb, mode=peer_standardization_mode
-    )
-    join_keys = list(ML_SCORES_KEY)
-    z_lookup = universe_with_z.select(*join_keys, *z_cols).unique(subset=join_keys)
-    base = eligible_quarters.drop(
-        *(c for c in z_cols if c in eligible_quarters.columns)
-    )
-    return base.join(z_lookup, on=join_keys, how="left", validate="1:1")
-
-
 def _assemble_ml_scores_table(
     classical_df: pl.DataFrame,
     unsupervised_out: pl.DataFrame,
@@ -1393,6 +1334,7 @@ def _score_ml_with_bundle(
     financial_ratios: pl.DataFrame,
     industry_benchmarks: pl.DataFrame,
     market_prices: pl.DataFrame | None = None,
+    context_facts: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Score only ``facts_subset`` (dirty issuers) using a persisted model artifact."""
     if facts_subset.is_empty():
@@ -1403,7 +1345,7 @@ def _score_ml_with_bundle(
     from finintel.ml.supervised.train import score_distress_model
 
     periods_sub = prepare_periods(
-        facts_subset,
+        context_facts if context_facts is not None else facts_subset,
         issuers,
         as_of=as_of,
         include_ml_inputs=True,
@@ -1411,6 +1353,9 @@ def _score_ml_with_bundle(
     )
     if periods_sub.is_empty():
         return pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    periods_sub = periods_sub.filter(
+        pl.col("issuer_id").is_in(facts_subset["issuer_id"].unique().to_list())
+    )
     ratios_sub = calculate_ratios(periods_sub)
     classical_sub = add_classical_scores(ratios_sub)
     if classical_sub.is_empty():
@@ -1840,6 +1785,7 @@ def run_incremental_analytics_transform(
                         financial_ratios=financial_ratios,
                         industry_benchmarks=industry_benchmarks,
                         market_prices=dirty_ml_prices,
+                        context_facts=qg1.clean_facts,
                     )
                 else:
                     new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)

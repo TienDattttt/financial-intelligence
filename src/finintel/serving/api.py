@@ -21,13 +21,11 @@ Verified Sources:
 from __future__ import annotations
 
 import contextvars
-import importlib
 import logging
 import os
 import re
 import threading
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, TypeVar, cast
@@ -51,12 +49,8 @@ from finintel.serving._api_helpers import (
     _extract_storage_backend,
     _finite_scalar,
     _frame_to_records,
-    _is_rag_unavailable_error,
-    _rag_unavailable_response,
     build_meta_dictionary_kwargs,
     build_screener_cache_params,
-    health_etag_source,
-    probe_rag_available,
 )
 from finintel.serving._api_helpers import (
     _sanitize_csv_cell as _sanitize_csv_cell,
@@ -276,167 +270,6 @@ def _store_cached_model(
         return model
 
 
-def _mount_rag_router(
-    api: FastAPI,
-    *,
-    valkey_url: str | None = None,
-    rag_store: Any | None = None,
-    rag_investigator: Any | None = None,
-) -> None:
-    """Mount Port 2 Document RAG routes lazily without importing optional ML/DB deps at boot."""
-    store_lock = threading.Lock()
-    investigator_lock = threading.Lock()
-    api.state._rag_store = rag_store
-    api.state._rag_investigator = rag_investigator
-    api.state._rag_injected = rag_store is not None or rag_investigator is not None
-    api.state._rag_probe_cache = None
-    api.state._rag_router_mounted = False
-
-    def _get_store() -> Any:
-        existing = getattr(api.state, "_rag_store", None)
-        if existing is not None:
-            return existing
-        with store_lock:
-            existing = getattr(api.state, "_rag_store", None)
-            if existing is not None:
-                return existing
-            from finintel.rag.store import PgVectorRagStore, resolve_rag_pg_dsn
-
-            dsn = resolve_rag_pg_dsn()
-            if "connect_timeout=" not in dsn and "://" in dsn:
-                sep = "&" if "?" in dsn else "?"
-                dsn = f"{dsn}{sep}connect_timeout=3"
-            store = PgVectorRagStore(dsn=dsn)
-            api.state._rag_store = store
-            return store
-
-    def _build_investigator_sync(*, warm_models: bool = False) -> Any:
-        from finintel.rag.embedder import BgeM3Embedder
-        from finintel.rag.investigator import GroundedDocumentInvestigator
-        from finintel.rag.retriever import HybridPgVectorRetriever
-
-        store = _get_store()
-        embedder = BgeM3Embedder()
-        if warm_models:
-            embedder._ensure_loaded()
-        retriever = HybridPgVectorRetriever(store=store, embedder=embedder)
-        gemini_bundle: Any | None = None
-        if warm_models:
-            try:
-                from finintel.rag._gemini import create_verified_gemini_bundle
-
-                gemini_bundle = create_verified_gemini_bundle()
-            except Exception as exc:
-                logger.warning(
-                    "RAG Gemini pre-warm skipped (%s); will probe lazily.",
-                    type(exc).__name__,
-                )
-        return GroundedDocumentInvestigator(
-            retriever=retriever,
-            gemini_bundle=gemini_bundle,
-            valkey_url=valkey_url,
-        )
-
-    def _get_investigator() -> Any:
-        existing = getattr(api.state, "_rag_investigator", None)
-        if existing is not None:
-            return existing
-        with investigator_lock:
-            existing = getattr(api.state, "_rag_investigator", None)
-            if existing is not None:
-                return existing
-            investigator = _build_investigator_sync(warm_models=False)
-            api.state._rag_investigator = investigator
-            return investigator
-
-    def _prewarm_rag_worker() -> None:
-        try:
-            from finintel.rag.store import resolve_rag_pg_dsn
-
-            dsn = resolve_rag_pg_dsn()
-        except Exception as exc:
-            logger.info(
-                "RAG pre-warm skipped (RAG store config unavailable: %s).",
-                type(exc).__name__,
-            )
-            return
-        if not dsn:
-            return
-        try:
-            psycopg_mod: Any = importlib.import_module("psycopg")
-            check_dsn = dsn
-            if "connect_timeout=" not in check_dsn and "://" in check_dsn:
-                sep = "&" if "?" in check_dsn else "?"
-                check_dsn = f"{check_dsn}{sep}connect_timeout=1"
-            with psycopg_mod.connect(check_dsn) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SET LOCAL statement_timeout = '1s'")
-                    cur.execute("SELECT EXISTS (SELECT 1 FROM document_chunks)")
-                    row = cur.fetchone()
-                    if not row or not row[0]:
-                        return
-        except Exception as exc:
-            logger.info(
-                "RAG pre-warm skipped (Postgres unreachable or deps absent: %s).",
-                type(exc).__name__,
-            )
-            return
-
-        with investigator_lock:
-            if getattr(api.state, "_rag_investigator", None) is not None:
-                return
-            try:
-                api.state._rag_investigator = _build_investigator_sync(warm_models=True)
-                api.state._rag_probe_cache = None
-                logger.info("RAG embedder and Gemini bundle pre-warmed successfully.")
-            except Exception as exc:
-                logger.warning("RAG pre-warm failed (%s).", type(exc).__name__)
-
-    def _schedule_rag_prewarm() -> None:
-        if rag_store is not None or rag_investigator is not None:
-            return
-        if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv(
-            "FININTEL_RAG_PREWARM_IN_TEST"
-        ):
-            return
-        thread = threading.Thread(
-            target=_prewarm_rag_worker,
-            name="finintel-rag-prewarm",
-            daemon=True,
-        )
-        thread.start()
-
-    api.state._rag_prewarm_fn = _schedule_rag_prewarm
-    api.state._rag_prewarm_worker = _prewarm_rag_worker
-
-    try:
-        from finintel.rag.router import create_rag_router
-
-        api.include_router(
-            create_rag_router(
-                get_store=_get_store,
-                get_investigator=_get_investigator,
-            )
-        )
-        api.state._rag_router_mounted = True
-    except ImportError as exc:
-        api.state._rag_router_mounted = False
-        logger.warning(
-            "Port 2 RAG router mounted in 503 fallback mode (%s).",
-            type(exc).__name__,
-        )
-
-        @api.get("/api/v2/documents/{ticker}/list", tags=["documents-rag"])
-        async def _rag_list_unavailable(ticker: str) -> JSONResponse:
-            _ = ticker
-            return _rag_unavailable_response()
-
-        @api.post("/api/v2/documents/{ticker}/investigate", tags=["documents-rag"])
-        async def _rag_investigate_unavailable(ticker: str) -> JSONResponse:
-            _ = ticker
-            return _rag_unavailable_response()
-
-
 def create_app(
     data_root: Path | None = None,
     *,
@@ -447,8 +280,6 @@ def create_app(
     stress_max_concurrency: int = DEFAULT_STRESS_MAX_CONCURRENCY,
     stress_semaphore_timeout: float = DEFAULT_STRESS_SEMAPHORE_TIMEOUT,
     valkey_url: str | None = None,
-    rag_store: Any | None = None,
-    rag_investigator: Any | None = None,
 ) -> FastAPI:
     """Create a configured read-only analytical FastAPI application."""
     base_lifespan = build_lifespan(
@@ -461,14 +292,6 @@ def create_app(
         valkey_url=valkey_url,
     )
 
-    @asynccontextmanager
-    async def app_lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
-        async with base_lifespan(app_instance):
-            prewarm_fn = getattr(app_instance.state, "_rag_prewarm_fn", None)
-            if callable(prewarm_fn):
-                prewarm_fn()
-            yield
-
     api = FastAPI(
         title="finintel Read-Only Analytical API",
         version="2.0.0",
@@ -476,7 +299,7 @@ def create_app(
             "Thread-safe read-only serving API over immutable Layer 3 snapshots "
             "and DuckLake lakehouse tables."
         ),
-        lifespan=app_lifespan,
+        lifespan=base_lifespan,
     )
 
     configure_app_middlewares(api, cors_origins=cors_origins)
@@ -492,10 +315,8 @@ def create_app(
 
     @api.exception_handler(FileNotFoundError)
     def _handle_file_not_found(
-        request: Request, _exc: FileNotFoundError
+        _request: Request, _exc: FileNotFoundError
     ) -> JSONResponse:
-        if request.url.path.startswith("/api/v2/documents/"):
-            return _rag_unavailable_response()
         return JSONResponse(
             status_code=404,
             content={
@@ -525,16 +346,7 @@ def create_app(
         return JSONResponse(status_code=422, content={"detail": detail})
 
     @api.exception_handler(Exception)
-    def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
-        if request.url.path.startswith(
-            "/api/v2/documents/"
-        ) and _is_rag_unavailable_error(exc):
-            logger.warning(
-                "RAG endpoint unavailable (%s): %s",
-                type(exc).__name__,
-                request.url.path,
-            )
-            return _rag_unavailable_response()
+    def _handle_unexpected(_request: Request, exc: Exception) -> JSONResponse:
         logger.exception(
             "Unhandled error while serving API request: %s", type(exc).__name__
         )
@@ -628,7 +440,6 @@ def create_app(
                 status="degraded",
                 active_snapshot_id=None,
                 storage_backend="parquet",
-                rag_available=False,
             )
             return JSONResponse(
                 status_code=503,
@@ -638,18 +449,15 @@ def create_app(
 
         _attach_lineage_state(request, meta)
         snap_id = _extract_snapshot_id(meta)
-        rag_available = probe_rag_available(request.app.state)
-        etag_key = health_etag_source(snap_id, _REQUEST_DATA_ROOT.get(), rag_available)
-        not_modified = _conditional_not_modified(if_none_match, etag_key)
+        not_modified = _conditional_not_modified(if_none_match, snap_id)
         if not_modified is not None:
             return not_modified
 
-        _apply_cache_headers(response, etag_key)
+        _apply_cache_headers(response, snap_id)
         return HealthResponse(
             status="ok",
             active_snapshot_id=snap_id,
             storage_backend=_extract_storage_backend(meta),
-            rag_available=rag_available,
         )
 
     # ------------------------------------------------------------------
@@ -1996,12 +1804,6 @@ def create_app(
         )
         return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
 
-    _mount_rag_router(
-        api,
-        valkey_url=valkey_url,
-        rag_store=rag_store,
-        rag_investigator=rag_investigator,
-    )
     mount_v3_routers(api, valkey_url=valkey_url)
 
     return api

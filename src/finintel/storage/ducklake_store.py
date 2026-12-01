@@ -29,7 +29,6 @@ import logging
 import os
 import re
 import shlex
-import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -41,8 +40,9 @@ import duckdb
 import polars as pl
 
 from finintel.exceptions import ContractViolationError
-from finintel.pipeline.state_store import StateStore
+from finintel.pipeline.state_store import PipelineLockTimeoutError, StateStore
 from finintel.ports.bonds import BOND_PORT_TABLES
+from finintel.storage._duckdb_runtime import apply_duckdb_runtime_limits
 from finintel.storage._v3_schemas import (
     OPTIONAL_MANAGED_MART_TABLES as OPTIONAL_MANAGED_MART_TABLES,
 )
@@ -62,7 +62,6 @@ from finintel.storage.snapshot_publisher import (
     KNOWN_TABLES,
     TABLE_PHYSICAL_LAYOUT,
     TableInput,
-    pipeline_write_lock,
     prepare_storage_table,
     row_group_size_for_table,
 )
@@ -102,7 +101,7 @@ EXTENSION_PORT_CATALOG_TABLES: frozenset[str] = frozenset(
 )
 
 StorageBackend = Literal["parquet", "ducklake"]
-CatalogDriver = Literal["sqlite", "postgres"]
+CatalogDriver = Literal["postgres"]
 
 
 def _resolve_override_data_path(explicit: bool = False) -> bool:
@@ -198,8 +197,7 @@ def _to_utc(value: object) -> datetime:
 class StorageCatalogConfig:
     """Catalog backend settings for DuckLake."""
 
-    driver: CatalogDriver
-    sqlite_path: Path
+    driver: CatalogDriver = "postgres"
     postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV
 
 
@@ -234,14 +232,12 @@ class StorageConfig:
         data_root: Path,
     ) -> StorageConfig:
         """Parse ``storage:`` config, defaulting to ``backend='parquet'`` when omitted."""
-        default_sqlite = (data_root / "metadata" / "ducklake_catalog.sqlite").resolve()
         default_data_path = (data_root / "lakehouse" / "data").resolve()
         if not raw:
             return cls(
                 backend="parquet",
                 catalog=StorageCatalogConfig(
-                    driver="sqlite",
-                    sqlite_path=default_sqlite,
+                    driver="postgres",
                     postgres_dsn_env=DEFAULT_POSTGRES_DSN_ENV,
                 ),
                 data_path=default_data_path,
@@ -259,18 +255,10 @@ class StorageConfig:
         raw_catalog = raw.get("catalog", {})
         if not isinstance(raw_catalog, Mapping):
             raise ValueError("storage.catalog must be a YAML mapping.")
-        raw_driver = raw_catalog.get("driver", "sqlite")
-        if raw_driver not in ("sqlite", "postgres"):
-            raise ValueError("storage.catalog.driver must be 'sqlite' or 'postgres'.")
-        driver: CatalogDriver = "postgres" if raw_driver == "postgres" else "sqlite"
-
-        raw_sqlite_path = raw_catalog.get("sqlite_path")
-        if raw_sqlite_path is None:
-            sqlite_path = default_sqlite
-        elif isinstance(raw_sqlite_path, str) and raw_sqlite_path.strip():
-            sqlite_path = (config_dir / raw_sqlite_path).resolve()
-        else:
-            raise ValueError("storage.catalog.sqlite_path must be a nonempty path.")
+        raw_driver = raw_catalog.get("driver", "postgres")
+        if raw_driver != "postgres":
+            raise ValueError("storage.catalog.driver must be 'postgres'.")
+        driver: CatalogDriver = "postgres"
 
         raw_pg_env = raw_catalog.get("postgres_dsn_env", DEFAULT_POSTGRES_DSN_ENV)
         if not isinstance(raw_pg_env, str) or not raw_pg_env.strip():
@@ -322,7 +310,6 @@ class StorageConfig:
             backend=backend,
             catalog=StorageCatalogConfig(
                 driver=driver,
-                sqlite_path=sqlite_path,
                 postgres_dsn_env=raw_pg_env.strip(),
             ),
             data_path=data_path,
@@ -336,18 +323,6 @@ class StorageConfig:
             override_data_path=override_data_path,
             object_store=ObjectStoreConfig.from_mapping(raw.get("object_store")),
         )
-
-
-def configure_sqlite_catalog(catalog_path: Path) -> None:
-    """Initialize SQLite catalog PRAGMAs (WAL, NORMAL, busy_timeout=5000)."""
-    catalog_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(catalog_path), timeout=5)
-    try:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA busy_timeout = 5000;")
-    finally:
-        conn.close()
 
 
 def _parse_postgres_dsn(dsn: str, *, env_name: str) -> dict[str, str]:
@@ -471,15 +446,18 @@ def build_postgres_secret_statements(
 def ensure_ducklake_attached(
     connection: duckdb.DuckDBPyConnection,
     *,
-    catalog_path: Path,
     data_path: Path,
     catalog_alias: str = DEFAULT_CATALOG_ALIAS,
-    catalog_driver: CatalogDriver = "sqlite",
+    catalog_driver: CatalogDriver = "postgres",
     postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV,
     read_only: bool = True,
     override_data_path: bool = False,
 ) -> None:
-    """Attach the DuckLake catalog onto ``connection`` if not already attached."""
+    """Attach the PostgreSQL DuckLake catalog onto ``connection`` if not already attached."""
+    if catalog_driver != "postgres":
+        raise ContractViolationError(
+            f"Only 'postgres' DuckLake catalog_driver is supported, got {catalog_driver!r}."
+        )
     alias = validate_sql_identifier(catalog_alias, label="catalog_alias")
     existing = connection.execute(
         "SELECT database_name FROM duckdb_databases() WHERE database_name = ?",
@@ -490,35 +468,22 @@ def ensure_ducklake_attached(
 
     effective_override = _resolve_override_data_path(override_data_path)
     connection.execute("LOAD ducklake;")
-    if catalog_driver == "postgres":
-        connection.execute("LOAD postgres;")
-        stmts = build_postgres_secret_statements(
-            postgres_dsn_env=postgres_dsn_env,
-            data_path=data_path,
-            catalog_alias=alias,
-            read_only=read_only,
-            override_data_path=effective_override,
-        )
-        try:
-            for stmt in stmts:
-                connection.execute(stmt)
-        except duckdb.Error:
-            # Suppress DuckDB error text so CREATE SECRET credentials never appear in tracebacks.
-            raise ContractViolationError(
-                f"Failed to attach PostgreSQL DuckLake catalog configured via {postgres_dsn_env}."
-            ) from None
-        return
-
-    connection.execute("LOAD sqlite;")
-    cat_sql = _escape_sql_literal(catalog_path.resolve().as_posix())
-    data_sql = _escape_sql_literal(data_path.resolve().as_posix())
-    sqlite_attach_options = [f"DATA_PATH '{data_sql}'"]
-    if effective_override:
-        sqlite_attach_options.append("OVERRIDE_DATA_PATH true")
-    if read_only:
-        sqlite_attach_options.append("READ_ONLY")
-    opts = ", ".join(sqlite_attach_options)
-    connection.execute(f"ATTACH 'ducklake:sqlite:{cat_sql}' AS \"{alias}\" ({opts});")
+    connection.execute("LOAD postgres;")
+    stmts = build_postgres_secret_statements(
+        postgres_dsn_env=postgres_dsn_env,
+        data_path=data_path,
+        catalog_alias=alias,
+        read_only=read_only,
+        override_data_path=effective_override,
+    )
+    try:
+        for stmt in stmts:
+            connection.execute(stmt)
+    except duckdb.Error:
+        # Suppress DuckDB error text so CREATE SECRET credentials never appear in tracebacks.
+        raise ContractViolationError(
+            f"Failed to attach PostgreSQL DuckLake catalog configured via {postgres_dsn_env}."
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -610,6 +575,9 @@ def upsert_postgres_active_snapshot(
                     f"AS SELECT * FROM {POSTGRES_ACTIVE_SNAPSHOT_TABLE}; END IF; END $$;"
                 )
             pg_conn.commit()
+        from finintel.storage.repository import invalidate_postgres_pointer_cache
+
+        invalidate_postgres_pointer_cache(postgres_dsn_env, alias)
     except ContractViolationError:
         raise
     except Exception:
@@ -674,38 +642,34 @@ class DuckLakeStore:
 
     def __init__(
         self,
-        catalog_path: Path,
         data_path: Path,
         *,
         state_store: StateStore,
         catalog_alias: str = DEFAULT_CATALOG_ALIAS,
-        catalog_driver: CatalogDriver = "sqlite",
+        catalog_driver: CatalogDriver = "postgres",
         postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV,
         keep_snapshots: int = 2,
         min_snapshot_age_seconds: int = 3600,
-        lock_path: Path | None = None,
         override_data_path: bool = False,
         object_store: ObjectStoreConfig | None = None,
     ) -> None:
+        if catalog_driver != "postgres":
+            raise ContractViolationError(
+                f"Only 'postgres' DuckLake catalog_driver is supported, got {catalog_driver!r}."
+            )
         if type(keep_snapshots) is not int or keep_snapshots < 2:
             raise ValueError("keep_snapshots must be an integer >= 2.")
         if type(min_snapshot_age_seconds) is not int or min_snapshot_age_seconds < 0:
             raise ValueError("min_snapshot_age_seconds must be a non-negative integer.")
-        self.catalog_path = catalog_path.resolve()
         self.data_path = data_path.resolve()
         self.state_store = state_store
         self.catalog_alias = validate_sql_identifier(
             catalog_alias, label="catalog_alias"
         )
-        self.catalog_driver = catalog_driver
+        self.catalog_driver: CatalogDriver = "postgres"
         self.postgres_dsn_env = postgres_dsn_env
         self.keep_snapshots = keep_snapshots
         self.min_snapshot_age_seconds = min_snapshot_age_seconds
-        self.lock_path = (
-            lock_path.resolve()
-            if lock_path is not None
-            else state_store.path.with_name("pipeline.lock").resolve()
-        )
         self.override_data_path = override_data_path
         self.object_store = object_store or ObjectStoreConfig()
         self._set_sorted_by_supported: bool | None = None
@@ -716,7 +680,6 @@ class DuckLakeStore:
     ) -> DuckLakeStore:
         """Build a ``DuckLakeStore`` directly from a ``StorageConfig``."""
         return cls(
-            catalog_path=config.catalog.sqlite_path,
             data_path=config.data_path,
             state_store=state_store,
             catalog_alias=config.catalog_alias,
@@ -732,13 +695,11 @@ class DuckLakeStore:
         if self.object_store.is_remote:
             return self.object_store.open_rw_connection(self)
         self.data_path.mkdir(parents=True, exist_ok=True)
-        if self.catalog_driver == "sqlite":
-            configure_sqlite_catalog(self.catalog_path)
         con = duckdb.connect(":memory:")
         try:
+            apply_duckdb_runtime_limits(con)
             ensure_ducklake_attached(
                 con,
-                catalog_path=self.catalog_path,
                 data_path=self.data_path,
                 catalog_alias=self.catalog_alias,
                 catalog_driver=self.catalog_driver,
@@ -746,6 +707,34 @@ class DuckLakeStore:
                 read_only=False,
                 override_data_path=self.override_data_path,
             )
+            return con
+        except BaseException:
+            con.close()
+            raise
+
+    def _open_ro_connection(self) -> duckdb.DuckDBPyConnection:
+        con = duckdb.connect(":memory:")
+        try:
+            apply_duckdb_runtime_limits(con)
+            if self.object_store.is_remote:
+                self.object_store.attach_remote_ducklake(
+                    con,
+                    catalog_alias=self.catalog_alias,
+                    catalog_driver=self.catalog_driver,
+                    postgres_dsn_env=self.postgres_dsn_env,
+                    read_only=True,
+                    override_data_path=self.override_data_path,
+                )
+            else:
+                ensure_ducklake_attached(
+                    con,
+                    data_path=self.data_path,
+                    catalog_alias=self.catalog_alias,
+                    catalog_driver=self.catalog_driver,
+                    postgres_dsn_env=self.postgres_dsn_env,
+                    read_only=True,
+                    override_data_path=self.override_data_path,
+                )
             return con
         except BaseException:
             con.close()
@@ -901,7 +890,7 @@ class DuckLakeStore:
         run_id: str,
         metadata: Mapping[str, object] | None = None,
     ) -> int:
-        """Atomically publish all tables in 1 DuckLake transaction, then promote in ``state.sqlite``."""
+        """Atomically publish all tables in 1 DuckLake transaction, then promote in PostgreSQL."""
         if (
             not snapshot_id.startswith("snap_")
             or Path(snapshot_id).name != snapshot_id
@@ -923,8 +912,8 @@ class DuckLakeStore:
                 f"Pipeline run {run_id} is not publishable from status {run_row.get('status')}."
             )
 
-        with pipeline_write_lock(self.lock_path):
-            # Re-verify run status inside the write lock to avoid TOCTOU orphan commits.
+        with self.state_store.advisory_lock("pipeline_write"):
+            # Re-verify run status inside the advisory lock to avoid TOCTOU orphan commits.
             locked_run_row = self.state_store.get_run(run_id)
             if locked_run_row is None:
                 raise ValueError(f"Unknown pipeline run: {run_id}")
@@ -932,6 +921,9 @@ class DuckLakeStore:
                 raise ValueError(
                     f"Pipeline run {run_id} is not publishable from status {locked_run_row.get('status')}."
                 )
+
+            # Reconcile any orphan/drifted pointer state pre-publish.
+            self._reconcile_unpromoted_unlocked(read_only_catalog=False)
 
             audit_meta: dict[str, object] = (
                 dict(metadata) if metadata is not None else {}
@@ -1115,42 +1107,49 @@ class DuckLakeStore:
                         pass
                 con.close()
 
-            # Phase 2: Promote active snapshot pointer in state.sqlite (and forward-only Postgres pointer).
+            # Phase 2: Promote active snapshot pointer in pipeline_state & public.finintel_active_snapshot.
             self.state_store.publish_snapshot(run_id, snapshot_id)
-            if self.catalog_driver == "postgres":
-                pg_cur = read_postgres_active_snapshot(
+            pg_cur = read_postgres_active_snapshot(
+                postgres_dsn_env=self.postgres_dsn_env,
+                catalog_alias=self.catalog_alias,
+            )
+            if pg_cur is None or expected_version >= int(pg_cur.ducklake_version):
+                upsert_postgres_active_snapshot(
                     postgres_dsn_env=self.postgres_dsn_env,
                     catalog_alias=self.catalog_alias,
+                    snapshot_id=snapshot_id,
+                    ducklake_version=expected_version,
+                    run_id=run_id,
+                    published_at=published_at,
                 )
-                if pg_cur is None or expected_version >= int(pg_cur.ducklake_version):
-                    upsert_postgres_active_snapshot(
-                        postgres_dsn_env=self.postgres_dsn_env,
-                        catalog_alias=self.catalog_alias,
-                        snapshot_id=snapshot_id,
-                        ducklake_version=expected_version,
-                        run_id=run_id,
-                        published_at=published_at,
-                    )
             return expected_version
 
     publish = publish_snapshot
 
-    def reconcile_unpromoted_snapshots(self) -> list[dict[str, object]]:
-        """Detect orphan ``_snapshot_audit`` rows committed in Phase 1 but not promoted in ``state.sqlite``.
-
-        Logs audit warnings and leaves physical cleanup to ``maintain()`` after the grace period.
-        """
-        if self.catalog_driver == "sqlite" and not self.catalog_path.is_file():
+    def _reconcile_unpromoted_unlocked(
+        self, *, read_only_catalog: bool = False
+    ) -> list[dict[str, object]]:
+        """Detect orphan ``_snapshot_audit`` rows and reconcile ``public.finintel_active_snapshot``."""
+        if not self.state_store.table_exists("active_snapshot"):
             return []
-        with pipeline_write_lock(self.lock_path):
-            promoted = set(self.state_store.published_snapshot_ids())
-            active = self.state_store.active_snapshot()
-            if active is not None and active.get("snapshot_id") is not None:
-                promoted.add(str(active["snapshot_id"]))
+        promoted = set(self.state_store.published_snapshot_ids())
+        active = self.state_store.active_snapshot()
+        pg_pointer = read_postgres_active_snapshot(
+            postgres_dsn_env=self.postgres_dsn_env,
+            catalog_alias=self.catalog_alias,
+        )
+        if active is not None and active.get("snapshot_id") is not None:
+            promoted.add(str(active["snapshot_id"]))
 
-            con = self._open_rw_connection()
-            try:
+        con = (
+            self._open_ro_connection()
+            if read_only_catalog
+            else self._open_rw_connection()
+        )
+        try:
+            if not read_only_catalog:
                 self._ensure_audit_table(con)
+            try:
                 live_versions = {
                     int(row[0])
                     for row in con.execute(
@@ -1164,103 +1163,117 @@ class DuckLakeStore:
                     ORDER BY ducklake_version ASC
                     """
                 ).fetchall()
-            finally:
-                con.close()
+            except duckdb.CatalogException:
+                return []
+        finally:
+            con.close()
 
-            orphans: list[dict[str, object]] = []
-            audit_by_snap_id: dict[str, int] = {}
-            audit_meta_by_snap_id: dict[str, tuple[str, str]] = {}
-            for (
-                snap_id,
-                version,
-                run_id,
-                published_at,
-                tables_json,
-                metadata_json,
-            ) in rows:
-                sid = str(snap_id)
-                ver_int = int(version)
-                audit_by_snap_id[sid] = ver_int
-                audit_meta_by_snap_id[sid] = (str(run_id), str(published_at))
-                if sid not in promoted and ver_int in live_versions:
-                    record: dict[str, object] = {
-                        "snapshot_id": sid,
-                        "ducklake_version": ver_int,
+        orphans: list[dict[str, object]] = []
+        audit_by_snap_id: dict[str, int] = {}
+        audit_meta_by_snap_id: dict[str, tuple[str, str]] = {}
+        for (
+            snap_id,
+            version,
+            run_id,
+            published_at,
+            tables_json,
+            metadata_json,
+        ) in rows:
+            sid = str(snap_id)
+            ver_int = int(version)
+            audit_by_snap_id[sid] = ver_int
+            audit_meta_by_snap_id[sid] = (str(run_id), str(published_at))
+            if sid not in promoted and ver_int in live_versions:
+                record: dict[str, object] = {
+                    "snapshot_id": sid,
+                    "ducklake_version": ver_int,
+                    "run_id": str(run_id),
+                    "published_at": str(published_at),
+                    "tables_json": str(tables_json),
+                    "metadata_json": (
+                        str(metadata_json) if metadata_json is not None else None
+                    ),
+                }
+                orphans.append(record)
+                logger.warning(
+                    "Detected unpromoted DuckLake snapshot in _snapshot_audit",
+                    extra={
+                        "event": "ducklake_unpromoted_snapshot",
                         "run_id": str(run_id),
-                        "published_at": str(published_at),
-                        "tables_json": str(tables_json),
-                        "metadata_json": (
-                            str(metadata_json) if metadata_json is not None else None
-                        ),
-                    }
-                    orphans.append(record)
+                        "details": {
+                            "snapshot_id": sid,
+                            "ducklake_version": ver_int,
+                        },
+                    },
+                )
+
+        if pg_pointer is not None:
+            pointer_version = audit_by_snap_id.get(pg_pointer.snapshot_id)
+            if (
+                pointer_version != pg_pointer.ducklake_version
+                or pointer_version not in live_versions
+            ):
+                raise ContractViolationError(
+                    "PostgreSQL active snapshot does not identify a retained DuckLake version."
+                )
+            # The pipeline table is a compatibility journal, not a second authority.
+            if active is None or active.get("snapshot_id") != pg_pointer.snapshot_id:
+                self.state_store.rollback_active_snapshot(
+                    pg_pointer.snapshot_id,
+                    pg_pointer.run_id,
+                    pg_pointer.published_at,
+                )
+            return orphans
+
+        if active is not None and active.get("snapshot_id") is not None:
+            active_sid = str(active["snapshot_id"])
+            active_ver = audit_by_snap_id.get(active_sid)
+            if active_ver is not None and active_ver in live_versions:
+                if pg_pointer is None:
+                    audit_run_id, audit_pub = audit_meta_by_snap_id[active_sid]
                     logger.warning(
-                        "Detected unpromoted DuckLake snapshot in _snapshot_audit",
+                        "Reconciling drifted Postgres active snapshot pointer",
                         extra={
-                            "event": "ducklake_unpromoted_snapshot",
-                            "run_id": str(run_id),
+                            "event": "ducklake_pg_pointer_reconcile",
+                            "run_id": str(active.get("run_id") or audit_run_id),
                             "details": {
-                                "snapshot_id": sid,
-                                "ducklake_version": ver_int,
+                                "postgres_snapshot_id": (
+                                    pg_pointer.snapshot_id
+                                    if pg_pointer is not None
+                                    else None
+                                ),
+                                "active_snapshot_id": active_sid,
+                                "ducklake_version": active_ver,
                             },
                         },
                     )
-
-            if (
-                self.catalog_driver == "postgres"
-                and active is not None
-                and active.get("snapshot_id") is not None
-            ):
-                active_sid = str(active["snapshot_id"])
-                active_ver = audit_by_snap_id.get(active_sid)
-                if active_ver is not None and active_ver in live_versions:
-                    pg_pointer = read_postgres_active_snapshot(
+                    upsert_postgres_active_snapshot(
                         postgres_dsn_env=self.postgres_dsn_env,
                         catalog_alias=self.catalog_alias,
+                        snapshot_id=active_sid,
+                        ducklake_version=active_ver,
+                        run_id=str(active.get("run_id") or audit_run_id),
+                        published_at=str(
+                            active.get("published_at")
+                            or audit_pub
+                            or datetime.now(UTC).isoformat()
+                        ),
                     )
-                    if (
-                        pg_pointer is None
-                        or active_ver > int(pg_pointer.ducklake_version)
-                        or (
-                            int(pg_pointer.ducklake_version) == active_ver
-                            and pg_pointer.snapshot_id != active_sid
-                        )
-                    ):
-                        audit_run_id, audit_pub = audit_meta_by_snap_id[active_sid]
-                        logger.warning(
-                            "Reconciling drifted Postgres active snapshot pointer",
-                            extra={
-                                "event": "ducklake_pg_pointer_reconcile",
-                                "run_id": str(active.get("run_id") or audit_run_id),
-                                "details": {
-                                    "postgres_snapshot_id": (
-                                        pg_pointer.snapshot_id
-                                        if pg_pointer is not None
-                                        else None
-                                    ),
-                                    "active_snapshot_id": active_sid,
-                                    "ducklake_version": active_ver,
-                                },
-                            },
-                        )
-                        upsert_postgres_active_snapshot(
-                            postgres_dsn_env=self.postgres_dsn_env,
-                            catalog_alias=self.catalog_alias,
-                            snapshot_id=active_sid,
-                            ducklake_version=active_ver,
-                            run_id=str(active.get("run_id") or audit_run_id),
-                            published_at=str(
-                                active.get("published_at")
-                                or audit_pub
-                                or datetime.now(UTC).isoformat()
-                            ),
-                        )
-            return orphans
+        return orphans
+
+    def reconcile_unpromoted_snapshots(
+        self, *, read_only_catalog: bool = False, lock_timeout: float = 30.0
+    ) -> list[dict[str, object]]:
+        """Detect orphan ``_snapshot_audit`` rows and reconcile ``public.finintel_active_snapshot``."""
+        with self.state_store.advisory_lock("pipeline_write", timeout=lock_timeout):
+            return self._reconcile_unpromoted_unlocked(
+                read_only_catalog=read_only_catalog
+            )
 
     def rollback_snapshot(
         self, target_snapshot_id: str, state: StateStore | None = None
     ) -> int:
-        """Atomically roll ``state.sqlite.active_snapshot`` back to a retained DuckLake snapshot."""
+        """Atomically roll active snapshot pointers back to a retained DuckLake snapshot."""
         if (
             not target_snapshot_id.startswith("snap_")
             or Path(target_snapshot_id).name != target_snapshot_id
@@ -1270,7 +1283,7 @@ class DuckLakeStore:
                 "target_snapshot_id must be a path-safe value beginning with 'snap_'."
             )
         target_state = state if state is not None else self.state_store
-        with pipeline_write_lock(self.lock_path):
+        with target_state.advisory_lock("pipeline_write"):
             con = self._open_rw_connection()
             try:
                 self._ensure_audit_table(con)
@@ -1305,36 +1318,17 @@ class DuckLakeStore:
                 con.close()
 
             now = datetime.now(UTC).isoformat()
-            with target_state.connection() as sconn:
-                sconn.execute("BEGIN IMMEDIATE")
-                run_exists = sconn.execute(
-                    "SELECT 1 FROM pipeline_runs WHERE run_id = ?",
-                    (target_run_id,),
-                ).fetchone()
-                if run_exists is None:
-                    raise ContractViolationError(
-                        f"Target snapshot run_id {target_run_id!r} is missing from pipeline_runs."
-                    )
-                sconn.execute(
-                    """
-                    INSERT INTO active_snapshot (singleton, snapshot_id, run_id, published_at)
-                    VALUES (1, ?, ?, ?)
-                    ON CONFLICT(singleton) DO UPDATE SET
-                        snapshot_id = excluded.snapshot_id,
-                        run_id = excluded.run_id,
-                        published_at = excluded.published_at
-                    """,
-                    (target_snapshot_id, target_run_id, now),
-                )
-            if self.catalog_driver == "postgres":
-                upsert_postgres_active_snapshot(
-                    postgres_dsn_env=self.postgres_dsn_env,
-                    catalog_alias=self.catalog_alias,
-                    snapshot_id=target_snapshot_id,
-                    ducklake_version=target_version,
-                    run_id=target_run_id,
-                    published_at=now,
-                )
+            target_state.rollback_active_snapshot(
+                target_snapshot_id, target_run_id, now
+            )
+            upsert_postgres_active_snapshot(
+                postgres_dsn_env=self.postgres_dsn_env,
+                catalog_alias=self.catalog_alias,
+                snapshot_id=target_snapshot_id,
+                ducklake_version=target_version,
+                run_id=target_run_id,
+                published_at=now,
+            )
             return target_version
 
     def maintain(
@@ -1355,7 +1349,8 @@ class DuckLakeStore:
         if type(min_age) is not int or min_age < 0:
             raise ValueError("min_snapshot_age_seconds must be a non-negative integer.")
 
-        with pipeline_write_lock(self.lock_path):
+        with self.state_store.advisory_lock("pipeline_write"):
+            self._reconcile_unpromoted_unlocked()
             con = self._open_rw_connection()
             try:
                 self._ensure_audit_table(con)
@@ -1399,40 +1394,14 @@ class DuckLakeStore:
                     if active_sid in audit_by_snap_id:
                         protected_versions.add(audit_by_snap_id[active_sid])
 
-                if self.catalog_driver == "postgres":
-                    pg_pointer = read_postgres_active_snapshot(
-                        postgres_dsn_env=self.postgres_dsn_env,
-                        catalog_alias=self.catalog_alias,
-                    )
-                    if pg_pointer is not None:
-                        protected_versions.add(int(pg_pointer.ducklake_version))
-                        if pg_pointer.snapshot_id in audit_by_snap_id:
-                            protected_versions.add(
-                                audit_by_snap_id[pg_pointer.snapshot_id]
-                            )
-                    if active is not None and active.get("snapshot_id") is not None:
-                        active_sid = str(active["snapshot_id"])
-                        active_ver = audit_by_snap_id.get(active_sid)
-                        if active_ver is not None and (
-                            pg_pointer is None
-                            or active_ver > int(pg_pointer.ducklake_version)
-                            or (
-                                int(pg_pointer.ducklake_version) == active_ver
-                                and pg_pointer.snapshot_id != active_sid
-                            )
-                        ):
-                            upsert_postgres_active_snapshot(
-                                postgres_dsn_env=self.postgres_dsn_env,
-                                catalog_alias=self.catalog_alias,
-                                snapshot_id=active_sid,
-                                ducklake_version=active_ver,
-                                run_id=str(active.get("run_id") or "maintain_sync"),
-                                published_at=str(
-                                    active.get("published_at")
-                                    or datetime.now(UTC).isoformat()
-                                ),
-                            )
-
+                pg_pointer = read_postgres_active_snapshot(
+                    postgres_dsn_env=self.postgres_dsn_env,
+                    catalog_alias=self.catalog_alias,
+                )
+                if pg_pointer is not None:
+                    protected_versions.add(int(pg_pointer.ducklake_version))
+                    if pg_pointer.snapshot_id in audit_by_snap_id:
+                        protected_versions.add(audit_by_snap_id[pg_pointer.snapshot_id])
                 promoted_audit_versions = [
                     int(row[1]) for row in audit_rows if str(row[0]) in promoted_set
                 ]
@@ -1489,3 +1458,44 @@ class DuckLakeStore:
                 "remaining_versions": remaining_versions,
                 "protected_versions": sorted(protected_versions),
             }
+
+
+def reconcile_postgres_active_snapshot_on_startup(
+    *,
+    data_path: Path,
+    catalog_alias: str = DEFAULT_CATALOG_ALIAS,
+    postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV,
+    state_store: StateStore | None = None,
+    object_store: ObjectStoreConfig | None = None,
+    read_only_catalog: bool = False,
+    lock_timeout: float = 2.0,
+) -> list[dict[str, object]]:
+    """Run crash-recovery snapshot reconciliation on API/Dagster startup."""
+    if not os.environ.get(postgres_dsn_env, "").strip():
+        return []
+    resolved_state = state_store
+    if resolved_state is None:
+        if not (
+            os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+            or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+        ):
+            return []
+        resolved_state = StateStore(data_root=data_path.parent.parent)
+    store = DuckLakeStore(
+        data_path=data_path,
+        state_store=resolved_state,
+        catalog_alias=catalog_alias,
+        catalog_driver="postgres",
+        postgres_dsn_env=postgres_dsn_env,
+        object_store=object_store,
+    )
+    try:
+        return store.reconcile_unpromoted_snapshots(
+            read_only_catalog=read_only_catalog, lock_timeout=lock_timeout
+        )
+    except PipelineLockTimeoutError:
+        logger.warning(
+            "Startup reconciliation skipped: pipeline_write lock busy (timeout=%.1fs).",
+            lock_timeout,
+        )
+        return []

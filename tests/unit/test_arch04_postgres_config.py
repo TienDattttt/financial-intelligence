@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import pytest
@@ -23,6 +23,7 @@ from dagster._core.instance.config import dagster_instance_config_schema  # noqa
 from fastapi.testclient import TestClient  # noqa: E402
 
 from finintel.config import FinIntelRuntimeConfig, resolve_runtime_config  # noqa: E402
+from finintel.exceptions import ContractViolationError  # noqa: E402
 from finintel.orchestration.partitions import (  # noqa: E402
     CORPORATE_TICKERS_PARTITION_NAME,
     FHSC_API_POOL,
@@ -43,27 +44,21 @@ from tests.unit.test_layer5_fastapi_serving import _build_synthetic_v2_tables  #
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_docker_compose_uses_pgvector_pg16_and_init_sql_creates_three_dbs() -> None:
-    """B-05: docker-compose uses pgvector/pgvector:pg16 and initializes 3 DBs + RAG extensions."""
+def test_docker_compose_uses_postgres16_alpine_and_init_sql_creates_three_dbs() -> None:
+    """docker-compose uses postgres:16-alpine and initializes the 3 core FinIntel DBs."""
     compose = yaml.safe_load(
         (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     )
     pg_service = compose["services"]["postgres"]
-    assert pg_service["image"] == "pgvector/pgvector:pg16"
-    assert "postgres:16-alpine" not in (REPO_ROOT / "docker-compose.yml").read_text(
-        encoding="utf-8"
-    )
+    assert pg_service["image"] == "postgres:16-alpine"
 
     init_sql = (REPO_ROOT / "config" / "postgres-init" / "01-create-dbs.sql").read_text(
         encoding="utf-8"
     )
     assert "ducklake_catalog" in init_sql
     assert "dagster_state" in init_sql
-    assert "finintel_rag" in init_sql
-    assert "\\c finintel_rag" in init_sql
-    rag_section = init_sql.split("\\c finintel_rag", 1)[1]
-    assert "CREATE EXTENSION IF NOT EXISTS vector" in rag_section
-    assert "CREATE EXTENSION IF NOT EXISTS unaccent" in rag_section
+    assert "finintel_app" in init_sql
+    assert "CREATE EXTENSION IF NOT EXISTS vector" not in init_sql
 
 
 def test_dagster_postgres_yaml_schema_concurrency_pools_and_telemetry(
@@ -147,7 +142,7 @@ print("MVP_OK")
     assert proc.returncode == 0, proc.stderr
     assert "MVP_OK" in proc.stdout
 
-    # Isolated tmp_path without settings.yaml stays backend="auto", driver="sqlite"
+    # Isolated tmp_path without settings.yaml stays backend="auto", driver="postgres"
     monkeypatch.delenv("FININTEL_DUCKLAKE_PG_DSN", raising=False)
     monkeypatch.delenv("FININTEL_STORAGE_BACKEND", raising=False)
     monkeypatch.delenv("FININTEL_DUCKLAKE_CATALOG_DRIVER", raising=False)
@@ -156,14 +151,14 @@ print("MVP_OK")
     iso_root = tmp_path / "isolated_data"
     cfg_iso = resolve_runtime_config(data_root=iso_root)
     assert cfg_iso.backend == "auto"
-    assert cfg_iso.catalog_driver == "sqlite"
+    assert cfg_iso.catalog_driver == "postgres"
     assert cfg_iso.postgres_dsn_configured is False
 
     # FININTEL_DUCKLAKE_PG_DSN in env activates postgres + ducklake without leaking secret in repr
     secret_pw = "SuperSecretPgPass_99!"
     monkeypatch.setenv(
         "FININTEL_DUCKLAKE_PG_DSN",
-        f"postgresql://finintel:{secret_pw}@127.0.0.1:5432/ducklake_catalog",
+        f"postgresql://finintel:{secret_pw}@127.0.0.1:5432/ducklake_catalog_test",
     )
     cfg_pg = resolve_runtime_config(data_root=iso_root)
     assert isinstance(cfg_pg, FinIntelRuntimeConfig)
@@ -173,93 +168,74 @@ print("MVP_OK")
     assert cfg_pg.postgres_dsn_configured is True
     assert secret_pw not in repr(cfg_pg)
 
-    # Explicit overrides beat env
+    # Explicit overrides beat env, and any non-postgres catalog_driver fails closed
     cfg_explicit = resolve_runtime_config(
         data_root=iso_root,
         backend="parquet",
-        catalog_driver="sqlite",
+        catalog_driver="postgres",
     )
     assert cfg_explicit.backend == "parquet"
-    assert cfg_explicit.catalog_driver == "sqlite"
+    assert cfg_explicit.catalog_driver == "postgres"
+    with pytest.raises(ContractViolationError, match="postgres"):
+        resolve_runtime_config(
+            data_root=iso_root,
+            catalog_driver=cast(Any, "unsupported_driver"),
+        )
 
 
 def test_build_lifespan_wires_finintel_ducklake_pg_dsn_into_repository(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """FastAPI build_lifespan reads FININTEL_DUCKLAKE_PG_DSN and configures Postgres DuckLake repository."""
-    remote_root = tmp_path / "remote_lake"
-    remote_state = StateStore(remote_root / "metadata" / "state.sqlite")
-    remote_state.initialize()
-    remote_state.start_run("run-pg-1", "MANUAL", {"backend": "ducklake"}, None)
+    """FastAPI build_lifespan reads FININTEL_DUCKLAKE_PG_DSN and serves live Postgres DuckLake."""
+    writer_root = tmp_path / "remote_lake"
+    writer_state = StateStore(data_root=writer_root)
+    writer_state.initialize()
+    writer_state.start_run("run-pg-1", "MANUAL", {"backend": "ducklake"}, None)
     store = DuckLakeStore(
-        catalog_path=remote_root / "metadata" / "ducklake_catalog.sqlite",
-        data_path=remote_root / "lakehouse" / "data",
-        state_store=remote_state,
+        data_path=writer_root / "lakehouse" / "data",
+        state_store=writer_state,
     )
     tables = _build_synthetic_v2_tables()
-    try:
-        store.publish_snapshot(
-            "snap_pg_001",
-            tables,
-            run_id="run-pg-1",
-        )
-    except duckdb.Error as exc:
-        pytest.skip(f"DuckLake extension unavailable in this environment: {exc}")
-    remote_state.finish_run("run-pg-1", "SUCCEEDED", "snap_pg_001")
-
-    local_root = tmp_path / "serving_node"
-    local_state = StateStore(local_root / "metadata" / "state.sqlite")
-    local_state.initialize()
-    local_state.start_run("run-pg-1", "MANUAL", {"backend": "ducklake"}, None)
-    local_state.publish_snapshot("run-pg-1", "snap_pg_001")
-    local_state.finish_run("run-pg-1", "SUCCEEDED", "snap_pg_001")
+    store.publish_snapshot("snap_pg_001", tables, run_id="run-pg-1")
+    writer_state.finish_run("run-pg-1", "SUCCEEDED", "snap_pg_001")
+    metadata_dir = writer_root / "metadata"
+    assert not metadata_dir.exists() or not any(
+        p.suffix in {".db", ".wal", ".lock"} for p in metadata_dir.iterdir()
+    )
 
     attach_seen: list[tuple[str, str, bool]] = []
     real_attach = ensure_ducklake_attached
 
-    def _delegating_attach(
+    def _spy_attach(
         connection: duckdb.DuckDBPyConnection,
         *,
-        catalog_path: Path,
         data_path: Path,
         catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
+        catalog_driver: str = "postgres",
         postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
         read_only: bool = True,
+        override_data_path: bool = False,
     ) -> None:
-        _ = (catalog_path, data_path)
         attach_seen.append((catalog_driver, postgres_dsn_env, read_only))
         real_attach(
             connection,
-            catalog_path=store.catalog_path,
-            data_path=store.data_path,
+            data_path=data_path,
             catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
+            catalog_driver="postgres",
+            postgres_dsn_env=postgres_dsn_env,
             read_only=read_only,
+            override_data_path=override_data_path,
         )
 
-    from collections import OrderedDict
-
     monkeypatch.setattr(
-        "finintel.storage.repository._POSTGRES_POINTER_CACHE", OrderedDict()
+        "finintel.serving.dependencies.ensure_ducklake_attached", _spy_attach
     )
     monkeypatch.setattr(
-        "finintel.storage.repository.read_postgres_active_snapshot",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        "finintel.serving.dependencies.ensure_ducklake_attached", _delegating_attach
-    )
-    monkeypatch.setattr(
-        "finintel.storage.repository.ensure_ducklake_attached", _delegating_attach
-    )
-    monkeypatch.setenv(
-        "FININTEL_DUCKLAKE_PG_DSN",
-        "postgresql://finintel:finintel_dev@127.0.0.1:5432/ducklake_catalog",
+        "finintel.storage.repository.ensure_ducklake_attached", _spy_attach
     )
 
-    app = create_app(data_root=local_root)
+    app = create_app(data_root=writer_root)
     with TestClient(app) as client:
         repo = app.state.repository
         assert repo._catalog_driver == "postgres"
@@ -272,7 +248,6 @@ def test_build_lifespan_wires_finintel_ducklake_pg_dsn_into_repository(
             "status": "ok",
             "active_snapshot_id": "snap_pg_001",
             "storage_backend": "ducklake",
-            "rag_available": False,
         }
         assert attach_seen
         assert all(
@@ -285,23 +260,38 @@ def test_bootstrap_dagster_instance_and_storage_resource_pg_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """H-03: bootstrap_dagster_instance seeds concurrency pools + partitions and StorageResource honors PG DSN."""
+    """H-03: bootstrap_dagster_instance seeds concurrency pools + partitions against live PG."""
     cfg_dir = tmp_path / "dagster_cfg"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     raw_yaml = (REPO_ROOT / "config" / "dagster.yaml").read_text(encoding="utf-8")
-    (cfg_dir / "dagster.yaml").write_text(
-        raw_yaml.replace(
-            "data/metadata/dagster",
-            (tmp_path / "dagster_state").as_posix(),
-        ),
-        encoding="utf-8",
-    )
+    (cfg_dir / "dagster.yaml").write_text(raw_yaml, encoding="utf-8")
     universe_yaml = cfg_dir / "universe_tickers.yaml"
     universe_yaml.write_text(
         yaml.safe_dump({"accounting_regime": "CORPORATE", "tickers": ["FPT", "HPG"]}),
         encoding="utf-8",
     )
 
+    import polars as pl
+    from datetime import date
+
+    dg_data = tmp_path / "dg_data"
+    (dg_data / "curated").mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        {
+            "issuer_id": ["FPT", "HPG"],
+            "ticker": ["FPT", "HPG"],
+            "exchange": ["HOSE", "HOSE"],
+            "company_name_vn": ["FPT", "HPG"],
+            "accounting_regime": ["CORPORATE", "CORPORATE"],
+            "icb_code_level2": ["9500", "1700"],
+            "icb_name_level2": ["Tech", "Materials"],
+            "icb_code_level3": ["9530", None],
+            "icb_name_level3": ["Software", None],
+            "industry_snapshot_date": [date(2026, 1, 1), date(2026, 1, 1)],
+            "delisted_date": [None, None],
+        }
+    ).write_parquet(dg_data / "curated" / "issuers.parquet")
+    monkeypatch.setenv("FININTEL_DATA_ROOT", str(dg_data))
     summary = bootstrap_dagster_instance(dagster_home=cfg_dir)
     assert summary["pool_limits"] == {
         FHSC_API_POOL: 1,
@@ -309,6 +299,7 @@ def test_bootstrap_dagster_instance_and_storage_resource_pg_env(
         PIPELINE_WRITE_POOL: 1,
     }
     assert summary["synced_partitions_count"] == 2
+    assert isinstance(summary["reconciled_unpromoted_snapshots"], list)
 
     with dg.DagsterInstance.from_config(str(cfg_dir)) as instance:
         limits = {
@@ -330,10 +321,6 @@ def test_bootstrap_dagster_instance_and_storage_resource_pg_env(
     assert rc == 0
 
     # StorageResource honors FININTEL_DUCKLAKE_PG_DSN when fields are unset
-    monkeypatch.setenv(
-        "FININTEL_DUCKLAKE_PG_DSN",
-        "postgresql://finintel:finintel_dev@127.0.0.1:5432/ducklake_catalog",
-    )
     paths = FinIntelPathsResource(project_root=str(tmp_path), config_dir="dagster_cfg")
     cfg = StorageResource().resolve_storage_config(paths)
     assert cfg.catalog.driver == "postgres"

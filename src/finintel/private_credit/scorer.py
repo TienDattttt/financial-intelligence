@@ -143,7 +143,9 @@ def _score_accounting_only_ml(
     )
     actual_periods = set(classical_latest["period_type"].drop_nulls().to_list())
     coverage_warning = _COVERAGE_WARNING_VI
-    if ml_training_result is not None and not actual_periods.issubset(supported_periods):
+    if ml_training_result is not None and not actual_periods.issubset(
+        supported_periods
+    ):
         coverage_warning += " Mô hình hiện có được huấn luyện cho báo cáo quý; hồ sơ năm dùng chỉ báo Altman chưa hiệu chuẩn."
     if ml_training_result is not None and actual_periods.issubset(supported_periods):
         train_mod = importlib.import_module("finintel.ml.supervised.train")

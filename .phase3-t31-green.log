@@ -1,0 +1,125 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 52 items
+
+tests/unit/test_analytics_vas_fixes.py::test_vn30_invested_capital_reconciles_every_valid_row PASSED [  1%]
+tests/unit/test_analytics_vas_fixes.py::test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios FAILED [  3%]
+tests/unit/test_analytics_vas_fixes.py::test_real_recapitalization_uses_current_equity_for_leverage PASSED [  5%]
+tests/unit/test_analytics_vas_fixes.py::test_tt99_legacy_borrowing_cost_fallback_has_explicit_flag PASSED [  7%]
+tests/unit/test_layer4_analytics.py::test_intermediates_annual_values_and_missing_optional_inputs PASSED [  9%]
+tests/unit/test_layer4_analytics.py::test_intermediates_quarters_respect_as_of_scope_gaps_and_taxonomy PASSED [ 11%]
+tests/unit/test_layer4_analytics.py::test_point_in_time_on_legacy_storage_respects_exact_and_statutory_dates PASSED [ 13%]
+tests/unit/test_layer4_analytics.py::test_regime_routing_and_ratio_boundary_flags FAILED [ 15%]
+tests/unit/test_layer4_analytics.py::test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints FAILED [ 17%]
+tests/unit/test_layer4_analytics.py::test_q4_provenance_survives_in_subsequent_ttm_and_missing_prior_is_flagged PASSED [ 19%]
+tests/unit/test_layer4_analytics.py::test_dupont_reconciles_both_equity_definitions_and_rejects_loss_denominators PASSED [ 21%]
+tests/unit/test_layer4_analytics.py::test_peer_benchmarks_use_valid_counts_fallback_and_clip_outliers PASSED [ 23%]
+tests/unit/test_layer4_analytics.py::test_peer_groups_keep_fiscal_dates_and_statement_scopes_separate PASSED [ 25%]
+tests/unit/test_layer4_analytics.py::test_forensic_flags_use_consecutive_periods_and_emit_evidence PASSED [ 26%]
+tests/unit/test_layer4_analytics.py::test_analytics_cli_outputs_publishable_parquet_tables FAILED [ 28%]
+tests/unit/test_layer4_analytics.py::test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_batch FAILED [ 30%]
+tests/unit/test_layer4_analytics.py::test_snapshot_rejects_malformed_empty_analytics_table PASSED [ 32%]
+tests/unit/test_layer4_analytics.py::test_snapshot_requires_nonempty_ratios_with_valid_schema_and_unique_keys PASSED [ 34%]
+tests/unit/test_layer4_analytics.py::test_pipeline_analytics_uses_current_full_history_over_curated_fallback PASSED [ 36%]
+tests/unit/test_layer4_analytics.py::test_fpt_golden_reconciliation_2022_2025_and_dupont_2018_2025 PASSED [ 38%]
+tests/unit/test_layer4_analytics.py::test_verified_source_headers_and_eps_scaling PASSED [ 40%]
+tests/unit/test_layer4_analytics.py::test_fhsc_total_equity_uses_exact_verified_fallback PASSED [ 42%]
+tests/unit/test_layer4_analytics.py::test_remaining_forensic_rules_and_audit_filing_provenance PASSED [ 44%]
+tests/unit/test_layer4_analytics.py::test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results FAILED [ 46%]
+tests/unit/test_layer4_analytics.py::test_forensic_audit_opinion_evidence_survives_a_different_period_anchor[EXCEPT_FOR] PASSED [ 48%]
+tests/unit/test_layer4_analytics.py::test_forensic_audit_opinion_evidence_survives_a_different_period_anchor[ADVERSE] PASSED [ 50%]
+tests/unit/test_layer4_analytics.py::test_forensic_audit_opinion_evidence_survives_a_different_period_anchor[DISCLAIMER] PASSED [ 51%]
+tests/unit/test_layer4_analytics.py::test_eps_uses_weighted_annual_shares_and_rejects_unknown_treasury_balance PASSED [ 53%]
+tests/unit/test_layer4_analytics.py::test_quarterly_cutoff_and_ttm_filing_lineage_in_published_ratios PASSED [ 55%]
+tests/unit/test_layer4_analytics.py::test_derived_q4_uses_matching_annual_closing_stocks PASSED [ 57%]
+tests/unit/test_layer4_analytics.py::test_growth_with_missing_prior_period_reports_specific_status PASSED [ 59%]
+tests/unit/test_layer4_analytics.py::test_rf03_requires_reported_long_term_receivables PASSED [ 61%]
+tests/unit/test_layer4_analytics.py::test_rf03_excludes_long_term_customer_receivables PASSED [ 63%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-20-0.35-ST] PASSED [ 65%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-20-0.35-LT] PASSED [ 67%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-0-None-ST] PASSED [ 69%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-0-None-LT] PASSED [ 71%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[80-None-0.3-ST] PASSED [ 73%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[80-None-0.3-LT] PASSED [ 75%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-None-None-ST] PASSED [ 76%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[65-None-None-LT] PASSED [ 78%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[80-21-None-ST] PASSED [ 80%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[80-21-None-LT] PASSED [ 82%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[25-None-None-ST] PASSED [ 84%]
+tests/unit/test_layer4_analytics.py::test_rf03_uses_verified_customer_allowance_or_tight_lower_bound[25-None-None-LT] PASSED [ 86%]
+tests/unit/test_layer4_analytics.py::test_rf03_does_not_reuse_an_allowance_from_an_older_filing_revision PASSED [ 88%]
+tests/unit/test_layer4_analytics.py::test_overflow_flags_match_null_publication_and_dependent_ratios PASSED [ 90%]
+tests/unit/test_layer4_analytics.py::test_annual_eps_implies_positive_weighted_shares_with_either_sign[-100--20] PASSED [ 92%]
+tests/unit/test_layer4_analytics.py::test_annual_eps_implies_positive_weighted_shares_with_either_sign[100-20] PASSED [ 94%]
+tests/unit/test_layer4_analytics.py::test_missing_ebit_or_ratio_operands_report_missing_input_before_boundary_flags PASSED [ 96%]
+tests/unit/test_layer4_analytics.py::test_dupont_five_step_populates_for_separate_scope PASSED [ 98%]
+tests/unit/test_layer4_analytics.py::test_fpt_full_raw_2017_2025_rf03_lower_bound_and_exact_filing_provenance PASSED [100%]
+
+================================== FAILURES ===================================
+_______ test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios _______
+tests\unit\test_analytics_vas_fixes.py:38: in test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios
+    assert valid[name].to_list() == pytest.approx(valid[f"{name}_reported"].to_list()), name
+E   AssertionError: effective_tax_rate
+E   assert [0.1595361131...41220905, ...] == approx([0.159...52 � 2.0e-07])
+E     
+E     comparison failed. Mismatched elements: 1 / 390:
+E     Max absolute difference: 0.1694430197126492
+E     Max relative difference: 0.22484810909471864
+E     Index | Obtained           | Expected                    
+E     313   | 0.7535888133320716 | 0.5841457936194224 � 5.8e-07
+________________ test_regime_routing_and_ratio_boundary_flags _________________
+tests\unit\test_layer4_analytics.py:254: in test_regime_routing_and_ratio_boundary_flags
+    assert row[ratio] is None
+E   assert 0.4 is None
+_ test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints _
+tests\unit\test_layer4_analytics.py:306: in test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints
+    assert consolidated["parent_equity"].to_list() == [100, None, 100]
+E   AssertionError: assert [100.0, 100.0, 100.0] == [100, None, 100]
+E     
+E     At index 1 diff: 100.0 != None
+E     
+E     Full diff:
+E       [
+E     -     100,
+E     +     100.0,...
+E     
+E     ...Full output truncated (7 lines hidden), use '-vv' to show
+____________ test_analytics_cli_outputs_publishable_parquet_tables ____________
+tests\unit\test_layer4_analytics.py:554: in test_analytics_cli_outputs_publishable_parquet_tables
+    assert (
+E   AssertionError: assert 1 == 0
+E    +  where 1 = <function main at 0x000001DC05769B20>(['--config', 'C:\\Users\\dat\\AppData\\Local\\Temp\\pytest-of-dat\\pytest-1054\\test_analytics_cli_outputs_pub0\\settings.yaml', 'run', '--source', 'file', '--stage', ...])
+---------------------------- Captured stderr call -----------------------------
+{"timestamp": "2026-11-30T17:46:00.083670+00:00", "level": "INFO", "run_id": "ece44070-76d7-42c0-b632-cb6b6327ee52", "stage": null, "issuer_id": null, "filing_id": null, "event": "run_started", "details": {"source": "file", "tickers": [], "period": "2025", "stage": "ANALYTICS", "continue_on_partial_ingest": false, "message": "Pipeline run started"}}
+{"timestamp": "2026-11-30T17:46:00.097781+00:00", "level": "INFO", "run_id": "ece44070-76d7-42c0-b632-cb6b6327ee52", "stage": "ANALYTICS", "issuer_id": null, "filing_id": null, "event": "step_attempt", "details": {"attempt": 1, "tickers": [], "message": "Pipeline step attempt started"}}
+{"timestamp": "2026-11-30T17:46:00.139457+00:00", "level": "INFO", "run_id": "ece44070-76d7-42c0-b632-cb6b6327ee52", "stage": "QUALITY_GATE_1", "issuer_id": null, "filing_id": null, "event": "quality_gate_completed", "details": {"total_issuers": 1, "critical_issuers": 0, "quarantined_rows": 0, "published_periods": 2, "warning_periods": 0, "message": "Quality gate evaluation completed"}}
+{"timestamp": "2026-11-30T17:46:00.363071+00:00", "level": "INFO", "run_id": "ece44070-76d7-42c0-b632-cb6b6327ee52", "stage": "TRANSFORM", "issuer_id": null, "filing_id": null, "event": "incremental_transform_completed", "details": {"full_rebuild": true, "benchmarks_full_rebuild": true, "dirty_issuers_count": 1, "dirty_slices_count": 2, "ratios_rows": 2, "benchmarks_rows": 4, "red_flags_rows": 0, "ml_scores_rows": 0, "ml_mode": "disabled", "message": "Incremental analytics transform completed"}}
+{"timestamp": "2026-11-30T17:46:00.378859+00:00", "level": "ERROR", "run_id": "ece44070-76d7-42c0-b632-cb6b6327ee52", "stage": null, "issuer_id": null, "filing_id": null, "event": "run_failed", "details": {"error_type": "UndefinedTable", "tickers": [], "message": "The pipeline operation failed."}}
+{"timestamp": "2026-11-30T17:46:00.381460+00:00", "level": "ERROR", "run_id": null, "stage": null, "issuer_id": null, "filing_id": null, "event": "operation_failed", "details": {"error_type": "UndefinedTable", "message": "The pipeline operation failed."}}
+_ test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_batch _
+tests\unit\test_layer4_analytics.py:644: in test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_batch
+    assert main([*args, "normalize"]) == 0
+E   AssertionError: assert 1 == 0
+E    +  where 1 = <function main at 0x000001DC05769B20>(['--config', 'C:\\Users\\dat\\AppData\\Local\\Temp\\pytest-of-dat\\pytest-1054\\test_normalize_to_analytics_ca0\\settings.yaml', 'run', '--source', 'file', '--stage', ...])
+---------------------------- Captured stderr call -----------------------------
+{"timestamp": "2026-11-30T17:46:01.751173+00:00", "level": "INFO", "run_id": "a0b6b21e-7a82-40ed-878b-29f710ed3250", "stage": null, "issuer_id": null, "filing_id": null, "event": "run_started", "details": {"source": "file", "tickers": [], "period": null, "stage": "NORMALIZE", "continue_on_partial_ingest": false, "message": "Pipeline run started"}}
+{"timestamp": "2026-11-30T17:46:01.767260+00:00", "level": "INFO", "run_id": "a0b6b21e-7a82-40ed-878b-29f710ed3250", "stage": "NORMALIZE", "issuer_id": null, "filing_id": null, "event": "step_attempt", "details": {"attempt": 1, "tickers": [], "message": "Pipeline step attempt started"}}
+{"timestamp": "2026-11-30T17:46:01.782386+00:00", "level": "ERROR", "run_id": "a0b6b21e-7a82-40ed-878b-29f710ed3250", "stage": "NORMALIZE", "issuer_id": null, "filing_id": null, "event": "step_failed", "details": {"error_type": "ContractViolationError", "tickers": [], "message": "A pipeline input or stage outcome violated its contract."}}
+{"timestamp": "2026-11-30T17:46:01.782386+00:00", "level": "ERROR", "run_id": "a0b6b21e-7a82-40ed-878b-29f710ed3250", "stage": null, "issuer_id": null, "filing_id": null, "event": "run_failed", "details": {"error_type": "ContractViolationError", "tickers": [], "message": "A pipeline input or stage outcome violated its contract."}}
+{"timestamp": "2026-11-30T17:46:01.785579+00:00", "level": "INFO", "run_id": "a0b6b21e-7a82-40ed-878b-29f710ed3250", "stage": null, "issuer_id": null, "filing_id": null, "event": "run_finished", "details": {"status": "FAILED", "snapshot_id": null, "message": "Pipeline run finished"}}
+____ test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results ____
+tests\unit\test_layer4_analytics.py:1019: in test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results
+    assert rows[1]["effective_tax_rate"] is None
+E   assert 0.25 is None
+=========================== short test summary info ===========================
+FAILED tests/unit/test_analytics_vas_fixes.py::test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios
+FAILED tests/unit/test_layer4_analytics.py::test_regime_routing_and_ratio_boundary_flags
+FAILED tests/unit/test_layer4_analytics.py::test_parent_equity_requires_nci_for_consolidated_statements_at_both_endpoints
+FAILED tests/unit/test_layer4_analytics.py::test_analytics_cli_outputs_publishable_parquet_tables
+FAILED tests/unit/test_layer4_analytics.py::test_normalize_to_analytics_carries_late_filing_and_ignores_newer_scoped_batch
+FAILED tests/unit/test_layer4_analytics.py::test_missing_inputs_and_signed_tax_do_not_fabricate_financial_results
+======================== 6 failed, 46 passed in 48.21s ========================

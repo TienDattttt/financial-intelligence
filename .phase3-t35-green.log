@@ -1,0 +1,14 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 4 items
+
+tests/unit/test_private_credit_phase3.py::test_private_default_metadata_does_not_invent_audit_evidence PASSED [ 25%]
+tests/unit/test_private_credit_phase3.py::test_altman_heuristic_has_no_calibrated_pd_or_probability_tier PASSED [ 50%]
+tests/unit/test_private_credit_phase3.py::test_non_calendar_annual_start_is_derived_from_declared_period_end PASSED [ 75%]
+tests/unit/test_private_credit_phase3.py::test_artifact_miss_is_retried_at_the_shared_dagster_directory PASSED [100%]
+
+============================== 4 passed in 8.28s ==============================

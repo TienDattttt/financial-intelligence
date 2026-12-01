@@ -5,13 +5,11 @@ import { usePathname } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   CheckCircle2,
-  FileSearch,
   MessageSquarePlus,
   ShieldAlert,
   X,
 } from "lucide-react";
 import { RiskBadge } from "@/components/financial/RiskBadge";
-import { getRedFlagPresetQuestion } from "@/components/rag/DocumentInvestigationPanel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { hitlApi } from "@/lib/auth-api";
@@ -120,14 +118,12 @@ export function RedFlagChecklist({
   dictionary,
   triggeredFlags,
   latestPeriodEndDate,
-  onInvestigateRedFlag,
   ticker,
   icbCodeLevel2,
 }: {
   dictionary: readonly RedFlagDictionaryItem[];
   triggeredFlags: readonly RedFlagItem[];
   latestPeriodEndDate?: string | null;
-  onInvestigateRedFlag?: (flagCode: string, presetQuestion: string) => void;
   ticker?: string;
   icbCodeLevel2?: string | null;
 }) {
@@ -265,8 +261,6 @@ export function RedFlagChecklist({
               const dictMatch = dictionary.find(
                 (rule) => rule.flag_code === flag.flag_code,
               );
-              const shortCode = flag.flag_code.split("_").slice(0, 2).join("_");
-              const presetQuestion = getRedFlagPresetQuestion(shortCode);
               return (
                 <Card
                   key={`${flag.flag_code}-${flag.period_end_date}`}
@@ -308,19 +302,6 @@ export function RedFlagChecklist({
                         Kỳ phát hiện: {formatDateVi(flag.period_end_date)}
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
-                        {presetQuestion && onInvestigateRedFlag ? (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() =>
-                              onInvestigateRedFlag(shortCode, presetQuestion)
-                            }
-                          >
-                            <FileSearch className="size-3" aria-hidden="true" />
-                            <span>Kiểm tra Thuyết minh gốc</span>
-                          </Button>
-                        ) : null}
                         <Button
                           type="button"
                           variant="outline"

@@ -1,0 +1,51 @@
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 31%]
+........................................................................ [ 41%]
+........................................................................ [ 51%]
+........................................................................ [ 62%]
+........................ss.............................................. [ 72%]
+................s..........s............................................ [ 82%]
+........................................................................ [ 93%]
+Transient error HTTPConnectionPool(host='127.0.0.1', port=4318): Max retries exceeded with url: /v1/traces (Caused by NewConnectionError("HTTPConnection(host='127.0.0.1', port=4318): Failed to establish a new connection: [WinError 10061] No connection could be made because the target machine actively refused it")) encountered while exporting spans batch, retrying in 0.98s.
+...............................................                          [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232: BetaWarning: Parameter `backfill_policy` of function `asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+    return fn(*args, **kwargs)
+
+tests/integration/test_option_b_e2e_platform.py: 68 warnings
+tests/integration/test_phase3_private_credit_live.py: 1 warning
+tests/integration/test_phase5_serving_concurrency_pinning.py: 12 warnings
+tests/unit/test_arch07_08_postgres_pointer.py: 3 warnings
+tests/unit/test_layer5_fastapi_serving.py: 69 warnings
+tests/unit/test_layer5_fastapi_serving_v2_extensions.py: 10 warnings
+tests/unit/test_phase2_audit_remediation.py: 31 warnings
+tests/unit/test_ui09b_serving_overlay.py: 2 warnings
+tests/unit/test_v3_fx_stress_bonds.py: 3 warnings
+tests/unit/test_v3_identity_workspace.py: 1 warning
+tests/unit/test_v3_infra_ha_storage.py: 2 warnings
+tests/unit/test_v3_valuation_mart_screener.py: 19 warnings
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+tests/unit/test_arch06_automation.py::test_initial_ml_schedule_waits_for_financial_data_on_a_fresh_instance
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\definitions\definitions_class.py:556: UserWarning: Starting in dagster 1.11, get_schedule_def will return a ScheduleDefinition without resolving resource dependencies on it or its target.
+    warnings.warn(
+
+tests/unit/test_v3_b2b_api.py::test_sliding_window_rate_limiter_valkey_lua_path
+tests/unit/test_v3_b2b_api.py::test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit
+tests/unit/test_v3_b2b_api.py::test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\api_gateway\rate_limiter.py:180: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    client.setex(f"finintel:b2b:revoked:{key_hash}", 86400, "1")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+691 passed, 4 skipped, 228 warnings in 1807.27s (0:30:07)
+Failed to export spans batch due to timeout, max retries or shutdown.
+Transient error HTTPConnectionPool(host='127.0.0.1', port=4318): Max retries exceeded with url: /v1/traces (Caused by NewConnectionError("HTTPConnection(host='127.0.0.1', port=4318): Failed to establish a new connection: [WinError 10061] No connection could be made because the target machine actively refused it")) encountered while exporting spans batch, retrying in 1.08s.
+Failed to export spans batch due to timeout, max retries or shutdown.

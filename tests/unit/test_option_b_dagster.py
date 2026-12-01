@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -27,7 +28,6 @@ import httpx
 import polars as pl
 import pytest
 import yaml  # type: ignore[import-untyped]
-from filelock import FileLock, Timeout
 
 pytest.importorskip("dagster")
 
@@ -43,6 +43,7 @@ from finintel.exceptions import (  # noqa: E402
     CriticalDataQualityError,
     RateLimitOrCircuitOpenError,
 )
+from finintel.pipeline._pg_pool import PipelineLockTimeoutError  # noqa: E402
 from finintel.ingestion import fhsc_oapi_adapter  # noqa: E402
 from finintel.orchestration import (  # noqa: E402
     ALL_ASSET_CHECKS,
@@ -371,14 +372,13 @@ def _setup_workspace(
     _write_three_corporate_issuers(issuers_path)
 
     settings_payload: dict[str, Any] = {
-        "state_path": "../data/metadata/state.sqlite",
+        "data_root": "../data",
         "min_free_bytes": 0,
         "tickers": ["FPT", "HPG", "VNM"],
         "storage": {
             "backend": backend,
             "catalog": {
-                "driver": "sqlite",
-                "sqlite_path": "../data/metadata/ducklake_catalog.sqlite",
+                "driver": "postgres",
             },
             "data_path": "../data/lakehouse/data",
             "catalog_alias": "finintel_lake",
@@ -412,9 +412,7 @@ def _setup_workspace(
         config_dir="config",
         data_root="data",
     )
-    state_res = StateStoreResource(
-        state_path=str(tmp_path / "data" / "metadata" / "state.sqlite")
-    )
+    state_res = StateStoreResource(data_root=str(tmp_path / "data"))
     storage_res = StorageResource(backend=backend)
     return paths_res, state_res, storage_res
 
@@ -483,12 +481,14 @@ def test_definitions_validate_loadable_pools_deps_and_schedule() -> None:
 def test_dagster_yaml_storage_location_and_concurrency_pools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """config/dagster.yaml keeps SQLite under data/metadata/dagster and configures op-level pools."""
+    """config/dagster.yaml uses PostgreSQL for durable storage and configures op-level pools."""
     yaml_src = REPO_ROOT / "config" / "dagster.yaml"
     assert yaml_src.is_file()
 
     parsed = yaml.safe_load(yaml_src.read_text(encoding="utf-8"))
-    assert parsed["storage"]["sqlite"]["base_dir"] == "data/metadata/dagster"
+    assert parsed["storage"]["postgres"]["postgres_db"]["db_name"] == {
+        "env": "FININTEL_DAGSTER_PG_DB"
+    }
     assert parsed["concurrency"]["pools"]["granularity"] == "op"
     assert parsed["concurrency"]["pools"]["default_limit"] == 4
     assert "run_coordinator" not in parsed
@@ -517,7 +517,9 @@ def test_dagster_yaml_storage_location_and_concurrency_pools(
         assert limits[PUBLIC_DISCLOSURE_POOL] == 3
         assert limits[PIPELINE_WRITE_POOL] == 1
 
-        assert (tmp_path / "data" / "metadata" / "dagster" / "history").is_dir()
+        assert type(instance.event_log_storage).__name__ == "PostgresEventLogStorage"
+        assert type(instance.run_storage).__name__ == "PostgresRunStorage"
+        assert type(instance.schedule_storage).__name__ == "PostgresScheduleStorage"
         assert list(cfg_dir.glob("*.db")) == []
         assert list(tmp_path.glob("*.db")) == []
 
@@ -680,7 +682,7 @@ def test_end_to_end_materialize_3_partitions_mock_fhsc_and_disclosures(
 
         # Verify disclosures upgraded filings to EXACT_FILING and wrote SHA-256 receipts.
         store = state_res.get_store()
-        with store.connection() as conn:
+        with store.connection(dict_rows=False) as conn:
             exact_count = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM filings_manifest WHERE published_at_basis = 'EXACT_FILING'"
@@ -689,7 +691,7 @@ def test_end_to_end_materialize_3_partitions_mock_fhsc_and_disclosures(
             assert exact_count > 0
         assert any((paths_res.resolved_raw_root() / "provenance").glob("*.json"))
 
-        # Verify state.sqlite recorded SUCCEEDED run and active_snapshot.
+        # Verify PostgreSQL recorded SUCCEEDED run and active_snapshot.
         active = store.active_snapshot()
         assert active is not None
         snapshot_id = str(active["snapshot_id"])
@@ -841,7 +843,7 @@ def test_raw_fhsc_filings_fail_fast_preserves_prior_partition_materializations(
         assert "VNM" not in requested_symbols
 
         # FPT archived rows are durably committed in filings_manifest.
-        with state_res.get_store().connection() as conn:
+        with state_res.get_store().connection(dict_rows=False) as conn:
             fpt_rows = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM filings_manifest WHERE ticker_at_filing = 'FPT'"
@@ -940,7 +942,7 @@ def test_blocking_checks_and_pre_publish_audit_protect_active_snapshot(
         after_active = store.active_snapshot()
         assert after_active is not None
         assert str(after_active["snapshot_id"]) == prior_snapshot_id
-        with store.connection() as conn:
+        with store.connection(dict_rows=False) as conn:
             failed_runs = conn.execute(
                 "SELECT COUNT(*) FROM pipeline_runs WHERE status = 'FAILED'"
             ).fetchone()[0]
@@ -1102,14 +1104,12 @@ def test_lakehouse_maintenance_job_respects_pipeline_lock_and_preserves_active_f
         os.utime(old_dir, (old_ts, old_ts))
         old_dirs.append(old_dir)
 
-    # 1. Hold pipeline.lock from another thread -> maintenance job MUST fail with Timeout and touch nothing.
-    lock_path = state_res.pipeline_lock_path()
+    # Hold the real PostgreSQL writer lock from another thread.
     acquired = threading.Event()
     release = threading.Event()
 
     def hold_lock() -> None:
-        lock = FileLock(lock_path, is_singleton=False)
-        with lock:
+        with state_res.pipeline_write_lock():
             acquired.set()
             release.wait(timeout=10.0)
 
@@ -1123,7 +1123,7 @@ def test_lakehouse_maintenance_job_respects_pipeline_lock_and_preserves_active_f
             curated_keep_runs=2,
             lock_timeout_seconds=0.15,
         )
-        with pytest.raises(Timeout):
+        with pytest.raises(PipelineLockTimeoutError):
             lakehouse_maintenance_job.execute_in_process(
                 resources={
                     "paths": paths_res,
@@ -1259,7 +1259,7 @@ def test_empirical_snapshot_partitions_publish_and_blocking_checks(
     (config_dir / "settings.yaml").write_text(
         yaml.safe_dump(
             {
-                "state_path": "../data/metadata/state.sqlite",
+                "data_root": "../data",
                 "storage": {"backend": "ducklake"},
                 "analytics": {"as_of": "2026-11-19"},
                 "quality": {"max_critical_issuer_ratio": 0.10},
@@ -1274,9 +1274,7 @@ def test_empirical_snapshot_partitions_publish_and_blocking_checks(
         config_dir="config",
         data_root="data",
     )
-    state_res = StateStoreResource(
-        state_path=str(tmp_path / "data" / "metadata" / "state.sqlite")
-    )
+    state_res = StateStoreResource(data_root=str(tmp_path / "data"))
     storage_res = StorageResource(
         backend="ducklake",
         min_snapshot_age_seconds=0,
@@ -1330,11 +1328,9 @@ def test_empirical_snapshot_partitions_publish_and_blocking_checks(
 
 
 def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() -> None:
-    """TASK-06: defs registers Port 1/2/3 assets + RUNNING UTC schedules, and Docker isolates daemon vs read-only UI."""
+    """TASK-06: defs registers Port 1/3 assets + RUNNING UTC schedules, and Docker isolates daemon vs read-only UI."""
     from finintel.orchestration.assets import (
         PIPELINE_WRITE_POOL,
-        curated_pdf_rag_asset,
-        curated_pdf_rag_schedule,
         market_prices_eod_asset,
         market_prices_eod_schedule,
         regulatory_events_ledger_asset,
@@ -1345,7 +1341,6 @@ def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() 
     for asset_def in (
         market_prices_eod_asset,
         regulatory_events_ledger_asset,
-        curated_pdf_rag_asset,
     ):
         assert asset_def.op.pool == PIPELINE_WRITE_POOL
 
@@ -1365,11 +1360,6 @@ def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() 
         regulatory_events_ledger_schedule.default_status
         == dg.DefaultScheduleStatus.RUNNING
     )
-
-    assert sched_by_name["curated_pdf_rag_schedule"] == curated_pdf_rag_schedule
-    assert curated_pdf_rag_schedule.cron_schedule == "0 19 * * 6"
-    assert curated_pdf_rag_schedule.execution_timezone == "UTC"
-    assert curated_pdf_rag_schedule.default_status == dg.DefaultScheduleStatus.RUNNING
 
     compose = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text("utf-8"))
     services = compose["services"]
@@ -1391,11 +1381,14 @@ def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() 
     assert "dagster.postgres.yaml" in df_text
 
     # Zero host port collisions across all docker-compose services; Dagster uses /app/dagster_home
-    host_ports: list[str] = []
+    host_ports: list[tuple[str, str, str]] = []
     for svc_cfg in services.values():
         for mapping in svc_cfg.get("ports", []):
-            parts = str(mapping).split(":")
-            host_ports.append(parts[-2])
+            expanded = re.sub(r"\$\{[^}:]+:-([^}]+)\}", r"\1", str(mapping))
+            address, separator, protocol = expanded.partition("/")
+            parts = address.split(":")
+            host = ":".join(parts[:-2]) or "0.0.0.0"
+            host_ports.append((host, parts[-2], protocol if separator else "tcp"))
     assert len(host_ports) == len(set(host_ports)), (
         f"Duplicate host ports: {host_ports}"
     )

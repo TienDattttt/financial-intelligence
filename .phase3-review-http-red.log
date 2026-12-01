@@ -1,0 +1,15 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+____________ test_real_private_upload_score_and_metadata_integrity ____________
+tests\integration\test_phase3_private_credit_live.py:126: in test_real_private_upload_score_and_metadata_integrity
+    assert screened.json()["items"][0]["pe_ttm"] is not None
+E   assert None is not None
+============================== warnings summary ===============================
+tests/integration/test_phase3_private_credit_live.py::test_real_private_upload_score_and_metadata_integrity
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/integration/test_phase3_private_credit_live.py::test_real_private_upload_score_and_metadata_integrity
+1 failed, 1 warning in 7.68s

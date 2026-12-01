@@ -840,7 +840,7 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
     prices.filter(pl.col("trade_date") <= date(2025, 5, 10)).write_parquet(
         data_root / "market_prices" / "market_prices.parquet"
     )
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("r_dtd", "MANUAL", {}, None)
     from finintel.analytics.tables import build_analytics_tables

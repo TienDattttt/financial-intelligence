@@ -1,0 +1,22 @@
+..F.                                                                     [100%]
+================================== FAILURES ===================================
+_ test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring _
+tests\unit\test_layer4_ml_supervised.py:1373: in test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring
+    AnalyticsHandler(
+src\finintel\pipeline\analytics.py:230: in __call__
+    bundle = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1773: in run_incremental_analytics_transform
+    ml_artifacts = build_ml_artifacts(
+src\finintel\ml\tables.py:1020: in build_ml_artifacts
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:948: in train_distress_model
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:1009: in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:642: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+=========================== short test summary info ===========================
+FAILED tests/unit/test_layer4_ml_supervised.py::test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring
+1 failed, 3 passed, 27 deselected in 12.86s

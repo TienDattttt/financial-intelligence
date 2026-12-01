@@ -152,7 +152,13 @@ class AppStoreProtocol(Protocol):
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
     ) -> bool: ...
-    def revoke_all_sessions(self, *, user_id: UUID, revoked_at: datetime) -> int: ...
+    def revoke_all_sessions(
+        self,
+        *,
+        user_id: UUID,
+        revoked_at: datetime,
+        exclude_session_id: UUID | None = None,
+    ) -> int: ...
     def create_reset_token(self, token: ResetTokenRecord) -> None: ...
     def get_reset_token_by_hash(self, token_sha256: str) -> ResetTokenRecord | None: ...
     def mark_reset_token_used(self, reset_id: UUID, used_at: datetime) -> None: ...
@@ -409,11 +415,21 @@ class InMemoryAppStore:
             )
             return True
 
-    def revoke_all_sessions(self, *, user_id: UUID, revoked_at: datetime) -> int:
+    def revoke_all_sessions(
+        self,
+        *,
+        user_id: UUID,
+        revoked_at: datetime,
+        exclude_session_id: UUID | None = None,
+    ) -> int:
         with self._lock:
             count = 0
             for sid, sess in list(self._sessions.items()):
-                if sess.user_id == user_id and sess.revoked_at is None:
+                if (
+                    sess.user_id == user_id
+                    and sess.revoked_at is None
+                    and sid != exclude_session_id
+                ):
                     self._sessions[sid] = SessionRecord(
                         **{**sess.__dict__, "revoked_at": revoked_at}
                     )

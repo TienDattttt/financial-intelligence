@@ -949,6 +949,7 @@ def test_stress_test_def01_def05_risk01_dso_dio_cogs_clamp_and_regime_guards() -
     # 1. GM' = 0.90 + 0.20 = 1.10 > 1.0 -> Rev' - GP' < 0 -> clamped to COGS' = 0.0; DSO=+10d, DIO=+20d.
     shock = StressScenario(
         name="wc_and_cogs_clamp",
+        floating_debt_ratio=1.0,
         interest_rate_shock_bps=300.0,
         revenue_shock_pct=0.0,
         gross_margin_shock_pp=0.20,

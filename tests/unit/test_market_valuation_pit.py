@@ -139,8 +139,8 @@ def test_p2_6_valuation_join_asof_180d_tolerance_stops_stale_carryforward() -> N
     assert stale["pb_flag"] == "MISSING_EQUITY"
 
 
-def test_p2_6_model_markers_per_row_date_basis_pit_vs_fallback() -> None:
-    """Each model marker carries its own row-level date_basis (PIT_DISCLOSURE vs PERIOD_END_FALLBACK)."""
+def test_p2_6_model_markers_require_actual_disclosure_dates() -> None:
+    """A score without disclosure evidence must not appear at period end."""
     start = date(2023, 1, 2)
     sessions = [
         start + timedelta(days=i)
@@ -165,7 +165,7 @@ def test_p2_6_model_markers_per_row_date_basis_pit_vs_fallback() -> None:
             "relative_risk_lift": [6.0, 14.0],
         }
     )
-    # financial_periods only has 2023-03-31 -> 2023-06-30 must get PERIOD_END_FALLBACK!
+    # Only the first score has disclosure evidence. The later score is withheld.
     financial_periods = pl.DataFrame(
         {
             "issuer_id": ["HBC"],
@@ -182,9 +182,12 @@ def test_p2_6_model_markers_per_row_date_basis_pit_vs_fallback() -> None:
         ml_scores=ml_scores,
         financial_periods=financial_periods,
     )
-    assert len(overlay["model_markers"]) == 2
-    r4, r5 = overlay["model_markers"]
+    assert len(overlay["model_markers"]) == 1
+    (r4,) = overlay["model_markers"]
     assert r4["disclosure_date"] == date(2023, 4, 28)
     assert r4["date_basis"] == "PIT_DISCLOSURE"
-    assert r5["disclosure_date"] == date(2023, 6, 30)
-    assert r5["date_basis"] == "PERIOD_END_FALLBACK"
+    assert r4["risk_tier"] == "R4"
+    assert all(
+        marker["period_end_date"] != date(2023, 6, 30)
+        for marker in overlay["model_markers"]
+    )

@@ -271,10 +271,9 @@ def test_pit_valuation_mart_catalog_and_b03_extension_port_preservation(
     assert MANAGED_MART_CATALOG_TABLES.isdisjoint(EXTENSION_PORT_CATALOG_TABLES)
 
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -384,7 +383,6 @@ def test_pit_valuation_mart_catalog_and_b03_extension_port_preservation(
     try:
         ensure_ducklake_attached(
             con_ro,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -787,7 +785,7 @@ def _publish_v3_serving_snapshot(tmp_path: Path) -> tuple[Path, str]:
     ]
     manifest_df = pl.DataFrame(manifest_rows)
 
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     snap_id = "snap_v3_screener_001"
     run_id = "run_v3_screener_001"

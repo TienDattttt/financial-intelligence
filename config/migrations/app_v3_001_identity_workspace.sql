@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS user_consents (
     consent_id UUID PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     purpose TEXT NOT NULL CHECK (
-        purpose IN ('ACCOUNT_CORE', 'ALERT_NOTIFICATIONS', 'CROSS_BORDER_LLM_RAG')
+        purpose IN ('ACCOUNT_CORE', 'ALERT_NOTIFICATIONS')
     ),
     policy_version TEXT NOT NULL,
     granted BOOLEAN NOT NULL,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS user_audit_logs (
     action TEXT NOT NULL,
     resource_type TEXT NOT NULL DEFAULT '',
     resource_id TEXT NOT NULL DEFAULT '',
-    outcome TEXT NOT NULL DEFAULT 'SUCCESS' CHECK (outcome IN ('SUCCESS', 'FAILURE', 'DENIED')),
+    outcome TEXT NOT NULL DEFAULT 'SUCCESS' CHECK (outcome IN ('SUCCESS', 'FAILURE', 'DENIED', 'DELIVERY_FAILED')),
     ip_hash CHAR(64) NOT NULL DEFAULT '',
     metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

@@ -55,7 +55,7 @@ class _YamlModule(Protocol):
 
 @dataclass(frozen=True)
 class Settings:
-    state_path: Path
+    data_root: Path
     min_free_bytes: int
     tickers: tuple[str, ...]
     ingestion: Mapping[str, object] = field(default_factory=dict)
@@ -73,7 +73,7 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("Unable to read the YAML settings file.") from None
     if not isinstance(content, dict):
         raise ValueError("Settings must be a YAML mapping.")
-    state_path = content.get("state_path", "../data/metadata/state.sqlite")
+    raw_data_root = content.get("data_root", "../data")
     min_space = content.get("min_free_bytes", DEFAULT_MIN_FREE_BYTES)
     tickers = content.get("tickers", [])
     ingestion = content.get("ingestion", {})
@@ -81,8 +81,8 @@ def load_settings(path: Path) -> Settings:
     analytics = content.get("analytics", {})
     quality = content.get("quality", {})
     storage = content.get("storage", {})
-    if not isinstance(state_path, str) or not state_path.strip():
-        raise ValueError("state_path must be a nonempty path.")
+    if not isinstance(raw_data_root, str) or not raw_data_root.strip():
+        raise ValueError("data_root must be a nonempty path.")
     if type(min_space) is not int or min_space < 0:
         raise ValueError("min_free_bytes must be a non-negative integer.")
     if not isinstance(tickers, list) or any(
@@ -111,24 +111,18 @@ def load_settings(path: Path) -> Settings:
         raise ValueError("storage must be a YAML mapping.")
     env_data_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
     if env_data_root:
-        root_override = Path(env_data_root).resolve()
-        resolved_state = (root_override / "metadata" / "state.sqlite").resolve()
+        resolved_data_root = Path(env_data_root).resolve()
+    else:
+        resolved_data_root = (path.resolve().parent / raw_data_root).resolve()
+    if storage:
         merged_storage = dict(storage)
-        raw_cat = merged_storage.get("catalog")
-        merged_cat = dict(raw_cat) if isinstance(raw_cat, Mapping) else {}
-        merged_cat["sqlite_path"] = str(
-            (root_override / "metadata" / "ducklake_catalog.sqlite").resolve()
-        )
-        merged_storage["catalog"] = merged_cat
         merged_storage["data_path"] = str(
-            (root_override / "lakehouse" / "data").resolve()
+            (resolved_data_root / "lakehouse" / "data").resolve()
         )
         storage = merged_storage
-    else:
-        resolved_state = (path.resolve().parent / state_path).resolve()
 
     return Settings(
-        resolved_state,
+        resolved_data_root,
         min_space,
         tuple(tickers),
         ingestion,
@@ -191,7 +185,7 @@ def main(
         "--config",
         type=Path,
         default=Path("config/settings.yaml"),
-        help="YAML settings file. Relative state_path values resolve from this file's directory.",
+        help="YAML settings file. Relative data_root values resolve from this file's directory.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="Run the pipeline or replay selected stages.")
@@ -230,7 +224,7 @@ def main(
     except ValueError as error:
         parser.error(str(error))
 
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     root_logger = logging.getLogger("finintel")
     log_handler = logging.StreamHandler()
     log_handler.setFormatter(JsonFormatter())
@@ -246,8 +240,7 @@ def main(
     root_logger.addHandler(log_handler)
     try:
         if request is None:
-            if not store.path.exists():
-                store.initialize()
+            store.initialize()
             health_check(
                 store,
                 online=args.source == "fhsc",

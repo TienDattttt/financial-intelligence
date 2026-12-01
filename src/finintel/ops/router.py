@@ -36,6 +36,7 @@ from finintel.ops.qa_service import (
     OpsQaService,
     OpsQaStoreProtocol,
     OpsTicketRecord,
+    build_quarantine_seed_rows,
 )
 from finintel.ops.schemas import (
     AnomalyDriverItem,
@@ -48,6 +49,7 @@ from finintel.ops.schemas import (
     OpsIssuerSyncRequest,
     OpsIssuerSyncResponse,
     OpsQaQueueResponse,
+    OpsQaSyncResponse,
     OpsQuarantineTicketItem,
     OpsRevisionItem,
     OpsSubmitRevisionRequest,
@@ -523,14 +525,10 @@ def create_ops_router(
         audit = cast(AppStoreProtocol | None, get_audit_store())
         return OpsLifecycleService(store, audit_store=audit)
 
-    @router.get("/qa-queue", response_model=OpsQaQueueResponse)
-    def get_qa_queue(
-        status: Literal["OPEN", "IN_REVIEW", "RESOLVED"] | None = Query(default=None),
-        _user: AuthenticatedUser = Depends(require_ops),
-        cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
-        service: DashboardQueryService = Depends(get_query_service),
-    ) -> OpsQaQueueResponse:
-        qa_svc = _qa_service()
+    def _load_snapshot_quarantine_seed_rows(
+        cursor: duckdb.DuckDBPyConnection,
+        service: DashboardQueryService,
+    ) -> tuple[str | None, list[dict[str, object]]]:
         snap_id: str | None = None
         quarantine, issuers = pl.DataFrame(), pl.DataFrame()
         try:
@@ -566,33 +564,47 @@ def create_ops_router(
             ):
                 issuers = pl.read_parquet(issuer_path, columns=["issuer_id", "ticker"])
 
-        ticker_by_id: dict[str, str] = {}
-        if not issuers.is_empty():
-            for irow in issuers.to_dicts():
-                ticker_by_id[str(irow["issuer_id"])] = str(irow["ticker"])
+        q_dicts = quarantine.to_dicts() if not quarantine.is_empty() else []
+        i_dicts = issuers.to_dicts() if not issuers.is_empty() else []
+        return snap_id, build_quarantine_seed_rows(q_dicts, i_dicts)
 
-        seed_rows: list[dict[str, object]] = []
-        if not quarantine.is_empty():
-            for qrow in quarantine.to_dicts():
-                iid = str(qrow.get("issuer_id") or "")
-                enriched_row: dict[str, object] = dict(qrow)
-                enriched_row.setdefault("ticker", ticker_by_id.get(iid, iid))
-                if not enriched_row["ticker"]:
-                    enriched_row["ticker"] = iid
-                else:
-                    enriched_row["ticker"] = ticker_by_id.get(
-                        iid, str(enriched_row["ticker"])
-                    )
-                seed_rows.append(enriched_row)
+    @router.get("/qa-queue", response_model=OpsQaQueueResponse)
+    def get_qa_queue(
+        status: Literal["OPEN", "IN_REVIEW", "RESOLVED"] | None = Query(default=None),
+        _user: AuthenticatedUser = Depends(require_ops),
+        cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
+        service: DashboardQueryService = Depends(get_query_service),
+    ) -> OpsQaQueueResponse:
+        qa_svc = _qa_service()
+        snap_id: str | None = None
+        try:
+            with service.repository.snapshot_session(connection=cursor) as pinned:
+                snap_meta = pinned.get_snapshot_metadata(connection=cursor)
+                if snap_meta.get("snapshot_id") is not None:
+                    snap_id = str(snap_meta["snapshot_id"])
+        except FileNotFoundError:
+            pass
 
-        items = qa_svc.list_queue(
-            snapshot_quarantine_rows=seed_rows,
-            status=status,
-        )
+        items = qa_svc.list_queue(status=status)
         return OpsQaQueueResponse(
             snapshot_id=snap_id,
             total=len(items),
             items=[_to_ticket_item(t) for t in items],
+        )
+
+    @router.post("/qa-queue/sync", response_model=OpsQaSyncResponse)
+    def sync_qa_queue(
+        _user: AuthenticatedUser = Depends(require_ops),
+        _: None = Depends(verify_csrf_request),
+        cursor: duckdb.DuckDBPyConnection = Depends(get_db_cursor),
+        service: DashboardQueryService = Depends(get_query_service),
+    ) -> OpsQaSyncResponse:
+        qa_svc = _qa_service()
+        snap_id, seed_rows = _load_snapshot_quarantine_seed_rows(cursor, service)
+        synced = qa_svc.sync_quarantine_tickets(snapshot_quarantine_rows=seed_rows)
+        return OpsQaSyncResponse(
+            snapshot_id=snap_id,
+            synced_count=len(synced),
         )
 
     @router.post(

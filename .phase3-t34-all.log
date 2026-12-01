@@ -1,0 +1,55 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 13 items
+
+tests/unit/test_ml_phase3_contracts.py::test_actual_training_separates_early_stop_and_calibration_windows PASSED [  7%]
+tests/unit/test_ml_phase3_contracts.py::test_tt99_drift_breach_suppresses_published_probability PASSED [ 15%]
+tests/unit/test_ml_phase3_contracts.py::test_temporal_history_cannot_fall_back_to_random_cv PASSED [ 23%]
+tests/unit/test_ml_phase3_contracts.py::test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four PASSED [ 30%]
+tests/unit/test_ml_phase3_contracts.py::test_mode_b_requires_explicit_observation_cutoff PASSED [ 38%]
+tests/unit/test_ml_phase3_contracts.py::test_calibrator_cross_fits_only_on_purged_temporal_predecessors PASSED [ 46%]
+tests/unit/test_ml03b_universe_expansion.py::test_fhsc_adapter_checkpoint_resumes_from_next_page_after_throttle PASSED [ 53%]
+tests/unit/test_ml03b_universe_expansion.py::test_fhsc_adapter_checkpoint_scope_mismatch_and_symlink_rejection PASSED [ 61%]
+tests/unit/test_ml03b_universe_expansion.py::test_ingest_handler_resumes_after_throttle_across_restarts PASSED [ 69%]
+tests/unit/test_ml03b_universe_expansion.py::test_ingest_auto_detects_non_calendar_fiscal_years_and_transitions PASSED [ 76%]
+tests/unit/test_ml08_model_card.py::test_ml08_schema_and_b03_table_boundary_preserved PASSED [ 84%]
+tests/unit/test_ml08_model_card.py::test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card FAILED [ 92%]
+tests/unit/test_ml08_model_card.py::test_build_ml_artifacts_direct_emits_model_card_and_meta FAILED [100%]
+
+================================== FAILURES ===================================
+_ test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card _
+tests\unit\test_ml08_model_card.py:349: in test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card
+    bundle = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1749: in run_incremental_analytics_transform
+    ) = _train_ml_with_bundle(
+src\finintel\transform\incremental.py:1220: in _train_ml_with_bundle
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:944: in train_distress_model
+    raise ContractViolationError("Training labels must mature before holdout observation time.")
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:999: in train_distress_model
+    ???
+src\finintel\ml\supervised\train.py:649: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+__________ test_build_ml_artifacts_direct_emits_model_card_and_meta ___________
+tests\unit\test_ml08_model_card.py:574: in test_build_ml_artifacts_direct_emits_model_card_and_meta
+    artifacts = build_ml_artifacts(
+src\finintel\ml\tables.py:1026: in build_ml_artifacts
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:1125: in train_distress_model
+    all_cal_indices = np.flatnonzero(cal_mask).tolist()
+src\finintel\ml\supervised\train.py:245: in fit_margins
+    _, split_indices = _build_inner_oof_folds(temporal_frame, targets, calibration=True)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:649: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+=========================== short test summary info ===========================
+FAILED tests/unit/test_ml08_model_card.py::test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card
+FAILED tests/unit/test_ml08_model_card.py::test_build_ml_artifacts_direct_emits_model_card_and_meta
+======================== 2 failed, 11 passed in 30.95s ========================

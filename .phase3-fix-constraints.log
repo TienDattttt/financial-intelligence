@@ -1,0 +1,8 @@
+check_constraints: FAIL (7 violation(s)):
+  [blind-fill-null-zero] src/finintel/analytics/intermediates.py: tax = c(CURRENT_TAX) + c(DEFERRED_TAX).fill_null(0)
+  [blind-fill-null-zero] src/finintel/analytics/intermediates.py: .then(c(EQUITY) - c(NCI).fill_null(0))
+  [blind-fill-null-zero] src/finintel/analytics/merton_dtd.py: pl.when(zero_confirmed).then(0.0).otherwise(lt + _fc(_im.BONDS).fill_null(0.0))
+  [blind-fill-null-zero] src/finintel/analytics/ratios.py: c("total_cash_and_st_investments") + c(TRADE_RECEIVABLES).fill_null(0),
+  [queries-package-size] src/finintel/serving/queries/screener.py: serving/queries module has 1001 LOC (must be < 1000)
+  [legacy-module-net-growth] src/finintel/analytics/intermediates.py: Legacy file (1344 LOC) grew by +15 LOC (limit <= +10)
+  [module-crossed-1000-loc] src/finintel/serving/queries/screener.py: File grew from 981 to 1001 LOC (limit <= 1000)

@@ -1,9 +1,10 @@
-"""Unit tests for Wave 2 & Wave 3A security, observability, freshness, and Port 2 fixes."""
+"""Unit tests for Wave 2 & Wave 3A security, observability, and freshness fixes."""
 
 from __future__ import annotations
 
 import gzip
 import socket
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +12,7 @@ import httpx
 import pytest
 
 from finintel.exceptions import ContractViolationError
-from finintel.ingestion.curated_pdf_service import (
-    extract_pdf_candidates_from_raw_archive,
-)
 from finintel.ingestion.ssrf_guard import fetch_guarded_https_bytes
-from finintel.rag.pdf_catalog import PdfCandidate, download_curated_pdf
 from finintel.serving import observability as obs
 from finintel.serving.freshness import collect_data_freshness
 
@@ -52,42 +49,6 @@ def test_ssrf_guard_rejects_unsolicited_compressed_content_encoding() -> None:
                 "https://cafef.vn/du-lieu/bctc.chn",
                 client=client,
                 resolver=_public_resolver,
-            )
-    finally:
-        client.close()
-
-
-def test_pdf_catalog_download_sends_identity_and_rejects_compressed_encoding(
-    tmp_path: Path,
-) -> None:
-    cand = PdfCandidate(
-        issuer_id="FPT",
-        fiscal_year=2025,
-        fiscal_quarter=None,
-        statement_scope="CONSOLIDATED",
-        doc_type="AUDITED_ANNUAL_CONSOLIDATED",
-        title="BCTC hợp nhất kiểm toán năm 2025",
-        raw_url="https://cafef1.mediacdn.vn/Images/Uploaded/DuLieuDownload/2025/FPT_2025_KTHN.pdf",
-        source_url="https://cafef1.mediacdn.vn/Images/Uploaded/DuLieuDownload/2025/FPT_2025_KTHN.pdf",
-        archive_format="pdf",
-        row_index=0,
-    )
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        assert req.headers.get("accept-encoding") == "identity"
-        return httpx.Response(
-            200,
-            headers={"Content-Encoding": "br"},
-            content=b"%PDF-1.4 fake",
-        )
-
-    client = httpx.Client(
-        transport=httpx.MockTransport(handler), follow_redirects=False
-    )
-    try:
-        with pytest.raises(ContractViolationError, match="Content-Encoding"):
-            download_curated_pdf(
-                cand, output_root=tmp_path, cohort="TEST", client=client
             )
     finally:
         client.close()
@@ -143,11 +104,11 @@ def test_freshness_isolates_external_stores_and_prefers_local_ports(
     from finintel.serving import freshness
 
     fake_default_data = tmp_path / "data"
-    parent_pdfs = fake_default_data / "curated_pdfs"
-    parent_pdfs.mkdir(parents=True)
-    pl.DataFrame({"issuer_id": ["FPT", "VNM"]}).write_parquet(
-        parent_pdfs / "curated_pdfs_manifest.parquet"
-    )
+    parent_mp = fake_default_data / "market_prices"
+    parent_mp.mkdir(parents=True)
+    pl.DataFrame(
+        {"issuer_id": ["FPT"], "trade_date": [date(2026, 11, 20)]}
+    ).write_parquet(parent_mp / "market_prices.parquet")
     monkeypatch.setattr(freshness, "DEFAULT_DATA_ROOT", fake_default_data)
 
     sibling_store = tmp_path / "isolated_clone"
@@ -157,46 +118,17 @@ def test_freshness_isolates_external_stores_and_prefers_local_ports(
         published_at="2026-11-26T00:00:00Z",
         data_root=sibling_store,
     )
-    assert info["curated_pdfs_count"] == 0
+    assert info["market_prices_latest_trade_date"] is None
 
     child_universe = fake_default_data / "universe_600_800"
-    local_pdfs = child_universe / "curated_pdfs"
-    local_pdfs.mkdir(parents=True)
-    pl.DataFrame({"issuer_id": ["HPG"]}).write_parquet(
-        local_pdfs / "curated_pdfs_manifest.parquet"
-    )
+    local_mp = child_universe / "market_prices"
+    local_mp.mkdir(parents=True)
+    pl.DataFrame(
+        {"issuer_id": ["HPG"], "trade_date": [date(2026, 11, 25)]}
+    ).write_parquet(local_mp / "market_prices.parquet")
     child_info = collect_data_freshness(
         snapshot_id="snap_20261126T000000Z_test",
         published_at="2026-11-26T00:00:00Z",
         data_root=child_universe,
     )
-    assert child_info["curated_pdfs_count"] == 1
-
-
-def test_curated_pdf_service_fast_paths_cafef_bctc_html_without_scanning_fhsc_json(
-    tmp_path: Path,
-) -> None:
-    raw_root = tmp_path / "raw"
-    prov_dir = raw_root / "provenance"
-    prov_dir.mkdir(parents=True)
-    # Corrupt/unreadable JSON receipt that would fail or waste I/O if prov_dir were scanned
-    (prov_dir / "fhsc_0001.json").write_text("{}", encoding="utf-8")
-
-    cafef_dir = tmp_path / "raw_disclosures" / "cafef_bctc"
-    cafef_dir.mkdir(parents=True)
-    (cafef_dir / "HPG.html").write_text(
-        """
-        <table>
-          <tr>
-            <td>Báo cáo tài chính hợp nhất năm 2025 (đã kiểm toán)</td>
-            <td>CN/2025</td>
-            <td><a href="https://cafef1.mediacdn.vn/Images/Uploaded/DuLieuDownload/BCTC/HPG_2025_HNKT.pdf">Tải về</a></td>
-          </tr>
-        </table>
-        """,
-        encoding="utf-8",
-    )
-
-    found = extract_pdf_candidates_from_raw_archive(raw_root, tickers=["HPG"])
-    assert "HPG" in found
-    assert found["HPG"][0].fiscal_year == 2025
+    assert child_info["market_prices_latest_trade_date"] == date(2026, 11, 25)

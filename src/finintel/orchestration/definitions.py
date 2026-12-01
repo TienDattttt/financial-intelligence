@@ -25,7 +25,6 @@ from finintel.exceptions import (
     RateLimitOrCircuitOpenError,
     TransientSourceError,
 )
-from finintel.ingestion.curated_pdf_service import sync_curated_pdfs_from_archive
 from finintel.ingestion.market_prices_collector import (
     PoliteMarketPriceHttpClient,
     sync_incremental_market_prices,
@@ -48,9 +47,6 @@ from finintel.orchestration.assets import (
     PublishMartsConfig,
     _resolve_max_partitions_per_run,
     _resolve_confined_regulatory_events_path,
-    curated_pdf_rag_asset,
-    curated_pdf_rag_job,
-    curated_pdf_rag_schedule,
     downstream_publish_job,
     downstream_publish_sensor,
     ensure_pipeline_write_pool,
@@ -75,6 +71,17 @@ from finintel.orchestration.assets import (
 )
 from finintel.orchestration.checks import ALL_ASSET_CHECKS
 from finintel.orchestration.ops_reingest import ops_approved_reingest_sensor
+from finintel.orchestration.orphan_pipelines import (
+    corporate_bond_signals_asset,
+    corporate_bond_signals_job,
+    corporate_bond_signals_schedule,
+    issuer_lifecycle_sync_sensor,
+    private_credit_retention_purge_job,
+    private_credit_retention_purge_schedule,
+    vietcap_supplement_asset,
+    vietcap_supplement_job,
+    vietcap_supplement_schedule,
+)
 from finintel.orchestration.partitions import CORPORATE_TICKERS
 from finintel.orchestration.resources import (
     DisclosureFetcherResource,
@@ -88,7 +95,6 @@ from finintel.ports.regulatory import (
     REGULATORY_EVENTS_SCHEMA,
     validate_regulatory_events,
 )
-from finintel.storage.snapshot_publisher import pipeline_write_lock
 from finintel.transform.incremental import ML_MANIFEST_FILENAME
 
 MAX_FEED_RUN_REQUESTS_PER_TICK = 5
@@ -97,7 +103,7 @@ MAX_FEED_RUN_REQUESTS_PER_TICK = 5
 def _active_cooldown_reason(
     state_store: StateStore, *, now_utc: datetime, label: str
 ) -> dg.SkipReason | None:
-    if not state_store.path.is_file():
+    if not state_store.table_exists("disclosure_cooldowns"):
         return None
     for provider_key in _COOLDOWN_PROVIDER_KEYS:
         cooldown_until = state_store.active_disclosure_cooldown_until(
@@ -105,7 +111,7 @@ def _active_cooldown_reason(
         )
         if cooldown_until is not None:
             return dg.SkipReason(
-                f"Skipping {label}: SQLite cooldown active for "
+                f"Skipping {label}: PostgreSQL cooldown active for "
                 f"{provider_key!r} until {cooldown_until.isoformat()}."
             )
     return None
@@ -115,7 +121,7 @@ def _recent_unpublished_ingestion(
     instance: dg.DagsterInstance, store: StateStore, *, now_utc: datetime
 ) -> bool:
     """Give the publish sensor a turn between full ingestion batches."""
-    if not store.path.is_file():
+    if not store.table_exists("active_snapshot"):
         return False
     # Bound the pause so a disabled or failing publish sensor cannot stop ingest.
     interval = downstream_publish_sensor.minimum_interval_seconds or 60
@@ -552,7 +558,7 @@ def initial_ml_retrain_schedule(
 ) -> dg.RunRequest | dg.SkipReason:
     """Try the first supervised fit after financial data and labels arrive."""
     store = state.get_store()
-    if not store.path.is_file() or store.active_snapshot() is None:
+    if not store.table_exists("active_snapshot") or store.active_snapshot() is None:
         return dg.SkipReason("Waiting for financial data to be published.")
     if (paths.resolved_metadata_dir() / "ml_models" / ML_MANIFEST_FILENAME).is_file():
         return dg.SkipReason("An initial model is already available.")
@@ -762,9 +768,7 @@ def _exec_market_prices_eod_asset(
         raw_dir=data_root / "market_prices" / "raw",
         client=PoliteMarketPriceHttpClient(),
     )
-    with pipeline_write_lock(
-        state.pipeline_lock_path(), timeout=storage.resolve_lock_timeout()
-    ):
+    with state.pipeline_write_lock(timeout=storage.resolve_lock_timeout()):
         _write_parquet_atomic(merged, out_path)
     return dg.MaterializeResult(
         metadata={
@@ -820,46 +824,9 @@ def _exec_regulatory_events_ledger_asset(
         if all_cands
         else validate_regulatory_events(pl.DataFrame(schema=REGULATORY_EVENTS_SCHEMA))
     )
-    with pipeline_write_lock(
-        state.pipeline_lock_path(), timeout=storage.resolve_lock_timeout()
-    ):
+    with state.pipeline_write_lock(timeout=storage.resolve_lock_timeout()):
         _write_parquet_atomic(reg_df, out_path)
     return dg.MaterializeResult(metadata={"status": "SYNCED", "rows": reg_df.height})
-
-
-def _exec_curated_pdf_rag_asset(
-    context: dg.AssetExecutionContext,
-    paths: FinIntelPathsResource,
-    state: StateStoreResource,
-    storage: StorageResource,
-    disclosure_fetcher: DisclosureFetcherResource,
-) -> dg.MaterializeResult[None]:
-    _ = context
-    data_root = paths.resolved_data_root()
-    out_root = data_root / "curated_pdfs"
-    rag_dsn = os.getenv("FININTEL_RAG_PG_DSN", "").strip() or None
-    summary = sync_curated_pdfs_from_archive(
-        raw_root=paths.resolved_raw_root(),
-        output_root=out_root,
-        fetch_online=disclosure_fetcher.effective_fetch_online(),
-        parse_downloaded=True,
-        parsed_cache_dir=out_root / "parsed_cache",
-        index_to_pgvector=rag_dsn is not None,
-        rag_pg_dsn=rag_dsn,
-        manifest_lock_path=state.pipeline_lock_path(),
-        lock_timeout=storage.resolve_lock_timeout(),
-        state_store_path=state.get_store().path,
-    )
-    return dg.MaterializeResult(
-        metadata={
-            "scanned_receipts": summary.scanned_receipts,
-            "discovered_candidates": summary.discovered_candidates,
-            "downloaded_count": summary.downloaded_count,
-            "parsed_count": summary.parsed_count,
-            "indexed_count": summary.indexed_count,
-            "total_manifest_records": summary.total_manifest_records,
-        }
-    )
 
 
 ALL_ASSETS = [
@@ -872,7 +839,8 @@ ALL_ASSETS = [
 EXTENSION_PORT_ASSETS = [
     market_prices_eod_asset,
     regulatory_events_ledger_asset,
-    curated_pdf_rag_asset,
+    vietcap_supplement_asset,
+    corporate_bond_signals_asset,
 ]
 
 
@@ -882,9 +850,7 @@ def build_default_resources() -> dict[str, object]:
     if env_data_root:
         data_root_path = Path(env_data_root)
         paths_res = FinIntelPathsResource(data_root=str(data_root_path))
-        state_res = StateStoreResource(
-            state_path=str(data_root_path / "metadata" / "state.sqlite")
-        )
+        state_res = StateStoreResource(data_root=str(data_root_path))
     else:
         paths_res = FinIntelPathsResource()
         state_res = StateStoreResource()
@@ -908,8 +874,10 @@ defs = dg.Definitions(
         lakehouse_maintenance_job,
         market_prices_eod_job,
         regulatory_events_ledger_job,
-        curated_pdf_rag_job,
         snapshot_alert_delivery_job,
+        vietcap_supplement_job,
+        corporate_bond_signals_job,
+        private_credit_retention_purge_job,
     ],
     schedules=[
         seasonal_ingestion_schedule,
@@ -918,12 +886,15 @@ defs = dg.Definitions(
         lakehouse_maintenance_schedule,
         market_prices_eod_schedule,
         regulatory_events_ledger_schedule,
-        curated_pdf_rag_schedule,
+        vietcap_supplement_schedule,
+        corporate_bond_signals_schedule,
+        private_credit_retention_purge_schedule,
     ],
     sensors=[
         downstream_publish_sensor,
         bctc_disclosure_feed_sensor,
         ops_approved_reingest_sensor,
+        issuer_lifecycle_sync_sensor,
         snapshot_alert_delivery_sensor,
     ],
     resources=DEFAULT_RESOURCES,

@@ -306,7 +306,10 @@ def resolve_pit_screener_period_date(
     connection: duckdb.DuckDBPyConnection | None,
     as_of: date | None = None,
 ) -> date | None:
-    from finintel.serving.queries._helpers import resolve_latest_ratio_period
+    from finintel.serving.queries._helpers import (
+        compute_broad_annual_coverage,
+        resolve_latest_ratio_period,
+    )
 
     if period_end_date is not None:
         return period_end_date
@@ -316,14 +319,18 @@ def resolve_pit_screener_period_date(
             return None
         periods = pinned.read_table(
             RATIOS_TABLE,
-            columns=["period_end_date", "available_at"],
+            columns=["issuer_id", "period_end_date", "available_at"],
             filters={"statement_scope": statement_scope, "period_type": period_type},
             connection=connection,
         )
         known = periods.filter(
             (pl.col("available_at") <= as_of) & (pl.col("period_end_date") <= as_of)
-        )["period_end_date"].max()
-        return known if isinstance(known, date) else None
+        )
+        if period_type == "ANNUAL":
+            broad_dates, _ = compute_broad_annual_coverage(known)
+            return broad_dates[0] if broad_dates else None
+        latest = known["period_end_date"].max()
+        return latest if isinstance(latest, date) else None
     resolved_date, _ = resolve_latest_ratio_period(
         pinned,
         statement_scope=statement_scope,

@@ -246,21 +246,17 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
     assert len(card["case_studies"]) >= 6
     hbc_case = next(c for c in card["case_studies"] if c["ticker"] == "HBC")
     hbc_events = regulatory_events.filter(pl.col("issuer_id") == "HBC")
+    first_warning = hbc_events.filter(
+        pl.col("event_type").is_in(["CONTROL", "TRADING_RESTRICTION"])
+    )["event_date"].min()
+    first_delisting = hbc_events.filter(
+        pl.col("event_type").is_in(["FORCED_DELISTING", "SUSPENSION"])
+    )["event_date"].min()
+    assert isinstance(first_warning, date)
+    assert isinstance(first_delisting, date)
+    assert hbc_case["first_warning_or_control_date"] == first_warning.isoformat()
     assert (
-        hbc_case["first_warning_or_control_date"]
-        == hbc_events.filter(
-            pl.col("event_type").is_in(["CONTROL", "TRADING_RESTRICTION"])
-        )["event_date"]
-        .min()
-        .isoformat()
-    )
-    assert (
-        hbc_case["forced_delisting_or_suspension_date"]
-        == hbc_events.filter(
-            pl.col("event_type").is_in(["FORCED_DELISTING", "SUSPENSION"])
-        )["event_date"]
-        .min()
-        .isoformat()
+        hbc_case["forced_delisting_or_suspension_date"] == first_delisting.isoformat()
     )
     hbc_public_risk = bundle.ml_scores.filter(
         (pl.col("issuer_id") == "HBC")

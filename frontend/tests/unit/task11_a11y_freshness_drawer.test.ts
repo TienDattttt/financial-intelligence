@@ -88,7 +88,6 @@ describe("TASK-11: WAI-ARIA SegmentedControl, 3-tier Freshness strip, and Source
         bctc_latest_period_end_date: "2026-09-30",
         market_prices_latest_trade_date: "2026-11-24",
         regulatory_latest_event_date: "2026-11-18",
-        curated_pdfs_count: 42,
         extension_ports_digest: "deadbeef1234",
       },
       "2026-11-25T08:30:00Z",

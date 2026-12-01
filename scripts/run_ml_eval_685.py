@@ -1140,8 +1140,7 @@ def publish_production_685_snapshot(
     )
     updated_quality_summary = run_blocking_publish_audits(bundle, run_id=run_id)
 
-    state_db = publish_root / "metadata" / "state.sqlite"
-    state_store = StateStore(state_db)
+    state_store = StateStore(data_root=publish_root)
     state_store.initialize()
     latest_facts = build_latest_facts_table(clean_facts, as_of=as_of)
     filings_manifest = build_filings_manifest_snapshot(state_store, clean_facts)
@@ -1157,10 +1156,8 @@ def publish_production_685_snapshot(
     if market_prices_path.resolve() != px_dest.resolve():
         shutil.copy2(market_prices_path, px_dest)
 
-    catalog_path = publish_root / "metadata" / "ducklake_catalog.sqlite"
     lake_data_path = publish_root / "lakehouse" / "data"
     store = DuckLakeStore(
-        catalog_path=catalog_path,
         data_path=lake_data_path,
         state_store=state_store,
         keep_snapshots=2,
@@ -1169,7 +1166,7 @@ def publish_production_685_snapshot(
 
     # Ensure Extension Port tables exist in the DuckLake catalog BEFORE snapshot publish
     # inside pipeline_write_lock so DuckLake catalog writes never race (P2-7 / B-03).
-    with pipeline_write_lock(store.lock_path):
+    with pipeline_write_lock(state_store):
         con = store._open_rw_connection()
         try:
             con.register("_port_reg", regulatory_events)

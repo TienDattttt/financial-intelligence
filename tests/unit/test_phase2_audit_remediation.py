@@ -18,7 +18,6 @@ from finintel.analytics.stress_test import StressScenario, simulate_financial_st
 from finintel.analytics.tables import build_analytics_tables
 from finintel.pipeline.state_store import StateStore
 from finintel.serving.api import create_app
-from finintel.serving.freshness import format_composite_etag
 from finintel.serving.queries import EXCHANGES, Exchange
 from finintel.serving.queries._guards import (
     normalize_company_display_name,
@@ -42,7 +41,7 @@ def _publish_snapshot(
     tmp_path: Path, tables: dict[str, pl.DataFrame], snap_id: str = "snap_p2_001"
 ) -> tuple[Path, str]:
     data_root = tmp_path / "data_root"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = f"run_{snap_id}"
     state.start_run(run_id, "MANUAL", {"source": "test"}, None)
@@ -52,41 +51,6 @@ def _publish_snapshot(
     publisher.publish(snap_id, tables, run_id=run_id)
     state.finish_run(run_id, "SUCCEEDED", snap_id)
     return data_root, snap_id
-
-
-def test_d1_health_rag_available_and_etag_rotation(tmp_path: Path) -> None:
-    tables = _build_synthetic_v2_tables()
-    data_root, snap_id = _publish_snapshot(tmp_path, tables, "snap_d1_001")
-    base_etag = format_composite_etag(snap_id, data_root)
-
-    app_no_rag = create_app(data_root=data_root, valkey_url="")
-    with TestClient(app_no_rag) as client:
-        r_off = client.get("/api/v1/health")
-        assert r_off.status_code == 200
-        assert r_off.json()["rag_available"] is False
-        assert r_off.headers["ETag"] == base_etag
-
-    app_with_rag = create_app(
-        data_root=data_root,
-        valkey_url="",
-        rag_store=object(),
-        rag_investigator=object(),
-    )
-    with TestClient(app_with_rag) as client:
-        r_on = client.get("/api/v1/health")
-        assert r_on.status_code == 200
-        assert r_on.json()["rag_available"] is True
-        rag_etag = r_on.headers["ETag"]
-        assert rag_etag != base_etag
-        assert rag_etag.endswith(':rag1"')
-
-        # Stale ETag from rag_available=False must NOT return 304 when True
-        r_stale = client.get("/api/v1/health", headers={"If-None-Match": base_etag})
-        assert r_stale.status_code == 200
-
-        # Current :rag1 ETag returns 304
-        r_304 = client.get("/api/v1/health", headers={"If-None-Match": rag_etag})
-        assert r_304.status_code == 304
 
 
 def test_f7_l9_screener_exchange_risk_tiers_and_new_sorts(tmp_path: Path) -> None:
@@ -172,83 +136,88 @@ def test_d2_benchmarks_summary_empty_separate_returns_200(tmp_path: Path) -> Non
 
 
 def test_d3_annual_broad_coverage_filtering(tmp_path: Path) -> None:
-    tables = _build_synthetic_v2_tables()
-    base_issuers = tables["issuers.parquet"]
-    base_ratios = tables[RATIOS_TABLE]
-    base_ml = tables[ML_SCORES_TABLE]
-    base_rf = tables[RED_FLAGS_TABLE]
+    from uuid import uuid4
+    from finintel.analytics.tables import build_analytics_tables
+    from finintel.storage.ducklake_store import DuckLakeStore
+    from finintel.storage.schemas import ML_SCORES_SCHEMA
+    from tests.live_http import live_api
+    from tests.real_financial import AS_OF, SOURCE
 
-    fpt_issuer = base_issuers.filter(pl.col("ticker") == "FPT")
-    fpt_annual_2025 = base_ratios.filter(
-        (pl.col("issuer_id") == "FPT")
-        & (pl.col("period_type") == "ANNUAL")
-        & (pl.col("period_end_date") == date(2025, 12, 31))
+    issuers = (
+        pl.read_parquet(SOURCE / "curated/issuers.parquet")
+        .filter(pl.col("accounting_regime") == "CORPORATE")
+        .sort("ticker")
+        .head(80)
     )
-    fpt_annual_2024 = base_ratios.filter(
-        (pl.col("issuer_id") == "FPT")
-        & (pl.col("period_type") == "ANNUAL")
-        & (pl.col("period_end_date") == date(2024, 12, 31))
+    originals = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(
+            pl.col("issuer_id").is_in(issuers["issuer_id"].to_list())
+            & (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "ANNUAL")
+            & pl.col("period_end_date").is_in([date(2024, 12, 31), date(2025, 12, 31)])
+        )
+        .collect()
     )
-
-    extra_issuers: list[pl.DataFrame] = []
-    extra_ratios: list[pl.DataFrame] = []
-    for idx in range(24):
-        iid = f"C{idx:02d}"
-        extra_issuers.append(
-            fpt_issuer.with_columns(
-                pl.lit(iid).alias("issuer_id"), pl.lit(iid).alias("ticker")
-            )
-        )
-        extra_ratios.append(
-            fpt_annual_2025.with_columns(
-                pl.lit(iid).alias("issuer_id"), pl.lit(iid).alias("ticker")
-            )
-        )
-        extra_ratios.append(
-            fpt_annual_2024.with_columns(
-                pl.lit(iid).alias("issuer_id"), pl.lit(iid).alias("ticker")
-            )
-        )
-        if idx < 2:
-            # Off-calendar 2-issuer slice in 2026-06-30 must be filtered out
-            extra_ratios.append(
-                fpt_annual_2025.with_columns(
-                    pl.lit(iid).alias("issuer_id"),
-                    pl.lit(iid).alias("ticker"),
-                    pl.lit(date(2026, 6, 30)).alias("period_end_date"),
-                    pl.lit(2026).cast(pl.Int32).alias("fiscal_year"),
-                )
-            )
-
-    tables["issuers.parquet"] = pl.concat([base_issuers, *extra_issuers])
-    tables[RATIOS_TABLE] = pl.concat([base_ratios, *extra_ratios])
-    tables[ML_SCORES_TABLE] = base_ml
-    tables[RED_FLAGS_TABLE] = base_rf
-    data_root, _ = _publish_snapshot(tmp_path, tables, "snap_d3_001")
-    app = create_app(data_root=data_root, valkey_url="")
-
-    with TestClient(app) as client:
-        r_meta = client.get("/api/v2/meta/periods")
-        assert r_meta.status_code == 200
-        ann_periods = r_meta.json()["available_periods"]["CONSOLIDATED"]["ANNUAL"]
-        assert ann_periods == ["2025-12-31", "2024-12-31"]
-
-        r_sec = client.get(
-            "/api/v2/sectors/risk-summary", params={"period_type": "ANNUAL"}
-        )
-        assert r_sec.status_code == 200
-        assert r_sec.json()["period_end_date"] == "2025-12-31"
-
-        r_scr = client.get("/api/v1/screener", params={"period_type": "ANNUAL"})
-        assert r_scr.status_code == 200
-        assert r_scr.json()["period_end_date"] == "2025-12-31"
-
-        r_st = client.post(
+    older = originals.filter(pl.col("period_end_date") == date(2024, 12, 31))
+    older_ids = older["issuer_id"].unique().to_list()
+    newer_ids = (
+        originals.filter(
+            (pl.col("period_end_date") == date(2025, 12, 31))
+            & pl.col("issuer_id").is_in(older_ids)
+        )["issuer_id"]
+        .unique()
+        .sort()
+        .head(2)
+        .to_list()
+    )
+    assert len(older_ids) >= 20 and len(newer_ids) == 2
+    # A partial ingest contains two unchanged newer disclosures, while the wider
+    # annual cohort is still on the prior year. No financial observation is edited.
+    facts = pl.concat(
+        [
+            older,
+            originals.filter(
+                (pl.col("period_end_date") == date(2025, 12, 31))
+                & pl.col("issuer_id").is_in(newer_ids)
+            ),
+        ]
+    )
+    issuers = issuers.filter(pl.col("issuer_id").is_in(older_ids))
+    root = tmp_path / "actual_annual_coverage"
+    state = StateStore(data_root=root)
+    state.initialize()
+    state.start_run("actual-annual-coverage", "CLI_MANUAL", {}, None)
+    DuckLakeStore(
+        data_path=root / "lakehouse/data", state_store=state
+    ).publish_snapshot(
+        f"snap_annual_{uuid4().hex}",
+        {
+            "financial_facts.parquet": facts,
+            "issuers.parquet": issuers,
+            **build_analytics_tables(facts, issuers, as_of=AS_OF),
+            ML_SCORES_TABLE: pl.DataFrame(schema=ML_SCORES_SCHEMA),
+        },
+        run_id="actual-annual-coverage",
+    )
+    with live_api(root) as client:
+        meta = client.get("/api/v2/meta/periods")
+        assert meta.status_code == 200
+        assert meta.json()["available_periods"]["CONSOLIDATED"]["ANNUAL"] == [
+            "2024-12-31"
+        ]
+        for path in ("/api/v2/sectors/risk-summary", "/api/v1/screener"):
+            response = client.get(path, params={"period_type": "ANNUAL"})
+            assert response.status_code == 200
+            assert response.json()["period_end_date"] == "2024-12-31"
+        response = client.post(
             "/api/v1/stress-test",
-            json={"scenario_name": "Annual Check", "period_type": "ANNUAL"},
+            json={"scenario_name": "Annual coverage", "period_type": "ANNUAL"},
         )
-        assert r_st.status_code == 200
-        assert r_st.json()["period_end_date"] == "2025-12-31"
+        assert response.status_code == 200
+        assert response.json()["period_end_date"] == "2024-12-31"
 
 
 def test_d3_market_changes_annual_broad_coverage_and_yoy_span(tmp_path: Path) -> None:
@@ -704,7 +673,10 @@ def test_d8_near_zero_denominator_guards_layer4_and_layer5(tmp_path: Path) -> No
         }
     )
     stressed = simulate_financial_stress(
-        stress_in, StressScenario(name="bps200", interest_rate_shock_bps=200.0)
+        stress_in,
+        StressScenario(
+            name="bps200", interest_rate_shock_bps=200.0, floating_debt_ratio=1.0
+        ),
     ).row(0, named=True)
     assert stressed["stressed_borrowing_cost_ttm"] == pytest.approx(12_340_000.0)
     assert stressed["stressed_interest_coverage"] is None

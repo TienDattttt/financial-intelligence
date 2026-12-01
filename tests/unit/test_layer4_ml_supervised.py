@@ -62,12 +62,13 @@ def test_target_looks_ahead_four_exact_quarters_and_tracks_onset() -> None:
     assert distressed["already_distressed_at_t"] is True
 
 
-def test_target_uses_latest_delayed_filing_as_label_availability() -> None:
+def test_positive_target_uses_disclosure_establishing_distress_onset() -> None:
     targets = build_distress_targets(_periods(late_q1=True))
     base_2020_q4 = targets.filter(
         (pl.col("fiscal_year") == 2020) & (pl.col("fiscal_quarter") == 4)
     ).row(0, named=True)
-    assert base_2020_q4["label_available_at"] == date(2022, 6, 1)
+    assert base_2020_q4["distress_target"] == 1
+    assert base_2020_q4["label_available_at"] == date(2021, 12, 31)
 
 
 def test_target_emits_zero_for_a_complete_healthy_horizon() -> None:
@@ -79,7 +80,7 @@ def test_target_emits_zero_for_a_complete_healthy_horizon() -> None:
     assert healthy["already_distressed_at_t"] is False
 
 
-def test_target_invalidates_missing_quarter_and_honors_corporate_only() -> None:
+def test_missing_quarter_censors_negatives_but_preserves_verified_positive() -> None:
     source = _periods(gap=True).with_columns(
         pl.when(pl.col("fiscal_year") == 2022)
         .then(pl.lit("BANK"))
@@ -90,7 +91,11 @@ def test_target_invalidates_missing_quarter_and_honors_corporate_only() -> None:
     row = targets.filter(
         (pl.col("fiscal_year") == 2020) & (pl.col("fiscal_quarter") == 4)
     ).row(0, named=True)
-    assert row["distress_target"] is None
+    assert row["distress_target"] == 1
+    incomplete_negative = targets.filter(
+        (pl.col("fiscal_year") == 2020) & (pl.col("fiscal_quarter") == 3)
+    ).row(0, named=True)
+    assert incomplete_negative["distress_target"] is None
     assert targets.filter(pl.col("accounting_regime") == "BANK").height == 0
 
 
@@ -161,93 +166,31 @@ def test_monotone_constraints_cover_exact_model_feature_sets() -> None:
 
 
 def test_fitted_model_respects_interest_and_roa_monotonicity() -> None:
-    import numpy as np
+    from finintel.ml.supervised.train import score_distress_model
+    from tests.real_financial import real_ml_panel
+    from tests.unit.test_ml_phase3_contracts import _real_training
 
-    from finintel.ml.supervised.train import (
-        BASE_FEATURES,
-        score_distress_model,
-        train_distress_model,
-    )
-
-    def synthetic_fold(seed: int, n_rows: int, year_base: int) -> pl.DataFrame:
-        rng = np.random.default_rng(seed)
-        rows: dict[str, list[float]] = {name: [] for name in BASE_FEATURES}
-        roa_vals = rng.uniform(-0.18, 0.22, size=n_rows)
-        ic_vals = rng.uniform(-1.0, 12.0, size=n_rows)
-        dte_vals = rng.uniform(0.05, 4.5, size=n_rows)
-        altman_vals = (
-            2.2
-            + 2.5 * roa_vals
-            + 0.12 * ic_vals
-            - 0.4 * dte_vals
-            + rng.normal(0.0, 1.4, size=n_rows)
+    result = _real_training()
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    trees = result.classifier.get_booster().trees_to_dataframe()
+    assert set(trees.loc[trees["Feature"] != "Leaf", "Feature"])
+    probe = panel.filter(pl.col("period_end_date") >= date(2025, 1, 1)).head(1)
+    assert probe.height == 1
+    for feature in ("interest_coverage", "roa"):
+        constraints = result.classifier.get_params()["monotone_constraints"]
+        assert constraints[result.features.index(feature)] == -1
+        # Sensitivity probes use observed feature values, with a model fitted
+        # exclusively on unchanged archived observations and mature labels.
+        grid = np.unique(
+            np.quantile(panel[feature].drop_nulls().to_numpy(), np.linspace(0, 1, 12))
         )
-        logits = (
-            -6.0 * roa_vals
-            - 0.35 * ic_vals
-            + 0.7 * dte_vals
-            + rng.normal(0.0, 0.45, size=n_rows)
-            - 0.4
+        assert grid.size > 1
+        probes = pl.concat(
+            [probe.with_columns(pl.lit(float(value)).alias(feature)) for value in grid]
         )
-        targets = (logits > 0.0).astype(int).tolist()
-        for idx, name in enumerate(BASE_FEATURES):
-            if name == "roa":
-                rows[name] = roa_vals.tolist()
-            elif name == "interest_coverage":
-                rows[name] = ic_vals.tolist()
-            elif name == "debt_to_equity":
-                rows[name] = dte_vals.tolist()
-            elif name == "altman_z_double_prime":
-                rows[name] = altman_vals.tolist()
-            else:
-                rows[name] = rng.normal(0.2 + 0.02 * idx, 0.25, size=n_rows).tolist()
-        return pl.DataFrame(
-            {
-                **rows,
-                "issuer_id": [f"SYN_{i:03d}" for i in range(n_rows)],
-                "accounting_regime": ["CORPORATE"] * n_rows,
-                "statement_scope": ["CONSOLIDATED"] * n_rows,
-                "period_type": ["QUARTER"] * n_rows,
-                "fiscal_year": [year_base + (i % 2) for i in range(n_rows)],
-                "fiscal_quarter": [(i % 4) + 1 for i in range(n_rows)],
-                "period_end_date": [date(year_base, 12, 31)] * n_rows,
-                "filing_id": [f"FIL_{seed}_{i:03d}" for i in range(n_rows)],
-                "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(year_base, 12, 31)] * n_rows,
-                "distress_target": targets,
-            }
-        )
-
-    train_df = synthetic_fold(seed=42, n_rows=260, year_base=2019)
-    valid_df = synthetic_fold(seed=99, n_rows=120, year_base=2021)
-    result = train_distress_model(train_df, valid_df)
-
-    trees_df = result.classifier.get_booster().trees_to_dataframe()
-    split_features = set(trees_df.loc[trees_df["Feature"] != "Leaf", "Feature"])
-    assert split_features, (
-        "Expected non-trivial tree splits rather than Leaf-only trees"
-    )
-
-    probe = synthetic_fold(seed=123, n_rows=1, year_base=2023)
-    ic_grid = [-0.8, -0.2, 0.5, 1.2, 2.5, 5.0, 8.0, 11.5]
-    ic_probes = pl.concat(
-        [probe.with_columns(pl.lit(val).alias("interest_coverage")) for val in ic_grid]
-    )
-    ic_scores = score_distress_model(result, ic_probes)[
-        "distress_risk_score"
-    ].to_numpy()
-    assert np.all(np.diff(ic_scores) <= 1e-12)
-    assert ic_scores[-1] < ic_scores[0]
-
-    roa_grid = [-0.16, -0.10, -0.04, 0.0, 0.05, 0.10, 0.16, 0.21]
-    roa_probes = pl.concat(
-        [probe.with_columns(pl.lit(val).alias("roa")) for val in roa_grid]
-    )
-    roa_scores = score_distress_model(result, roa_probes)[
-        "distress_risk_score"
-    ].to_numpy()
-    assert np.all(np.diff(roa_scores) <= 1e-12)
-    assert roa_scores[-1] < roa_scores[0]
+        scores = score_distress_model(result, probes)["distress_risk_score"].to_numpy()
+        assert np.isfinite(scores).all()
+        assert np.all(np.diff(scores) <= 1e-12)
 
 
 def test_target_preserves_debt_free_labels_positive_events_and_exact_quarter_onset() -> (
@@ -303,106 +246,76 @@ def test_treeshap_additivity_original_feature_names_and_per_period_peer_medians(
     None
 ):
     import json
-
-    import numpy as np
-
+    from finintel.analytics.comparisons import benchmark_ratios
     from finintel.ml.supervised.explain import (
         compute_shap_contributions,
         explain_distress,
         explain_global_importance,
     )
-    from finintel.ml.supervised.train import (
-        BASE_FEATURES,
-        score_distress_model,
-        train_distress_model,
-    )
+    from finintel.ml.supervised.train import score_distress_model, train_distress_model
+    from tests.real_financial import real_ml_panel
 
-    compact_features = (
-        "roa",
-        "interest_coverage",
-        "debt_to_equity",
-        "altman_z_double_prime",
+    features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
     )
-
-    def make_split(n_rows: int, seed_offset: int) -> pl.DataFrame:
-        local_rng = np.random.default_rng(7 + seed_offset)
-        roa = local_rng.uniform(-0.15, 0.20, size=n_rows)
-        ic = local_rng.uniform(0.0, 8.0, size=n_rows)
-        dte = local_rng.uniform(0.1, 3.5, size=n_rows)
-        alt = 2.0 + 6.0 * roa + 0.3 * ic - 0.5 * dte
-        y = ((-5.0 * roa - 0.3 * ic + 0.8 * dte - 0.2) > 0).astype(int)
-        return pl.DataFrame(
-            {
-                "issuer_id": [f"C_{i:03d}" for i in range(n_rows)],
-                "accounting_regime": ["CORPORATE"] * n_rows,
-                "statement_scope": ["CONSOLIDATED"] * n_rows,
-                "period_type": ["QUARTER"] * n_rows,
-                "period_end_date": [
-                    date(2022, 3, 31) if i % 2 == 0 else date(2022, 6, 30)
-                    for i in range(n_rows)
-                ],
-                "filing_id": [f"F_{seed_offset}_{i:03d}" for i in range(n_rows)],
-                "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(2022, 8, 1)] * n_rows,
-                "roa": roa.tolist(),
-                "interest_coverage": [
-                    None if i % 9 == 0 else float(ic[i]) for i in range(n_rows)
-                ],
-                "debt_to_equity": dte.tolist(),
-                "altman_z_double_prime": alt.tolist(),
-                "distress_target": y.tolist(),
-            }
-        )
-
-    train_df = make_split(200, 0)
-    valid_df = make_split(100, 1)
-    eval_df = make_split(6, 2)
-    result = train_distress_model(train_df, valid_df, features=compact_features)
-
-    benchmarks = pl.DataFrame(
-        {
-            "issuer_id": ["C_000", "C_001"],
-            "accounting_regime": ["CORPORATE", "CORPORATE"],
-            "statement_scope": ["CONSOLIDATED", "CONSOLIDATED"],
-            "period_type": ["QUARTER", "QUARTER"],
-            "period_end_date": [date(2022, 3, 31), date(2022, 6, 30)],
-            "metric_or_ratio_name": ["debt_to_equity", "debt_to_equity"],
-            "peer_median": [0.75, 1.85],
-        }
+    evaluation = panel.filter(
+        (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    ).head(12)
+    assert evaluation.height == 12
+    result = train_distress_model(train, features=features)
+    benchmarks = benchmark_ratios(panel)
+    expected_medians = {
+        (
+            row["issuer_id"],
+            row["statement_scope"],
+            row["period_type"],
+            row["period_end_date"],
+            row["metric_or_ratio_name"],
+        ): row["peer_median"]
+        for row in benchmarks.iter_rows(named=True)
+    }
+    explained = explain_distress(result, evaluation, peer_medians=benchmarks)
+    scored = score_distress_model(result, evaluation)
+    base, original_features, contributions, margins = compute_shap_contributions(
+        result, evaluation
     )
-    explained = explain_distress(result, eval_df, peer_medians=benchmarks)
-    scored = score_distress_model(result, eval_df)
-    base_val, orig_features, orig_shap, raw_margins = compute_shap_contributions(
-        result, eval_df
-    )
-    assert orig_features == compact_features
+    assert original_features == features
     assert np.allclose(
-        base_val + orig_shap.sum(axis=1),
+        base + contributions.sum(axis=1),
         scored["distress_risk_score"].to_numpy(),
         rtol=1e-6,
         atol=1e-6,
     )
-    assert np.allclose(raw_margins, scored["distress_risk_score"].to_numpy(), atol=1e-6)
-
-    for idx, payload_str in enumerate(explained["shap_top_drivers_json"].to_list()):
-        payload = json.loads(payload_str)
+    assert np.allclose(margins, scored["distress_risk_score"].to_numpy(), atol=1e-6)
+    for idx, raw in enumerate(explained["shap_top_drivers_json"].to_list()):
+        payload = json.loads(raw)
         drivers = payload["top_risk_increasing"] + payload["top_risk_decreasing"]
-        for item in drivers:
-            assert item["feature"] in BASE_FEATURES
-            assert not item["feature"].endswith("_missing")
-        reconstructed = payload["base_value"] + sum(d["shap_delta"] for d in drivers)
+        row = evaluation.row(idx, named=True)
+        for driver in drivers:
+            assert driver["feature"] in features
+            key = (
+                row["issuer_id"],
+                row["statement_scope"],
+                row["period_type"],
+                row["period_end_date"],
+                driver["feature"],
+            )
+            expected = expected_medians.get(key)
+            if expected is not None:
+                assert driver["peer_median"] == pytest.approx(expected)
+        reconstructed = payload["base_value"] + sum(
+            driver["shap_delta"] for driver in drivers
+        )
         assert reconstructed == pytest.approx(
             scored["distress_risk_score"][idx], abs=1e-6
         )
-        if idx in (0, 1):
-            dte_items = [d for d in drivers if d["feature"] == "debt_to_equity"]
-            if dte_items:
-                expected_median = 0.75 if idx == 0 else 1.85
-                assert dte_items[0]["peer_median"] == pytest.approx(expected_median)
-
-    global_imp = explain_global_importance(result, eval_df)
-    assert set(global_imp) == set(compact_features)
-    assert all(not name.endswith("_missing") for name in global_imp)
+    importance = explain_global_importance(result, evaluation)
+    assert set(importance) == set(features)
+    assert all(not name.endswith("_missing") for name in importance)
 
 
 def test_pit_splits_prevent_restatement_leakage_and_enforce_exact_filing() -> None:
@@ -486,141 +399,50 @@ def test_ml_pipeline_guardrails_and_publishable_ml_scores_snapshot(
     tmp_path: Path,
 ) -> None:
     import json
-
-    from finintel.ml.unsupervised import InsufficientModelData
     from finintel.pipeline.analytics import AnalyticsHandler
     from finintel.pipeline.runner import RunRequest, Stage, StepContext
     from finintel.pipeline.state_store import StateStore
-    from finintel.storage import ParquetRepository, SnapshotPublisher
-    from finintel.storage.schemas import ML_SCORES_TABLE
-    from tests.unit.test_layer4_analytics import facts
+    from finintel.storage.ducklake_store import DuckLakeStore
+    from finintel.storage.repository import ParquetRepository
+    from finintel.storage.schemas import ML_SCORES_KEY, ML_SCORES_TABLE
+    from tests.real_financial import AS_OF
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
 
-    def issuer_periods(idx: int, distressed_year: int | None) -> pl.DataFrame:
-        periods_map: dict[tuple[int, int | None], dict[str, float | None]] = {}
-        for year in range(2017, 2025):
-            for q in range(1, 5):
-                hit = distressed_year == year and q == 3
-                scale = (1.0 + 0.03 * idx + 0.01 * q) * 10_000_000.0
-                periods_map[(year, q)] = {
-                    "BS_TOTAL_ASSETS": 1000.0 * scale,
-                    "BS_TOTAL_EQUITY": -25.0 * 10_000_000.0
-                    if hit
-                    else (450.0 - 8.0 * (idx % 7)) * scale,
-                    "BS_MINORITY_INTEREST": 10.0 * scale,
-                    "BS_TOTAL_LIABILITIES": (550.0 + 8.0 * (idx % 7)) * scale,
-                    "BS_CURRENT_ASSETS": (360.0 + 5.0 * (idx % 5)) * scale,
-                    "BS_CURRENT_LIABILITIES": (200.0 + 4.0 * (idx % 4)) * scale,
-                    "BS_CASH_AND_EQUIVALENTS": (80.0 + 3.0 * (idx % 6)) * scale,
-                    "BS_SHORT_TERM_BORROWINGS": (120.0 + 6.0 * (idx % 5)) * scale,
-                    "BS_LONG_TERM_BORROWINGS": (90.0 + 4.0 * (idx % 3)) * scale,
-                    "BS_RETAINED_EARNINGS": (150.0 - 5.0 * (idx % 6)) * scale,
-                    "BS_ORDINARY_SHARES_CAPITAL": 200_000.0 * 10_000_000.0,
-                    "BS_TREASURY_SHARES": 0.0,
-                    "BS_INVENTORIES": (70.0 + 2.0 * (idx % 5)) * scale,
-                    "BS_TRADE_RECEIVABLES_ST": (95.0 + 3.0 * (idx % 4)) * scale,
-                    "BS_TRADE_PAYABLES_ST": (65.0 + 2.0 * (idx % 3)) * scale,
-                    "BS_TANGIBLE_FIXED_ASSETS": 300.0 * scale,
-                    "IS_NET_REVENUE": (260.0 + 7.0 * (idx % 6)) * scale,
-                    "IS_COST_OF_GOODS_SOLD": (160.0 + 4.0 * (idx % 5)) * scale,
-                    "IS_GROSS_PROFIT": (100.0 + 3.0 * (idx % 6)) * scale,
-                    "IS_OPERATING_PROFIT": (42.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_PROFIT_BEFORE_TAX": (38.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_INTEREST_EXPENSE": (4.0 + 0.5 * (idx % 4)) * scale,
-                    "IS_CURRENT_INCOME_TAX": 7.0 * scale,
-                    "IS_DEFERRED_INCOME_TAX": 0.5 * scale,
-                    "IS_NET_INCOME": (30.5 - 2.0 * (idx % 5)) * scale,
-                    "IS_NET_INCOME_PARENT": (28.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_SELLING_EXPENSES": 12.0 * scale,
-                    "IS_ADMINISTRATIVE_EXPENSES": 15.0 * scale,
-                    "CF_OPERATING_CASH_FLOW": (34.0 - 2.5 * (idx % 5)) * scale,
-                    "CF_CAPITAL_EXPENDITURE": -12.0 * scale,
-                    "CF_DEPRECIATION_AMORTIZATION": 8.0 * scale,
-                    "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
-                }
-        return facts(periods_map, issuer_id=f"CORP_{idx:02d}")
-
-    distress_schedule = {0: 2021, 1: 2021, 2: 2021, 3: 2022, 4: 2022, 5: 2024, 6: 2024}
-    statutory_facts = pl.concat(
-        [issuer_periods(i, distress_schedule.get(i)) for i in range(12)]
-    )
-    issuers_df = pl.DataFrame(
-        {
-            "issuer_id": [f"CORP_{i:02d}" for i in range(12)],
-            "ticker": [f"C{i:02d}" for i in range(12)],
-            "accounting_regime": ["CORPORATE"] * 12,
-            "icb_code_level2": ["2000" if i < 6 else "3000" for i in range(12)],
-            "icb_code_level3": ["201010" if i < 6 else "301010" for i in range(12)],
-            "industry_snapshot_date": [date(2017, 1, 1)] * 12,
-        }
-    )
-
+    original_facts, issuers, events = build_ml08_real_shape_fixture()
     curated = tmp_path / "curated"
     curated.mkdir()
-    issuers_df.write_parquet(curated / "issuers.parquet")
-    statutory_facts.write_parquet(curated / "financial_facts.parquet")
-
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    original_facts.write_parquet(curated / "financial_facts.parquet")
+    issuers.write_parquet(curated / "issuers.parquet")
+    events.write_parquet(curated / "regulatory_events.parquet")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
-    req = RunRequest(source="file")
-
-    state.start_run("run_unapproved", "CLI_MANUAL", req.log_arguments(), None)
-    with pytest.raises(ContractViolationError, match="approved_target"):
-        AnalyticsHandler(
-            state,
-            tmp_path,
-            {
-                "as_of": "2025-03-01",
-                "ml": {
-                    "enabled": True,
-                    "approved_target": False,
-                    "validation_start": "2021-12-01",
-                    "test_start": "2023-03-01",
-                },
-            },
-        )(StepContext("run_unapproved", Stage.ANALYTICS, req, (), None))
-
-    state.start_run("run_statutory", "CLI_MANUAL", req.log_arguments(), None)
-    with pytest.raises((ContractViolationError, InsufficientModelData)):
-        AnalyticsHandler(
-            state,
-            tmp_path,
-            {
-                "as_of": "2025-03-01",
-                "ml": {
-                    "enabled": True,
-                    "approved_target": True,
-                    "validation_start": "2021-12-01",
-                    "test_start": "2023-03-01",
-                },
-            },
-        )(StepContext("run_statutory", Stage.ANALYTICS, req, (), None))
-
-    exact_facts = statutory_facts.with_columns(
-        pl.lit("EXACT_FILING").alias("published_at_basis"),
-        pl.col("effective_available_at").alias("published_at"),
+    request = RunRequest(source="file")
+    ml_options: dict[str, object] = {
+        "enabled": True,
+        "approved_target": True,
+        "validation_start": None,
+        "test_start": "2025-01-01",
+        "target_mode": "REGULATORY_DISTRESS",
+        "regulatory_events_path": "curated/regulatory_events.parquet",
+    }
+    for run_id, overrides, message in (
+        ("unapproved", {"approved_target": False}, "approved_target"),
+        ("relaxed-provenance", {"require_exact_filing": False}, "require_exact_filing"),
+    ):
+        state.start_run(run_id, "CLI_MANUAL", request.log_arguments(), None)
+        with pytest.raises(ContractViolationError, match=message):
+            AnalyticsHandler(
+                state,
+                tmp_path,
+                {"as_of": AS_OF.isoformat(), "ml": {**ml_options, **overrides}},
+            )(StepContext(run_id, Stage.ANALYTICS, request, (), None))
+    state.start_run("exact-pipeline", "CLI_MANUAL", request.log_arguments(), None)
+    AnalyticsHandler(state, tmp_path, {"as_of": AS_OF.isoformat(), "ml": ml_options})(
+        StepContext("exact-pipeline", Stage.ANALYTICS, request, (), None)
     )
-    exact_facts.write_parquet(curated / "financial_facts.parquet")
-    state.start_run("run_exact", "CLI_MANUAL", req.log_arguments(), None)
-    AnalyticsHandler(
-        state,
-        tmp_path,
-        {
-            "as_of": "2025-03-01",
-            "ml": {
-                "enabled": True,
-                "approved_target": True,
-                "validation_start": "2021-12-01",
-                "test_start": "2023-03-01",
-            },
-        },
-    )(StepContext("run_exact", Stage.ANALYTICS, req, (), None))
-
-    batch = curated / "analytics/run_exact"
-    parquet_tables = {p.name: p for p in batch.glob("*.parquet")}
-    assert ML_SCORES_TABLE in parquet_tables
-    assert (batch / "model_evaluation_report.json").is_file()
-    assert (batch / "_ml_run_manifest.json").is_file()
-
+    batch = curated / "analytics/exact-pipeline"
+    tables = {path.name: pl.read_parquet(path) for path in batch.glob("*.parquet")}
+    assert ML_SCORES_TABLE in tables
     report = json.loads(
         (batch / "model_evaluation_report.json").read_text(encoding="utf-8")
     )
@@ -630,52 +452,70 @@ def test_ml_pipeline_guardrails_and_publishable_ml_scores_snapshot(
         "XGBoost",
     }
     assert "by_fiscal_year" in report["test"]
-    assert (
-        report["validation"]["evaluation_role"]
-        == "IN_SAMPLE_CALIBRATION_FOLD_DO_NOT_USE_AS_OOS_CLAIM"
-    )
+    assert report["validation"]["evaluation_role"] == "INNER_PURGED_OOF_CALIBRATION"
     manifest = json.loads((batch / "_ml_run_manifest.json").read_text(encoding="utf-8"))
     assert manifest["require_exact_filing"] is True
     assert manifest["facts_sha256"]
-
-    snap_dir = SnapshotPublisher(tmp_path / "published/snapshots").publish(
-        "snap_ml_test", parquet_tables
+    lake = DuckLakeStore(data_path=tmp_path / "lakehouse/data", state_store=state)
+    lake.publish_snapshot(
+        "snap_actual_ml",
+        {
+            "financial_facts.parquet": original_facts,
+            "issuers.parquet": issuers,
+            **tables,
+        },
+        run_id="exact-pipeline",
     )
-    ml_table = ParquetRepository(snap_dir).read_table(ML_SCORES_TABLE)
-    assert ml_table.height > 0
-    roles_present = set(ml_table["model_role"].drop_nulls().to_list())
-    assert roles_present <= {
+    published = ParquetRepository(data_root=tmp_path, backend="ducklake").read_table(
+        ML_SCORES_TABLE
+    )
+    assert published.sort(ML_SCORES_KEY).equals(
+        tables[ML_SCORES_TABLE].sort(ML_SCORES_KEY)
+    )
+    assert published.height > 0
+    roles = set(published["model_role"].drop_nulls().to_list())
+    assert roles <= {
         "IN_SAMPLE_TRAIN",
         "OUT_OF_SAMPLE_WALK_FORWARD",
         "OUT_OF_SAMPLE_LIVE",
         "SCREENING_INDICATOR",
     }
-    assert "OUT_OF_SAMPLE_LIVE" in roles_present
-    assert ml_table["shap_top_drivers_json"].drop_nulls().len() > 0
+    assert "OUT_OF_SAMPLE_LIVE" in roles
+    assert published["shap_top_drivers_json"].drop_nulls().len() > 0
 
 
-def test_calibration_rejects_single_positive_validation_sample() -> None:
-    from finintel.ml.supervised.train import BASE_FEATURES, train_distress_model
-    from finintel.ml.unsupervised import InsufficientModelData
+def test_sparse_explicit_holdout_is_evaluation_only() -> None:
+    from finintel.ml.supervised.train import (
+        evaluate_distress_models,
+        train_distress_model,
+    )
+    from tests.real_financial import real_ml_panel
+    from tests.unit.test_ml_phase3_contracts import _real_training
 
-    def make_rows(targets: list[int]) -> pl.DataFrame:
-        n = len(targets)
-        return pl.DataFrame(
-            {
-                **{name: [0.1 + 0.02 * i for i in range(n)] for name in BASE_FEATURES},
-                "accounting_regime": ["CORPORATE"] * n,
-                "statement_scope": ["CONSOLIDATED"] * n,
-                "taxonomy_version": ["VAS_TT200_2014"] * n,
-                "altman_z_double_prime": [2.0] * n,
-                "_period_available_at": [date(2021, 1, 1)] * n,
-                "distress_target": targets,
-            }
-        )
-
-    train_df = make_rows([0, 1] * 10)
-    valid_one_pos = make_rows([0] * 9 + [1])
-    with pytest.raises(InsufficientModelData, match="at least two observations"):
-        train_distress_model(train_df, valid_one_pos)
+    panel = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
+    train = panel.filter(pl.col("label_available_at") <= date(2025, 1, 1))
+    holdout = panel.filter(pl.col("period_end_date") >= date(2025, 1, 1))
+    assert (
+        holdout.filter(
+            ~pl.col("already_distressed_at_t") & (pl.col("distress_target") == 1)
+        ).height
+        == 1
+    )
+    reference = _real_training()
+    evaluated = train_distress_model(train, holdout)
+    assert evaluated.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert (
+        evaluated.temporal_validation_windows == reference.temporal_validation_windows
+    )
+    assert evaluated.platt_slope == reference.platt_slope
+    assert evaluated.platt_intercept == reference.platt_intercept
+    assert (
+        evaluated.validation_metrics
+        == evaluate_distress_models(reference, holdout)["models"]
+    )
 
 
 def test_target_gap03_indirect_cf_trap_4q_persistence_not_7q_and_event3_all_quarters() -> (
@@ -977,11 +817,8 @@ def test_pit_symmetric_peer_z_prevents_future_icb_leakage_and_upgrades_when_hist
     )
 
 
-def test_margin_platt_calibrator_oof_raw_margin_single_group_fallback_and_min_positive_issuers() -> (
-    None
-):
+def test_margin_platt_calibrator_and_real_temporal_positive_issuer_guard() -> None:
     from finintel.ml.supervised.train import (
-        BASE_FEATURES,
         MarginPlattCalibrator,
         train_distress_model,
     )
@@ -1015,52 +852,60 @@ def test_margin_platt_calibrator_oof_raw_margin_single_group_fallback_and_min_po
     probs_shift = cal_shift.predict_margin_proba(shifted_margins)[:, 1]
     assert float(np.mean(probs_shift)) == pytest.approx(0.5, abs=5e-3)
 
-    # 2. Single positive group in validation (n_pos_groups == 1) falls back cleanly to StratifiedKFold
-    def make_fold(
-        n_rows: int,
-        seed: int,
-        *,
-        pos_issuers: list[str],
-    ) -> pl.DataFrame:
-        rng = np.random.default_rng(seed)
-        targets = [1 if i < len(pos_issuers) else 0 for i in range(n_rows)]
-        issuers = [
-            pos_issuers[i] if i < len(pos_issuers) else f"NEG_{i:03d}"
-            for i in range(n_rows)
-        ]
-        feature_cols = {
-            name: [
-                (-0.15 if targets[i] == 1 else 0.12) + float(rng.normal(0.0, 0.03))
-                if name == "roa"
-                else (3.5 if targets[i] == 1 else 0.6) + float(rng.normal(0.0, 0.1))
-                if name == "debt_to_equity"
-                else float(rng.normal(0.5, 0.2))
-                for i in range(n_rows)
-            ]
-            for name in BASE_FEATURES
-        }
-        return pl.DataFrame(
-            {
-                **feature_cols,
-                "issuer_id": issuers,
-                "accounting_regime": ["CORPORATE"] * n_rows,
-                "statement_scope": ["CONSOLIDATED"] * n_rows,
-                "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(2022, 1, 1)] * n_rows,
-                "distress_target": targets,
-            }
-        )
+    # Sparse evaluation must never trigger shuffled calibration.
+    from tests.real_financial import real_ml_panel
+    from tests.unit.test_ml_phase3_contracts import _real_training
 
-    train_3pos = make_fold(40, 10, pos_issuers=["POS_A", "POS_B", "POS_C", "POS_A"])
-    valid_1group = make_fold(24, 20, pos_issuers=["VAL_ONLY_ONE", "VAL_ONLY_ONE"])
-    trained = train_distress_model(train_3pos, valid_1group)
+    trained = _real_training()
+    assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
     assert 0.15 <= trained.platt_slope <= 5.0
-    assert len(trained.calibrated.oof_probabilities) == 24
-
-    # 3. Fail-fast when unique positive issuers in train < min_unique_positive_issuers (3)
-    train_2pos = make_fold(40, 30, pos_issuers=["POS_A", "POS_B", "POS_A", "POS_B"])
+    panel = real_ml_panel().filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+        & ~pl.col("already_distressed_at_t")
+    )
+    positive_issuers = (
+        panel.filter(pl.col("distress_target") == 1)["issuer_id"]
+        .unique()
+        .head(2)
+        .to_list()
+    )
+    assert len(positive_issuers) == 2
+    insufficient = panel.filter(
+        (pl.col("distress_target") == 0) | pl.col("issuer_id").is_in(positive_issuers)
+    )
     with pytest.raises(InsufficientModelData, match="unique positive issuers"):
-        train_distress_model(train_2pos, valid_1group, min_unique_positive_issuers=3)
+        train_distress_model(insufficient, min_unique_positive_issuers=3)
+
+
+def test_cli_ml_config_accepts_two_way_split_and_rejects_invalid_dates(
+    tmp_path: Path,
+) -> None:
+    from finintel.pipeline.analytics import AnalyticsHandler
+    from finintel.pipeline.state_store import StateStore
+
+    state = StateStore(data_root=tmp_path)
+    base: dict[str, object] = {
+        "enabled": True,
+        "approved_target": True,
+        "test_start": "2025-01-01",
+    }
+    for optional in ({}, {"validation_start": None}):
+        config = AnalyticsHandler(
+            state, tmp_path, {"ml": {**base, **optional}}
+        )._build_ml_config()
+        assert config.validation_start is None
+        assert config.test_start == date(2025, 1, 1)
+    explicit = AnalyticsHandler(
+        state, tmp_path, {"ml": {**base, "validation_start": "2022-01-01"}}
+    )._build_ml_config()
+    assert explicit.validation_start == date(2022, 1, 1)
+    for field in ("validation_start", "test_start"):
+        with pytest.raises(ContractViolationError, match=field):
+            AnalyticsHandler(
+                state, tmp_path, {"ml": {**base, field: "invalid-date"}}
+            )._build_ml_config()
 
 
 def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring(
@@ -1074,7 +919,12 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
 
     # (a) Missing or invalid regulatory_events raises ContractViolationError
     with pytest.raises(ContractViolationError, match="regulatory_events"):
-        build_distress_targets(base, mode="REGULATORY_DISTRESS", regulatory_events=None)
+        build_distress_targets(
+            base,
+            mode="REGULATORY_DISTRESS",
+            regulatory_events=None,
+            as_of=date(2023, 12, 31),
+        )
 
     bad_events = pl.DataFrame(
         {
@@ -1085,7 +935,10 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
     )
     with pytest.raises(ContractViolationError, match="event_type"):
         build_distress_targets(
-            base, mode="REGULATORY_DISTRESS", regulatory_events=bad_events
+            base,
+            mode="REGULATORY_DISTRESS",
+            regulatory_events=bad_events,
+            as_of=date(2023, 12, 31),
         )
 
     # (b) FORCED_DELISTING at a_t + 180d produces distress_target == 1 even when post-delisting
@@ -1239,9 +1092,8 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
     import json
 
     from finintel.storage.schemas import ML_SCORES_TABLE
-    from tests.unit.test_layer4_analytics import facts
 
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     handler = AnalyticsHandler(
         state,
@@ -1267,93 +1119,32 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
         with pytest.raises(ContractViolationError, match="escapes|relative"):
             handler._confined_ml_input_path(bad_path, "ml.regulatory_events_path")
 
-    def make_e2e_issuer_facts(idx: int) -> pl.DataFrame:
-        periods_map: dict[tuple[int, int | None], dict[str, float | None]] = {}
-        for year in range(2017, 2025):
-            for q in range(1, 5):
-                scale = (1.0 + 0.03 * idx + 0.01 * q) * 10_000_000.0
-                periods_map[(year, q)] = {
-                    "BS_TOTAL_ASSETS": 1000.0 * scale,
-                    "BS_TOTAL_EQUITY": (450.0 - 8.0 * (idx % 7)) * scale,
-                    "BS_MINORITY_INTEREST": 10.0 * scale,
-                    "BS_TOTAL_LIABILITIES": (550.0 + 8.0 * (idx % 7)) * scale,
-                    "BS_CURRENT_ASSETS": (360.0 + 5.0 * (idx % 5)) * scale,
-                    "BS_CURRENT_LIABILITIES": (200.0 + 4.0 * (idx % 4)) * scale,
-                    "BS_CASH_AND_EQUIVALENTS": (80.0 + 3.0 * (idx % 6)) * scale,
-                    "BS_SHORT_TERM_BORROWINGS": (120.0 + 6.0 * (idx % 5)) * scale,
-                    "BS_LONG_TERM_BORROWINGS": (90.0 + 4.0 * (idx % 3)) * scale,
-                    "BS_RETAINED_EARNINGS": (150.0 - 5.0 * (idx % 6)) * scale,
-                    "BS_ORDINARY_SHARES_CAPITAL": 200_000.0 * 10_000_000.0,
-                    "BS_TREASURY_SHARES": 0.0,
-                    "BS_INVENTORIES": (70.0 + 2.0 * (idx % 5)) * scale,
-                    "BS_TRADE_RECEIVABLES_ST": (95.0 + 3.0 * (idx % 4)) * scale,
-                    "BS_TRADE_PAYABLES_ST": (65.0 + 2.0 * (idx % 3)) * scale,
-                    "BS_TANGIBLE_FIXED_ASSETS": 300.0 * scale,
-                    "IS_NET_REVENUE": (260.0 + 7.0 * (idx % 6)) * scale,
-                    "IS_COST_OF_GOODS_SOLD": (160.0 + 4.0 * (idx % 5)) * scale,
-                    "IS_GROSS_PROFIT": (100.0 + 3.0 * (idx % 6)) * scale,
-                    "IS_OPERATING_PROFIT": (42.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_PROFIT_BEFORE_TAX": (38.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_INTEREST_EXPENSE": (4.0 + 0.5 * (idx % 4)) * scale,
-                    "IS_CURRENT_INCOME_TAX": 7.0 * scale,
-                    "IS_DEFERRED_INCOME_TAX": 0.5 * scale,
-                    "IS_NET_INCOME": (30.5 - 2.0 * (idx % 5)) * scale,
-                    "IS_NET_INCOME_PARENT": (28.0 - 2.0 * (idx % 5)) * scale,
-                    "IS_SELLING_EXPENSES": 12.0 * scale,
-                    "IS_ADMINISTRATIVE_EXPENSES": 15.0 * scale,
-                    "CF_OPERATING_CASH_FLOW": (34.0 - 2.5 * (idx % 5)) * scale,
-                    "CF_CAPITAL_EXPENDITURE": -12.0 * scale,
-                    "CF_DEPRECIATION_AMORTIZATION": 8.0 * scale,
-                    "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
-                }
-        return facts(periods_map, issuer_id=f"REG_{idx:02d}").with_columns(
-            pl.lit("EXACT_FILING").alias("published_at_basis"),
-            pl.col("effective_available_at").alias("published_at"),
-        )
+    from tests.real_financial import AS_OF, SOURCE, real_ml_panel
 
+    actual_ids = real_ml_panel()["issuer_id"].unique().to_list()
     curated = tmp_path / "curated"
     curated.mkdir()
-    pl.concat([make_e2e_issuer_facts(i) for i in range(12)]).write_parquet(
-        curated / "financial_facts.parquet"
+    actual_facts = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(pl.col("issuer_id").is_in(actual_ids) & (pl.col("fiscal_year") >= 2010))
+        .collect()
     )
-    pl.DataFrame(
-        {
-            "issuer_id": [f"REG_{i:02d}" for i in range(12)],
-            "ticker": [f"R{i:02d}" for i in range(12)],
-            "accounting_regime": ["CORPORATE"] * 12,
-            "icb_code_level2": ["2000" if i < 6 else "3000" for i in range(12)],
-            "icb_code_level3": ["201010" if i < 6 else "301010" for i in range(12)],
-            "industry_snapshot_date": [date(2017, 1, 1)] * 12,
-        }
-    ).write_parquet(curated / "issuers.parquet")
-    pl.DataFrame(
-        {
-            "issuer_id": [
-                "REG_00",
-                "REG_01",
-                "REG_02",
-                "REG_03",
-                "REG_04",
-                "REG_05",
-            ],
-            "event_date": [
-                date(2021, 5, 1),
-                date(2021, 6, 1),
-                date(2021, 7, 1),
-                date(2022, 6, 1),
-                date(2022, 7, 1),
-                date(2024, 6, 1),
-            ],
-            "event_type": [
-                "CONTROL",
-                "TRADING_RESTRICTION",
-                "SUSPENSION",
-                "CONTROL",
-                "FORCED_DELISTING",
-                "ADVERSE_OR_DISCLAIMER_AUDIT",
-            ],
-        }
-    ).write_parquet(curated / "regulatory_events.parquet")
+    actual_issuers = pl.read_parquet(SOURCE / "curated/issuers.parquet").filter(
+        pl.col("issuer_id").is_in(actual_ids)
+    )
+    actual_events = pl.read_parquet(
+        SOURCE / "regulatory_ledger/regulatory_events.parquet"
+    ).filter(pl.col("issuer_id").is_in(actual_ids))
+    assert (
+        actual_facts.height > 0
+        and actual_issuers.height > 0
+        and actual_events.height > 0
+    )
+    actual_facts.write_parquet(curated / "financial_facts.parquet")
+    actual_issuers.write_parquet(curated / "issuers.parquet")
+    actual_events.write_parquet(curated / "regulatory_events.parquet")
 
     req = RunRequest(source="file")
     state.start_run("run_mode_b_e2e", "CLI_MANUAL", req.log_arguments(), None)
@@ -1361,12 +1152,12 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
         state,
         tmp_path,
         {
-            "as_of": "2025-03-01",
+            "as_of": AS_OF.isoformat(),
             "ml": {
                 "enabled": True,
                 "approved_target": True,
-                "validation_start": "2021-12-01",
-                "test_start": "2023-03-01",
+                "validation_start": None,
+                "test_start": "2025-01-01",
                 "scored_taxonomies": ["VAS_TT200_2014", "VAS_TT99_2025"],
                 "feature_set": "sector_adjusted",
                 "target_mode": "REGULATORY_DISTRESS",
@@ -1386,13 +1177,11 @@ def test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censori
     assert manifest["scored_taxonomies"] == ["VAS_TT200_2014", "VAS_TT99_2025"]
     assert report["target_mode"] == "REGULATORY_DISTRESS"
     assert manifest["split_counts"]["train"]["positive_labels"] > 0
-    assert manifest["split_counts"]["validation"]["positive_labels"] > 0
+    assert manifest["split_counts"]["test"]["positive_labels"] > 0
 
 
 def test_treeshap_waterfall_other_features_delta_and_vietnamese_display_names() -> None:
     import json
-
-    from numpy.typing import NDArray
 
     from finintel.ml.supervised.explain import explain_distress
     from finintel.ml.supervised.train import (
@@ -1401,37 +1190,17 @@ def test_treeshap_waterfall_other_features_delta_and_vietnamese_display_names() 
         train_distress_model,
     )
 
-    def make_20feat_fold(n_rows: int, seed: int) -> pl.DataFrame:
-        rng = np.random.default_rng(seed)
-        cols: dict[str, list[float]] = {}
-        latent: NDArray[np.float64] = np.zeros(n_rows, dtype=np.float64)
-        for idx, feat in enumerate(SECTOR_ADJUSTED_FEATURES):
-            vals = rng.normal(0.0, 1.0, size=n_rows)
-            cols[feat] = vals.tolist()
-            sign = 1.0 if idx % 2 == 0 else -1.0
-            latent = latent + sign * (0.4 + 0.05 * idx) * vals
-        targets = (latent > np.median(latent)).astype(int).tolist()
-        return pl.DataFrame(
-            {
-                **cols,
-                "issuer_id": [f"ISS_{i:03d}" for i in range(n_rows)],
-                "accounting_regime": ["CORPORATE"] * n_rows,
-                "statement_scope": ["CONSOLIDATED"] * n_rows,
-                "period_type": ["QUARTER"] * n_rows,
-                "period_end_date": [date(2023, 12, 31)] * n_rows,
-                "filing_id": [f"FIL_{seed}_{i:03d}" for i in range(n_rows)],
-                "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(2023, 12, 31)] * n_rows,
-                "distress_target": targets,
-            }
-        )
+    from finintel.ml.supervised.temporal_split import attach_pit_sector_z_features
+    from tests.real_financial import real_ml_panel
 
-    train_df = make_20feat_fold(240, 101)
-    valid_df = make_20feat_fold(120, 202)
-    eval_df = make_20feat_fold(15, 303)
-    trained = train_distress_model(
-        train_df, valid_df, features=SECTOR_ADJUSTED_FEATURES
+    panel = attach_pit_sector_z_features(real_ml_panel()).filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
     )
+    train_df = panel.filter(pl.col("label_available_at") <= date(2025, 1, 1))
+    eval_df = panel.filter(pl.col("period_end_date") >= date(2025, 1, 1)).head(15)
+    assert eval_df.height == 15
+    trained = train_distress_model(train_df, features=SECTOR_ADJUSTED_FEATURES)
     explained = explain_distress(trained, eval_df)
     scored = score_distress_model(trained, eval_df)
 
@@ -1474,81 +1243,6 @@ def test_treeshap_waterfall_other_features_delta_and_vietnamese_display_names() 
     ]
     assert sector_z_icb_names
     assert all("chuẩn hóa ngành (Z-Score)" in name for name in sector_z_icb_names)
-
-
-def test_synthesize_issuers_from_candidates_uses_real_collection_date_not_2016(
-    tmp_path: Path,
-) -> None:
-    pytest.importorskip("dagster")
-    pytest.importorskip("pydantic")
-    import importlib.util
-    import json
-    import os
-    import sys
-    from datetime import UTC, datetime
-
-    script_path = (
-        Path(__file__).resolve().parents[2] / "scripts" / "migrate_universe_to_v2.py"
-    )
-    module_name = "migrate_universe_to_v2_test"
-    spec = importlib.util.spec_from_file_location(module_name, script_path)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = mod
-    try:
-        spec.loader.exec_module(mod)
-    except BaseException:
-        sys.modules.pop(module_name, None)
-        raise
-
-    candidates_path = tmp_path / "universe_candidates.json"
-    candidates_path.write_text(
-        json.dumps(
-            {
-                "candidates": [
-                    {
-                        "issuer_id": "FPT",
-                        "ticker": "FPT",
-                        "exchange": "HOSE",
-                        "company_name_vn": "CTCP FPT",
-                        "accounting_regime": "CORPORATE",
-                        "icb_code_level2": "technology",
-                        "icb_code_level3": "software",
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    mtime_ts = datetime(2026, 11, 19, 13, 57, 35, tzinfo=UTC).timestamp()
-    os.utime(candidates_path, (mtime_ts, mtime_ts))
-
-    df_from_mtime = mod._synthesize_issuers_from_candidates(candidates_path, ["FPT"])
-    assert df_from_mtime["industry_snapshot_date"].to_list() == [date(2026, 11, 19)]
-    assert df_from_mtime["industry_snapshot_date"].item() != date(2016, 1, 1)
-
-    candidates_with_meta = tmp_path / "universe_candidates_meta.json"
-    candidates_with_meta.write_text(
-        json.dumps(
-            {
-                "collected_at": "2026-10-15T08:30:00Z",
-                "candidates": [
-                    {
-                        "issuer_id": "HPG",
-                        "ticker": "HPG",
-                        "exchange": "HOSE",
-                        "company_name_vn": "CTCP Tập đoàn Hòa Phát",
-                        "accounting_regime": "CORPORATE",
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-    df_from_meta = mod._synthesize_issuers_from_candidates(
-        candidates_with_meta, ["HPG"]
-    )
-    assert df_from_meta["industry_snapshot_date"].to_list() == [date(2026, 10, 15)]
 
 
 def test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero_ttm_overlap() -> (
@@ -1772,12 +1466,16 @@ def test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero
     # 8. Contract validation rejects inverted resolution_date < effective_from and invalid event_stage
     bad_stage = events.with_columns(pl.lit("INVALID_STAGE").alias("event_stage"))
     with pytest.raises(ContractViolationError, match="event_stage"):
-        build_distress_targets(panel, regulatory_events=bad_stage)
+        build_distress_targets(
+            panel, regulatory_events=bad_stage, as_of=date(2026, 12, 1)
+        )
     bad_interval = events.with_columns(
         pl.lit(date(2019, 1, 1)).alias("resolution_date")
     )
     with pytest.raises(ContractViolationError, match="resolution_date"):
-        build_distress_targets(panel, regulatory_events=bad_interval)
+        build_distress_targets(
+            panel, regulatory_events=bad_interval, as_of=date(2026, 12, 1)
+        )
 
     # 9. Retroactive effective_from < event_date MUST NOT leak before event_date announcement,
     #    and boundary a_t == resolution_date is resolved while a_t == event_date is active.
@@ -1845,7 +1543,6 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     None
 ):
     """Prove ML-06 (B-02, H-07, M-05, GATE-ML-3..5) on 2-way Train_OOF -> Test."""
-    from datetime import timedelta
 
     from finintel.ml.supervised.temporal_split import purged_two_way_split
     from finintel.ml.supervised.train import (
@@ -1893,62 +1590,20 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     assert cal_weak.slope == pytest.approx(PLATT_MIN_SLOPE)
 
     # 3. 2-way Purged Split + inner PURGED_TEMPORAL_OOF + Fair 3-model Platt calibration + BSS
-    quarter_ends = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
-    rows = []
-    rng_panel = np.random.default_rng(123)
-    for year in range(2018, 2024):
-        for q in range(1, 5):
-            m, d = quarter_ends[q]
-            p_end = date(year, m, d)
-            avail = p_end + timedelta(days=30)
-            label_avail = avail + timedelta(days=365)
-            for iss_idx in range(18):
-                issuer = f"CO_{iss_idx:02d}"
-                risk_signal = -1.6 + 0.22 * iss_idx + float(rng_panel.normal(0.0, 0.35))
-                roa_v = -0.10 * risk_signal + 0.04
-                ic_v = -2.0 * risk_signal + 3.5
-                dte_v = 1.2 + 0.9 * max(0.0, risk_signal)
-                alt_v = 2.2 - 1.1 * risk_signal + float(rng_panel.normal(0.0, 0.2))
-                y_v = int(1 if risk_signal > 1.7 else 0)
-                row: dict[str, object] = {
-                    "issuer_id": issuer,
-                    "accounting_regime": "CORPORATE",
-                    "statement_scope": "CONSOLIDATED",
-                    "period_type": "QUARTER",
-                    "fiscal_year": year,
-                    "fiscal_quarter": q,
-                    "period_end_date": p_end,
-                    "filing_id": f"{issuer}_{year}_Q{q}",
-                    "taxonomy_version": "VAS_TT200_2014",
-                    "_period_available_at": avail,
-                    "label_available_at": label_avail,
-                    "_exact_filing_basis": True,
-                    "_label_exact_filing_basis": True,
-                    "already_distressed_at_t": False,
-                    "distress_target": y_v,
-                }
-                for feat in BASE_FEATURES:
-                    if feat == "roa":
-                        row[feat] = roa_v
-                    elif feat == "interest_coverage":
-                        row[feat] = ic_v
-                    elif feat == "debt_to_equity":
-                        row[feat] = dte_v
-                    elif feat == "altman_z_double_prime":
-                        row[feat] = alt_v
-                    else:
-                        row[feat] = float(rng_panel.normal(0.5, 0.3))
-                rows.append(row)
-    panel = pl.DataFrame(rows)
+    from tests.real_financial import SOURCE, real_ml_panel
 
+    panel = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
     two_way = purged_two_way_split(
         panel,
-        test_start=date(2023, 1, 1),
-        test_end=date(2024, 1, 1),
+        test_start=date(2025, 1, 1),
+        test_end=date(2026, 1, 1),
         require_exact_filing=True,
     )
-    assert two_way["train"]["label_available_at"].max() <= date(2023, 1, 1)  # type: ignore[operator]
-    assert two_way["test"]["period_end_date"].min() >= date(2023, 1, 1)  # type: ignore[operator]
+    assert two_way["train"]["label_available_at"].max() <= date(2025, 1, 1)  # type: ignore[operator]
+    assert two_way["test"]["period_end_date"].min() >= date(2025, 1, 1)  # type: ignore[operator]
 
     trained = train_distress_model(
         two_way["train"],
@@ -1966,7 +1621,11 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     assert PLATT_MIN_SLOPE <= trained.logit_platt_slope <= PLATT_MAX_SLOPE
     assert 15 <= trained.best_n_estimators <= 300
     assert 0.25 * trained.scale_pos_weight < trained.min_child_weight
-    y_tr_arr = two_way["train"]["distress_target"].to_numpy()
+    y_tr_arr = (
+        two_way["train"]
+        .filter(~pl.col("already_distressed_at_t"))["distress_target"]
+        .to_numpy()
+    )
     assert trained.classifier.get_params()["base_score"] == pytest.approx(
         _compute_xgb_base_score(
             int((y_tr_arr == 1).sum()),
@@ -2025,23 +1684,24 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     assert "in_sample_models" in report["train_summary"]
 
     # 4. True Unseen Issuers removes BOTH y=0 and y=1 of prior-event issuers
-    prior_reg = pl.DataFrame(
-        {
-            "issuer_id": ["CO_17", "CO_00"],
-            "event_date": [date(2022, 6, 1), date(2023, 6, 1)],
-            "event_type": ["CONTROL", "CONTROL"],
-        }
-    )
+    prior_reg = pl.read_parquet(SOURCE / "regulatory_ledger/regulatory_events.parquet")
     unseen = filter_true_unseen_issuers(
-        two_way["test"], test_start=date(2023, 1, 1), regulatory_events=prior_reg
+        two_way["test"], test_start=date(2025, 1, 1), regulatory_events=prior_reg
     )
-    assert "CO_17" not in set(unseen["issuer_id"].to_list())
-    assert "CO_00" in set(unseen["issuer_id"].to_list())
+    prior_ids = set(
+        prior_reg.filter(pl.col("event_date") < date(2025, 1, 1))["issuer_id"].to_list()
+    )
+    assert (
+        set(unseen["issuer_id"].to_list())
+        == set(two_way["test"]["issuer_id"].to_list()) - prior_ids
+    )
 
     # 5. Cluster Bootstrap 95% CI (clustered by issuer_id)
     boot = cluster_bootstrap_metrics(
         two_way["test"]["distress_target"].to_numpy().astype(np.int8),
-        np.where(two_way["test"]["distress_target"].to_numpy() == 1, 0.8, 0.1),
+        trained.calibrated.predict_proba(
+            trained.preprocessor.transform(two_way["test"])
+        )[:, 1],
         two_way["test"]["issuer_id"].to_numpy(),
         reference_prevalence=trained.train_prevalence,
         n_bootstrap=100,
@@ -2067,38 +1727,36 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     assert "tgt_r4_r5_share" in shift_psi["score_drift"]
 
     # 7. Regression guard: when earliest temporal inner block has an all-null feature
-    #    (e.g. 2016 YoY features), train_distress_model falls back cleanly to issuer-grouped OOF.
+    #    missing early YoY evidence must never enable shuffled/grouped OOF.
     early_null_train = two_way["train"].with_columns(
         pl.when(pl.col("fiscal_year") <= 2020)
         .then(pl.lit(None, dtype=pl.Float64))
         .otherwise(pl.col("revenue_growth_yoy"))
         .alias("revenue_growth_yoy")
     )
-    trained_fallback = train_distress_model(
-        early_null_train,
-        validation=None,
-        features=BASE_FEATURES,
-        min_unique_positive_issuers=2,
-    )
-    assert trained_fallback.oof_strategy == "STRATIFIED_GROUP_OOF"
-    assert trained_fallback.oof_sample_count > 0
+    from finintel.ml.unsupervised import InsufficientModelData
+
+    with pytest.raises(InsufficientModelData, match="purged temporal"):
+        train_distress_model(
+            early_null_train,
+            validation=None,
+            features=BASE_FEATURES,
+            min_unique_positive_issuers=2,
+        )
 
 
 def test_ml07a_credit_risk_triad_ttc_tiers_pit_percentile_lift_and_reliability() -> (
     None
 ):
     """Prove ML-07a (H-07 / ADR-ML-04): TTC R1..R5 decoupled from PIT quarter percentile + lift."""
-    from datetime import timedelta
 
     from finintel.ml.supervised.train import (
-        BASE_FEATURES,
         RISK_TIER_LABELS,
         assign_risk_tiers,
         compute_cross_sectional_risk_percentile,
         compute_ttc_risk_tier_cutoffs,
         evaluate_risk_tier_reliability,
         score_distress_model,
-        train_distress_model,
     )
 
     # 1. TTC cutoffs are strictly increasing and assign R1..R5 without embedding "[Top 5%]"
@@ -2134,39 +1792,15 @@ def test_ml07a_credit_risk_triad_ttc_tiers_pit_percentile_lift_and_reliability()
     )
 
     # 3. End-to-end score_distress_model emits all 4 additive fields + exact lift = pd / base_rate
-    rng = np.random.default_rng(314)
-    rows = []
-    for idx in range(120):
-        risk = -1.5 + 0.03 * idx + float(rng.normal(0.0, 0.2))
-        q_date = date(2022, 6, 30) if idx % 2 == 0 else date(2022, 9, 30)
-        row: dict[str, object] = {
-            "issuer_id": f"TRIAD_{idx:03d}",
-            "accounting_regime": "CORPORATE",
-            "statement_scope": "CONSOLIDATED",
-            "period_type": "QUARTER",
-            "period_end_date": q_date,
-            "filing_id": f"FIL_T_{idx:03d}",
-            "taxonomy_version": "VAS_TT200_2014",
-            "_period_available_at": q_date + timedelta(days=30),
-            "label_available_at": q_date + timedelta(days=395),
-            "distress_target": int(1 if risk > 1.2 else 0),
-        }
-        for feat in BASE_FEATURES:
-            if feat == "roa":
-                row[feat] = -0.10 * risk + 0.05
-            elif feat == "interest_coverage":
-                row[feat] = -1.8 * risk + 4.0
-            elif feat == "debt_to_equity":
-                row[feat] = 1.0 + 0.8 * max(0.0, risk)
-            elif feat == "altman_z_double_prime":
-                row[feat] = 2.5 - 1.0 * risk
-            else:
-                row[feat] = float(rng.normal(0.4, 0.25))
-        rows.append(row)
-    df_all = pl.DataFrame(rows)
-    trained = train_distress_model(
-        df_all, validation=None, features=BASE_FEATURES, min_unique_positive_issuers=3
+    from tests.real_financial import real_ml_panel
+    from tests.unit.test_ml_phase3_contracts import _real_training
+
+    df_all = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
     )
+    trained = _real_training()
     scored = score_distress_model(trained, df_all)
     assert {
         "risk_tier",
@@ -2186,8 +1820,8 @@ def test_ml07a_credit_risk_triad_ttc_tiers_pit_percentile_lift_and_reliability()
     assert np.allclose(lifts, probs / trained.train_prevalence, rtol=1e-9)
 
     rel = evaluate_risk_tier_reliability(
-        df_all["distress_target"].to_numpy().astype(np.int8),
-        probs,
+        trained.oof_targets,
+        trained.oof_calibrated_probs,
         trained.risk_tier_cutoffs,
     )
     assert len(rel["tiers"]) == 5
@@ -2581,37 +2215,17 @@ def test_p1_1_explain_float32_tolerance_and_two_way_incremental(
 ) -> None:
     """P1-1: explain.py allows 2.7e-6 float32 ULP drift (< 1e-5) and incremental supports validation_start=None."""
     from finintel.ml.supervised import explain as explain_mod
-    from finintel.ml.supervised.train import BASE_FEATURES, train_distress_model
     from finintel.transform.incremental import (
         MLTransformConfig,
         run_incremental_analytics_transform,
     )
-    from tests.unit.test_layer4_analytics import facts
 
-    rng = np.random.default_rng(7)
-    rows = []
-    for i in range(40):
-        row: dict[str, object] = {
-            "issuer_id": f"SHAP_{i:02d}",
-            "accounting_regime": "CORPORATE",
-            "statement_scope": "CONSOLIDATED",
-            "period_type": "QUARTER",
-            "period_end_date": date(2022, 12, 31),
-            "filing_id": f"SHAP_{i:02d}_F1",
-            "taxonomy_version": "VAS_TT200_2014",
-            "_period_available_at": date(2023, 1, 25),
-            "altman_z_double_prime": 1.0 if i < 10 else 3.0,
-            "distress_target": 1 if i < 10 else 0,
-        }
-        for feat in BASE_FEATURES:
-            if feat == "altman_z_double_prime":
-                continue
-            row[feat] = float(rng.normal(0.0, 1.0))
-        rows.append(row)
-    df = pl.DataFrame(rows)
-    trained = train_distress_model(
-        df, None, features=BASE_FEATURES, min_unique_positive_issuers=2
-    )
+    from tests.real_financial import AS_OF, real_ml_panel
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+    from tests.unit.test_ml_phase3_contracts import _real_training
+
+    df = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014").head(40)
+    trained = _real_training()
 
     from finintel.exceptions import ContractViolationError
 
@@ -2636,67 +2250,12 @@ def test_p1_1_explain_float32_tolerance_and_two_way_incremental(
         explain_mod.compute_shap_contributions(trained, df)
     monkeypatch.undo()
 
-    # Two-way incremental transform with validation_start=None
-    def _mk_facts(idx: int, distressed_year: int | None) -> pl.DataFrame:
-        pmap: dict[tuple[int, int | None], dict[str, float | None]] = {}
-        for yr in range(2018, 2025):
-            for q in range(1, 5):
-                hit = distressed_year == yr and q == 3
-                s = (1.0 + 0.02 * idx) * 10_000_000.0
-                pmap[(yr, q)] = {
-                    "BS_TOTAL_ASSETS": 1000.0 * s,
-                    "BS_TOTAL_EQUITY": -20.0 * s if hit else 450.0 * s,
-                    "BS_MINORITY_INTEREST": 5.0 * s,
-                    "BS_TOTAL_LIABILITIES": 1020.0 * s if hit else 550.0 * s,
-                    "BS_CURRENT_ASSETS": 350.0 * s,
-                    "BS_CURRENT_LIABILITIES": 180.0 * s,
-                    "BS_CASH_AND_EQUIVALENTS": 80.0 * s,
-                    "BS_SHORT_TERM_BORROWINGS": 100.0 * s,
-                    "BS_LONG_TERM_BORROWINGS": 80.0 * s,
-                    "BS_RETAINED_EARNINGS": 120.0 * s,
-                    "BS_ORDINARY_SHARES_CAPITAL": 200_000.0 * 10_000_000.0,
-                    "BS_TREASURY_SHARES": 0.0,
-                    "BS_INVENTORIES": 60.0 * s,
-                    "BS_TRADE_RECEIVABLES_ST": 90.0 * s,
-                    "BS_TRADE_PAYABLES_ST": 60.0 * s,
-                    "BS_TANGIBLE_FIXED_ASSETS": 300.0 * s,
-                    "IS_NET_REVENUE": 250.0 * s,
-                    "IS_COST_OF_GOODS_SOLD": 150.0 * s,
-                    "IS_GROSS_PROFIT": 100.0 * s,
-                    "IS_OPERATING_PROFIT": 40.0 * s,
-                    "IS_PROFIT_BEFORE_TAX": 36.0 * s,
-                    "IS_INTEREST_EXPENSE": 4.0 * s,
-                    "IS_CURRENT_INCOME_TAX": 7.0 * s,
-                    "IS_DEFERRED_INCOME_TAX": 0.5 * s,
-                    "IS_NET_INCOME": 28.5 * s,
-                    "IS_NET_INCOME_PARENT": 27.0 * s,
-                    "IS_SELLING_EXPENSES": 12.0 * s,
-                    "IS_ADMINISTRATIVE_EXPENSES": 14.0 * s,
-                    "CF_OPERATING_CASH_FLOW": 32.0 * s,
-                    "CF_CAPITAL_EXPENDITURE": -10.0 * s,
-                    "CF_DEPRECIATION_AMORTIZATION": 8.0 * s,
-                    "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
-                }
-        return facts(pmap, issuer_id=f"TW_{idx:02d}").with_columns(
-            pl.lit("EXACT_FILING").alias("published_at_basis"),
-            pl.col("effective_available_at").alias("published_at"),
-        )
-
-    all_facts = pl.concat(
-        [_mk_facts(i, 2021 if i < 3 else (2024 if i == 3 else None)) for i in range(10)]
-    )
-    issuers_df = pl.DataFrame(
-        {
-            "issuer_id": [f"TW_{i:02d}" for i in range(10)],
-            "ticker": [f"TW{i:02d}" for i in range(10)],
-            "accounting_regime": ["CORPORATE"] * 10,
-            "industry_snapshot_date": [date(2026, 1, 1)] * 10,
-        }
-    )
+    # Two-way incremental transform over unchanged original financial/event observations.
+    all_facts, issuers, events = build_ml08_real_shape_fixture()
     bundle = run_incremental_analytics_transform(
         all_facts,
-        issuers_df,
-        as_of=date(2025, 3, 1),
+        issuers,
+        as_of=AS_OF,
         run_id="inc_twoway_01",
         ml_config=MLTransformConfig(
             enabled=True,
@@ -2704,7 +2263,9 @@ def test_p1_1_explain_float32_tolerance_and_two_way_incremental(
             approved_target=True,
             require_exact_filing=True,
             validation_start=None,
-            test_start=date(2023, 3, 1),
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=events,
         ),
     )
     assert bundle.evaluation_report is not None

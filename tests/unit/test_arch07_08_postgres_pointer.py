@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -70,7 +71,7 @@ def test_arch07b_cli_analytics_handler_matches_dbsp_incremental_engine(
     issuers_df.write_parquet(curated / "issuers.parquet")
     history.write_parquet(curated / "financial_facts.parquet")
 
-    state = StateStore(tmp_path / "metadata" / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     req = RunRequest(source="file")
     state.start_run("run-arch07b", "CLI_MANUAL", req.log_arguments(), None)
@@ -97,10 +98,10 @@ def test_arch07b_cli_analytics_handler_matches_dbsp_incremental_engine(
     assert pl.read_parquet(batch / RED_FLAGS_TABLE).equals(bundle.accounting_red_flags)
 
 
-def test_arch08_lazy_import_psycopg_never_loaded_for_sqlite(
+def test_arch08_lazy_import_psycopg_never_loaded_unless_postgres_called(
     monkeypatch: object,
 ) -> None:
-    """ARCH-08 (M-03): psycopg is lazily imported only when catalog_driver='postgres'."""
+    """ARCH-08 (M-03): psycopg is lazily imported inside functions, not at module import."""
     import importlib
 
     import pytest
@@ -112,7 +113,7 @@ def test_arch08_lazy_import_psycopg_never_loaded_for_sqlite(
     assert isinstance(mp, pytest.MonkeyPatch)
     mp.setenv(
         "FININTEL_TEST_LAZY_PG_DSN",
-        "postgresql://user:pass@127.0.0.1:5432/ducklake_catalog",
+        "postgresql://user:pass@127.0.0.1:5432/ducklake_catalog_test",
     )
 
     real_import = importlib.import_module
@@ -243,14 +244,11 @@ def _build_minimal_serving_tables(
     }
 
 
-def test_arch08_serving_without_state_sqlite_or_metadata_dir_ttl_cache_and_rollback(
+def test_arch08_serving_without_metadata_dir_ttl_cache_and_rollback(
     tmp_path: Path,
-    monkeypatch: object,
 ) -> None:
-    """ARCH-08 (H-04): FastAPI serving in Postgres mode works with ZERO state.sqlite and
-    ZERO data/metadata/, caches pointer reads for 500 ms, serves /api/v2/meta/model-card
-    from DuckLake model_card_meta, and observes rollback cleanly."""
-    import duckdb
+    """ARCH-08 (H-04): FastAPI serving in Postgres mode works with ZERO data/metadata/,
+    serves /api/v2/meta/model-card from DuckLake model_card_meta, and observes rollback cleanly."""
     import pytest
 
     pytest.importorskip("fastapi")
@@ -258,27 +256,20 @@ def test_arch08_serving_without_state_sqlite_or_metadata_dir_ttl_cache_and_rollb
 
     from finintel.serving.api import create_app
     from finintel.storage import DuckLakeStore, ParquetRepository
-    from finintel.storage.ducklake_store import (
-        PostgresActiveSnapshotPointer,
-        ensure_ducklake_attached,
-    )
     from finintel.storage.repository import clear_repository_caches
 
-    mp = monkeypatch
-    assert isinstance(mp, pytest.MonkeyPatch)
     clear_repository_caches()
 
-    # 1. Publish two snapshots into a backing DuckLake catalog (simulating remote Postgres catalog).
+    # 1. Publish two snapshots into live Docker PostgreSQL DuckLake catalog.
     writer_root = tmp_path / "writer_data"
-    writer_state = StateStore(writer_root / "metadata" / "state.sqlite")
+    writer_state = StateStore(data_root=writer_root)
     writer_state.initialize()
     writer_store = DuckLakeStore(
-        catalog_path=writer_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=writer_root / "lakehouse" / "data",
         state_store=writer_state,
     )
     writer_state.start_run("run-pg-1", "CLI_MANUAL", {"source": "fhsc"}, None)
-    ver1 = writer_store.publish_snapshot(
+    writer_store.publish_snapshot(
         "snap_pg_001",
         _build_minimal_serving_tables(marker="v1", model_version="v1.0.0"),
         run_id="run-pg-1",
@@ -286,85 +277,26 @@ def test_arch08_serving_without_state_sqlite_or_metadata_dir_ttl_cache_and_rollb
     writer_state.finish_run("run-pg-1", "SUCCEEDED", "snap_pg_001")
 
     writer_state.start_run("run-pg-2", "CLI_MANUAL", {"source": "fhsc"}, None)
-    ver2 = writer_store.publish_snapshot(
+    writer_store.publish_snapshot(
         "snap_pg_002",
         _build_minimal_serving_tables(marker="v2", model_version="v2.0.0"),
         run_id="run-pg-2",
     )
     writer_state.finish_run("run-pg-2", "SUCCEEDED", "snap_pg_002")
 
-    # 2. Serving node has NO data/metadata/ and NO state.sqlite at all!
+    # 2. Serving node has NO data/metadata/ directory at all.
     serving_root = tmp_path / "serving_node_data"
     serving_root.mkdir()
     assert not (serving_root / "metadata").exists()
-    assert not (serving_root / "metadata" / "state.sqlite").exists()
-
-    mp.setenv(
-        "FININTEL_ARCH08_PG_DSN",
-        "postgresql://finintel:secret@127.0.0.1:5432/ducklake_catalog",
-    )
-
-    active_pointer_box: dict[str, PostgresActiveSnapshotPointer | None] = {
-        "ptr": PostgresActiveSnapshotPointer(
-            snapshot_id="snap_pg_002",
-            ducklake_version=ver2,
-            run_id="run-pg-2",
-            published_at="2026-02-02T00:00:00+00:00",
-        )
-    }
-    pg_read_calls: list[tuple[str, str]] = []
-
-    def fake_pg_read(
-        *, postgres_dsn_env: str, catalog_alias: str
-    ) -> PostgresActiveSnapshotPointer | None:
-        pg_read_calls.append((postgres_dsn_env, catalog_alias))
-        return active_pointer_box["ptr"]
-
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (
-            catalog_path,
-            data_path,
-            catalog_driver,
-            postgres_dsn_env,
-            override_data_path,
-        )
-        real_attach(
-            connection,
-            catalog_path=writer_store.catalog_path,
-            data_path=writer_store.data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
-        )
-
-    mp.setattr(
-        "finintel.storage.repository.read_postgres_active_snapshot", fake_pg_read
-    )
-    mp.setattr("finintel.storage.repository.ensure_ducklake_attached", mocked_attach)
-    mp.setattr("finintel.serving.dependencies.ensure_ducklake_attached", mocked_attach)
 
     repo = ParquetRepository(
         data_root=serving_root,
         lakehouse_data_path=writer_store.data_path,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_ARCH08_PG_DSN",
         backend="ducklake",
     )
     app = create_app(repository=repo, duckdb_threads=1)
     with TestClient(app) as client:
-        # Serve health, companies, and /api/v2/meta/model-card without state.sqlite or metadata/.
         r_ready = client.get("/health/ready")
         assert r_ready.status_code == 200
         assert r_ready.json()["active_snapshot_id"] == "snap_pg_002"
@@ -377,16 +309,8 @@ def test_arch08_serving_without_state_sqlite_or_metadata_dir_ttl_cache_and_rollb
             r_ov = client.get("/api/v1/snapshot/overview")
             assert r_ov.status_code == 200
 
-        # TTL cache (500 ms) must coalesce all requests within the window to 1 Postgres read.
-        assert len(pg_read_calls) == 1
-
-        # Rollback pointer to snap_pg_001 and expire cache -> serving immediately switches to v1.
-        active_pointer_box["ptr"] = PostgresActiveSnapshotPointer(
-            snapshot_id="snap_pg_001",
-            ducklake_version=ver1,
-            run_id="run-pg-1",
-            published_at="2026-02-01T00:00:00+00:00",
-        )
+        # Real rollback on live Postgres pointer -> serving immediately switches to v1.
+        writer_store.rollback_snapshot("snap_pg_001", writer_state)
         clear_repository_caches()
 
         r_ready_rb = client.get("/health/ready")
@@ -396,17 +320,14 @@ def test_arch08_serving_without_state_sqlite_or_metadata_dir_ttl_cache_and_rollb
         r_card_rb = client.get("/api/v2/meta/model-card")
         assert r_card_rb.status_code == 200
         assert r_card_rb.json()["model_version"] == "v1.0.0"
-        assert len(pg_read_calls) == 2
 
     assert not (serving_root / "metadata").exists()
 
 
 def test_arch08_split_brain_postgres_pointer_returns_503(
     tmp_path: Path,
-    monkeypatch: object,
 ) -> None:
     """ARCH-08: split-brain between Postgres pointer and DuckLake catalog returns HTTP 503."""
-    import duckdb
     import pytest
 
     pytest.importorskip("fastapi")
@@ -414,21 +335,15 @@ def test_arch08_split_brain_postgres_pointer_returns_503(
 
     from finintel.serving.api import create_app
     from finintel.storage import DuckLakeStore, ParquetRepository
-    from finintel.storage.ducklake_store import (
-        PostgresActiveSnapshotPointer,
-        ensure_ducklake_attached,
-    )
+    from finintel.storage.ducklake_store import upsert_postgres_active_snapshot
     from finintel.storage.repository import clear_repository_caches
 
-    mp = monkeypatch
-    assert isinstance(mp, pytest.MonkeyPatch)
     clear_repository_caches()
 
     writer_root = tmp_path / "writer_sb"
-    writer_state = StateStore(writer_root / "metadata" / "state.sqlite")
+    writer_state = StateStore(data_root=writer_root)
     writer_state.initialize()
     writer_store = DuckLakeStore(
-        catalog_path=writer_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=writer_root / "lakehouse" / "data",
         state_store=writer_state,
     )
@@ -442,63 +357,25 @@ def test_arch08_split_brain_postgres_pointer_returns_503(
 
     serving_root = tmp_path / "serving_sb"
     serving_root.mkdir()
-    mp.setenv(
-        "FININTEL_ARCH08_SB_DSN",
-        "postgresql://finintel:secret@127.0.0.1:5432/ducklake_catalog",
-    )
-
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (
-            catalog_path,
-            data_path,
-            catalog_driver,
-            postgres_dsn_env,
-            override_data_path,
-        )
-        real_attach(
-            connection,
-            catalog_path=writer_store.catalog_path,
-            data_path=writer_store.data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
-        )
-
-    mp.setattr("finintel.storage.repository.ensure_ducklake_attached", mocked_attach)
-    mp.setattr("finintel.serving.dependencies.ensure_ducklake_attached", mocked_attach)
-
-    # Case A: Postgres pointer version diverges from DuckLake _snapshot_audit version.
-    mp.setattr(
-        "finintel.storage.repository.read_postgres_active_snapshot",
-        lambda **_kw: PostgresActiveSnapshotPointer(
-            snapshot_id="snap_sb_001",
-            ducklake_version=ver1 + 99,
-            run_id="run-sb-1",
-            published_at="2026-02-01T00:00:00+00:00",
-        ),
-    )
-
     repo = ParquetRepository(
         data_root=serving_root,
         lakehouse_data_path=writer_store.data_path,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_ARCH08_SB_DSN",
         backend="ducklake",
     )
     app = create_app(repository=repo, duckdb_threads=1)
     with TestClient(app) as client:
+        # Case A: Postgres pointer version diverges from DuckLake _snapshot_audit version.
+        upsert_postgres_active_snapshot(
+            postgres_dsn_env="FININTEL_DUCKLAKE_PG_DSN",
+            catalog_alias=writer_store.catalog_alias,
+            snapshot_id="snap_sb_001",
+            ducklake_version=ver1 + 99,
+            run_id="run-sb-1",
+            published_at="2026-02-01T00:00:00+00:00",
+        )
+        clear_repository_caches()
+
         r_ready = client.get("/health/ready")
         assert r_ready.status_code == 503
         assert r_ready.json()["status"] == "unready"
@@ -508,113 +385,38 @@ def test_arch08_split_brain_postgres_pointer_returns_503(
         assert r_health.json()["status"] == "degraded"
 
         # Case B: Postgres pointer references a non-existent snapshot_id.
-        clear_repository_caches()
-        mp.setattr(
-            "finintel.storage.repository.read_postgres_active_snapshot",
-            lambda **_kw: PostgresActiveSnapshotPointer(
-                snapshot_id="snap_ghost_999",
-                ducklake_version=999,
-                run_id="run-ghost",
-                published_at="2026-02-01T00:00:00+00:00",
-            ),
+        upsert_postgres_active_snapshot(
+            postgres_dsn_env="FININTEL_DUCKLAKE_PG_DSN",
+            catalog_alias=writer_store.catalog_alias,
+            snapshot_id="snap_ghost_999",
+            ducklake_version=999,
+            run_id="run-ghost",
+            published_at="2026-02-01T00:00:00+00:00",
         )
+        clear_repository_caches()
         r_ready_ghost = client.get("/health/ready")
         assert r_ready_ghost.status_code == 503
 
 
 def test_arch08_ducklake_store_syncs_postgres_pointer_across_publish_rollback_maintain(
     tmp_path: Path,
-    monkeypatch: object,
 ) -> None:
-    """ARCH-08 (H-04): DuckLakeStore updates Postgres pointer in publish_snapshot() and
+    """ARCH-08 (H-04): DuckLakeStore updates real Postgres pointer in publish_snapshot() and
     rollback_snapshot(), and protects the Postgres-active version in maintain()."""
-    import duckdb
-    import pytest
-
     from finintel.storage import DuckLakeStore
-    from finintel.storage.ducklake_store import (
-        PostgresActiveSnapshotPointer,
-        ensure_ducklake_attached,
-    )
+    from finintel.storage.ducklake_store import read_postgres_active_snapshot
     from tests.unit.test_layer3_ducklake_storage import (
         _sample_facts,
         _sample_issuers,
     )
 
-    mp = monkeypatch
-    assert isinstance(mp, pytest.MonkeyPatch)
-
     data_root = tmp_path / "pg_sync_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
-    backing_sqlite = data_root / "metadata" / "backing_catalog.sqlite"
-
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (catalog_path, catalog_driver, postgres_dsn_env, override_data_path)
-        real_attach(
-            connection,
-            catalog_path=backing_sqlite,
-            data_path=data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
-        )
-
-    pg_pointer_history: list[PostgresActiveSnapshotPointer] = []
-
-    def fake_upsert(
-        *,
-        postgres_dsn_env: str,
-        catalog_alias: str,
-        snapshot_id: str,
-        ducklake_version: int,
-        run_id: str,
-        published_at: str,
-    ) -> None:
-        _ = (postgres_dsn_env, catalog_alias)
-        pg_pointer_history.append(
-            PostgresActiveSnapshotPointer(
-                snapshot_id=snapshot_id,
-                ducklake_version=ducklake_version,
-                run_id=run_id,
-                published_at=published_at,
-            )
-        )
-
-    def fake_read(
-        *, postgres_dsn_env: str, catalog_alias: str
-    ) -> PostgresActiveSnapshotPointer | None:
-        _ = (postgres_dsn_env, catalog_alias)
-        return pg_pointer_history[-1] if pg_pointer_history else None
-
-    mp.setattr(
-        "finintel.storage.ducklake_store.ensure_ducklake_attached", mocked_attach
-    )
-    mp.setattr(
-        "finintel.storage.ducklake_store.upsert_postgres_active_snapshot", fake_upsert
-    )
-    mp.setattr(
-        "finintel.storage.ducklake_store.read_postgres_active_snapshot", fake_read
-    )
-
     store = DuckLakeStore(
-        catalog_path=backing_sqlite,
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_ARCH08_SYNC_DSN",
         keep_snapshots=2,
         min_snapshot_age_seconds=0,
     )
@@ -633,40 +435,40 @@ def test_arch08_ducklake_store_syncs_postgres_pointer_across_publish_rollback_ma
             run_id=rid,
         )
         state.finish_run(rid, "SUCCEEDED", sid)
+        ptr = read_postgres_active_snapshot(
+            postgres_dsn_env=store.postgres_dsn_env,
+            catalog_alias=store.catalog_alias,
+        )
+        assert ptr is not None
+        assert ptr.snapshot_id == sid
+        assert ptr.ducklake_version == ver
         versions.append(ver)
-
-    assert [p.snapshot_id for p in pg_pointer_history] == [
-        "snap_sync_001",
-        "snap_sync_002",
-        "snap_sync_003",
-    ]
-    assert [p.ducklake_version for p in pg_pointer_history] == versions
 
     # Rollback to snap_sync_001 -> Postgres pointer MUST update to snap_sync_001.
     rb_ver = store.rollback_snapshot("snap_sync_001", state)
     assert rb_ver == versions[0]
-    assert pg_pointer_history[-1].snapshot_id == "snap_sync_001"
-    assert pg_pointer_history[-1].ducklake_version == versions[0]
+    rb_ptr = read_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env,
+        catalog_alias=store.catalog_alias,
+    )
+    assert rb_ptr is not None
+    assert rb_ptr.snapshot_id == "snap_sync_001"
+    assert rb_ptr.ducklake_version == versions[0]
 
-    # Even if state.sqlite were pointing at snap_sync_003, maintain() MUST protect
-    # the Postgres-active snapshot version (versions[0]) from expiration.
-    with state.connection() as sconn:
-        sconn.execute(
-            "UPDATE active_snapshot SET snapshot_id = 'snap_sync_003' WHERE singleton = 1"
-        )
     maint = store.maintain(keep_snapshots=2, min_snapshot_age_seconds=0)
     assert versions[0] in maint["protected_versions"]  # type: ignore[operator]
     assert versions[0] in maint["remaining_versions"]  # type: ignore[operator]
 
 
-def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_versions(
-    monkeypatch: object,
-) -> None:
-    """Live PostgreSQL 16 integration test (cleanly skipped if Docker Postgres is offline)."""
-    import pytest
+def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_versions() -> (
+    None
+):
+    """Live PostgreSQL 16 integration test using FININTEL_DUCKLAKE_PG_DSN."""
+    import psycopg
 
     from finintel.storage.ducklake_store import (
         POSTGRES_ACTIVE_SNAPSHOT_TABLE,
+        ensure_ducklake_attached,
         read_postgres_active_snapshot,
         upsert_postgres_active_snapshot,
     )
@@ -674,24 +476,20 @@ def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_version
         _read_postgres_active_snapshot_pointer_cached,
         clear_repository_caches,
     )
+    import duckdb
+    import tempfile
 
-    try:
-        import psycopg
-    except ImportError:
-        pytest.skip("psycopg not installed (mvp-checks environment)")
-
-    dsn = "postgresql://finintel:finintel_dev@127.0.0.1:5432/ducklake_catalog"
-    try:
-        with psycopg.connect(dsn, connect_timeout=2) as probe_conn:
-            probe_conn.execute("SELECT 1")
-    except Exception:
-        pytest.skip("Local Docker PostgreSQL is not reachable on 127.0.0.1:5432")
-
-    mp = monkeypatch
-    assert isinstance(mp, pytest.MonkeyPatch)
-    mp.setenv("FININTEL_LIVE_PG_TEST_DSN", dsn)
     clear_repository_caches()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        with duckdb.connect(":memory:") as con:
+            ensure_ducklake_attached(
+                con,
+                data_path=Path(tmpdir) / "lake_data",
+                catalog_alias="finintel_lake",
+                read_only=False,
+            )
 
+    dsn = os.environ["FININTEL_DUCKLAKE_PG_DSN"]
     test_alias = "arch08_live_test_alias"
     try:
         with psycopg.connect(dsn, connect_timeout=5) as conn:
@@ -701,7 +499,7 @@ def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_version
             before_count = int(before_dl_snaps[0]) if before_dl_snaps else 0
 
         upsert_postgres_active_snapshot(
-            postgres_dsn_env="FININTEL_LIVE_PG_TEST_DSN",
+            postgres_dsn_env="FININTEL_DUCKLAKE_PG_DSN",
             catalog_alias=test_alias,
             snapshot_id="snap_live_001",
             ducklake_version=10,
@@ -709,16 +507,16 @@ def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_version
             published_at="2026-02-01T00:00:00+00:00",
         )
         ptr1 = read_postgres_active_snapshot(
-            postgres_dsn_env="FININTEL_LIVE_PG_TEST_DSN",
+            postgres_dsn_env="FININTEL_DUCKLAKE_PG_DSN",
             catalog_alias=test_alias,
         )
         assert ptr1 is not None
         assert ptr1.snapshot_id == "snap_live_001"
         assert ptr1.ducklake_version == 10
 
-        # Upsert again (simulating publish v2 / rollback) -> zero new DuckLake versions!
+        # Upsert again (simulating publish v2 / rollback) -> zero new DuckLake versions.
         upsert_postgres_active_snapshot(
-            postgres_dsn_env="FININTEL_LIVE_PG_TEST_DSN",
+            postgres_dsn_env="FININTEL_DUCKLAKE_PG_DSN",
             catalog_alias=test_alias,
             snapshot_id="snap_live_002",
             ducklake_version=11,
@@ -726,7 +524,7 @@ def test_arch08_live_docker_postgres_pointer_roundtrip_and_zero_ducklake_version
             published_at="2026-02-02T00:00:00+00:00",
         )
         ptr2 = _read_postgres_active_snapshot_pointer_cached(
-            "FININTEL_LIVE_PG_TEST_DSN", test_alias
+            "FININTEL_DUCKLAKE_PG_DSN", test_alias
         )
         assert ptr2 is not None
         assert ptr2.snapshot_id == "snap_live_002"

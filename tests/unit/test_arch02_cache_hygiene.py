@@ -38,6 +38,21 @@ from finintel.storage.schemas import (
     canonicalize_financial_facts,
 )
 from finintel.storage.snapshot_publisher import SnapshotPublisher
+from tests.real_financial import AS_OF, archived_financials
+
+
+def _real_cache_tables() -> dict[str, pl.DataFrame]:
+    """Unmodified archived FPT/CMG observations; uncomputed outputs stay empty."""
+    facts, issuers = archived_financials(("FPT", "CMG"))
+    return {
+        "issuers.parquet": issuers,
+        "financial_facts.parquet": facts,
+        **build_analytics_tables(facts, issuers, as_of=AS_OF),
+        ML_SCORES_TABLE: pl.DataFrame(schema=ML_SCORES_SCHEMA),
+        QUALITY_SUMMARY_TABLE: pl.DataFrame(schema=QUALITY_SUMMARY_SCHEMA),
+        AUDIT_QUARANTINE_TABLE: pl.DataFrame(schema=AUDIT_QUARANTINE_SCHEMA),
+        FILINGS_MANIFEST_TABLE: pl.DataFrame(schema=FILINGS_MANIFEST_SCHEMA),
+    }
 
 
 def _build_minimal_v2_tables(
@@ -342,9 +357,11 @@ def _publish_minimal_v2_snapshot(
     snapshot_id: str,
     *,
     revenue_scale: float = 1.0,
+    tables: dict[str, pl.DataFrame] | None = None,
 ) -> Path:
-    tables = _build_minimal_v2_tables(revenue_scale=revenue_scale)
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    if tables is None:
+        tables = _build_minimal_v2_tables(revenue_scale=revenue_scale)
+    state = StateStore(data_root=data_root)
     state.initialize()
     publisher = SnapshotPublisher(
         data_root / "published" / "snapshots", state_store=state
@@ -361,14 +378,18 @@ def _publish_minimal_v2_ducklake_snapshot(
     snapshot_id: str,
     *,
     revenue_scale: float = 1.0,
+    tables: dict[str, pl.DataFrame] | None = None,
+    state_dsn: str | None = None,
+    postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
 ) -> int:
-    tables = _build_minimal_v2_tables(revenue_scale=revenue_scale)
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    if tables is None:
+        tables = _build_minimal_v2_tables(revenue_scale=revenue_scale)
+    state = StateStore(dsn=state_dsn, data_root=data_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
+        postgres_dsn_env=postgres_dsn_env,
     )
     run_id = f"run_{snapshot_id}"
     state.start_run(run_id, "MANUAL", {"test": True}, None)
@@ -441,11 +462,14 @@ def test_l1b_all_10_caches_evict_stale_snapshot_on_rollover_and_preserve_other_r
 
     root_a = tmp_path / "root_a"
     root_b = tmp_path / "root_b"
-    _publish_minimal_v2_snapshot(root_a, "snap_arch02_a1", revenue_scale=1.0)
-    _publish_minimal_v2_snapshot(root_b, "snap_arch02_b1", revenue_scale=1.1)
+    tables = _real_cache_tables()
+    path_b = _publish_minimal_v2_snapshot(root_b, "snap_arch02_b1", tables=tables)
+    _publish_minimal_v2_snapshot(root_a, "snap_arch02_a1", tables=tables)
 
+    # A follows this deployment's live pointer. B reads its retained snapshot;
+    # a second local directory does not create a second PostgreSQL active pointer.
     svc_a = DashboardQueryService(ParquetRepository(data_root=root_a))
-    svc_b = DashboardQueryService(ParquetRepository(data_root=root_b))
+    svc_b = DashboardQueryService(ParquetRepository(data_root=path_b))
 
     def _populate_all_10(svc: DashboardQueryService) -> None:
         svc.get_snapshot_overview()
@@ -490,7 +514,7 @@ def test_l1b_all_10_caches_evict_stale_snapshot_on_rollover_and_preserve_other_r
         )
 
     # Rollover root_a -> snap_arch02_a2 and run a single query on root_a.
-    _publish_minimal_v2_snapshot(root_a, "snap_arch02_a2", revenue_scale=1.25)
+    _publish_minimal_v2_snapshot(root_a, "snap_arch02_a2", tables=tables)
     overview_a2 = svc_a.get_snapshot_overview()
     assert overview_a2.snapshot_id == "snap_arch02_a2"
 
@@ -505,33 +529,44 @@ def test_l1b_all_10_caches_evict_stale_snapshot_on_rollover_and_preserve_other_r
         )
 
 
-def test_l1b_ducklake_rollover_eviction_real_store(tmp_path: Path) -> None:
+def test_l1b_ducklake_rollover_eviction_real_store(
+    tmp_path: Path, secondary_pg_deployment: tuple[str, str]
+) -> None:
     clear_repository_caches()
     clear_query_caches()
 
     dl_root_a = tmp_path / "dl_root_a"
     dl_root_b = tmp_path / "dl_root_b"
+    secondary_state_dsn, secondary_lake_env = secondary_pg_deployment
+    tables = _real_cache_tables()
     ver_a1 = _publish_minimal_v2_ducklake_snapshot(
-        dl_root_a, "snap_dl_a1", revenue_scale=1.0
+        dl_root_a, "snap_dl_a1", tables=tables
     )
-    _publish_minimal_v2_ducklake_snapshot(dl_root_b, "snap_dl_b1", revenue_scale=1.1)
+    _publish_minimal_v2_ducklake_snapshot(
+        dl_root_b,
+        "snap_dl_b1",
+        tables=tables,
+        state_dsn=secondary_state_dsn,
+        postgres_dsn_env=secondary_lake_env,
+    )
 
     repo_a = ParquetRepository(data_root=dl_root_a, backend="ducklake")
-    repo_b = ParquetRepository(data_root=dl_root_b, backend="ducklake")
+    repo_b = ParquetRepository(
+        data_root=dl_root_b, backend="ducklake", postgres_dsn_env=secondary_lake_env
+    )
     svc_a = DashboardQueryService(repo_a)
     svc_b = DashboardQueryService(repo_b)
 
     snap_key_a1 = repo_a._snapshot_cache_key()
     assert snap_key_a1 is not None
-    assert len(snap_key_a1) == 9
+    assert len(snap_key_a1) == 7
     assert snap_key_a1[0] == "ducklake"
-    assert snap_key_a1[7] == "snap_dl_a1"
-    assert snap_key_a1[8] == ver_a1
+    assert snap_key_a1[5] == "snap_dl_a1"
+    assert snap_key_a1[6] == ver_a1
     parsed_a1 = _l1b_root_and_snapshot(snap_key_a1)
     assert parsed_a1 is not None
-    # Verify changing catalog file identity (cat_id at index 2) changes snapshot_token.
-    assert isinstance(snap_key_a1[2], int)
-    recreated_key = (*snap_key_a1[:2], snap_key_a1[2] + 1, *snap_key_a1[3:])
+    # A retained DuckLake version is part of the snapshot token.
+    recreated_key = (*snap_key_a1[:6], ver_a1 + 1)
     parsed_recreated = _l1b_root_and_snapshot(recreated_key)
     assert parsed_recreated is not None
     assert parsed_recreated[0] == parsed_a1[0]
@@ -584,7 +619,7 @@ def test_l1b_ducklake_rollover_eviction_real_store(tmp_path: Path) -> None:
 
     # Publish snap_dl_a2 on dl_root_a and query via DashboardQueryService.
     ver_a2 = _publish_minimal_v2_ducklake_snapshot(
-        dl_root_a, "snap_dl_a2", revenue_scale=1.25
+        dl_root_a, "snap_dl_a2", tables=tables
     )
     assert ver_a2 > ver_a1
     overview_a2 = svc_a.get_snapshot_overview()
@@ -702,7 +737,7 @@ def test_parquet_cursor_reuses_memory_conn_skips_cache_hits_and_skips_ducklake(
     svc_warm.close()
     assert svc_warm._parquet_conn is None
 
-    # DuckLake mode must never attach SQLite catalogs onto a persistent _parquet_conn.
+    # DuckLake mode must never attach analytical catalogs onto a persistent _parquet_conn.
     dl_root = tmp_path / "dl_root"
     _publish_minimal_v2_ducklake_snapshot(
         dl_root, "snap_cursor_dl_1", revenue_scale=1.0

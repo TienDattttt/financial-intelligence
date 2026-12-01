@@ -44,6 +44,8 @@ def refresh_tt99_mrm_gate(
     if isinstance(gate, dict):
         gate.clear()
         gate.update(report["tt99_mrm_gate"])
+    else:
+        object.__setattr__(training, "tt99_mrm_gate", dict(report["tt99_mrm_gate"]))
     return report
 
 

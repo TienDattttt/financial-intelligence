@@ -519,5 +519,93 @@ class PostgresOpsQaStore:
             created_at=row[0],
         )
 
+    def list_queued_lifecycle_events(
+        self, *, limit: int = 100
+    ) -> list[IssuerLifecycleEventRecord]:
+        safe_limit = max(1, min(limit, 1000))
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT event_id, issuer_id, ticker, exchange, event_type,
+                           effective_date, fy_end_month, previous_exchange,
+                           source_url, notes, status, recorded_by_user_id, created_at
+                    FROM issuer_lifecycle_events
+                    WHERE status = 'QUEUED_FOR_SYNC'
+                    ORDER BY effective_date ASC, created_at ASC
+                    LIMIT %(limit)s
+                    """,
+                    {"limit": safe_limit},
+                )
+                rows = cur.fetchall()
+        return [
+            IssuerLifecycleEventRecord(
+                event_id=UUID(str(r[0])),
+                issuer_id=str(r[1]),
+                ticker=str(r[2]),
+                exchange=str(r[3]),
+                event_type=str(r[4]),
+                effective_date=r[5],
+                fy_end_month=int(r[6]),
+                previous_exchange=str(r[7]) if r[7] is not None else None,
+                source_url=str(r[8] or ""),
+                notes=str(r[9] or ""),
+                status=str(r[10]),
+                recorded_by_user_id=UUID(str(r[11])) if r[11] is not None else None,
+                created_at=r[12],
+            )
+            for r in rows
+        ]
+
+    def update_lifecycle_event_status(
+        self,
+        *,
+        event_id: UUID,
+        status: str,
+        notes_append: str | None = None,
+    ) -> IssuerLifecycleEventRecord | None:
+        extra = notes_append.strip() if notes_append else ""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE issuer_lifecycle_events
+                    SET status = %(status)s,
+                        notes = CASE
+                            WHEN %(notes_append)s = '' THEN notes
+                            WHEN notes = '' THEN %(notes_append)s
+                            ELSE notes || E'\\n' || %(notes_append)s
+                        END
+                    WHERE event_id = %(event_id)s
+                    RETURNING event_id, issuer_id, ticker, exchange, event_type,
+                              effective_date, fy_end_month, previous_exchange,
+                              source_url, notes, status, recorded_by_user_id, created_at
+                    """,
+                    {
+                        "event_id": event_id,
+                        "status": status,
+                        "notes_append": extra,
+                    },
+                )
+                r = cur.fetchone()
+            conn.commit()
+        if r is None:
+            return None
+        return IssuerLifecycleEventRecord(
+            event_id=UUID(str(r[0])),
+            issuer_id=str(r[1]),
+            ticker=str(r[2]),
+            exchange=str(r[3]),
+            event_type=str(r[4]),
+            effective_date=r[5],
+            fy_end_month=int(r[6]),
+            previous_exchange=str(r[7]) if r[7] is not None else None,
+            source_url=str(r[8] or ""),
+            notes=str(r[9] or ""),
+            status=str(r[10]),
+            recorded_by_user_id=UUID(str(r[11])) if r[11] is not None else None,
+            created_at=r[12],
+        )
+
 
 __all__ = ["PostgresOpsQaStore"]

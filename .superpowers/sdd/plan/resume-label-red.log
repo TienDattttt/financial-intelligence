@@ -1,0 +1,43 @@
+FFFF                                                                     [100%]
+================================== FAILURES ===================================
+________ test_target_uses_latest_delayed_filing_as_label_availability _________
+tests\unit\test_layer4_ml_supervised.py:70: in test_target_uses_latest_delayed_filing_as_label_availability
+    assert base_2020_q4["label_available_at"] == date(2022, 6, 1)
+E   assert datetime.date(2021, 12, 31) == datetime.date(2022, 6, 1)
+E    +  where datetime.date(2022, 6, 1) = date(2022, 6, 1)
+______ test_target_invalidates_missing_quarter_and_honors_corporate_only ______
+tests\unit\test_layer4_ml_supervised.py:93: in test_target_invalidates_missing_quarter_and_honors_corporate_only
+    assert row["distress_target"] is None
+E   assert 1 is None
+_ test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring _
+tests\unit\test_layer4_ml_supervised.py:1077: in test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring
+    build_distress_targets(base, mode="REGULATORY_DISTRESS", regulatory_events=None)
+src\finintel\ml\supervised\target.py:238: in build_distress_targets
+    raise ContractViolationError(
+E   finintel.exceptions.ContractViolationError: REGULATORY_DISTRESS requires an explicit as_of cutoff.
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_layer4_ml_supervised.py:1076: in test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring
+    with pytest.raises(ContractViolationError, match="regulatory_events"):
+E   AssertionError: Regex pattern did not match.
+E     Expected regex: 'regulatory_events'
+E     Actual message: 'REGULATORY_DISTRESS requires an explicit as_of cutoff.'
+_ test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero_ttm_overlap _
+tests\unit\test_layer4_ml_supervised.py:1700: in test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero_ttm_overlap
+    build_distress_targets(panel, regulatory_events=bad_stage)
+src\finintel\ml\supervised\target.py:238: in build_distress_targets
+    raise ContractViolationError(
+E   finintel.exceptions.ContractViolationError: REGULATORY_DISTRESS requires an explicit as_of cutoff.
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_layer4_ml_supervised.py:1699: in test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero_ttm_overlap
+    with pytest.raises(ContractViolationError, match="event_stage"):
+E   AssertionError: Regex pattern did not match.
+E     Expected regex: 'event_stage'
+E     Actual message: 'REGULATORY_DISTRESS requires an explicit as_of cutoff.'
+=========================== short test summary info ===========================
+FAILED tests/unit/test_layer4_ml_supervised.py::test_target_uses_latest_delayed_filing_as_label_availability
+FAILED tests/unit/test_layer4_ml_supervised.py::test_target_invalidates_missing_quarter_and_honors_corporate_only
+FAILED tests/unit/test_layer4_ml_supervised.py::test_mode_b_regulatory_distress_offline_contract_delisting_and_right_censoring
+FAILED tests/unit/test_layer4_ml_supervised.py::test_ml04_gate_ml2_symmetric_censoring_continuous_state_first_onset_and_zero_ttm_overlap
+4 failed in 4.39s

@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS issuer_lifecycle_events (
     source_url TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'RECORDED' CHECK (
-        status IN ('RECORDED', 'QUEUED_FOR_SYNC', 'SYNCED')
+        status IN ('RECORDED', 'QUEUED_FOR_SYNC', 'SYNCED', 'FAILED')
     ),
     recorded_by_user_id UUID NULL REFERENCES users(user_id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

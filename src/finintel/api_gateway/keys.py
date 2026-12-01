@@ -17,7 +17,6 @@ VALID_API_SCOPES: frozenset[str] = frozenset(
     {
         "read:derived_risk",
         "write:webhooks",
-        "read:rag",
         "read:raw_statements",
     }
 )

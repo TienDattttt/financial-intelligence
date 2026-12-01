@@ -1,0 +1,32 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 1 item
+
+tests/unit/test_ml08_model_card.py::test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card FAILED [100%]
+
+================================== FAILURES ===================================
+_ test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card _
+tests\unit\test_ml08_model_card.py:360: in test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card
+    assert served_card["walk_forward"]["test_years"] == [2021, 2022, 2023, 2024, 2025]
+E   AssertionError: assert [2025] == [2021, 2022, 2023, 2024, 2025]
+E     
+E     At index 0 diff: 2025 != 2021
+E     Right contains 4 more items, first extra item: 2022
+E     
+E     Full diff:
+E       [
+E     -     2021,...
+E     
+E     ...Full output truncated (5 lines hidden), use '-vv' to show
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.quality:gate.py:243 Quality gate evaluation completed
+WARNING  finintel.transform:incremental.py:929 Persisted ML component SHA-256 mismatch; ignoring artifact.
+WARNING  finintel.transform:incremental.py:929 Persisted ML component SHA-256 mismatch; ignoring artifact.
+WARNING  finintel.quality:gate.py:243 Quality gate evaluation completed
+=========================== short test summary info ===========================
+FAILED tests/unit/test_ml08_model_card.py::test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card
+============================= 1 failed in 28.49s ==============================

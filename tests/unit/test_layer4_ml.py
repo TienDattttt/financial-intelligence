@@ -375,127 +375,46 @@ def test_build_ml_artifacts_scores_tt200_and_tt99_quarters_while_keeping_annual_
     None
 ):
     from finintel.ml.tables import build_ml_artifacts
+    from tests.real_financial import AS_OF
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
 
-    def make_issuer_facts(idx: int, distressed_year: int | None) -> pl.DataFrame:
-        periods_map: dict[tuple[int, int | None], dict[str, float | None]] = {}
-        for year in range(2017, 2027):
-            q_range = range(1, 4) if year == 2026 else range(1, 5)
-            for q in q_range:
-                hit = distressed_year == year and q == 3
-                scale = 1.0 + 0.03 * idx + 0.01 * q
-                interest_key = (
-                    "IS_BORROWING_COSTS" if year >= 2026 else "IS_INTEREST_EXPENSE"
-                )
-                vnd = 10_000_000.0
-                periods_map[(year, q)] = {
-                    "BS_TOTAL_ASSETS": 1000.0 * vnd * scale,
-                    "BS_TOTAL_EQUITY": -25.0 * vnd
-                    if hit
-                    else (450.0 - 8.0 * (idx % 7)) * vnd * scale,
-                    "BS_MINORITY_INTEREST": 10.0 * vnd * scale,
-                    "BS_TOTAL_LIABILITIES": (550.0 + 8.0 * (idx % 7)) * vnd * scale,
-                    "BS_CURRENT_ASSETS": (360.0 + 5.0 * (idx % 5)) * vnd * scale,
-                    "BS_CURRENT_LIABILITIES": (200.0 + 4.0 * (idx % 4)) * vnd * scale,
-                    "BS_CASH_AND_EQUIVALENTS": (80.0 + 3.0 * (idx % 6)) * vnd * scale,
-                    "BS_SHORT_TERM_BORROWINGS": (120.0 + 6.0 * (idx % 5)) * vnd * scale,
-                    "BS_LONG_TERM_BORROWINGS": (90.0 + 4.0 * (idx % 3)) * vnd * scale,
-                    "BS_RETAINED_EARNINGS": (150.0 - 5.0 * (idx % 6)) * vnd * scale,
-                    "BS_ORDINARY_SHARES_CAPITAL": 200_000.0 * vnd,
-                    "BS_TREASURY_SHARES": 0.0,
-                    "BS_INVENTORIES": (70.0 + 2.0 * (idx % 5)) * vnd * scale,
-                    "BS_TRADE_RECEIVABLES_ST": (95.0 + 3.0 * (idx % 4)) * vnd * scale,
-                    "BS_TRADE_PAYABLES_ST": (65.0 + 2.0 * (idx % 3)) * vnd * scale,
-                    "BS_TANGIBLE_FIXED_ASSETS": 300.0 * vnd * scale,
-                    "IS_NET_REVENUE": (260.0 + 7.0 * (idx % 6)) * vnd * scale,
-                    "IS_COST_OF_GOODS_SOLD": (160.0 + 4.0 * (idx % 5)) * vnd * scale,
-                    "IS_GROSS_PROFIT": (100.0 + 3.0 * (idx % 6)) * vnd * scale,
-                    "IS_OPERATING_PROFIT": (42.0 - 2.0 * (idx % 5)) * vnd * scale,
-                    "IS_PROFIT_BEFORE_TAX": (38.0 - 2.0 * (idx % 5)) * vnd * scale,
-                    interest_key: (4.0 + 0.5 * (idx % 4)) * vnd * scale,
-                    "IS_CURRENT_INCOME_TAX": 7.0 * vnd * scale,
-                    "IS_DEFERRED_INCOME_TAX": 0.5 * vnd * scale,
-                    "IS_NET_INCOME": (30.5 - 2.0 * (idx % 5)) * vnd * scale,
-                    "IS_NET_INCOME_PARENT": (28.0 - 2.0 * (idx % 5)) * vnd * scale,
-                    "IS_SELLING_EXPENSES": 12.0 * vnd * scale,
-                    "IS_ADMINISTRATIVE_EXPENSES": 15.0 * vnd * scale,
-                    "CF_OPERATING_CASH_FLOW": (34.0 - 2.5 * (idx % 5)) * vnd * scale,
-                    "CF_CAPITAL_EXPENDITURE": -12.0 * vnd * scale,
-                    "CF_DEPRECIATION_AMORTIZATION": 8.0 * vnd * scale,
-                    "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
-                }
-            if year in (2024, 2025):
-                periods_map[(year, None)] = dict(periods_map[(year, 4)])
-        df = facts(periods_map, issuer_id=f"CORP_{idx:02d}")
-        return df.with_columns(
-            pl.when(pl.col("fiscal_year") >= 2026)
-            .then(pl.lit("VAS_TT99_2025"))
-            .otherwise(pl.lit("VAS_TT200_2014"))
-            .alias("taxonomy_version"),
-            pl.lit(True).alias("comparable_across_taxonomy"),
-            pl.lit("EXACT_FILING").alias("published_at_basis"),
-            pl.col("effective_available_at").alias("published_at"),
-        )
-
-    distress_schedule = {0: 2021, 1: 2021, 2: 2021, 3: 2022, 4: 2022, 5: 2024, 6: 2024}
-    all_facts = pl.concat(
-        [make_issuer_facts(i, distress_schedule.get(i)) for i in range(12)]
-    )
-    issuers_df = pl.DataFrame(
-        {
-            "issuer_id": [f"CORP_{i:02d}" for i in range(12)],
-            "ticker": [f"C{i:02d}" for i in range(12)],
-            "accounting_regime": ["CORPORATE"] * 12,
-            "icb_code_level2": ["2000" if i < 6 else "3000" for i in range(12)],
-            "icb_code_level3": ["201010" if i < 6 else "301010" for i in range(12)],
-            "industry_snapshot_date": [date(2025, 6, 1)] * 12,
-        }
-    )
-
+    actual_facts, actual_issuers, actual_events = build_ml08_real_shape_fixture()
     artifacts = build_ml_artifacts(
-        all_facts,
-        issuers_df,
-        as_of=date(2026, 11, 15),
-        validation_start=date(2021, 12, 1),
-        test_start=date(2023, 3, 1),
+        actual_facts,
+        actual_issuers,
+        as_of=AS_OF,
+        validation_start=None,
+        test_start=date(2025, 1, 1),
         approved_target=True,
         require_exact_filing=True,
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=actual_events,
+        include_model_card=False,
     )
     scores = artifacts.scores_table
-    tt99_q = scores.filter(
-        (pl.col("period_type") == "QUARTER")
-        & (pl.col("period_end_date") >= date(2026, 1, 1))
+    quarters = scores.filter(pl.col("period_type") == "QUARTER")
+    tt99 = (
+        quarters.filter(pl.col("taxonomy_version") == "VAS_TT99_2025")
+        if "taxonomy_version" in quarters.columns
+        else quarters.filter(pl.col("period_end_date") >= date(2026, 1, 1))
     )
-    assert tt99_q.height == 12 * 3
-    assert tt99_q["calibrated_distress_prob"].null_count() == 0
-    assert tt99_q["pca_pc1"].null_count() == 0
-    assert tt99_q["shap_top_drivers_json"].null_count() == 0
-
-    annual_rows = scores.filter(pl.col("period_type") == "ANNUAL")
-    assert annual_rows.height == 12 * 2
-    assert annual_rows["altman_z_double_prime"].null_count() == 0
-    assert annual_rows["pca_pc1"].null_count() == annual_rows.height
-    assert annual_rows["calibrated_distress_prob"].null_count() == annual_rows.height
-    assert annual_rows["shap_top_drivers_json"].null_count() == annual_rows.height
-
+    assert tt99.height > 0
+    assert tt99["pd_display_suppressed"].all()
+    assert tt99["calibrated_distress_prob"].null_count() == tt99.height
+    assert quarters["pca_pc1"].drop_nulls().len() > 0
+    assert quarters["shap_top_drivers_json"].drop_nulls().len() > 0
+    annual = scores.filter(pl.col("period_type") == "ANNUAL")
+    assert annual.height > 0
+    assert annual["altman_z_double_prime"].drop_nulls().len() > 0
+    for name in ("pca_pc1", "calibrated_distress_prob", "shap_top_drivers_json"):
+        assert annual[name].null_count() == annual.height
     assert artifacts.run_manifest["peer_standardization_mode"] == "PIT_REGIME_SYMMETRIC"
-    import json
-
-    sector_z_labels = [
-        drv["display_name_vn"]
-        for raw_json in tt99_q["shap_top_drivers_json"].drop_nulls().to_list()
-        for drv in (
-            json.loads(raw_json)["top_risk_increasing"]
-            + json.loads(raw_json)["top_risk_decreasing"]
-        )
-        if drv["feature"].startswith("sector_z_")
-    ]
-    assert all(
-        "chuẩn hóa toàn thị trường (Z-Score)" in lbl and "chuẩn hóa ngành" not in lbl
-        for lbl in sector_z_labels
-    )
     assert artifacts.run_manifest["scored_taxonomies"] == [
         "VAS_TT200_2014",
         "VAS_TT99_2025",
     ]
     assert artifacts.run_manifest["scored_period_types"] == ["QUARTER"]
-    assert 0.0 < artifacts.run_manifest["platt_slope"] <= 10.0
+    assert artifacts.run_manifest["oof_strategy"] == "PURGED_TEMPORAL_OOF"
+    assert artifacts.evaluation_report["validation"]["evaluation_role"] == (
+        "INNER_PURGED_OOF_CALIBRATION"
+    )

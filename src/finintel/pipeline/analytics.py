@@ -27,6 +27,7 @@ from finintel.analytics.tables import (
     RED_FLAGS_TABLE,
 )
 from finintel.exceptions import ContractViolationError
+from finintel.normalization.supplement_merge import merge_vietcap_supplement_facts
 from finintel.pipeline.normalize import NORMALIZATION_METADATA, _period_filter
 from finintel.pipeline.runner import StepContext, StepOutcome
 from finintel.pipeline.state_store import StateStore
@@ -34,10 +35,13 @@ from finintel.ports.market_prices import validate_market_prices
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.repository import ParquetRepository
 from finintel.storage.schemas import (
+    AUDIT_QUARANTINE_TABLE,
     ML_SCORES_TABLE,
     MODEL_CARD_META_TABLE,
     PIT_VALUATION_MART_TABLE,
+    QUALITY_SUMMARY_TABLE,
 )
+from finintel.transform import run_blocking_publish_audits
 from finintel.transform.incremental import (
     TRANSFORM_STATE_FILENAME,
     MLTransformConfig,
@@ -137,7 +141,7 @@ class AnalyticsHandler:
         return QualityGateConfig(**kwargs)  # type: ignore[arg-type]
 
     def __call__(self, context: StepContext) -> StepOutcome:
-        data_root = self.state.path.parent.parent
+        data_root = self.state.data_root
         curated = data_root / "curated"
         issuers_path = self._input_path("issuers_path", curated / "issuers.parquet")
         if issuers_path is None:
@@ -150,6 +154,7 @@ class AnalyticsHandler:
         as_of = self._as_of(context.run_id)
         try:
             facts, issuers = pl.read_parquet(facts_path), pl.read_parquet(issuers_path)
+            facts = merge_vietcap_supplement_facts(facts, curated_root=curated)
         except (OSError, pl.exceptions.PolarsError) as exc:
             raise ContractViolationError(
                 "Analytics requires readable financial facts and issuers Parquet inputs."
@@ -164,7 +169,7 @@ class AnalyticsHandler:
             facts=facts,
         )
 
-        transform_state_path = self.state.path.parent / TRANSFORM_STATE_FILENAME
+        transform_state_path = self.state.metadata_dir / TRANSFORM_STATE_FILENAME
         previous_state = load_transform_state(transform_state_path)
         active = self.state.active_snapshot()
         previous_snapshot_id = (
@@ -241,13 +246,17 @@ class AnalyticsHandler:
             persist_state=False,
         )
 
+        updated_quality_summary = run_blocking_publish_audits(
+            bundle, run_id=context.run_id
+        )
         tables: dict[str, pl.DataFrame] = {
             RATIOS_TABLE: bundle.financial_ratios,
             BENCHMARKS_TABLE: bundle.industry_benchmarks,
             RED_FLAGS_TABLE: bundle.accounting_red_flags,
+            ML_SCORES_TABLE: bundle.ml_scores,
+            QUALITY_SUMMARY_TABLE: updated_quality_summary,
+            AUDIT_QUARANTINE_TABLE: bundle.audit_quarantine,
         }
-        if ml_cfg.enabled:
-            tables[ML_SCORES_TABLE] = bundle.ml_scores
         if bundle.model_card_meta is not None:
             tables[MODEL_CARD_META_TABLE] = bundle.model_card_meta
         if (
@@ -273,7 +282,12 @@ class AnalyticsHandler:
             keys = ["issuer_id", "statement_scope", "period_type", "period_end_date"]
             selected = ratios.select(keys)
             for name, table in tables.items():
-                if name not in (RATIOS_TABLE, MODEL_CARD_META_TABLE):
+                if name not in (
+                    RATIOS_TABLE,
+                    MODEL_CARD_META_TABLE,
+                    QUALITY_SUMMARY_TABLE,
+                    AUDIT_QUARANTINE_TABLE,
+                ):
                     tables[name] = table.join(selected, on=keys, how="semi")
 
         parent = curated / "analytics"
@@ -318,6 +332,15 @@ class AnalyticsHandler:
                     ),
                     encoding="utf-8",
                 )
+            (staging / "_next_transform_state.json").write_text(
+                json.dumps(
+                    bundle.next_transform_state,
+                    ensure_ascii=False,
+                    indent=2,
+                    sort_keys=True,
+                ),
+                encoding="utf-8",
+            )
             staging.rename(parent / context.run_id)
         return StepOutcome()
 
@@ -345,8 +368,11 @@ class AnalyticsHandler:
             raise ContractViolationError(
                 "Analytics ml.approved_target must be a boolean."
             )
-        validation_start = self._parse_iso_date(
-            raw_ml.get("validation_start"), "ml.validation_start"
+        raw_validation_start = raw_ml.get("validation_start")
+        validation_start = (
+            self._parse_iso_date(raw_validation_start, "ml.validation_start")
+            if raw_validation_start is not None
+            else None
         )
         test_start = self._parse_iso_date(raw_ml.get("test_start"), "ml.test_start")
         scope = raw_ml.get("statement_scope", "CONSOLIDATED")
@@ -444,7 +470,7 @@ class AnalyticsHandler:
             )
         resolved = (self.config_dir / candidate).resolve()
         config_root = self.config_dir.resolve()
-        data_root = self.state.path.resolve().parent.parent
+        data_root = self.state.data_root.resolve()
         allowed_roots = [config_root, data_root]
         if config_root.name == "config":
             allowed_roots.append(config_root.parent)
