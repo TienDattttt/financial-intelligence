@@ -1,6 +1,7 @@
 """Temporal/censoring/MRM regression tests on archived financial and regulatory observations."""
 
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -8,7 +9,11 @@ import pytest
 
 from finintel.exceptions import ContractViolationError
 from finintel.ml.supervised.target import build_distress_targets
-from finintel.ml.supervised.train import _build_inner_oof_folds, MarginPlattCalibrator
+from finintel.ml.supervised.train import (
+    _build_inner_oof_folds,
+    MarginPlattCalibrator,
+    TrainingResult,
+)
 from finintel.ml.unsupervised import InsufficientModelData
 from tests.real_financial import AS_OF, SOURCE, real_ml_panel, real_periods
 from finintel.analytics.ratios import calculate_ratios
@@ -16,7 +21,7 @@ from functools import lru_cache
 
 
 @lru_cache(maxsize=1)
-def _real_training():
+def _real_training() -> TrainingResult:
     from finintel.ml.supervised.train import train_distress_model
 
     panel = real_ml_panel().filter(
@@ -47,7 +52,10 @@ def test_actual_training_separates_early_stop_and_calibration_windows() -> None:
 
 
 def test_sparse_actual_holdout_is_evaluation_only() -> None:
-    from finintel.ml.supervised.train import train_distress_model, evaluate_distress_models
+    from finintel.ml.supervised.train import (
+        train_distress_model,
+        evaluate_distress_models,
+    )
 
     panel = real_ml_panel().filter(
         (pl.col("taxonomy_version") == "VAS_TT200_2014")
@@ -66,7 +74,7 @@ def test_sparse_actual_holdout_is_evaluation_only() -> None:
     assert trained.validation_metrics == expected
 
 
-def test_tt99_drift_breach_suppresses_published_probability(tmp_path) -> None:
+def test_tt99_drift_breach_suppresses_published_probability(tmp_path: Path) -> None:
     from finintel.ml.supervised.train import score_distress_model
     from finintel.pipeline.state_store import StateStore
     from finintel.storage.ducklake_store import DuckLakeStore

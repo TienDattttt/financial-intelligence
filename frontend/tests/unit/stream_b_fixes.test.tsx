@@ -835,7 +835,6 @@ describe("Stream B Regression Suite (Wave 1–3 Fixes)", () => {
       status: "ok",
       active_snapshot_id: "snap-cold-1",
       storage_backend: "ducklake",
-      rag_available: false,
     });
     vi.spyOn(apiClient, "getMetaPeriods").mockReturnValue(pendingMetaPeriods);
     const profileSpy = vi.spyOn(apiClient, "getCompanyProfile").mockResolvedValue({

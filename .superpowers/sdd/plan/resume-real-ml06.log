@@ -1,0 +1,11 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_ test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstrap_and_psi _
+tests\unit\test_layer4_ml_supervised.py:1816: in test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstrap_and_psi
+    trained_fallback = train_distress_model(
+src\finintel\ml\supervised\train.py:1023: in train_distress_model
+    raise InsufficientModelData("No valid purged temporal early-stopping window.")
+E   finintel.ml.unsupervised.InsufficientModelData: No valid purged temporal early-stopping window.
+=========================== short test summary info ===========================
+FAILED tests/unit/test_layer4_ml_supervised.py::test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstrap_and_psi
+1 failed, 31 deselected in 9.58s

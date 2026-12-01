@@ -99,6 +99,7 @@ class InMemoryHitlStore:
             items = [r for r in items if r.signal_code == signal_code]
         if icb_code_level2:
             items = [r for r in items if r.icb_code_level2 == icb_code_level2]
+        items.reverse()
         items.sort(key=lambda r: r.created_at, reverse=True)
         return items
 

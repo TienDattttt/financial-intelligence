@@ -22,28 +22,20 @@ Verified Sources:
     - Decree 155/2020/ND-CP & VNX Decision 22/QD-HDTV (Mode B REGULATORY_DISTRESS contract):
       src/finintel/ml/supervised/target.py
       src/finintel/ml/tables.py
-    - SQLite Online Backup API (WAL-safe sqlite3.Connection.backup()):
-      https://docs.python.org/3/library/sqlite3.html#sqlite3.Connection.backup
     - Runtime API Verification (Python 3.11.9, fastapi==0.165.0, dagster==1.13.30,
       duckdb==1.4.2, polars==1.35.2, filelock==4.2.10, pydantic==2.14.4).
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
-import shutil
-import sqlite3
-import sys
 import threading
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from types import ModuleType
 from typing import Any, Literal
 
 import duckdb
@@ -69,7 +61,6 @@ from finintel.domain.schemas import (  # noqa: E402
     StatementType,
 )
 from finintel.exceptions import (  # noqa: E402
-    ArchiveIntegrityError,
     ContractViolationError,
     CriticalDataQualityError,
 )
@@ -81,10 +72,6 @@ from finintel.ingestion.disclosure_enricher import (  # noqa: E402
     merge_disclosure_records,
     parse_cafef_bctc_disclosures,
     parse_vietcap_iq_disclosures,
-)
-from finintel.ingestion.hasher import (  # noqa: E402
-    canonical_content_sha256,
-    payload_file_sha256,
 )
 from finintel.ml.supervised.target import build_distress_targets  # noqa: E402
 from finintel.ml.tables import build_ml_artifacts  # noqa: E402
@@ -132,7 +119,6 @@ CONFIG_DIR = REPO_ROOT / "config"
 FHSC_CIP_FIXTURE = (
     REPO_ROOT / "tests" / "fixtures" / "raw_samples" / "fhsc_cip_sample.json"
 )
-MIGRATION_SCRIPT_PATH = REPO_ROOT / "scripts" / "migrate_universe_to_v2.py"
 
 StorageBackendName = Literal["ducklake", "parquet"]
 
@@ -245,11 +231,11 @@ _OFFLINE_PROFILES: tuple[_IssuerProfile, ...] = (
 
 
 def _ducklake_extensions_available() -> bool:
-    """Probe locally cached DuckLake and SQLite extensions strictly offline (never INSTALL)."""
+    """Probe locally cached DuckLake and PostgreSQL extensions strictly offline (never INSTALL)."""
     con = duckdb.connect(":memory:")
     try:
         con.execute("LOAD ducklake;")
-        con.execute("LOAD sqlite;")
+        con.execute("LOAD postgres;")
         return True
     except duckdb.Error:
         return False
@@ -581,7 +567,7 @@ def _seed_offline_tt200_tt99_universe(
     issuers_name_suffix: str = "",
 ) -> tuple[StateStore, RawArchive, pl.DataFrame]:
     """Seed 6 corporate issuers (TT200 2024-2025 + TT99 2026-Q1..Q3 + real HPG CIP fixture)."""
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     archive = RawArchive(data_root / "raw", state)
 
@@ -881,7 +867,6 @@ def _publish_bundle_snapshot(
     try:
         if backend == "ducklake":
             store = DuckLakeStore(
-                catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
                 data_path=data_root / "lakehouse" / "data",
                 state_store=state,
                 keep_snapshots=keep_snapshots,
@@ -918,7 +903,6 @@ def _rollback_snapshot_for_backend(
     """Atomically switch ``active_snapshot`` on DuckLakeStore or Parquet+RWLock backend."""
     if backend == "ducklake":
         store = DuckLakeStore(
-            catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
             data_path=data_root / "lakehouse" / "data",
             state_store=state,
         )
@@ -951,27 +935,6 @@ def _rollback_snapshot_for_backend(
                 """,
                 (target_snapshot_id, str(row[0]), now),
             )
-
-
-def _load_migration_module() -> ModuleType:
-    """Dynamically load ``scripts/migrate_universe_to_v2.py`` without mutating sys.path."""
-    assert MIGRATION_SCRIPT_PATH.is_file(), (
-        f"Expected migration script at {MIGRATION_SCRIPT_PATH}"
-    )
-    module_name = "finintel_migrate_universe_to_v2_e2e"
-    cached = sys.modules.get(module_name)
-    if cached is not None:
-        return cached
-    spec = importlib.util.spec_from_file_location(module_name, MIGRATION_SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(module_name, None)
-        raise
-    return module
 
 
 # ==============================================================================
@@ -1171,7 +1134,6 @@ def test_suite1_happy_path_full_stack_all_10_routes_gc_and_rollback(
             "status": "ok",
             "active_snapshot_id": snap_1,
             "storage_backend": backend,
-            "rag_available": False,
         }
 
         # Route 2: GET /api/v1/snapshot/overview
@@ -1388,7 +1350,6 @@ def test_suite1_happy_path_full_stack_all_10_routes_gc_and_rollback(
 
     if backend == "ducklake":
         dl_store = DuckLakeStore(
-            catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
             data_path=data_root / "lakehouse" / "data",
             state_store=state,
             keep_snapshots=2,
@@ -1550,7 +1511,7 @@ def _build_mode_b_issuer_facts(
 ) -> pl.DataFrame:
     """Build deterministic quarterly EXACT_FILING financial facts for Mode B ML E2E."""
     rows: list[dict[str, object]] = []
-    for year in range(2017, 2025):
+    for year in range(2014, 2025):
         for q in (1, 2, 3, 4):
             if (year, q) > last_year_quarter:
                 continue
@@ -1670,9 +1631,16 @@ def test_suite3_mode_b_regulatory_distress_offline_contract_e2e() -> None:
                 )
     periods_df = pl.DataFrame(period_rows)
 
-    with pytest.raises(ContractViolationError, match="regulatory_events"):
+    with pytest.raises(ContractViolationError, match="as_of"):
         build_distress_targets(
             periods_df, mode="REGULATORY_DISTRESS", regulatory_events=None
+        )
+    with pytest.raises(ContractViolationError, match="regulatory_events"):
+        build_distress_targets(
+            periods_df,
+            mode="REGULATORY_DISTRESS",
+            as_of=date(2022, 11, 1),
+            regulatory_events=None,
         )
 
     as_of_cutoff = date(2022, 11, 1)
@@ -1765,7 +1733,11 @@ def test_suite3_mode_b_regulatory_distress_offline_contract_e2e() -> None:
     reg_events = pl.DataFrame(
         {
             "issuer_id": [
+                "REG_06",
+                "REG_07",
+                "REG_08",
                 "REG_00",
+                "REG_09",
                 "REG_01",
                 "REG_02",
                 "REG_03",
@@ -1773,9 +1745,13 @@ def test_suite3_mode_b_regulatory_distress_offline_contract_e2e() -> None:
                 "REG_05",
             ],
             "event_date": [
+                date(2017, 5, 10),
+                date(2017, 6, 15),
+                date(2019, 3, 15),
+                date(2020, 5, 10),
+                date(2020, 6, 15),
                 date(2021, 5, 10),
                 date(2021, 6, 15),
-                date(2021, 7, 20),
                 date(2022, 6, 10),
                 date(
                     2022, 8, 15
@@ -1784,6 +1760,10 @@ def test_suite3_mode_b_regulatory_distress_offline_contract_e2e() -> None:
             ],
             "event_type": [
                 "CONTROL",
+                "TRADING_RESTRICTION",
+                "SUSPENSION",
+                "CONTROL",
+                "TRADING_RESTRICTION",
                 "TRADING_RESTRICTION",
                 "SUSPENSION",
                 "CONTROL",
@@ -2014,209 +1994,3 @@ def test_suite4_concurrent_8_readers_and_live_publish_race(tmp_path: Path) -> No
 # ==============================================================================
 # Suite 5 — Migration Script WAL-Safe Backup & Dual SHA-256 Tamper Detection
 # ==============================================================================
-
-
-def test_suite5_migration_wal_safe_backup_and_dual_sha256_integrity(
-    tmp_path: Path,
-) -> None:
-    """Verify sqlite3.Connection.backup() WAL safety, pre-cutover backup, and dual SHA-256 tamper fail-fast."""
-    mod = _load_migration_module()
-
-    # 1. WAL-safe backup: committed un-checkpointed WAL rows MUST appear in backup without mutating source
-    wal_src = tmp_path / "wal_src" / "state.sqlite"
-    wal_src.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = sqlite3.connect(wal_src)
-    try:
-        src_conn.execute("PRAGMA journal_mode = WAL;")
-        src_conn.execute("PRAGMA wal_autocheckpoint = 0;")
-        src_conn.execute(
-            "CREATE TABLE wal_probe (id INTEGER PRIMARY KEY, label TEXT NOT NULL)"
-        )
-        src_conn.execute("INSERT INTO wal_probe VALUES (1, 'before_wal')")
-        src_conn.commit()
-        src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-
-        # Insert rows strictly into the -wal file without checkpointing
-        src_conn.execute("INSERT INTO wal_probe VALUES (2, 'uncheckpointed_wal_row')")
-        src_conn.execute("INSERT INTO wal_probe VALUES (3, 'second_wal_row')")
-        src_conn.commit()
-
-        wal_sidecar = Path(f"{wal_src}-wal")
-        assert wal_sidecar.is_file() and wal_sidecar.stat().st_size > 0
-        src_bytes_before = wal_src.read_bytes()
-
-        wal_dst = tmp_path / "wal_dst" / "state.sqlite"
-        backed_up = mod.backup_sqlite_wal_safe(wal_src, wal_dst, read_only_source=True)
-        assert backed_up == wal_dst
-        assert wal_dst.is_file()
-        assert wal_src.read_bytes() == src_bytes_before
-    finally:
-        src_conn.close()
-
-    verify_conn = sqlite3.connect(wal_dst)
-    try:
-        rows = verify_conn.execute(
-            "SELECT id, label FROM wal_probe ORDER BY id"
-        ).fetchall()
-    finally:
-        verify_conn.close()
-    assert rows == [
-        (1, "before_wal"),
-        (2, "uncheckpointed_wal_row"),
-        (3, "second_wal_row"),
-    ]
-
-    # 2. Pre-cutover backup: rejects backup_dir inside target_dir, succeeds outside target_dir
-    existing_target = tmp_path / "target_data"
-    target_state = StateStore(existing_target / "metadata" / "state.sqlite")
-    target_state.initialize()
-    target_state.start_run("run_prior_001", "MANUAL", {"source": "fhsc"}, None)
-    snap_dir = existing_target / "published" / "snapshots" / "snap_prior_001"
-    snap_dir.mkdir(parents=True, exist_ok=True)
-    (snap_dir / "_snapshot_meta.json").write_text(
-        json.dumps({"snapshot_id": "snap_prior_001"}), encoding="utf-8"
-    )
-    target_state.publish_snapshot("run_prior_001", "snap_prior_001")
-
-    with pytest.raises((ValueError, ContractViolationError)):
-        mod.pre_cutover_backup(existing_target, existing_target / "inside_backup")
-
-    outside_backup = tmp_path / "pre_cutover_backup_out"
-    backup_info = mod.pre_cutover_backup(existing_target, outside_backup)
-    assert backup_info["active_snapshot_id"] == "snap_prior_001"
-    assert (outside_backup / "metadata" / "state.sqlite").is_file()
-
-    # 3. Dual SHA-256 verification: PASS on clean archive, FAIL-FAST on tampered payload & canonical hash
-    clean_source = tmp_path / "clean_universe"
-    src_state = StateStore(clean_source / "metadata" / "state.sqlite")
-    src_state.initialize()
-    src_archive = RawArchive(clean_source / "raw", src_state)
-    fetched_at = datetime(2026, 11, 10, 8, 0, 0, tzinfo=UTC)
-
-    for ticker, ta_val in (
-        ("FPT", 80_000_000_000_000.0),
-        ("HPG", 250_000_000_000_000.0),
-    ):
-        _store_fhsc_page(
-            src_archive,
-            ticker=ticker,
-            statement_type=StatementType.BALANCE_SHEET,
-            records=[
-                {
-                    "year": 2025,
-                    "quarter": 4,
-                    "tongcongtaisan": ta_val,
-                    "tongcongnguonvon": ta_val,
-                    "chiphixaydungcobandodang": 5_000_000_000_000.0,
-                }
-            ],
-            fetched_at=fetched_at,
-        )
-
-    (clean_source / "ingestion_progress.json").write_text(
-        json.dumps(
-            {
-                "done": ["FPT", "HPG"],
-                "skipped": {"HSG": "non_calendar_fy_annual_2026"},
-                "failed": {"PTC": "TransientSourceError"},
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    (clean_source / "universe_candidates.json").write_text(
-        json.dumps({"total_verified_eligible": 5}, indent=2),
-        encoding="utf-8",
-    )
-
-    clean_report = mod.verify_source_integrity(clean_source, raise_on_error=True)
-    assert clean_report.passed is True
-    assert clean_report.done_count == 2
-    assert clean_report.skipped_count == 1
-    assert clean_report.failed_count == 1
-    assert clean_report.pending_count == 1
-    assert clean_report.manifest_rows_checked == 2
-    assert clean_report.missing_files == ()
-    assert clean_report.payload_sha_mismatches == ()
-    assert clean_report.canonical_sha_mismatches == ()
-    assert clean_report.provenance_mismatches == ()
-
-    # Tamper case A: Corrupt 1 byte inside raw/sha256/*/*.json -> payload_file_sha256 FAIL-FAST
-    tampered_payload_dir = tmp_path / "tampered_payload_universe"
-    shutil.copytree(clean_source, tampered_payload_dir)
-    raw_files = sorted((tampered_payload_dir / "raw" / "sha256").rglob("*.json"))
-    assert len(raw_files) == 2
-    raw_files[0].write_bytes(raw_files[0].read_bytes() + b" ")
-
-    with pytest.raises(ArchiveIntegrityError):
-        mod.verify_source_integrity(tampered_payload_dir, raise_on_error=True)
-    payload_report = mod.verify_source_integrity(
-        tampered_payload_dir, raise_on_error=False
-    )
-    assert payload_report.passed is False
-    assert len(payload_report.payload_sha_mismatches) >= 1
-
-    # Tamper case B: Replace raw payload + update payload_file_sha256 + provenance receipt so
-    # payload_file_sha256 PASSES 100%, while leaving canonical_content_sha256 at the original hash!
-    tampered_canonical_dir = tmp_path / "tampered_canonical_universe"
-    shutil.copytree(clean_source, tampered_canonical_dir)
-    tc_state_path = tampered_canonical_dir / "metadata" / "state.sqlite"
-    with closing(sqlite3.connect(tc_state_path)) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT filing_id, raw_archive_path, payload_file_sha256, canonical_content_sha256 "
-            "FROM filings_manifest WHERE issuer_id = 'FPT' LIMIT 1"
-        ).fetchone()
-        assert row is not None
-        old_rel = str(row["raw_archive_path"])
-        old_sha = str(row["payload_file_sha256"])
-        old_file = tampered_canonical_dir / "raw" / old_rel
-        parsed = json.loads(old_file.read_text(encoding="utf-8"))
-        # Mutate the metric value so canonical_content_sha256 diverges
-        parsed["data"][0]["tongcongtaisan"] = 99_999_000_000_000.0
-        new_bytes = json.dumps(parsed, separators=(",", ":")).encode("utf-8")
-        new_sha = payload_file_sha256(new_bytes)
-        new_rel = f"sha256/{new_sha[:2]}/{new_sha}.json"
-        new_file = tampered_canonical_dir / "raw" / new_rel
-        new_file.parent.mkdir(parents=True, exist_ok=True)
-        new_file.write_bytes(new_bytes)
-        old_file.unlink()
-
-        # Re-hash the matching provenance receipt so ONLY canonical_content_sha256 mismatches
-        prov_dir = tampered_canonical_dir / "raw" / "provenance"
-        for prov_file in sorted(prov_dir.glob("*.json")):
-            prov_obj = json.loads(prov_file.read_text(encoding="utf-8"))
-            if prov_obj.get("payload_file_sha256") == old_sha:
-                prov_obj["payload_file_sha256"] = new_sha
-                prov_obj["raw_archive_path"] = new_rel
-                new_prov_bytes = json.dumps(
-                    prov_obj, ensure_ascii=False, sort_keys=True, allow_nan=False
-                ).encode("utf-8")
-                new_prov_sha = payload_file_sha256(new_prov_bytes)
-                (prov_dir / f"{new_prov_sha}.json").write_bytes(new_prov_bytes)
-                prov_file.unlink()
-
-        # Confirm the recomputed canonical hash genuinely differs from the stored manifest hash
-        mutated_metrics = {
-            k: v for k, v in parsed["data"][0].items() if k not in {"year", "quarter"}
-        }
-        assert canonical_content_sha256(
-            mutated_metrics, StatementScope.CONSOLIDATED, date(2025, 12, 31)
-        ) != str(row["canonical_content_sha256"])
-
-        conn.execute(
-            "UPDATE filings_manifest SET payload_file_sha256 = ?, raw_archive_path = ? "
-            "WHERE filing_id = ?",
-            (new_sha, new_rel, str(row["filing_id"])),
-        )
-        conn.commit()
-
-    with pytest.raises(ArchiveIntegrityError):
-        mod.verify_source_integrity(tampered_canonical_dir, raise_on_error=True)
-    canonical_report = mod.verify_source_integrity(
-        tampered_canonical_dir, raise_on_error=False
-    )
-    assert canonical_report.passed is False
-    assert canonical_report.payload_sha_mismatches == ()
-    assert canonical_report.provenance_mismatches == ()
-    assert len(canonical_report.canonical_sha_mismatches) == 1

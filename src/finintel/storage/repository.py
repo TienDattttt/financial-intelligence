@@ -7,10 +7,10 @@ Verified Sources:
   thread-safe non-owning ``conn.cursor()``):
   https://duckdb.org/docs/stable/clients/python/overview
   https://duckdb.org/docs/stable/connect/concurrency
-- filelock ReadWriteLock Documentation (shared concurrent readers):
-  https://py-filelock.readthedocs.io/
+- PostgreSQL Official Documentation — Advisory Locks:
+  https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS
 
-Runtime API Verification (Python 3.11.9, duckdb==1.4.2, polars==1.35.2, filelock==4.2.10):
+Runtime API Verification (Python 3.11.9, duckdb==1.4.2, polars==1.35.2):
 - ``SELECT ... FROM alias.tbl AT (VERSION => N) WHERE "col" = ?`` pushes both projection
   and filter predicates into ``DUCKLAKE_SCAN`` (verified via ``EXPLAIN``).
 - Caller-provided ``connection`` (e.g. ``conn.cursor()``) is strictly non-owning and is
@@ -22,14 +22,13 @@ from __future__ import annotations
 import json
 import math
 import os
-import sqlite3
 import stat
 import threading
 import time
 import weakref
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -50,6 +49,7 @@ from finintel.storage.ducklake_store import (
     validate_sql_identifier,
 )
 from finintel.storage.manifest_export import build_pit_facts_sql
+from finintel.storage.object_store import ObjectStoreConfig
 from finintel.storage.schemas import MODEL_CARD_META_TABLE
 from finintel.storage.snapshot_publisher import (
     KNOWN_TABLES,
@@ -92,13 +92,11 @@ class FilterRange:
 
 @dataclass(frozen=True)
 class _DuckLakeBinding:
-    catalog_path: Path
     data_path: Path
     catalog_alias: str
     snapshot_id: str
     ducklake_version: int
     published_at: str | None
-    catalog_identity: int = 0
     dagster_run_id: str | None = None
     git_commit_sha: str | None = None
 
@@ -123,10 +121,9 @@ class _CachedTableData:
     by_period_metric: Mapping[tuple[object, str], pl.DataFrame] | None = None
 
 
-_DuckLakeBindingKey = tuple[str, int, str, str, str, str, str]
-_DuckLakeTableKey = tuple[str, int, str, str, str, str, str, int, str]
+_DuckLakeBindingKey = tuple[str, str, str, str, str]
+_DuckLakeTableKey = tuple[str, str, str, str, str, int, str]
 _ParquetFileStatKey = tuple[str, int, int]
-_StateSqliteSigKey = tuple[str, int, int, bytes, int, int, bytes]
 _TableDataCacheKey = tuple[object, ...]
 
 _MAX_BINDING_CACHE_SIZE = 128
@@ -169,9 +166,6 @@ _TABLE_LOAD_LOCKS: weakref.WeakValueDictionary[_TableDataCacheKey, _WeakableLock
 )
 _VALIDATED_IDENTIFIERS: set[str] = set()
 
-_ACTIVE_SNAPSHOT_POINTER_CACHE: OrderedDict[
-    _StateSqliteSigKey, tuple[str, str | None] | None
-] = OrderedDict()
 _POSTGRES_POINTER_CACHE: OrderedDict[
     tuple[str, str], tuple[float, PostgresActiveSnapshotPointer | None]
 ] = OrderedDict()
@@ -199,82 +193,6 @@ def _read_file_prefix(path_str: str, size: int) -> bytes:
         return os.read(fd, size)
     finally:
         os.close(fd)
-
-
-def _state_sqlite_sig_key(state_path: Path) -> _StateSqliteSigKey | None:
-    state_str = str(state_path)
-    try:
-        st = os.stat(state_str)
-        if not stat.S_ISREG(st.st_mode) or st.st_size < 100:
-            return None
-        hdr = _read_file_prefix(state_str, 100)
-    except OSError:
-        return None
-    if len(hdr) < 100 or not hdr.startswith(b"SQLite format 3\x00"):
-        return None
-    wal_mtime = 0
-    wal_size = 0
-    shm_hdr = b""
-    try:
-        wst = os.stat(f"{state_str}-wal")
-        wal_mtime = wst.st_mtime_ns
-        wal_size = wst.st_size
-    except OSError:
-        pass
-    if wal_size > 0:
-        try:
-            shm_hdr = _read_file_prefix(f"{state_str}-shm", 128)
-        except OSError:
-            return None
-    return (
-        state_str,
-        st.st_mtime_ns,
-        st.st_size,
-        hdr[24:44],
-        wal_mtime,
-        wal_size,
-        shm_hdr,
-    )
-
-
-def _read_active_snapshot_pointer(state_path: Path) -> tuple[str, str | None] | None:
-    sig_key = _state_sqlite_sig_key(state_path)
-    if sig_key is not None:
-        with _CACHE_LOCK:
-            if sig_key in _ACTIVE_SNAPSHOT_POINTER_CACHE:
-                return _ACTIVE_SNAPSHOT_POINTER_CACHE[sig_key]
-
-    try:
-        with closing(
-            sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True, timeout=5)
-        ) as sconn:
-            row = sconn.execute(
-                "SELECT snapshot_id, published_at FROM active_snapshot WHERE singleton = 1"
-            ).fetchone()
-    except sqlite3.Error as exc:
-        raise ContractViolationError(
-            f"Unable to read active snapshot from {state_path}."
-        ) from exc
-
-    if row is None:
-        result: tuple[str, str | None] | None = None
-    else:
-        snapshot_id = str(row[0])
-        state_published_at = str(row[1]) if row[1] is not None else None
-        if (
-            not snapshot_id.startswith("snap_")
-            or Path(snapshot_id).name != snapshot_id
-            or ":" in snapshot_id
-        ):
-            raise ContractViolationError(f"Invalid active snapshot ID in {state_path}.")
-        result = (snapshot_id, state_published_at)
-
-    if sig_key is not None:
-        with _CACHE_LOCK:
-            _ACTIVE_SNAPSHOT_POINTER_CACHE[sig_key] = result
-            while len(_ACTIVE_SNAPSHOT_POINTER_CACHE) > _MAX_BINDING_CACHE_SIZE:
-                _ACTIVE_SNAPSHOT_POINTER_CACHE.popitem(last=False)
-    return result
 
 
 def _read_postgres_active_snapshot_pointer_cached(
@@ -305,14 +223,6 @@ def _read_postgres_active_snapshot_pointer_cached(
     return pointer
 
 
-def _catalog_file_identity(path: Path) -> int:
-    try:
-        st = os.stat(str(path))
-    except OSError:
-        return 0
-    return st.st_ctime_ns if os.name == "nt" else st.st_ino
-
-
 def _parquet_file_stat_key(path: Path) -> _ParquetFileStatKey | None:
     path_str = str(path)
     try:
@@ -340,9 +250,9 @@ def _snapshot_root_and_id(
     if not cache_key:
         return None
     kind = cache_key[0]
-    if kind == "ducklake_data" and len(cache_key) >= 9:
-        # ("ducklake_data", cat_path, cat_id, data_path, alias, driver, dsn_env, snap_id, ver, ...)
-        return (cache_key[:7], (cache_key[7], cache_key[8]))
+    if kind == "ducklake_data" and len(cache_key) >= 7:
+        # ("ducklake_data", data_path, alias, driver, dsn_env, snap_id, ver, ...)
+        return (cache_key[:5], (cache_key[5], cache_key[6]))
     if kind == "parquet_data" and len(cache_key) >= 2 and isinstance(cache_key[1], str):
         p = Path(cache_key[1])
         parent = p.parent
@@ -735,12 +645,7 @@ def _build_where_clause(
 
 
 class ParquetRepository:
-    """Stateless DuckDB query repository supporting DuckLake and legacy Parquet snapshots.
-
-    Auto-discovers DuckLake when ``metadata/ducklake_catalog.sqlite`` holds the active
-    snapshot from ``state.sqlite``, and falls back cleanly to immutable Parquet snapshots
-    protected by ``filelock.ReadWriteLock``.
-    """
+    """Stateless DuckDB query repository supporting DuckLake (PostgreSQL) and immutable Parquet snapshots."""
 
     def __init__(
         self,
@@ -748,17 +653,21 @@ class ParquetRepository:
         *,
         financial_facts_path: Path | None = None,
         data_root: Path | None = None,
-        catalog_path: Path | None = None,
         lakehouse_data_path: Path | None = None,
         catalog_alias: str = DEFAULT_CATALOG_ALIAS,
-        catalog_driver: CatalogDriver = "sqlite",
+        catalog_driver: CatalogDriver = "postgres",
         postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV,
         backend: Literal["auto", "parquet", "ducklake"] = "auto",
         _lock_held: bool = False,
         _pinned_binding: _DuckLakeBinding | None = None,
         _session_connection: duckdb.DuckDBPyConnection | None = None,
         _already_resolved: bool = False,
+        _is_explicit_pin: bool = False,
     ) -> None:
+        if catalog_driver != "postgres":
+            raise ContractViolationError(
+                f"Only 'postgres' catalog_driver is supported, got {catalog_driver!r}."
+            )
         selected = financial_facts_path or path or data_root
         if selected is None:
             raise ValueError("Provide a Parquet path or data_root.")
@@ -771,11 +680,6 @@ class ParquetRepository:
                 or (financial_facts_path is None and path is None)
                 or self._source.name == "snapshots"
             )
-        )
-        self._catalog_path = (
-            (catalog_path if _already_resolved else catalog_path.resolve())
-            if catalog_path is not None
-            else None
         )
         self._lakehouse_data_path = (
             (
@@ -791,13 +695,14 @@ class ParquetRepository:
             if _already_resolved
             else validate_sql_identifier(catalog_alias, label="catalog_alias")
         )
-        self._catalog_driver = catalog_driver
+        self._catalog_driver: CatalogDriver = "postgres"
         self._postgres_dsn_env = postgres_dsn_env
         self._backend = backend
         self._lock_held = _lock_held
         self._pinned_binding = _pinned_binding
         self._session_connection = _session_connection
-        self._cached_located_catalog: tuple[Path, Path, Path] | None = None
+        self._is_explicit_pin = _is_explicit_pin
+        self._cached_located_catalog: Path | None = None
 
     @classmethod
     def from_runtime_config(
@@ -807,7 +712,6 @@ class ParquetRepository:
         """Construct a ``ParquetRepository`` from unified ``FinIntelRuntimeConfig``."""
         return cls(
             data_root=config.data_root,
-            catalog_path=config.catalog_sqlite_path,
             lakehouse_data_path=config.lakehouse_data_path,
             catalog_alias=config.catalog_alias,
             catalog_driver=config.catalog_driver,
@@ -815,100 +719,52 @@ class ParquetRepository:
             backend=config.backend,
         )
 
-    def _find_ducklake_catalog(self) -> tuple[Path, Path, Path] | None:
-        """Return ``(catalog_path, state_path, lake_data_path)`` if DuckLake is configured or present."""
-        cached_loc = self._cached_located_catalog
-        if cached_loc is not None:
-            cat_c, _state_c, _ = cached_loc
-            if self._catalog_driver == "postgres" or cat_c.is_file():
-                return cached_loc
-            self._cached_located_catalog = None
+    def _find_ducklake_catalog(self) -> Path | None:
+        """Return ``lake_data_path`` if PostgreSQL DuckLake is configured or present."""
+        if self._backend == "parquet":
+            return None
+        if self._cached_located_catalog is not None:
+            return self._cached_located_catalog
 
-        if self._catalog_driver == "postgres":
-            # ARCH-08: Postgres serving does NOT require local state.sqlite or data/metadata/.
-            raw_candidates: list[Path] = []
-            if self._catalog_path is not None:
-                raw_candidates.append(self._catalog_path.parent / "state.sqlite")
-            raw_candidates.extend(
-                [
-                    self._source / "metadata" / "state.sqlite",
-                    self._source / "data" / "metadata" / "state.sqlite",
-                ]
-            )
-            state_candidates = tuple(dict.fromkeys(raw_candidates))
-            state_path = next(
-                (p for p in state_candidates if p.exists()),
-                state_candidates[0],
-            )
-            meta_dir = state_path.parent
-            data_root = meta_dir.parent
-            cat_path = self._catalog_path or (meta_dir / "ducklake_catalog.sqlite")
-            if self._lakehouse_data_path is not None:
-                lake_data = self._lakehouse_data_path
-            elif (self._source / "lakehouse" / "data").exists():
-                lake_data = self._source / "lakehouse" / "data"
-            elif (self._source / "data" / "lakehouse" / "data").exists():
-                lake_data = self._source / "data" / "lakehouse" / "data"
-            else:
-                lake_data = data_root / "lakehouse" / "data"
-            resolved_loc = (
-                cat_path.resolve(),
-                state_path.resolve(),
-                lake_data.resolve(),
-            )
-            self._cached_located_catalog = resolved_loc
-            return resolved_loc
+        if self._lakehouse_data_path is not None:
+            lake_data = self._lakehouse_data_path
+        elif (self._source / "lakehouse" / "data").exists():
+            lake_data = self._source / "lakehouse" / "data"
+        elif (self._source / "data" / "lakehouse" / "data").exists():
+            lake_data = self._source / "data" / "lakehouse" / "data"
+        else:
+            lake_data = self._source / "lakehouse" / "data"
 
-        if self._catalog_path is not None:
-            if not self._catalog_path.is_file():
-                return None
-            meta_dir = self._catalog_path.parent
-            data_root = meta_dir.parent
-            lake_data = self._lakehouse_data_path or (data_root / "lakehouse" / "data")
-            resolved_loc = (self._catalog_path, meta_dir / "state.sqlite", lake_data)
-            self._cached_located_catalog = resolved_loc
-            return resolved_loc
+        if self._backend == "ducklake":
+            resolved = lake_data.resolve()
+            self._cached_located_catalog = resolved
+            return resolved
 
-        candidates = (
-            self._source / "metadata" / "ducklake_catalog.sqlite",
-            self._source / "data" / "metadata" / "ducklake_catalog.sqlite",
+        has_dsn = bool(os.environ.get(self._postgres_dsn_env, "").strip())
+        if not has_dsn:
+            return None
+        has_lake_dir = (
+            self._lakehouse_data_path is not None
+            or (self._source / "lakehouse" / "data").exists()
+            or (self._source / "data" / "lakehouse" / "data").exists()
         )
-        for cat in candidates:
-            if cat.is_file():
-                meta_dir = cat.parent
-                data_root = meta_dir.parent
-                lake_data = self._lakehouse_data_path or (
-                    data_root / "lakehouse" / "data"
-                )
-                resolved_loc = (
-                    cat.resolve(),
-                    (meta_dir / "state.sqlite").resolve(),
-                    lake_data.resolve(),
-                )
-                self._cached_located_catalog = resolved_loc
-                return resolved_loc
+        if (
+            has_lake_dir
+            or ObjectStoreConfig.from_env().is_remote
+            or self._find_snapshot_root(self._source) is None
+        ):
+            resolved = lake_data.resolve()
+            self._cached_located_catalog = resolved
+            return resolved
         return None
 
     def _binding_cache_key(
         self,
         *,
-        cat_path: Path,
         lake_data: Path,
         snapshot_id: str,
-        cat_identity: int | None = None,
     ) -> _DuckLakeBindingKey:
-        cat_id = (
-            cat_identity
-            if cat_identity is not None
-            else (
-                _catalog_file_identity(cat_path)
-                if self._catalog_driver == "sqlite"
-                else 0
-            )
-        )
         return (
-            str(cat_path),
-            cat_id,
             str(lake_data),
             self._catalog_alias,
             self._catalog_driver,
@@ -920,10 +776,8 @@ class ParquetRepository:
         self, binding: _DuckLakeBinding, filename: str
     ) -> _DuckLakeTableKey:
         base = self._binding_cache_key(
-            cat_path=binding.catalog_path,
             lake_data=binding.data_path,
             snapshot_id=binding.snapshot_id,
-            cat_identity=binding.catalog_identity,
         )
         return (*base, int(binding.ducklake_version), filename)
 
@@ -933,10 +787,8 @@ class ParquetRepository:
             return (
                 "ducklake",
                 *self._binding_cache_key(
-                    cat_path=binding.catalog_path,
                     lake_data=binding.data_path,
                     snapshot_id=binding.snapshot_id,
-                    cat_identity=binding.catalog_identity,
                 ),
                 int(binding.ducklake_version),
             )
@@ -951,7 +803,7 @@ class ParquetRepository:
     def _discover_ducklake_binding(
         self, *, connection: duckdb.DuckDBPyConnection | None = None
     ) -> _DuckLakeBinding | None:
-        """Resolve active DuckLake snapshot binding, or return ``None`` for Parquet mode."""
+        """Resolve active DuckLake snapshot binding from PostgreSQL, or ``None`` for Parquet mode."""
         if self._pinned_binding is not None:
             return self._pinned_binding
         if (
@@ -961,63 +813,33 @@ class ParquetRepository:
         ):
             return None
 
-        located = self._find_ducklake_catalog()
-        if located is None:
+        lake_data = self._find_ducklake_catalog()
+        if lake_data is None:
             return None
-        cat_path, state_path, lake_data = located
-        expected_pg_version: int | None = None
-        if self._catalog_driver == "postgres":
-            pg_dsn_present = bool(os.environ.get(self._postgres_dsn_env, "").strip())
-            if pg_dsn_present:
-                pg_pointer = _read_postgres_active_snapshot_pointer_cached(
-                    self._postgres_dsn_env, self._catalog_alias
-                )
-                if pg_pointer is not None:
-                    snapshot_id = pg_pointer.snapshot_id
-                    state_published_at = pg_pointer.published_at
-                    expected_pg_version = pg_pointer.ducklake_version
-                elif state_path.exists():
-                    pointer = _read_active_snapshot_pointer(state_path)
-                    if pointer is None:
-                        return None
-                    snapshot_id, state_published_at = pointer
-                else:
-                    return None
-            elif state_path.exists():
-                pointer = _read_active_snapshot_pointer(state_path)
-                if pointer is None:
-                    return None
-                snapshot_id, state_published_at = pointer
-            elif self._backend == "ducklake":
+        if not os.environ.get(self._postgres_dsn_env, "").strip():
+            if self._backend == "ducklake":
                 raise ContractViolationError(
                     f"Environment variable {self._postgres_dsn_env} is not set for PostgreSQL DuckLake catalog."
                 )
-            else:
-                return None
-        else:
-            if not state_path.exists():
-                return None
-            pointer = _read_active_snapshot_pointer(state_path)
-            if pointer is None:
-                return None
-            snapshot_id, state_published_at = pointer
+            return None
 
-        cat_id = (
-            _catalog_file_identity(cat_path) if self._catalog_driver == "sqlite" else 0
+        pg_pointer = _read_postgres_active_snapshot_pointer_cached(
+            self._postgres_dsn_env, self._catalog_alias
         )
+        if pg_pointer is None:
+            return None
+        snapshot_id = pg_pointer.snapshot_id
+        state_published_at = pg_pointer.published_at
+        expected_pg_version = pg_pointer.ducklake_version
+
         cache_key = self._binding_cache_key(
-            cat_path=cat_path,
             lake_data=lake_data,
             snapshot_id=snapshot_id,
-            cat_identity=cat_id,
         )
         with _CACHE_LOCK:
             cached_binding = _DUCKLAKE_BINDING_CACHE.get(cache_key)
             if cached_binding is not None:
-                if (
-                    expected_pg_version is not None
-                    and cached_binding.ducklake_version != expected_pg_version
-                ):
+                if cached_binding.ducklake_version != expected_pg_version:
                     raise ContractViolationError(
                         f"Split-brain detected: Postgres pointer version {expected_pg_version} "
                         f"does not match DuckLake audit version {cached_binding.ducklake_version} "
@@ -1029,10 +851,7 @@ class ParquetRepository:
             with _CACHE_LOCK:
                 cached_binding = _DUCKLAKE_BINDING_CACHE.get(cache_key)
                 if cached_binding is not None:
-                    if (
-                        expected_pg_version is not None
-                        and cached_binding.ducklake_version != expected_pg_version
-                    ):
+                    if cached_binding.ducklake_version != expected_pg_version:
                         raise ContractViolationError(
                             f"Split-brain detected: Postgres pointer version {expected_pg_version} "
                             f"does not match DuckLake audit version {cached_binding.ducklake_version} "
@@ -1049,7 +868,6 @@ class ParquetRepository:
             try:
                 ensure_ducklake_attached(
                     con,
-                    catalog_path=cat_path,
                     data_path=lake_data,
                     catalog_alias=self._catalog_alias,
                     catalog_driver=self._catalog_driver,
@@ -1093,21 +911,19 @@ class ParquetRepository:
                 audit_meta_json = None
             except duckdb.Error as exc:
                 raise ContractViolationError(
-                    f"Unable to query DuckLake snapshot audit metadata at {cat_path}."
+                    f"Unable to query DuckLake snapshot audit metadata for {self._catalog_alias}."
                 ) from exc
             finally:
                 if owns_conn:
                     con.close()
 
             if audit_row is None:
-                if self._backend == "ducklake" or expected_pg_version is not None:
-                    raise ContractViolationError(
-                        f"Active snapshot {snapshot_id!r} is missing from DuckLake audit table."
-                    )
-                return None
+                raise ContractViolationError(
+                    f"Active snapshot {snapshot_id!r} is missing from DuckLake audit table."
+                )
 
             audit_version = int(audit_row[0])
-            if expected_pg_version is not None and audit_version != expected_pg_version:
+            if audit_version != expected_pg_version:
                 raise ContractViolationError(
                     f"Split-brain detected: Postgres pointer version {expected_pg_version} "
                     f"does not match DuckLake audit version {audit_version} "
@@ -1132,15 +948,13 @@ class ParquetRepository:
                     pass
 
             binding = _DuckLakeBinding(
-                catalog_path=cat_path,
                 data_path=lake_data,
                 catalog_alias=self._catalog_alias,
                 snapshot_id=snapshot_id,
-                ducklake_version=int(audit_row[0]),
+                ducklake_version=audit_version,
                 published_at=str(audit_row[1])
                 if audit_row[1] is not None
                 else state_published_at,
-                catalog_identity=cat_id,
                 dagster_run_id=dagster_run_id,
                 git_commit_sha=git_commit_sha,
             )
@@ -1274,6 +1088,14 @@ class ParquetRepository:
                 _PARQUET_PUBLISHED_AT_CACHE.popitem(last=False)
         return resolved
 
+    def pin_snapshot(
+        self, snapshot_id: str, *, connection: duckdb.DuckDBPyConnection | None = None
+    ) -> ParquetRepository | None:
+        """Bind a retained DuckLake or Parquet snapshot by ID, returning ``None`` if absent."""
+        from finintel.storage._snapshot_pin import pin_repository_snapshot
+
+        return pin_repository_snapshot(self, snapshot_id, connection=connection)
+
     def pin_active_snapshot(
         self, *, connection: duckdb.DuckDBPyConnection | None = None
     ) -> ParquetRepository:
@@ -1282,7 +1104,6 @@ class ParquetRepository:
         if binding is not None:
             return ParquetRepository(
                 self._source,
-                catalog_path=binding.catalog_path,
                 lakehouse_data_path=binding.data_path,
                 catalog_alias=binding.catalog_alias,
                 catalog_driver=self._catalog_driver,
@@ -1343,7 +1164,6 @@ class ParquetRepository:
                 return
             yield ParquetRepository(
                 self._source,
-                catalog_path=binding.catalog_path,
                 lakehouse_data_path=binding.data_path,
                 catalog_alias=binding.catalog_alias,
                 catalog_driver=self._catalog_driver,
@@ -1353,6 +1173,7 @@ class ParquetRepository:
                 _pinned_binding=binding,
                 _session_connection=active_conn,
                 _already_resolved=True,
+                _is_explicit_pin=self._is_explicit_pin,
             )
             return
 
@@ -1372,6 +1193,7 @@ class ParquetRepository:
                     backend="parquet",
                     _lock_held=True,
                     _session_connection=connection or self._session_connection,
+                    _is_explicit_pin=self._is_explicit_pin,
                 )
             return
         snapshots = self._find_snapshot_root(source) if self._is_directory else None
@@ -1445,12 +1267,16 @@ class ParquetRepository:
         )
         for root in candidates:
             if not root.is_dir():
-                # SQLite can still point to an active snapshot after the root is lost.
-                try:
-                    ParquetRepository._snapshot_state_path(root).stat()
-                except FileNotFoundError:
-                    continue
+                continue
             return root.resolve()
+        if (
+            os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+            or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+        ):
+            from finintel.pipeline.state_store import PostgresStateStore
+
+            if PostgresStateStore(data_root=source).active_snapshot() is not None:
+                return candidates[0].resolve()
         return None
 
     @classmethod
@@ -1481,34 +1307,22 @@ class ParquetRepository:
 
     @classmethod
     def _resolve_curated_batch(cls, root: Path, batches: list[Path]) -> Path | None:
-        state_candidates = (
-            root / "metadata" / "state.sqlite",
-            root / "data" / "metadata" / "state.sqlite",
-        )
-        state_path = next((p for p in state_candidates if p.is_file()), None)
-        if state_path is None:
+        if not (
+            os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+            or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+        ):
             return None
+        from finintel.pipeline.state_store import PostgresStateStore
+
         by_run = {batch.parent.name: batch for batch in batches}
         try:
-            with closing(
-                sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True, timeout=5)
-            ) as connection:
-                rows = connection.execute(
-                    """
-                    SELECT r.run_id,
-                           json_extract(r.cli_args_json, '$.period') IS NULL
-                           AND COALESCE(json_array_length(r.cli_args_json, '$.tickers'), 0) = 0
-                    FROM pipeline_runs AS r
-                    JOIN pipeline_steps AS s ON s.run_id = r.run_id
-                    WHERE s.stage_name = 'NORMALIZE' AND s.status = 'SUCCEEDED'
-                    ORDER BY s.step_id DESC
-                    """
-                ).fetchall()
-        except sqlite3.Error:
+            rows = PostgresStateStore(
+                data_root=root
+            ).list_completed_normalizations_all()
+        except Exception:
             return None
         fallback: Path | None = None
-        for run_id_raw, legacy_unfiltered in rows:
-            run_id = str(run_id_raw)
+        for run_id, legacy_unfiltered in rows:
             candidate = by_run.get(run_id)
             if candidate is None or not candidate.is_file():
                 continue
@@ -1526,38 +1340,48 @@ class ParquetRepository:
                 return candidate
         return fallback
 
-    @staticmethod
-    def _snapshot_state_path(snapshot_root: Path) -> Path:
-        return snapshot_root.parent.parent / "metadata" / "state.sqlite"
-
     @classmethod
     def _snapshot_candidates(cls, snapshot_root: Path) -> list[Path]:
-        state_path = cls._snapshot_state_path(snapshot_root)
-        try:
-            state_path.stat()
-        except FileNotFoundError:
-            if not snapshot_root.is_dir():
-                return []
-            return sorted(
-                (
-                    path
-                    for path in snapshot_root.iterdir()
-                    if path.is_dir() and path.name.startswith("snap_")
-                ),
-                key=lambda path: (path.stat().st_mtime_ns, path.name),
-                reverse=True,
-            )
+        if (
+            os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+            or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+        ):
+            from finintel.pipeline.state_store import PostgresStateStore
 
-        pointer = _read_active_snapshot_pointer(state_path)
-        if pointer is None:
+            active_row = PostgresStateStore(
+                data_root=snapshot_root.parent.parent
+            ).active_snapshot()
+            if active_row is not None and active_row.get("snapshot_id") is not None:
+                snapshot_id = str(active_row["snapshot_id"])
+                if (
+                    not snapshot_id.startswith("snap_")
+                    or Path(snapshot_id).name != snapshot_id
+                    or ":" in snapshot_id
+                    or "/" in snapshot_id
+                    or "\\" in snapshot_id
+                ):
+                    raise ContractViolationError(
+                        "Invalid active snapshot ID in PostgreSQL pipeline journal."
+                    )
+                active = snapshot_root / snapshot_id
+                if not active.is_dir():
+                    raise ContractViolationError(
+                        f"Active snapshot directory is missing: {active}."
+                    )
+                return [active]
             return []
-        snapshot_id, _ = pointer
-        active = snapshot_root / snapshot_id
-        if not active.is_dir():
-            raise ContractViolationError(
-                f"Active snapshot directory is missing: {active}."
-            )
-        return [active]
+
+        if not snapshot_root.is_dir():
+            return []
+        return sorted(
+            (
+                path
+                for path in snapshot_root.iterdir()
+                if path.is_dir() and path.name.startswith("snap_")
+            ),
+            key=lambda path: (path.stat().st_mtime_ns, path.name),
+            reverse=True,
+        )
 
     def get_facts_as_of(
         self,
@@ -1684,7 +1508,6 @@ class ParquetRepository:
             try:
                 ensure_ducklake_attached(
                     work_con,
-                    catalog_path=binding.catalog_path,
                     data_path=binding.data_path,
                     catalog_alias=binding.catalog_alias,
                     catalog_driver=self._catalog_driver,
@@ -1843,7 +1666,6 @@ class ParquetRepository:
                     else:
                         ensure_ducklake_attached(
                             con,
-                            catalog_path=binding.catalog_path,
                             data_path=binding.data_path,
                             catalog_alias=binding.catalog_alias,
                             catalog_driver=self._catalog_driver,
@@ -2007,7 +1829,6 @@ class ParquetRepository:
             else:
                 ensure_ducklake_attached(
                     con,
-                    catalog_path=binding.catalog_path,
                     data_path=binding.data_path,
                     catalog_alias=binding.catalog_alias,
                     catalog_driver=self._catalog_driver,
@@ -2031,11 +1852,11 @@ class ParquetRepository:
             if "does not exist" in str(exc).lower():
                 raise FileNotFoundError("financial_facts.parquet") from exc
             raise ContractViolationError(
-                f"Unable to query DuckLake financial facts at {binding.catalog_path}."
+                f"Unable to query DuckLake financial facts for {binding.catalog_alias}."
             ) from exc
         except (duckdb.Error, OSError) as exc:
             raise ContractViolationError(
-                f"Unable to query DuckLake financial facts at {binding.catalog_path}."
+                f"Unable to query DuckLake financial facts for {binding.catalog_alias}."
             ) from exc
         finally:
             if owns_conn:
@@ -2194,7 +2015,6 @@ class ParquetRepository:
                     )
                 ensure_ducklake_attached(
                     con,
-                    catalog_path=binding.catalog_path,
                     data_path=binding.data_path,
                     catalog_alias=binding.catalog_alias,
                     catalog_driver=self._catalog_driver,
@@ -2298,10 +2118,17 @@ class ParquetRepository:
         )
 
 
+def invalidate_postgres_pointer_cache(
+    postgres_dsn_env: str, catalog_alias: str
+) -> None:
+    """Invalidate the cached PostgreSQL active snapshot pointer for one catalog alias."""
+    with _CACHE_LOCK:
+        _POSTGRES_POINTER_CACHE.pop((postgres_dsn_env, catalog_alias), None)
+
+
 def clear_repository_caches() -> None:
     """Clear all thread-safe repository metadata, schema, and snapshot table caches."""
     with _CACHE_LOCK:
-        _ACTIVE_SNAPSHOT_POINTER_CACHE.clear()
         _POSTGRES_POINTER_CACHE.clear()
         _DUCKLAKE_BINDING_CACHE.clear()
         _DUCKLAKE_TABLE_CACHE.clear()

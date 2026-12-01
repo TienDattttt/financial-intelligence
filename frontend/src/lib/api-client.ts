@@ -8,10 +8,7 @@ import type {
   CompanyFilingsResponse,
   CompanyProfileResponse,
   CompanyStatementsResponse,
-  DocumentListResponse,
   HealthResponse,
-  InvestigateRequest,
-  InvestigateResponse,
   IssuersPageResponse,
   MarketChangesResponse,
   MetaDictionaryResponse,
@@ -41,8 +38,6 @@ export interface DataFreshnessItem {
   market_prices_updated_at?: string | null;
   regulatory_latest_event_date?: string | null;
   regulatory_updated_at?: string | null;
-  curated_pdfs_count?: number;
-  curated_pdfs_updated_at?: string | null;
   extension_ports_digest: string;
 }
 
@@ -69,6 +64,16 @@ interface SnapshotSubscriberRecord {
 }
 
 const snapshotSubscribers = new Set<SnapshotSubscriberRecord>();
+let pinnedSnapshotId: string | null = null;
+
+export function getPinnedSnapshotId(): string | null {
+  return pinnedSnapshotId;
+}
+
+export function setPinnedSnapshotId(snapshotId: string | null): void {
+  const cleaned = typeof snapshotId === "string" ? snapshotId.trim() : "";
+  pinnedSnapshotId = cleaned || null;
+}
 
 export function subscribeObservedSnapshotId(
   callback: (snapshotId: string) => void,
@@ -99,6 +104,7 @@ export function resetObservedSnapshotRegistryForTests(): void {
     }
   }
   snapshotSubscribers.clear();
+  pinnedSnapshotId = null;
 }
 
 export function observeResponseSnapshotHeader(res: Response): void {
@@ -106,6 +112,7 @@ export function observeResponseSnapshotHeader(res: Response): void {
   if (!raw) return;
   const cleaned = raw.trim();
   if (!cleaned) return;
+  pinnedSnapshotId = cleaned;
   for (const record of snapshotSubscribers) {
     if (cleaned === record.lastDelivered && record.timer === null) {
       continue;
@@ -169,11 +176,17 @@ function buildUrl(
 async function requestJson<T>(
   input: string,
   init?: RequestInit,
+  opts?: { skipSnapshotPin?: boolean },
 ): Promise<T> {
+  const pinHeaders: Record<string, string> =
+    !opts?.skipSnapshotPin && pinnedSnapshotId
+      ? { "X-Pin-Snapshot-ID": pinnedSnapshotId }
+      : {};
   const res = await fetch(input, {
     ...init,
     headers: {
       Accept: "application/json",
+      ...pinHeaders,
       ...init?.headers,
     },
   });
@@ -197,7 +210,7 @@ async function requestJson<T>(
 
 export const apiClient = {
   getHealth: (signal?: AbortSignal) =>
-    requestJson<HealthResponse>("/api/v1/health", { signal }),
+    requestJson<HealthResponse>("/api/v1/health", { signal }, { skipSnapshotPin: true }),
 
   getSnapshotOverview: (signal?: AbortSignal) =>
     requestJson<SnapshotOverviewResponse>("/api/v1/snapshot/overview", { signal }),
@@ -209,7 +222,7 @@ export const apiClient = {
     ),
 
   getMetaPeriods: (signal?: AbortSignal) =>
-    requestJson<MetaPeriodsWithFreshness>("/api/v2/meta/periods", { signal }),
+    requestJson<MetaPeriodsWithFreshness>("/api/v2/meta/periods", { signal }, { skipSnapshotPin: true }),
 
   getMetaDictionary: (signal?: AbortSignal) =>
     requestJson<MetaDictionaryResponse>("/api/v2/meta/dictionary", { signal }),
@@ -346,48 +359,6 @@ export const apiClient = {
       }),
       { signal },
     ),
-
-  getCompanyDocuments: (ticker: string, signal?: AbortSignal) =>
-    requestJson<DocumentListResponse>(
-      `/api/v2/documents/${encodeURIComponent(ticker.trim().toUpperCase())}/list`,
-      { signal },
-    ),
-
-  postCompanyInvestigate: async (
-    ticker: string,
-    payload: InvestigateRequest,
-    signal?: AbortSignal,
-  ): Promise<InvestigateResponse> => {
-    const res = await fetch(
-      `/api/v2/documents/${encodeURIComponent(ticker.trim().toUpperCase())}/investigate`,
-      {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify(payload),
-        signal,
-      },
-    );
-    observeResponseSnapshotHeader(res);
-
-    if (!res.ok) {
-      let detail = "";
-      try {
-        const errBody = (await res.json()) as { detail?: unknown };
-        if (typeof errBody.detail === "string") {
-          detail = errBody.detail;
-        }
-      } catch {
-        detail = "";
-      }
-      throw new ApiError(res.status, sanitizeClientMessage(detail, res.status));
-    }
-
-    return (await res.json()) as InvestigateResponse;
-  },
 
   getRatioLineage: (
     ticker: string,

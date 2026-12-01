@@ -1,0 +1,43 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 4 items
+
+tests/unit/test_ml_phase3_contracts.py::test_temporal_history_cannot_fall_back_to_random_cv FAILED [ 25%]
+tests/unit/test_ml_phase3_contracts.py::test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four FAILED [ 50%]
+tests/unit/test_ml_phase3_contracts.py::test_mode_b_requires_explicit_observation_cutoff FAILED [ 75%]
+tests/unit/test_ml_phase3_contracts.py::test_calibrator_cross_fits_only_on_purged_temporal_predecessors FAILED [100%]
+
+================================== FAILURES ===================================
+_____________ test_temporal_history_cannot_fall_back_to_random_cv _____________
+tests\unit\test_ml_phase3_contracts.py:20: in test_temporal_history_cannot_fall_back_to_random_cv
+    with pytest.raises(InsufficientModelData, match="temporal"):
+E   Failed: DID NOT RAISE <class 'finintel.ml.unsupervised.InsufficientModelData'>
+___ test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four ____
+tests\unit\test_ml_phase3_contracts.py:32: in test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four
+    assert prior["distress_target"] == 1
+E   assert None == 1
+______________ test_mode_b_requires_explicit_observation_cutoff _______________
+tests\unit\test_ml_phase3_contracts.py:37: in test_mode_b_requires_explicit_observation_cutoff
+    with pytest.raises(ContractViolationError, match="as_of"):
+E   Failed: DID NOT RAISE <class 'finintel.exceptions.ContractViolationError'>
+_______ test_calibrator_cross_fits_only_on_purged_temporal_predecessors _______
+tests\unit\test_ml_phase3_contracts.py:49: in test_calibrator_cross_fits_only_on_purged_temporal_predecessors
+    cal = MarginPlattCalibrator(None).fit_margins(margins, y, temporal_frame=panel)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: MarginPlattCalibrator.fit_margins() got an unexpected keyword argument 'temporal_frame'
+============================== warnings summary ===============================
+tests/unit/test_ml_phase3_contracts.py::test_temporal_history_cannot_fall_back_to_random_cv
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\sklearn\model_selection\_split.py:811: UserWarning: The least populated class in y has only 1 members, which is less than n_splits=2.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_ml_phase3_contracts.py::test_temporal_history_cannot_fall_back_to_random_cv
+FAILED tests/unit/test_ml_phase3_contracts.py::test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four
+FAILED tests/unit/test_ml_phase3_contracts.py::test_mode_b_requires_explicit_observation_cutoff
+FAILED tests/unit/test_ml_phase3_contracts.py::test_calibrator_cross_fits_only_on_purged_temporal_predecessors
+======================== 4 failed, 1 warning in 6.42s =========================

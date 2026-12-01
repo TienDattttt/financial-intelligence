@@ -10,6 +10,18 @@ import {
 import { ApiError } from "@/lib/api-client";
 import { authApi, workspaceApi } from "@/lib/auth-api";
 import {
+  DEFAULT_SCREENER_FILTERS,
+  deleteSavedScreen as deleteLocalSavedScreen,
+  getSavedScreensServerSnapshot,
+  getSavedScreensSnapshot,
+  renameSavedScreen as renameLocalSavedScreen,
+  saveScreenerView as saveLocalScreenerView,
+  ScreenerFilterStateSchema,
+  subscribeSavedScreens,
+  type SavedScreen,
+  type ScreenerFilterState,
+} from "@/lib/saved-screens-store";
+import {
   getWatchlistServerSnapshot,
   getWatchlistSnapshot,
   selectWorkspaceWatchlist,
@@ -19,6 +31,7 @@ import {
 
 export const AUTH_SESSION_QUERY_KEY = ["auth", "session"] as const;
 export const WORKSPACE_WATCHLISTS_QUERY_KEY = ["workspace", "watchlists"] as const;
+export const WORKSPACE_SAVED_SCREENS_QUERY_KEY = ["workspace", "saved-screens"] as const;
 export const MY_QUOTA_QUERY_KEY = ["quota", "me"] as const;
 
 const FALLBACK_QUERY_CLIENT = new QueryClient({
@@ -179,6 +192,208 @@ export function useMyQuota(enabled = true) {
   );
 }
 
+export function useServerSavedScreens(enabled: boolean) {
+  const client = useOptionalQueryClient();
+  return useQuery(
+    {
+      queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+      queryFn: ({ signal }) => workspaceApi.listSavedScreens(signal),
+      enabled: enabled && client !== undefined,
+      retry: false,
+      staleTime: 15_000,
+    },
+    client ?? FALLBACK_QUERY_CLIENT,
+  );
+}
+
+export type SavedScreenMutationResult =
+  | { ok: true; screen: SavedScreen }
+  | { ok: false; error: string };
+
+export function useSavedScreensWorkspace() {
+  const client = useOptionalQueryClient();
+  const session = useAuthSession();
+  const isAuthenticated = session.data?.authenticated === true;
+  const isGuest = session.data?.authenticated === false || !client;
+  const serverQuery = useServerSavedScreens(isAuthenticated);
+  const localScreens = React.useSyncExternalStore(
+    subscribeSavedScreens,
+    getSavedScreensSnapshot,
+    getSavedScreensServerSnapshot,
+  );
+  const serverScreens = React.useMemo<SavedScreen[]>(() => {
+    if (!isAuthenticated) return [];
+    return (serverQuery.data?.screens ?? []).map((item) => {
+      const parsed = ScreenerFilterStateSchema.safeParse({
+        ...DEFAULT_SCREENER_FILTERS,
+        ...(item.filters_json ?? {}),
+      });
+      return {
+        id: item.screen_id,
+        name: item.name,
+        createdAt: item.created_at,
+        updatedAt: item.updated_at,
+        filters: parsed.success ? parsed.data : DEFAULT_SCREENER_FILTERS,
+      };
+    });
+  }, [isAuthenticated, serverQuery.data?.screens]);
+
+  const [pending, setPending] = React.useState(false);
+
+  const saveScreen = React.useCallback(
+    async (
+      name: string,
+      filters: Partial<ScreenerFilterState>,
+    ): Promise<SavedScreenMutationResult> => {
+      if (isGuest) {
+        return saveLocalScreenerView(name, filters);
+      }
+      const cleanName = name.trim();
+      if (!cleanName) {
+        return { ok: false, error: "Vui lòng nhập tên bộ lọc cần lưu." };
+      }
+      if (cleanName.length > 60) {
+        return { ok: false, error: "Tên bộ lọc tối đa 60 ký tự." };
+      }
+      const parsedFilters = ScreenerFilterStateSchema.safeParse({
+        ...DEFAULT_SCREENER_FILTERS,
+        ...filters,
+      });
+      if (!parsedFilters.success) {
+        return { ok: false, error: "Tham số bộ lọc không hợp lệ." };
+      }
+      const existing = serverScreens.find(
+        (s) => s.name.toLowerCase() === cleanName.toLowerCase(),
+      );
+      setPending(true);
+      try {
+        const created = await workspaceApi.createSavedScreen(
+          cleanName,
+          parsedFilters.data,
+        );
+        if (existing && existing.id !== created.screen_id) {
+          await workspaceApi.deleteSavedScreen(existing.id);
+        }
+        await client?.invalidateQueries({
+          queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+        });
+        return {
+          ok: true,
+          screen: {
+            id: created.screen_id,
+            name: created.name,
+            createdAt: created.created_at,
+            updatedAt: created.updated_at,
+            filters: parsedFilters.data,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof ApiError
+              ? err.message
+              : "Không thể lưu bộ lọc lên tài khoản.",
+        };
+      } finally {
+        setPending(false);
+      }
+    },
+    [client, isGuest, serverScreens],
+  );
+
+  const renameScreen = React.useCallback(
+    async (id: string, nextName: string): Promise<SavedScreenMutationResult> => {
+      if (isGuest) {
+        return renameLocalSavedScreen(id, nextName);
+      }
+      const cleanName = nextName.trim();
+      if (!cleanName) {
+        return { ok: false, error: "Tên bộ lọc không được để trống." };
+      }
+      if (cleanName.length > 60) {
+        return { ok: false, error: "Tên bộ lọc tối đa 60 ký tự." };
+      }
+      const current = serverScreens.find((s) => s.id === id);
+      if (!current) {
+        return { ok: false, error: "Không tìm thấy bộ lọc đã lưu." };
+      }
+      const duplicate = serverScreens.some(
+        (s) => s.id !== id && s.name.toLowerCase() === cleanName.toLowerCase(),
+      );
+      if (duplicate) {
+        return { ok: false, error: "Đã tồn tại bộ lọc khác cùng tên này." };
+      }
+      setPending(true);
+      try {
+        const created = await workspaceApi.createSavedScreen(
+          cleanName,
+          current.filters,
+        );
+        await workspaceApi.deleteSavedScreen(id);
+        await client?.invalidateQueries({
+          queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+        });
+        return {
+          ok: true,
+          screen: {
+            id: created.screen_id,
+            name: created.name,
+            createdAt: created.created_at,
+            updatedAt: created.updated_at,
+            filters: current.filters,
+          },
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof ApiError
+              ? err.message
+              : "Không thể đổi tên bộ lọc trên tài khoản.",
+        };
+      } finally {
+        setPending(false);
+      }
+    },
+    [client, isGuest, serverScreens],
+  );
+
+  const deleteScreen = React.useCallback(
+    async (id: string): Promise<void> => {
+      if (isGuest) {
+        deleteLocalSavedScreen(id);
+        return;
+      }
+      setPending(true);
+      try {
+        await workspaceApi.deleteSavedScreen(id);
+        await client?.invalidateQueries({
+          queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+        });
+      } finally {
+        setPending(false);
+      }
+    },
+    [client, isGuest],
+  );
+
+  return {
+    screens: isGuest ? localScreens : serverScreens,
+    isAuthenticated,
+    isGuest,
+    isReady: isGuest || (isAuthenticated && serverQuery.isSuccess),
+    isPending: pending || serverQuery.isFetching,
+    error:
+      isAuthenticated && serverQuery.isError
+        ? "Không thể tải bộ lọc đã lưu."
+        : null,
+    saveScreen,
+    renameScreen,
+    deleteScreen,
+  };
+}
+
 export function useInvalidateAuthAndWorkspace() {
   const queryClient = useOptionalQueryClient();
   return async () => {
@@ -186,6 +401,7 @@ export function useInvalidateAuthAndWorkspace() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: WORKSPACE_WATCHLISTS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: MY_QUOTA_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ["auth", "sessions"] }),
       queryClient.invalidateQueries({ queryKey: ["audit", "my-activity"] }),

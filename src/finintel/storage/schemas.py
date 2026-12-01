@@ -476,24 +476,6 @@ REGULATORY_EVENTS_SCHEMA = pl.Schema(
     }
 )
 
-# Extension Port 2: Document AI / Grounded RAG Chunks (ARCH-09 / H-08)
-DOCUMENT_STATEMENT_SCOPES: frozenset[str] = frozenset({"CONSOLIDATED", "SEPARATE"})
-DOCUMENT_CHUNKS_CONTRACT = pl.Schema(
-    {
-        "filing_id": pl.String,
-        "issuer_id": pl.String,
-        "fiscal_year": pl.Int32,
-        "fiscal_quarter": pl.Int32,
-        "statement_scope": pl.String,
-        "doc_type": pl.String,
-        "page_no": pl.Int32,
-        "section_title": pl.String,
-        "unit_scale": pl.String,
-        "text_content": pl.String,
-        "content_sha256": pl.String,
-    }
-)
-
 # Extension Port 3: Market Prices EOD (ARCH-09 / B-06)
 MARKET_PRICES_KEY = ("issuer_id", "trade_date")
 MARKET_PRICES_SCHEMA = pl.Schema(
@@ -538,7 +520,9 @@ ALLOWED_VALUES: dict[str, frozenset[str]] = {
             "DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX",
         }
     ),
-    "audit_status": frozenset({"UNAUDITED_PRIVATE", "UNAUDITED", "REVIEWED", "AUDITED", "UNKNOWN"}),
+    "audit_status": frozenset(
+        {"UNAUDITED_PRIVATE", "UNAUDITED", "REVIEWED", "AUDITED", "UNKNOWN"}
+    ),
     "audit_opinion": frozenset(
         {
             "UNMODIFIED",
@@ -673,8 +657,6 @@ def validate_required_columns(
         )
     elif schema is REGULATORY_EVENTS_SCHEMA:
         _validate_regulatory_events_frame(frame)
-    elif schema is DOCUMENT_CHUNKS_CONTRACT:
-        _validate_document_chunks_frame(frame)
     elif schema is MARKET_PRICES_SCHEMA:
         _validate_market_prices_frame(frame)
 
@@ -748,77 +730,6 @@ def _validate_regulatory_events_frame(frame: pl.DataFrame) -> None:
             raise ContractViolationError(
                 "Regulatory events require resolution_date >= effective_from."
             )
-
-
-def _validate_document_chunks_frame(frame: pl.DataFrame) -> None:
-    non_null_cols = (
-        "filing_id",
-        "issuer_id",
-        "fiscal_year",
-        "statement_scope",
-        "doc_type",
-        "page_no",
-        "section_title",
-        "unit_scale",
-        "text_content",
-        "content_sha256",
-    )
-    null_columns = [name for name in non_null_cols if frame[name].is_null().any()]
-    if null_columns:
-        raise ContractViolationError(
-            "Document chunks contain nulls in non-nullable columns: "
-            + ", ".join(null_columns)
-            + "."
-        )
-    if frame.is_empty():
-        return
-    for col_name in (
-        "filing_id",
-        "issuer_id",
-        "doc_type",
-        "section_title",
-        "unit_scale",
-        "text_content",
-        "content_sha256",
-    ):
-        if (
-            frame.schema[col_name] == pl.String
-            and frame.select(pl.col(col_name).str.strip_chars().eq("").any()).item()
-        ):
-            raise ContractViolationError(
-                f"Document chunks require non-empty {col_name} values."
-            )
-    if (
-        frame.schema["content_sha256"] == pl.String
-        and frame.select(
-            (~pl.col("content_sha256").str.contains(r"^[0-9a-fA-F]{64}$")).any()
-        ).item()
-    ):
-        raise ContractViolationError(
-            "Document chunks require 64-char hex content_sha256 values."
-        )
-    _validate_allowed_values(
-        frame,
-        {"statement_scope": DOCUMENT_STATEMENT_SCOPES},
-    )
-    if (
-        frame.schema["fiscal_year"].is_integer()
-        and (~frame["fiscal_year"].is_between(1, 9999)).any()
-    ):
-        raise ContractViolationError("Document chunks contain an invalid fiscal_year.")
-    if frame.schema["fiscal_quarter"].is_integer():
-        invalid_q = frame.select(
-            (
-                pl.col("fiscal_quarter").is_not_null()
-                & ~pl.col("fiscal_quarter").is_between(1, 4).fill_null(False)
-            ).any()
-        ).item()
-        if invalid_q:
-            raise ContractViolationError(
-                "Document chunks require fiscal_quarter in 1..4 when non-null."
-            )
-    if frame.schema["page_no"].is_integer() and (frame["page_no"] < 1).any():
-        raise ContractViolationError("Document chunks require page_no >= 1.")
 
 
 def _validate_market_prices_frame(frame: pl.DataFrame) -> None:

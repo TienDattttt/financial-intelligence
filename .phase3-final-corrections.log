@@ -1,0 +1,9 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 2 items
+
+tests/unit/test_ui09b_market_valuation.py::test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn 

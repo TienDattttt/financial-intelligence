@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections.abc import Callable
 
 from finintel.domain.schemas import (
@@ -30,40 +29,29 @@ def _known_older_pages(
         for filing in filings:
             if filing.metadata.fiscal_year >= cutoff_year:
                 return False
-        if not state.path.exists():
-            return False
         try:
-            with state.connection() as conn:
-                for filing in filings:
-                    meta = filing.metadata
-                    canonical = canonical_content_sha256(
-                        filing.metrics,
-                        meta.statement_scope,
-                        meta.period_end_date,
-                    )
-                    row = conn.execute(
-                        """SELECT 1 FROM filings_manifest
-                           WHERE source_provider = 'fhsc'
-                             AND issuer_id = ?
-                             AND statement_type = ?
-                             AND statement_scope = ?
-                             AND period_type = ?
-                             AND period_end_date = ?
-                             AND canonical_content_sha256 = ?
-                           LIMIT 1""",
-                        (
-                            meta.issuer_id,
-                            str(meta.statement_type),
-                            str(meta.statement_scope),
-                            str(meta.period_type),
-                            meta.period_end_date.isoformat(),
-                            canonical,
-                        ),
-                    ).fetchone()
-                    if row is None:
-                        return False
-        except sqlite3.OperationalError:
-            return False
+            if not state.table_exists("filings_manifest"):
+                return False
+            for filing in filings:
+                meta = filing.metadata
+                canonical = canonical_content_sha256(
+                    filing.metrics,
+                    meta.statement_scope,
+                    meta.period_end_date,
+                )
+                if not state.has_fhsc_canonical_filing(
+                    issuer_id=meta.issuer_id,
+                    statement_type=str(meta.statement_type),
+                    statement_scope=str(meta.statement_scope),
+                    period_type=str(meta.period_type),
+                    period_end_date=meta.period_end_date.isoformat(),
+                    canonical_content_sha256=canonical,
+                ):
+                    return False
+        except Exception as exc:
+            if StateStore.is_db_error(exc):
+                return False
+            raise
         return True
 
     return should_early_stop

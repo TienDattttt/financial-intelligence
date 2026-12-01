@@ -176,7 +176,9 @@ def _resolve_disclosure_date_expr(
     """Resolve the PIT disclosure date expression without look-ahead."""
     if available_date_col is not None:
         if available_date_col == "period_end_date":
-            raise ContractViolationError("Period end cannot establish a disclosure date.")
+            raise ContractViolationError(
+                "Period end cannot establish a disclosure date."
+            )
         if available_date_col not in frame.columns:
             raise ContractViolationError(
                 f"Financial periods table is missing requested date column {available_date_col!r}."

@@ -1,0 +1,11 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+___________ test_zero_event_evaluation_quarter_is_still_scored_oof ____________
+tests\unit\test_phase3_review_contracts.py:35: in test_zero_event_evaluation_quarter_is_still_scored_oof
+    assert latest_indices.issubset(covered)
+E   assert False
+E    +  where False = <built-in method issubset of set object at 0x000001F8640CFBC0>({24, 25, 26, 27, 28, 29, ...})
+E    +    where <built-in method issubset of set object at 0x000001F8640CFBC0> = {48, 76, 125, 175, 225, 251, ...}.issubset
+=========================== short test summary info ===========================
+FAILED tests/unit/test_phase3_review_contracts.py::test_zero_event_evaluation_quarter_is_still_scored_oof
+1 failed in 3.62s

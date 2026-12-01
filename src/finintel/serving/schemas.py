@@ -109,7 +109,6 @@ class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     active_snapshot_id: str | None
     storage_backend: str
-    rag_available: bool = False
 
 
 class LivenessResponse(BaseModel):

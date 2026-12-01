@@ -1,4 +1,4 @@
-"""Extension Ports 1, 2, 3, and 4 contracts for FinIntel Lakehouse (ARCH-09 / V3-31)."""
+"""Extension Ports 1, 3, and 4 contracts for FinIntel Lakehouse (ARCH-09 / V3-31)."""
 
 from finintel.ports.bonds import (
     BOND_PORT_TABLES,
@@ -12,21 +12,6 @@ from finintel.ports.bonds import (
     FxDebtExposureProvider,
     validate_corporate_bond_signals,
     validate_fx_debt_exposure,
-)
-from finintel.ports.documents import (
-    DOCUMENT_CHUNKS_CONTRACT,
-    DOCUMENT_STATEMENT_SCOPES,
-    MAX_PDF_ZIP_ARCHIVE_BYTES,
-    MAX_PDF_ZIP_COMPRESSION_RATIO,
-    MAX_PDF_ZIP_ENTRIES,
-    MAX_PDF_ZIP_MEMBER_BYTES,
-    MAX_PDF_ZIP_UNCOMPRESSED_BYTES,
-    PDF_CDN_ALLOWED_HOSTS,
-    DocumentChunk,
-    DocumentRetriever,
-    extract_pdf_members_from_zip,
-    validate_document_chunks,
-    validate_pdf_cdn_url,
 )
 from finintel.ports.market_prices import (
     MARKET_PRICES_KEY,
@@ -54,10 +39,6 @@ __all__ = [
     "CORPORATE_BOND_SIGNALS_SCHEMA",
     "CORPORATE_BOND_SIGNALS_TABLE",
     "CorporateBondSignalProvider",
-    "DOCUMENT_CHUNKS_CONTRACT",
-    "DOCUMENT_STATEMENT_SCOPES",
-    "DocumentChunk",
-    "DocumentRetriever",
     "FX_DEBT_EXPOSURE_KEY",
     "FX_DEBT_EXPOSURE_SCHEMA",
     "FX_DEBT_EXPOSURE_TABLE",
@@ -65,13 +46,7 @@ __all__ = [
     "MARKET_PRICES_KEY",
     "MARKET_PRICES_SCHEMA",
     "MARKET_PRICES_TABLE",
-    "MAX_PDF_ZIP_ARCHIVE_BYTES",
-    "MAX_PDF_ZIP_COMPRESSION_RATIO",
-    "MAX_PDF_ZIP_ENTRIES",
-    "MAX_PDF_ZIP_MEMBER_BYTES",
-    "MAX_PDF_ZIP_UNCOMPRESSED_BYTES",
     "MarketPriceProvider",
-    "PDF_CDN_ALLOWED_HOSTS",
     "PIT_PRICE_JOIN_STRATEGY",
     "REGULATORY_DELISTING_EXCHANGES",
     "REGULATORY_EVENTS_KEY",
@@ -81,11 +56,8 @@ __all__ = [
     "REGULATORY_EVENT_TYPES",
     "RegulatoryEventProvider",
     "align_events_to_market_prices_pit",
-    "extract_pdf_members_from_zip",
     "validate_corporate_bond_signals",
-    "validate_document_chunks",
     "validate_fx_debt_exposure",
     "validate_market_prices",
-    "validate_pdf_cdn_url",
     "validate_regulatory_events",
 ]

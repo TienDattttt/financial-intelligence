@@ -1,0 +1,18 @@
+{
+  "curated/financial_facts/ml03b_full/financial_facts.parquet": {
+    "bytes": 28279862,
+    "sha256": "3ae4fdb2a39503b8e0004e37fffb24bcfe4834e75e3479257c6c8171dd067c28"
+  },
+  "curated/issuers.parquet": {
+    "bytes": 20758,
+    "sha256": "d165e786facf6cf5ffc38466b7fc0122e3b57493875cde173ea4545d87a8bfb3"
+  },
+  "market_prices/market_prices.parquet": {
+    "bytes": 10927930,
+    "sha256": "297022212523afe62de3e15b74891fbf551524faecdb0fb9f4d9c62c584dfc91"
+  },
+  "regulatory_ledger/regulatory_events.parquet": {
+    "bytes": 50697,
+    "sha256": "683dc0eee3804b1590782c8d4e74b98e891dc6f3a5f0994f92d4ba6052306e58"
+  }
+}

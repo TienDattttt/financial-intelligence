@@ -1,0 +1,162 @@
+[
+  {
+    "phase": "Phase 0: Docker Host Cleanup & Unified One-Click Docker Compose",
+    "tasks": [
+      {
+        "task": "T0.1: Clean up stale `finintel-*` Docker containers and orphan pilot volumes",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T0.2: Create `frontend/Dockerfile` and consolidate into ONE production `docker-compose.yml`",
+        "checked": 6,
+        "unchecked": 0
+      }
+    ]
+  },
+  {
+    "phase": "Phase 1: Complete RAG Removal (BE + FE + DB + Tests)",
+    "tasks": [
+      {
+        "task": "T1.1: Delete backend RAG package, dependencies, and DB/migration definitions",
+        "checked": 6,
+        "unchecked": 0
+      },
+      {
+        "task": "T1.2: Strip RAG from Dagster, FastAPI Serving, Quota, Auth, API Gateway & Schemas",
+        "checked": 5,
+        "unchecked": 0
+      },
+      {
+        "task": "T1.3: Remove all Frontend RAG components, hooks, consent UI & API types",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T1.4: Delete dedicated RAG tests and clean RAG assertions in mixed tests",
+        "checked": 0,
+        "unchecked": 4
+      }
+    ]
+  },
+  {
+    "phase": "Phase 2: Complete SQLite Removal $\\rightarrow$ 100% PostgreSQL Migration",
+    "tasks": [
+      {
+        "task": "T2.1: Create PostgreSQL `pipeline_state` schema & `PostgresStateStore` with `pg_advisory_lock`",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T2.2: Migrate `RawArchive`, Normalization, Enricher, Manifest Export & GC to `PostgresStateStore`",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T2.3: Eliminate SQLite DuckLake Catalog, Unify Single Active Snapshot Pointer & Startup Reconciliation",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T2.4: Remove all remaining `sqlite3` references in pipeline, assets & legacy scripts",
+        "checked": 0,
+        "unchecked": 4
+      }
+    ]
+  },
+  {
+    "phase": "Phase 3: Financial Domain (VAS TT200/TT99), Analytics & Quant ML Fixes",
+    "tasks": [
+      {
+        "task": "T3.1: Fix VAS Financial Intermediates & Ratio Guards (`parent_equity`, `invested_capital`, `tax`, `leverage`)",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T3.2: Fix Stress Test FX Non-Cash Accounting & Repricing Realism",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T3.3: Fix Naive Merton DTD & Eliminate PIT Valuation / Screener Look-Ahead Bias",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T3.4: Fix Quant ML Leakage, Survivorship/Censoring Bias & Enforce TT99 MRM Gate",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T3.5: Fix Private Credit Artifact Path, Honest Calibration Labeling & Metadata Integrity",
+        "checked": 4,
+        "unchecked": 0
+      }
+    ]
+  },
+  {
+    "phase": "Phase 4: Security Hardening, Pipeline Unification & Wiring Orphan Jobs",
+    "tasks": [
+      {
+        "task": "T4.1: Enforce Export Quota, Fix `X-Forwarded-For` Spoofing, Session Revocation & Rate Limiter",
+        "checked": 5,
+        "unchecked": 0
+      },
+      {
+        "task": "T4.2: Make `GET /ops/qa-queue` Read-Only & Deduplicate HITL Summary",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T4.3: Unify CLI & Dagster Publish Path + Fix Alert Detector Edge Cases",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T4.4: Wire All Remaining Orphan Pipelines in Dagster (Supplement, Bonds, Lifecycle Sync, Retention Purge)",
+        "checked": 3,
+        "unchecked": 0
+      }
+    ]
+  },
+  {
+    "phase": "Phase 5: Serving Concurrency, Frontend Parity & Python SDK Alignment",
+    "tasks": [
+      {
+        "task": "T5.1: Optimize Serving Concurrency & Add Cross-Request Snapshot Pinning",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T5.2: Fix Frontend UX Bugs, Workspace Disconnects & Historical Overlay Parity",
+        "checked": 4,
+        "unchecked": 0
+      },
+      {
+        "task": "T5.3: Align Python SDK & Open API Stress Contracts + Transport Retries",
+        "checked": 3,
+        "unchecked": 0
+      }
+    ]
+  },
+  {
+    "phase": "Phase 6: Real Backup/DR, Zero-Mock CI & One-Click E2E Go-Live Gate",
+    "tasks": [
+      {
+        "task": "T6.1: Complete 3-Database R2 Backup, Docker `pg_dump` & Automated Restore Drill",
+        "checked": 3,
+        "unchecked": 0
+      },
+      {
+        "task": "T6.2: Upgrade CI to Zero-Mock Live Infrastructure (Postgres + Valkey + SDK + Docker + Playwright)",
+        "checked": 0,
+        "unchecked": 3
+      },
+      {
+        "task": "T6.3: Final One-Click E2E Go-Live Acceptance & Load/Soak Verification",
+        "checked": 0,
+        "unchecked": 5
+      }
+    ]
+  }
+]

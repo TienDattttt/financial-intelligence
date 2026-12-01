@@ -25,6 +25,8 @@ export function ScreenerSavedBar({
   onApplyPreset,
   onSaveCurrentScreen,
   onRenameSubmit,
+  onDeleteScreen = deleteSavedScreen,
+  isPending = false,
 }: {
   savedScreens: readonly SavedScreen[];
   editingScreenId: string | null;
@@ -38,8 +40,10 @@ export function ScreenerSavedBar({
   saveFeedback: string | null;
   setSaveFeedback: (msg: string | null) => void;
   onApplyPreset: (filters: Partial<ScreenerFilterState>) => void;
-  onSaveCurrentScreen: (e: React.FormEvent) => void;
-  onRenameSubmit: (e: React.FormEvent, id: string) => void;
+  onSaveCurrentScreen: (e: React.FormEvent) => void | Promise<void>;
+  onRenameSubmit: (e: React.FormEvent, id: string) => void | Promise<void>;
+  onDeleteScreen?: (id: string) => void | Promise<void>;
+  isPending?: boolean;
 }) {
   return (
     <div className="rounded-lg border border-border bg-surface px-3 py-2">
@@ -115,7 +119,8 @@ export function ScreenerSavedBar({
                   <button
                     type="button"
                     aria-label={`Xóa bộ lọc ${scr.name}`}
-                    onClick={() => deleteSavedScreen(scr.id)}
+                    disabled={isPending}
+                    onClick={() => void onDeleteScreen(scr.id)}
                     className="inline-flex size-6 items-center justify-center rounded text-ink-subtle hover:bg-risk-high-soft hover:text-risk-high"
                   >
                     <Trash2 className="size-3" />

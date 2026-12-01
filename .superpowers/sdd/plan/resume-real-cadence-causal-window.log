@@ -1,0 +1,9 @@
+..                                                                       [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232: BetaWarning: Parameter `backfill_policy` of function `asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+    return fn(*args, **kwargs)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2 passed, 2 warnings in 116.52s (0:01:56)

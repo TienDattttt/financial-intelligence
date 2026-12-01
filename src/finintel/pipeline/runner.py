@@ -11,8 +11,6 @@ from time import sleep
 from typing import Literal
 from uuid import uuid4
 
-from filelock import FileLock, Timeout
-
 from finintel.exceptions import (
     ArchiveIntegrityError,
     ContractViolationError,
@@ -27,7 +25,7 @@ from finintel.pipeline.health import (
     health_check,
 )
 from finintel.pipeline.retry_policy import run_with_retry
-from finintel.pipeline.state_store import StateStore
+from finintel.pipeline.state_store import PipelineLockTimeoutError, StateStore
 
 logger = logging.getLogger("finintel.pipeline")
 LOCK_TIMEOUT = 5
@@ -192,22 +190,15 @@ class Runner:
         self.git_commit_sha = git_commit_sha
 
     def run(self, request: RunRequest) -> RunResult:
-        self.store.path.parent.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(
-            self.store.path.with_name("pipeline.lock"), timeout=LOCK_TIMEOUT
-        )
         try:
-            lock.acquire()
-        except Timeout:
+            with self.store.advisory_lock("pipeline_write", timeout=LOCK_TIMEOUT):
+                return self._run_locked(request)
+        except PipelineLockTimeoutError:
             logger.warning(
                 "Another pipeline run is currently active",
                 extra={"event": "run_lock_busy"},
             )
             return RunResult(None, None)
-        try:
-            return self._run_locked(request)
-        finally:
-            lock.release()
 
     def _run_locked(self, request: RunRequest) -> RunResult:
         self.store.initialize()

@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import shutil
-import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,8 +48,10 @@ def _latest_full_batch_dir(
 ) -> Path | None:
     try:
         completed = state.completed_normalizations(source)
-    except sqlite3.Error:
-        return None
+    except Exception as exc:
+        if state.is_db_error(exc):
+            return None
+        raise
     for run_id, _ in completed:
         if run_id == current_run_id:
             continue
@@ -89,7 +90,7 @@ class NormalizeHandler:
         self.settings = settings
 
     def __call__(self, context: StepContext) -> StepOutcome:
-        data_root = self.state.path.parent.parent
+        data_root = self.state.data_root
         raw_root = self.ingestion.get("raw_path")
         if raw_root is not None and (
             not isinstance(raw_root, str) or not raw_root.strip()

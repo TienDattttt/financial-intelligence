@@ -1,0 +1,2 @@
+tests\integration\test_phase3_private_credit_live.py:55: error: Argument 1 to "cell" of "Worksheet" has incompatible type "int | None"; expected "int"  [arg-type]
+Found 1 error in 1 file (checked 247 source files)

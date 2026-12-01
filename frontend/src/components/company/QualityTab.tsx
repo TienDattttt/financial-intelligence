@@ -39,7 +39,6 @@ export function QualityTab({
   periodType,
   redFlagDict,
   activePeriodEnd,
-  onInvestigateRedFlag,
   filings,
   filingsLoading,
 }: {
@@ -47,7 +46,6 @@ export function QualityTab({
   periodType: PeriodType;
   redFlagDict: readonly RedFlagDictionaryItem[];
   activePeriodEnd: string | null;
-  onInvestigateRedFlag: (flagCode: string, presetQuestion: string) => void;
   filings: readonly CompanyFilingItem[];
   filingsLoading: boolean;
 }) {
@@ -121,7 +119,6 @@ export function QualityTab({
         dictionary={redFlagDict}
         triggeredFlags={profile.red_flags}
         latestPeriodEndDate={activePeriodEnd}
-        onInvestigateRedFlag={onInvestigateRedFlag}
       />
 
       <Card>

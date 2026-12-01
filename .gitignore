@@ -6,6 +6,7 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+*.sqlite*
 
 # Ignored on ui-develop branch (backend agent config & specs)
 /AGENT.md

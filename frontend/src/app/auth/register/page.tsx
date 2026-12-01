@@ -21,7 +21,6 @@ export default function RegisterPage() {
   const [confirmPassword, setConfirmPassword] = React.useState("");
   const [acceptCore, setAcceptCore] = React.useState(false);
   const [acceptAlerts, setAcceptAlerts] = React.useState(false);
-  const [acceptRag, setAcceptRag] = React.useState(false);
 
   const [errors, setErrors] = React.useState<Record<string, string>>({});
   const [formError, setFormError] = React.useState<string | null>(null);
@@ -76,7 +75,6 @@ export default function RegisterPage() {
         accepted_consent_version: CONSENT_POLICY_VERSION,
         accept_account_core: acceptCore,
         accept_alert_notifications: acceptAlerts,
-        accept_cross_border_llm_rag: acceptRag,
       });
       router.push("/auth/login?registered=1");
     } catch (err) {
@@ -250,23 +248,6 @@ export default function RegisterPage() {
             <span>
               <strong>Tùy chọn:</strong> Nhận cảnh báo rủi ro qua email hoặc Telegram cho các mã
               trong danh mục theo dõi.
-            </span>
-          </label>
-
-          <label
-            htmlFor="consent-rag"
-            className="flex cursor-pointer items-start gap-2 text-xs text-ink-muted"
-          >
-            <input
-              id="consent-rag"
-              type="checkbox"
-              checked={acceptRag}
-              onChange={(e) => setAcceptRag(e.target.checked)}
-              className="mt-0.5 size-4 shrink-0 rounded border-border-strong accent-primary"
-            />
-            <span>
-              <strong>Tùy chọn:</strong> Cho phép truy vấn đối chiếu thuyết minh BCTC qua hệ thống
-              phân tích tài liệu tự động (đã ẩn danh thông tin cá nhân theo Điều 20 Luật 91/2025).
             </span>
           </label>
         </fieldset>

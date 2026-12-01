@@ -10,8 +10,9 @@ Verified Sources:
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -28,6 +29,39 @@ from finintel.storage.schemas import (
 )
 
 DEFAULT_MERTON_DTD_THRESHOLD = 1.5
+logger = logging.getLogger(__name__)
+_LIVE_ALERT_MODEL_ROLES: frozenset[str] = frozenset(
+    {"public_live", "OUT_OF_SAMPLE_LIVE", "PRIMARY"}
+)
+
+
+def _diff_against_prior(
+    prev_df: pl.DataFrame | None,
+    curr_df: pl.DataFrame,
+    key_cols: Sequence[str],
+    *,
+    table_name: str,
+) -> pl.DataFrame:
+    """Anti-join curr_df against prev_df; log and return empty when prior table is missing."""
+    if prev_df is None:
+        logger.error(
+            "Prior snapshot missing %s; skipping alert diff to prevent full-history flood.",
+            table_name,
+        )
+        return curr_df.head(0)
+    if prev_df.is_empty():
+        return curr_df
+    if not set(key_cols).issubset(prev_df.columns):
+        logger.error(
+            "Prior snapshot %s missing key columns %s; skipping alert diff.",
+            table_name,
+            list(key_cols),
+        )
+        return curr_df.head(0)
+    return curr_df.join(
+        prev_df.select(list(key_cols)).unique(), on=list(key_cols), how="anti"
+    )
+
 
 AlertSeverity = Literal["INFO", "MEDIUM", "HIGH", "CRITICAL"]
 
@@ -171,16 +205,9 @@ def _detect_new_filings(
     ]
     if "issuer_id" not in key_cols or "filing_id" not in key_cols:
         return []
-    if (
-        prev_df is not None
-        and not prev_df.is_empty()
-        and all(c in prev_df.columns for c in key_cols)
-    ):
-        diff_df = curr_df.join(
-            prev_df.select(key_cols).unique(), on=key_cols, how="anti"
-        )
-    else:
-        diff_df = curr_df
+    diff_df = _diff_against_prior(
+        prev_df, curr_df, key_cols, table_name=FILINGS_MANIFEST_TABLE
+    )
     if diff_df.is_empty():
         return []
 
@@ -270,9 +297,24 @@ def _latest_ml_tiers(df: pl.DataFrame, tickers: pl.DataFrame) -> pl.DataFrame:
     }
     if df.is_empty() or not needed.issubset(df.columns):
         return pl.DataFrame()
+    filtered = df.filter(pl.col("risk_tier").is_in(list(_RISK_TIER_RANK)))
+    if "model_role" in filtered.columns:
+        filtered = filtered.filter(
+            pl.col("model_role").cast(pl.String).is_in(list(_LIVE_ALERT_MODEL_ROLES))
+        )
+    if "pd_display_suppressed" in filtered.columns:
+        filtered = filtered.filter(
+            pl.col("pd_display_suppressed").fill_null(False).not_()
+        )
+    if filtered.is_empty():
+        return pl.DataFrame()
+    optional_cols = [
+        c for c in ("calibrated_distress_prob", "filing_id") if c in filtered.columns
+    ]
     return (
-        df.filter(pl.col("risk_tier").is_in(list(_RISK_TIER_RANK)))
-        .sort(["issuer_id", "statement_scope", "period_type", "period_end_date"])
+        filtered.sort(
+            ["issuer_id", "statement_scope", "period_type", "period_end_date"]
+        )
         .unique(subset=["issuer_id", "statement_scope", "period_type"], keep="last")
         .join(tickers, on="issuer_id", how="inner")
         .select(
@@ -282,7 +324,7 @@ def _latest_ml_tiers(df: pl.DataFrame, tickers: pl.DataFrame) -> pl.DataFrame:
             "period_type",
             "period_end_date",
             "risk_tier",
-            *([c] for c in ("calibrated_distress_prob",) if c in df.columns),
+            *optional_cols,
         )
     )
 
@@ -297,26 +339,46 @@ def _detect_risk_tier_upgrades(
 ) -> list[AlertEvent]:
     prev_raw = _load_table(prev_src, ML_SCORES_TABLE)
     curr_raw = _load_table(curr_src, ML_SCORES_TABLE)
-    if prev_raw is None or curr_raw is None:
+    if prev_raw is None:
+        logger.error(
+            "Prior snapshot missing %s; skipping RISK_TIER_UPGRADE diff.",
+            ML_SCORES_TABLE,
+        )
+        return []
+    if curr_raw is None:
         return []
     prev_latest = _latest_ml_tiers(prev_raw, tickers)
     curr_latest = _latest_ml_tiers(curr_raw, tickers)
     if prev_latest.is_empty() or curr_latest.is_empty():
         return []
 
+    prev_select: list[Any] = [
+        "issuer_id",
+        "statement_scope",
+        "period_type",
+        pl.col("risk_tier").alias("prev_risk_tier"),
+        pl.col("period_end_date").alias("prev_period_end_date"),
+    ]
+    if "filing_id" in prev_latest.columns:
+        prev_select.append(pl.col("filing_id").alias("prev_filing_id"))
+
     joined = curr_latest.join(
-        prev_latest.select(
-            "issuer_id",
-            "statement_scope",
-            "period_type",
-            pl.col("risk_tier").alias("prev_risk_tier"),
-            pl.col("period_end_date").alias("prev_period_end_date"),
-        ),
+        prev_latest.select(*prev_select),
         on=["issuer_id", "statement_scope", "period_type"],
         how="inner",
     )
     events: list[AlertEvent] = []
     for row in joined.to_dicts():
+        curr_period = row.get("period_end_date")
+        prev_period = row.get("prev_period_end_date")
+        if curr_period is not None and prev_period is not None:
+            if curr_period < prev_period:
+                continue
+            if curr_period == prev_period and row.get("filing_id") == row.get(
+                "prev_filing_id"
+            ):
+                # Model retrain / threshold update on same period & filing must not emit an upgrade alert.
+                continue
         prev_tier = str(row["prev_risk_tier"])
         curr_tier = str(row["risk_tier"])
         if _RISK_TIER_RANK.get(curr_tier, 0) <= _RISK_TIER_RANK.get(prev_tier, 0):
@@ -379,16 +441,9 @@ def _detect_new_red_flags(
     if not set(key_cols).issubset(curr_df.columns):
         return []
     prev_df = _load_table(prev_src, RED_FLAGS_TABLE)
-    if (
-        prev_df is not None
-        and not prev_df.is_empty()
-        and set(key_cols).issubset(prev_df.columns)
-    ):
-        diff_df = curr_df.join(
-            prev_df.select(key_cols).unique(), on=key_cols, how="anti"
-        )
-    else:
-        diff_df = curr_df
+    diff_df = _diff_against_prior(
+        prev_df, curr_df, key_cols, table_name=RED_FLAGS_TABLE
+    )
     if diff_df.is_empty():
         return []
 
@@ -468,16 +523,9 @@ def _detect_regulatory_events(
         if prev_regulatory_events is not None
         else _load_table(prev_src, REGULATORY_EVENTS_TABLE)
     )
-    if (
-        prev_df is not None
-        and not prev_df.is_empty()
-        and set(key_cols).issubset(prev_df.columns)
-    ):
-        diff_df = curr_df.join(
-            prev_df.select(key_cols).unique(), on=key_cols, how="anti"
-        )
-    else:
-        diff_df = curr_df
+    diff_df = _diff_against_prior(
+        prev_df, curr_df, key_cols, table_name=REGULATORY_EVENTS_TABLE
+    )
     if diff_df.is_empty():
         return []
 
@@ -488,11 +536,12 @@ def _detect_regulatory_events(
         event_type = str(row["event_type"])
         event_stage = str(row["event_stage"])
         event_date_str = _date_iso(row["event_date"])
+        eff_str = _date_iso(row.get("effective_from"))
         label_vi = _REGULATORY_EVENT_VI.get(event_type, "Sự kiện pháp lý sở GDCK")
         severity: AlertSeverity = (
             "CRITICAL" if event_type in _CRITICAL_REG_EVENTS else "HIGH"
         )
-        detail_code = f"{event_type}:{event_stage}"
+        detail_code = f"{event_type}:{event_stage}:{eff_str}"
         dedup_key = compute_alert_dedup_key(
             ticker, AlertEventType.REGULATORY_EVENT_ISSUED, event_date_str, detail_code
         )
@@ -523,13 +572,12 @@ def _detect_regulatory_events(
 def _latest_dtd_frame(df: pl.DataFrame | None, tickers: pl.DataFrame) -> pl.DataFrame:
     if df is None or df.is_empty():
         return pl.DataFrame()
-    if "issuer_id" not in df.columns or "merton_dtd" not in df.columns:
+    if (
+        "issuer_id" not in df.columns
+        or "merton_dtd" not in df.columns
+        or "trade_date" not in df.columns
+    ):
         return pl.DataFrame()
-    date_col = (
-        "trade_date"
-        if "trade_date" in df.columns
-        else ("period_end_date" if "period_end_date" in df.columns else None)
-    )
     filtered = df.filter(
         pl.col("merton_dtd").is_not_null() & pl.col("merton_dtd").is_finite()
     )
@@ -537,22 +585,14 @@ def _latest_dtd_frame(df: pl.DataFrame | None, tickers: pl.DataFrame) -> pl.Data
         filtered = filtered.filter(pl.col("dtd_flag") == "VALID")
     if filtered.is_empty():
         return pl.DataFrame()
-    if date_col is not None:
-        filtered = filtered.sort(["issuer_id", date_col]).unique(
-            subset=["issuer_id"], keep="last"
-        )
-    else:
-        filtered = filtered.unique(subset=["issuer_id"], keep="last")
-    date_expr = (
-        pl.col(date_col).alias("as_of_date")
-        if date_col is not None
-        else pl.lit(None, dtype=pl.Date).alias("as_of_date")
+    filtered = filtered.sort(["issuer_id", "trade_date"]).unique(
+        subset=["issuer_id"], keep="last"
     )
     return filtered.join(tickers, on="issuer_id", how="inner").select(
         "issuer_id",
         "ticker",
         pl.col("merton_dtd").cast(pl.Float64),
-        date_expr,
+        pl.col("trade_date").alias("as_of_date"),
     )
 
 
@@ -567,19 +607,24 @@ def _detect_merton_dtd_breaches(
     curr_merton_dtd: pl.DataFrame | None,
     threshold: float,
 ) -> list[AlertEvent]:
-    curr_raw = curr_merton_dtd
-    if curr_raw is None:
-        curr_raw = _load_table(curr_src, "merton_dtd.parquet")
-    if curr_raw is None:
-        curr_raw = _load_table(curr_src, ML_SCORES_TABLE)
+    curr_raw = (
+        curr_merton_dtd
+        if curr_merton_dtd is not None
+        else _load_table(curr_src, "merton_dtd.parquet")
+    )
     curr_latest = _latest_dtd_frame(curr_raw, tickers)
     if curr_latest.is_empty():
         return []
-    prev_raw = prev_merton_dtd
+    prev_raw = (
+        prev_merton_dtd
+        if prev_merton_dtd is not None
+        else _load_table(prev_src, "merton_dtd.parquet")
+    )
     if prev_raw is None:
-        prev_raw = _load_table(prev_src, "merton_dtd.parquet")
-    if prev_raw is None:
-        prev_raw = _load_table(prev_src, ML_SCORES_TABLE)
+        logger.error(
+            "Prior snapshot missing merton_dtd.parquet; skipping MERTON_DTD_BREACH diff."
+        )
+        return []
     prev_latest = _latest_dtd_frame(prev_raw, tickers)
     if prev_latest.is_empty():
         joined = curr_latest.with_columns(

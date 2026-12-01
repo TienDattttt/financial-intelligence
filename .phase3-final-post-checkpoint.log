@@ -1,0 +1,71 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 55 items
+
+tests/unit/test_analytics_vas_fixes.py::test_vn30_invested_capital_reconciles_every_valid_row PASSED [  1%]
+tests/unit/test_analytics_vas_fixes.py::test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios PASSED [  3%]
+tests/unit/test_analytics_vas_fixes.py::test_real_recapitalization_uses_current_equity_for_leverage PASSED [  5%]
+tests/unit/test_analytics_vas_fixes.py::test_tt99_legacy_borrowing_cost_fallback_has_explicit_flag PASSED [  7%]
+tests/unit/test_analytics_vas_fixes.py::test_golden_vn30_snapshot_on_live_postgres_ducklake PASSED [  9%]
+tests/unit/test_stress_test_fx_accounting.py::test_fx_principal_revaluation_is_debt_and_ebt_but_not_cfo PASSED [ 10%]
+tests/unit/test_stress_test_fx_accounting.py::test_repricing_uses_short_term_share_or_explicit_floating_share PASSED [ 12%]
+tests/unit/test_stress_test_fx_accounting.py::test_missing_gross_margin_never_turns_opex_into_cogs PASSED [ 14%]
+tests/unit/test_ui09b_market_valuation.py::test_b06_null_treasury_shares_guard_and_market_shares_fallback PASSED [ 16%]
+tests/unit/test_ui09b_market_valuation.py::test_split_adjustment_uses_close_raw_for_valuation_and_close_adj_for_overlay PASSED [ 18%]
+tests/unit/test_ui09b_market_valuation.py::test_weekend_disclosure_forward_aligns_to_monday_without_friday_lookahead PASSED [ 20%]
+tests/unit/test_ui09b_market_valuation.py::test_negative_earnings_equity_and_missing_shares_flags PASSED [ 21%]
+tests/unit/test_ui09b_market_valuation.py::test_build_price_risk_overlay_markers_and_drawdowns PASSED [ 23%]
+tests/unit/test_ui09b_market_valuation.py::test_real_data_split_tickers_and_case_studies PASSED [ 25%]
+tests/unit/test_ui09b_market_valuation.py::test_market_shares_pit_14d_tolerance_and_strict_treasury_guard PASSED [ 27%]
+tests/unit/test_ui09b_market_valuation.py::test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pit PASSED [ 29%]
+tests/unit/test_ui09b_market_valuation.py::test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn PASSED [ 30%]
+tests/unit/test_merton_dtd_pit_fixes.py::test_missing_debt_is_unknown_even_when_other_balance_lines_exist PASSED [ 32%]
+tests/unit/test_merton_dtd_pit_fixes.py::test_drift_is_simple_trailing_return_and_requires_180_sessions PASSED [ 34%]
+tests/unit/test_merton_dtd_pit_fixes.py::test_time_varying_risk_free_series_is_joined_without_future_rates PASSED [ 36%]
+tests/unit/test_merton_dtd_pit_fixes.py::test_pe_mart_matches_daily_series_on_identical_actual_disclosure_and_price PASSED [ 38%]
+tests/unit/test_merton_dtd_pit_fixes.py::test_screener_fallback_uses_only_observed_prices_and_disclosures PASSED [ 40%]
+tests/unit/test_ml_phase3_contracts.py::test_actual_training_separates_early_stop_and_calibration_windows PASSED [ 41%]
+tests/unit/test_ml_phase3_contracts.py::test_sparse_actual_holdout_is_evaluation_only PASSED [ 43%]
+tests/unit/test_ml_phase3_contracts.py::test_tt99_drift_breach_suppresses_published_probability PASSED [ 45%]
+tests/unit/test_ml_phase3_contracts.py::test_temporal_history_cannot_fall_back_to_random_cv PASSED [ 47%]
+tests/unit/test_ml_phase3_contracts.py::test_real_mode_a_positive_survives_filings_stopping_before_t_plus_four PASSED [ 49%]
+tests/unit/test_ml_phase3_contracts.py::test_mode_b_requires_explicit_observation_cutoff PASSED [ 50%]
+tests/unit/test_ml_phase3_contracts.py::test_calibrator_cross_fits_only_on_purged_temporal_predecessors PASSED [ 52%]
+tests/unit/test_ml_phase3_contracts.py::test_actual_oos_three_model_comparison_and_tier_audit PASSED [ 54%]
+tests/unit/test_ml03b_universe_expansion.py::test_fhsc_adapter_checkpoint_resumes_from_next_page_after_throttle PASSED [ 56%]
+tests/unit/test_ml03b_universe_expansion.py::test_fhsc_adapter_checkpoint_scope_mismatch_and_symlink_rejection PASSED [ 58%]
+tests/unit/test_ml03b_universe_expansion.py::test_ingest_handler_resumes_after_throttle_across_restarts PASSED [ 60%]
+tests/unit/test_ml03b_universe_expansion.py::test_ingest_auto_detects_non_calendar_fiscal_years_and_transitions PASSED [ 61%]
+tests/unit/test_ml08_model_card.py::test_ml08_schema_and_b03_table_boundary_preserved PASSED [ 63%]
+tests/unit/test_ml08_model_card.py::test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model_card PASSED [ 65%]
+tests/unit/test_ml08_model_card.py::test_build_ml_artifacts_direct_emits_model_card_and_meta PASSED [ 67%]
+tests/unit/test_private_credit_phase3.py::test_private_default_metadata_does_not_invent_audit_evidence PASSED [ 69%]
+tests/unit/test_private_credit_phase3.py::test_altman_heuristic_has_no_calibrated_pd_or_probability_tier PASSED [ 70%]
+tests/unit/test_private_credit_phase3.py::test_non_calendar_annual_start_is_derived_from_declared_period_end PASSED [ 72%]
+tests/unit/test_private_credit_phase3.py::test_artifact_miss_is_retried_at_the_shared_dagster_directory PASSED [ 74%]
+tests/unit/test_private_credit_phase3.py::test_declared_quarter_and_audit_metadata_are_preserved PASSED [ 76%]
+tests/unit/test_phase3_review_contracts.py::test_missing_mrm_evidence_never_opens_public_pd[evidence0] PASSED [ 78%]
+tests/unit/test_phase3_review_contracts.py::test_missing_mrm_evidence_never_opens_public_pd[evidence1] PASSED [ 80%]
+tests/unit/test_phase3_review_contracts.py::test_missing_mrm_evidence_never_opens_public_pd[evidence2] PASSED [ 81%]
+tests/unit/test_phase3_review_contracts.py::test_missing_mrm_evidence_never_opens_public_pd[evidence3] PASSED [ 83%]
+tests/unit/test_phase3_review_contracts.py::test_zero_event_evaluation_quarter_is_still_scored_oof PASSED [ 85%]
+tests/unit/test_phase3_review_contracts.py::test_missing_bond_evidence_is_unknown_debt_not_zero PASSED [ 87%]
+tests/unit/test_phase3_review_contracts.py::test_trainer_rejects_labeled_rows_with_unknown_maturity PASSED [ 89%]
+tests/unit/test_phase3_review_contracts.py::test_shadow_monitoring_retains_internal_score_drift_but_never_public_pd PASSED [ 90%]
+tests/unit/test_phase3_review_contracts.py::test_mart_missing_shares_is_not_flagged_ok PASSED [ 92%]
+tests/unit/test_phase3_review_contracts.py::test_annual_xlsx_cannot_be_declared_quarterly PASSED [ 94%]
+tests/unit/test_phase3_review_contracts.py::test_noncalendar_quarters_share_one_fiscal_year_and_unverified_provenance PASSED [ 96%]
+tests/unit/test_phase3_review_contracts.py::test_explicit_zero_debt_fx_exposure_preserves_cashflow PASSED [ 98%]
+tests/integration/test_phase3_private_credit_live.py::test_real_private_upload_score_and_metadata_integrity PASSED [100%]
+
+============================== warnings summary ===============================
+tests/integration/test_phase3_private_credit_live.py::test_real_private_upload_score_and_metadata_integrity
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================== 55 passed, 1 warning in 135.98s (0:02:15) ==================

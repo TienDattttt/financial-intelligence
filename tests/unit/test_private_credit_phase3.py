@@ -106,8 +106,37 @@ def test_artifact_miss_is_retried_at_the_shared_dagster_directory(
 
 
 def test_declared_quarter_and_audit_metadata_are_preserved() -> None:
-    original = real_periods(("FPT",)).filter((pl.col("period_type") == "QUARTER") & (pl.col("period_end_date") == date(2025, 3, 31))).row(0, named=True)
-    facts, _ = facts_to_canonical_polars([ParsedFactRow("BALANCE_SHEET", "270", "BS_TOTAL_ASSETS", "Assets", original["period_end_date"], 2025, original["BS_TOTAL_ASSETS"])], issuer_id="PRIVATE", ticker="PRIVATE", company_name="Declared original Q1", icb_code_level2=None, statement_scope="CONSOLIDATED", taxonomy_version="VAS_TT200_2014", audit_status="REVIEWED", audit_opinion="EXCEPT_FOR", period_type="QUARTER", fiscal_year_start_month=1)
+    original = (
+        real_periods(("FPT",))
+        .filter(
+            (pl.col("period_type") == "QUARTER")
+            & (pl.col("period_end_date") == date(2025, 3, 31))
+        )
+        .row(0, named=True)
+    )
+    facts, _ = facts_to_canonical_polars(
+        [
+            ParsedFactRow(
+                "BALANCE_SHEET",
+                "270",
+                "BS_TOTAL_ASSETS",
+                "Assets",
+                original["period_end_date"],
+                2025,
+                original["BS_TOTAL_ASSETS"],
+            )
+        ],
+        issuer_id="PRIVATE",
+        ticker="PRIVATE",
+        company_name="Declared original Q1",
+        icb_code_level2=None,
+        statement_scope="CONSOLIDATED",
+        taxonomy_version="VAS_TT200_2014",
+        audit_status="REVIEWED",
+        audit_opinion="EXCEPT_FOR",
+        period_type="QUARTER",
+        fiscal_year_start_month=1,
+    )
     assert facts["period_type"][0] == "QUARTER"
     assert facts["fiscal_quarter"][0] == 1
     assert facts["audit_status"][0] == "REVIEWED"

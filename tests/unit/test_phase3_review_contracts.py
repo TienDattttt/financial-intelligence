@@ -28,7 +28,9 @@ from tests.unit.test_ml_phase3_contracts import _real_training
         {"x": {"psi": 0.01, "missing_rate_delta": float("inf")}},
     ],
 )
-def test_missing_mrm_evidence_never_opens_public_pd(evidence) -> None:
+def test_missing_mrm_evidence_never_opens_public_pd(
+    evidence: dict[str, dict[str, float | None]],
+) -> None:
     gate = evaluate_tt99_gate_from_psi_report(
         {"target_rows": 200, "feature_drift": evidence}
     )
@@ -47,7 +49,7 @@ def test_zero_event_evaluation_quarter_is_still_scored_oof() -> None:
         )["period_end_date"]
         .max()
     )
-    assert last is not None
+    assert isinstance(last, date)
     panel = panel.filter(pl.col("period_end_date") <= last)
     y = panel["distress_target"].to_numpy().astype(np.int8)
     assert panel.filter(pl.col("period_end_date") == last)["distress_target"].sum() == 0

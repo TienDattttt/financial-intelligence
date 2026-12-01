@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sqlite3
 from datetime import date
 from pathlib import Path
 from typing import cast
@@ -271,7 +270,7 @@ def build_latest_facts_table(
 
 def _load_vietcap_payload_sha_map(state: StateStore) -> dict[tuple[str, str], str]:
     """Verify raw receipt hashes against the archived provider response bytes."""
-    archive_dir = state.path.parent.parent / "raw_disclosures" / "vietcap_supplement"
+    archive_dir = state.data_root / "raw_disclosures" / "vietcap_supplement"
     manifest_file = archive_dir / "receipts_manifest.json"
     if not manifest_file.is_file():
         return {}
@@ -385,11 +384,11 @@ def _build_vietcap_fallback_manifest_rows(
 def build_filings_manifest_snapshot(
     state: StateStore, facts_source: Path | pl.DataFrame
 ) -> pl.DataFrame:
-    """Project SQLite ``filings_manifest`` rows referenced by ``facts_source`` into Parquet.
+    """Project ``filings_manifest`` rows referenced by ``facts_source`` into Parquet.
 
     Includes ``source_provider``, ``connector_name``, ``published_at``,
     ``published_at_basis``, and ``canonical_content_sha256`` so Layer 5 Lineage
-    Cards read 100% from the immutable published snapshot without touching SQLite.
+    Cards read 100% from the immutable published snapshot without querying ``pipeline_state``.
     Synthesizes deterministic lineage rows for ``vietcap_iq`` supplement filings.
     """
     facts = _load_facts_frame(facts_source)
@@ -411,40 +410,16 @@ def build_filings_manifest_snapshot(
     rows: list[dict[str, object]] = []
     found_ids: set[str] = set()
     try:
-        with state.connection() as conn:
-            table_exists = (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filings_manifest'"
-                ).fetchone()
-                is not None
-            )
-            if table_exists:
-                sorted_ids = sorted(referenced_ids)
-                chunk_size = 500
-                for start in range(0, len(sorted_ids), chunk_size):
-                    chunk = sorted_ids[start : start + chunk_size]
-                    placeholders = ", ".join("?" for _ in chunk)
-                    fetched = conn.execute(
-                        f"""
-                        SELECT filing_id, issuer_id, ticker_at_filing, source_provider,
-                               connector_name, statement_type, statement_scope, period_type,
-                               period_end_date, published_at, published_at_basis,
-                               effective_available_at, audit_status, audit_opinion,
-                               revision_no, revision_reason, canonical_content_sha256,
-                               payload_file_sha256
-                        FROM filings_manifest
-                        WHERE filing_id IN ({placeholders})
-                        """,
-                        chunk,
-                    ).fetchall()
-                    for row in fetched:
-                        row_dict = dict(row)
-                        rows.append(row_dict)
-                        found_ids.add(str(row_dict["filing_id"]))
-    except sqlite3.Error as exc:
-        raise ContractViolationError(
-            "Unable to export filings_manifest provenance for snapshot publication."
-        ) from exc
+        fetched = state.list_filings_manifest_by_ids(sorted(referenced_ids))
+        for row_dict in fetched:
+            rows.append(row_dict)
+            found_ids.add(str(row_dict["filing_id"]))
+    except Exception as exc:
+        if state.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to export filings_manifest provenance for snapshot publication."
+            ) from exc
+        raise
 
     missing_ids = referenced_ids - found_ids
     if missing_ids:

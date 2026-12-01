@@ -1,25 +1,17 @@
-"""Atomic immutable snapshot publication, physical layout, RWLock, and bounded GC.
+"""Atomic immutable snapshot publication, physical layout, PG/in-process RWLock, and bounded GC.
 
 Verified Sources:
 - DuckDB Parquet Tips (row_group_size & sorted zone maps):
   https://duckdb.org/docs/stable/data/parquet/tips
-- filelock ReadWriteLock Documentation (is_singleton=False, read_lock, write_lock, close):
-  https://py-filelock.readthedocs.io/
+- PostgreSQL Official Documentation — Advisory Locks (shared & exclusive locks):
+  https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS
 - Moerkotte, G. (1998). Small Materialized Aggregates (VLDB 1998).
 - Zeng, X. et al. (2023). An Empirical Evaluation of Columnar Storage Formats (PVLDB 17(2)).
 - Michael, M. M. (2004) & Hart, T. E. et al. (2007) — two-phase deferred reclamation.
-
-Runtime API Verification (Python 3.11.9, polars==1.35.2, filelock==4.2.10):
-- ``filelock.ReadWriteLock(path, timeout=-1, *, blocking=True, is_singleton=False)``
-  supports concurrent cross-thread/cross-process ``read_lock()`` and exclusive
-  ``write_lock()``, and releases SQLite handles via ``close()``.
-- ``filelock.FileLock`` defaults to ``is_singleton=False``; same-thread nesting with
-  ``Runner.run`` is coordinated in ``pipeline_write_lock()`` without modifying ``runner.py``.
 """
 
 from __future__ import annotations
 
-import inspect
 import json
 import logging
 import os
@@ -35,10 +27,13 @@ from typing import TypeAlias
 from uuid import uuid4
 
 import polars as pl
-from filelock import FileLock, ReadWriteLock
 
 from finintel.exceptions import ContractViolationError
-from finintel.pipeline.state_store import StateStore
+from finintel.pipeline.state_store import (
+    PipelineLockTimeoutError,
+    PostgresStateStore,
+    StateStore,
+)
 from finintel.storage.schemas import (
     ANALYTICS_SCHEMAS,
     AUDIT_QUARANTINE_TABLE,
@@ -64,7 +59,80 @@ _ALLOW_EMPTY_TABLES = frozenset(OPTIONAL_ANALYTICS_SCHEMAS) | {
     "unmapped_metrics.parquet"
 }
 DEFAULT_PIPELINE_LOCK_TIMEOUT = 30.0
-_THREAD_LOCK_STATE = threading.local()
+_RW_LOCKS_GUARD = threading.Lock()
+_RW_LOCKS: dict[Path, _InProcessRWLock] = {}
+_STAGE_LOCKS: dict[Path, threading.Lock] = {}
+
+
+class _InProcessRWLock:
+    """Thread-safe reader-writer lock for standalone local Parquet directories."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._readers = 0
+        self._writer = False
+
+    def acquire_read(self, timeout: float = -1) -> None:
+        deadline = None if timeout < 0 else time.monotonic() + timeout
+        with self._cond:
+            while self._writer:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise PipelineLockTimeoutError(
+                        "Timed out waiting for snapshot read lock."
+                    )
+                self._cond.wait(timeout=remaining)
+            self._readers += 1
+
+    def release_read(self) -> None:
+        with self._cond:
+            self._readers = max(0, self._readers - 1)
+            if self._readers == 0:
+                self._cond.notify_all()
+
+    def acquire_write(self, timeout: float = -1) -> None:
+        deadline = None if timeout < 0 else time.monotonic() + timeout
+        with self._cond:
+            while self._writer or self._readers > 0:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise PipelineLockTimeoutError(
+                        "Timed out waiting for snapshot write lock."
+                    )
+                self._cond.wait(timeout=remaining)
+            self._writer = True
+
+    def release_write(self) -> None:
+        with self._cond:
+            self._writer = False
+            self._cond.notify_all()
+
+
+def _in_process_rw_lock(root: Path) -> _InProcessRWLock:
+    resolved = root.resolve()
+    with _RW_LOCKS_GUARD:
+        lock = _RW_LOCKS.get(resolved)
+        if lock is None:
+            lock = _InProcessRWLock()
+            _RW_LOCKS[resolved] = lock
+        return lock
+
+
+def _stage_mutex(root: Path) -> threading.Lock:
+    resolved = root.resolve()
+    with _RW_LOCKS_GUARD:
+        lock = _STAGE_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.Lock()
+            _STAGE_LOCKS[resolved] = lock
+        return lock
+
+
+def _has_pg_state_dsn() -> bool:
+    return bool(
+        os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+        or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+    )
 
 
 @dataclass(frozen=True)
@@ -191,105 +259,63 @@ def prepare_storage_table(filename: str, table: pl.DataFrame) -> pl.DataFrame:
     return table
 
 
-def snapshot_lock_path(root: Path) -> Path:
-    """Return the path of the ReadWriteLock file guarding ``root``."""
-    return root.parent / f".{root.name}.publish.lock"
-
-
-def snapshot_lock(root: Path) -> ReadWriteLock:
-    """Return a non-singleton ReadWriteLock shared by snapshot readers, publish, and GC."""
-    return ReadWriteLock(snapshot_lock_path(root), is_singleton=False)
+@contextmanager
+def snapshot_read_lock(
+    root: Path, *, state_store: StateStore | None = None, timeout: float = -1
+) -> Iterator[None]:
+    """Acquire a shared snapshot read lock via PostgreSQL advisory lock or local RWLock."""
+    resolved = root.resolve()
+    local_rw = _in_process_rw_lock(resolved)
+    local_rw.acquire_read(timeout=timeout)
+    try:
+        if state_store is not None or _has_pg_state_dsn():
+            store = state_store or PostgresStateStore(data_root=resolved)
+            with store.advisory_lock(
+                f"snapshot:{resolved.as_posix()}", timeout=timeout, shared=True
+            ):
+                yield
+        else:
+            yield
+    finally:
+        local_rw.release_read()
 
 
 @contextmanager
-def snapshot_read_lock(root: Path, *, timeout: float = -1) -> Iterator[None]:
-    """Acquire a shared snapshot read lock and always close its SQLite handle."""
-    root.parent.mkdir(parents=True, exist_ok=True)
-    rw_lock = snapshot_lock(root)
+def snapshot_write_lock(
+    root: Path, *, state_store: StateStore | None = None, timeout: float = -1
+) -> Iterator[None]:
+    """Acquire an exclusive snapshot write lock via PostgreSQL advisory lock or local RWLock."""
+    resolved = root.resolve()
+    local_rw = _in_process_rw_lock(resolved)
+    local_rw.acquire_write(timeout=timeout)
     try:
-        with rw_lock.read_lock(timeout=timeout):
+        if state_store is not None or _has_pg_state_dsn():
+            store = state_store or PostgresStateStore(data_root=resolved)
+            with store.advisory_lock(
+                f"snapshot:{resolved.as_posix()}", timeout=timeout, shared=False
+            ):
+                yield
+        else:
             yield
     finally:
-        rw_lock.close()
-
-
-@contextmanager
-def snapshot_write_lock(root: Path, *, timeout: float = -1) -> Iterator[None]:
-    """Acquire an exclusive snapshot write lock and always close its SQLite handle."""
-    root.parent.mkdir(parents=True, exist_ok=True)
-    rw_lock = snapshot_lock(root)
-    try:
-        with rw_lock.write_lock(timeout=timeout):
-            yield
-    finally:
-        rw_lock.close()
-
-
-def _held_pipeline_lock_counts() -> dict[Path, int]:
-    counts: dict[Path, int] | None = getattr(_THREAD_LOCK_STATE, "counts", None)
-    if counts is None:
-        counts = {}
-        _THREAD_LOCK_STATE.counts = counts
-    return counts
-
-
-def _runner_holds_pipeline_lock_on_current_thread(resolved_lock_path: Path) -> bool:
-    """Detect whether ``Runner.run`` already holds the same ``pipeline.lock`` on this thread."""
-    frame = inspect.currentframe()
-    try:
-        while frame is not None:
-            if frame.f_code.co_name == "run":
-                local_lock = frame.f_locals.get("lock")
-                if (
-                    isinstance(local_lock, FileLock)
-                    and local_lock.is_locked
-                    and Path(local_lock.lock_file).resolve() == resolved_lock_path
-                ):
-                    return True
-            frame = frame.f_back
-    finally:
-        del frame
-    return False
+        local_rw.release_write()
 
 
 @contextmanager
 def pipeline_write_lock(
-    lock_path: Path, *, timeout: float = DEFAULT_PIPELINE_LOCK_TIMEOUT
+    lock_target: StateStore | Path | None = None,
+    *,
+    timeout: float = DEFAULT_PIPELINE_LOCK_TIMEOUT,
 ) -> Iterator[None]:
-    """Serialize all storage writers (publish, maintain, rollback, curated_gc) via ``pipeline.lock``.
-
-    Supports safe same-thread nesting (including when invoked from ``Runner.run``)
-    while strictly blocking concurrent writers in other threads or processes.
-    """
-    resolved = lock_path.resolve()
-    counts = _held_pipeline_lock_counts()
-    current_depth = counts.get(resolved, 0)
-    if current_depth > 0:
-        counts[resolved] = current_depth + 1
-        try:
+    """Serialize all storage writers (publish, maintain, rollback, curated_gc) via PostgreSQL."""
+    if isinstance(lock_target, StateStore):
+        with lock_target.advisory_lock("pipeline_write", timeout=timeout):
             yield
-        finally:
-            counts[resolved] -= 1
-            if counts[resolved] <= 0:
-                counts.pop(resolved, None)
         return
-
-    if _runner_holds_pipeline_lock_on_current_thread(resolved):
-        counts[resolved] = 1
-        try:
-            yield
-        finally:
-            counts.pop(resolved, None)
-        return
-
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    file_lock = FileLock(resolved, timeout=timeout, is_singleton=False)
-    with file_lock:
-        counts[resolved] = 1
-        try:
-            yield
-        finally:
-            counts.pop(resolved, None)
+    data_root = lock_target.parent if isinstance(lock_target, Path) else None
+    store = PostgresStateStore(data_root=data_root)
+    with store.advisory_lock("pipeline_write", timeout=timeout):
+        yield
 
 
 class SnapshotPublisher:
@@ -311,7 +337,7 @@ class SnapshotPublisher:
         self.state_store = state_store
         self.keep_snapshots = keep_snapshots
         self.min_snapshot_age_seconds = min_snapshot_age_seconds
-        self._stage_lock = FileLock(self.root.parent / f".{self.root.name}.stage.lock")
+        self._stage_lock = _stage_mutex(self.root)
 
     def publish(
         self,
@@ -329,7 +355,7 @@ class SnapshotPublisher:
             raise ValueError("run_id is required when publishing with a StateStore.")
         self.root.mkdir(parents=True, exist_ok=True)
         writer_ctx = (
-            pipeline_write_lock(self.state_store.path.with_name("pipeline.lock"))
+            pipeline_write_lock(self.state_store)
             if self.state_store is not None
             else nullcontext()
         )
@@ -382,7 +408,7 @@ class SnapshotPublisher:
                     encoding="utf-8",
                 )
                 self._verify(staging, tables)
-                with snapshot_write_lock(self.root):
+                with snapshot_write_lock(self.root, state_store=self.state_store):
                     self._remove_staging_directories(preserve=staging)
                     destination = self.root / snapshot_id
                     if destination.exists():
@@ -426,11 +452,11 @@ class SnapshotPublisher:
 
         self.root.mkdir(parents=True, exist_ok=True)
         writer_ctx = (
-            pipeline_write_lock(self.state_store.path.with_name("pipeline.lock"))
+            pipeline_write_lock(self.state_store)
             if self.state_store is not None
             else nullcontext()
         )
-        with writer_ctx, snapshot_write_lock(self.root):
+        with writer_ctx, snapshot_write_lock(self.root, state_store=self.state_store):
             self._collect_garbage_unlocked()
 
     def _collect_garbage_unlocked(self) -> None:

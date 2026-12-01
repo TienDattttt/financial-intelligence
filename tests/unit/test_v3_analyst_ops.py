@@ -373,12 +373,15 @@ def test_ops_qa_rbac_immutable_revisions_and_analyst_endpoints(tmp_path: Path) -
     """V3-23: USER/RESEARCHER get 403 on /api/v3/ops/*; INTERNAL_OPS appends revision_no=2 keeping rev 1 immutable."""
     pytest.importorskip("fastapi")
     pytest.importorskip("argon2")
+    import os
+
+    import psycopg
     from fastapi.testclient import TestClient
 
-    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.dependencies import UserRole
     from finintel.auth.email import InMemoryEmailOutbox
-    from finintel.ops.qa_service import InMemoryOpsQaStore
+    from finintel.ops._pg_store import PostgresOpsQaStore
     from finintel.pipeline.state_store import StateStore
     from finintel.serving.api import create_app
     from finintel.storage.schemas import (
@@ -536,7 +539,7 @@ def test_ops_qa_rbac_immutable_revisions_and_analyst_endpoints(tmp_path: Path) -
 
     data_root = tmp_path / "data_ops_test"
     snapshots_root = data_root / "published" / "snapshots"
-    state_store = StateStore(data_root / "metadata" / "state.sqlite")
+    state_store = StateStore(data_root=data_root)
     state_store.initialize()
     state_store.start_run("run-ops-test", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(snapshots_root, state_store=state_store)
@@ -565,9 +568,12 @@ def test_ops_qa_rbac_immutable_revisions_and_analyst_endpoints(tmp_path: Path) -
         run_id="run-ops-test",
     )
 
-    app = create_app(data_root=data_root, valkey_url="")
-    app_store = InMemoryAppStore()
-    ops_store = InMemoryOpsQaStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app = create_app(
+        data_root=data_root, valkey_url=os.environ.get("FININTEL_VALKEY_URL")
+    )
+    app_store = PostgresAppStore(app_dsn)
+    ops_store = PostgresOpsQaStore(app_dsn)
     app.state._app_store = app_store
     app.state._ops_qa_store = ops_store
     app.state._email_sender = InMemoryEmailOutbox()
@@ -620,7 +626,12 @@ def test_ops_qa_rbac_immutable_revisions_and_analyst_endpoints(tmp_path: Path) -
             assert reg.status_code == 201
             rec = app_store.get_user_by_email(email)
             assert rec is not None
-            app_store._users[rec.user_id] = type(rec)(**{**rec.__dict__, "role": role})
+            with psycopg.connect(app_dsn) as conn:
+                conn.execute(
+                    "UPDATE users SET role = %s WHERE user_id = %s",
+                    (role.value, rec.user_id),
+                )
+                conn.commit()
             assert (
                 client.post(
                     "/api/v3/auth/login",
@@ -647,7 +658,17 @@ def test_ops_qa_rbac_immutable_revisions_and_analyst_endpoints(tmp_path: Path) -
             == 403
         )
 
-        # INTERNAL_OPS lists QA queue seeded from audit_quarantine.parquet
+        # GET /api/v3/ops/qa-queue is strictly read-only until explicit sync
+        empty_q = c_ops.get("/api/v3/ops/qa-queue")
+        assert empty_q.status_code == 200
+        assert empty_q.json()["total"] == 0
+
+        # Explicit CSRF-protected sync seeds QA queue from audit_quarantine.parquet
+        sync_q = c_ops.post("/api/v3/ops/qa-queue/sync", headers=csrf)
+        assert sync_q.status_code == 200
+        assert sync_q.json()["synced_count"] == 1
+
+        # INTERNAL_OPS lists synced QA queue
         q_res = c_ops.get("/api/v3/ops/qa-queue")
         assert q_res.status_code == 200
         tickets = q_res.json()["items"]

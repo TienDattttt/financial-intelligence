@@ -1,0 +1,45 @@
+......FFF                                                                [100%]
+================================== FAILURES ===================================
+________ test_streaming_batch_normalization_parity_and_bounded_memory _________
+tests\unit\test_layer2_batch_incremental.py:1250: in test_streaming_batch_normalization_parity_and_bounded_memory
+    res_zero = normalize_archive_incremental(
+src\finintel\normalization\archive.py:1518: in normalize_archive_incremental
+    f_new, u_new, f_new_rows, u_new_rows = _normalize_issuer_chunk(
+src\finintel\normalization\archive.py:1146: in _normalize_issuer_chunk
+    inputs = _extract_batch_inputs(batch_rows, cache, configured, pool)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\normalization\archive.py:810: in _extract_batch_inputs
+    _flush()
+src\finintel\normalization\archive.py:793: in _flush
+    inputs.extend(_extract_filing_inputs(item, cache, settings))
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\normalization\archive.py:634: in _extract_filing_inputs
+    body = cache.read_fhsc_json(rel_path, file_digest)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\normalization\archive.py:461: in read_fhsc_json
+    return self._read_fhsc_json_cached(self._root_key, relative, digest)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\normalization\archive.py:451: in _read_fhsc_json
+    _, content = _read_bytes(root_key, relative, digest)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\normalization\archive.py:438: in _read_bytes
+    raise ContractViolationError(
+E   finintel.exceptions.ContractViolationError: Raw filing is missing or unreadable.
+________________ test_reader_can_read_while_publishing[False] _________________
+tests\unit\test_layer3_storage.py:159: in test_reader_can_read_while_publishing
+    assert query_started.wait(timeout=5)
+E   assert False
+E    +  where False = wait(timeout=5)
+E    +    where wait = <threading.Event at 0x1917f98a350: unset>.wait
+___________ test_repository_discovery_ignores_staging_without_state ___________
+tests\unit\test_layer3_storage.py:476: in test_repository_discovery_ignores_staging_without_state
+    assert (
+E   AssertionError: assert WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1049/test_repository_discovery_igno0/data/financial_facts.parquet') == WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1049/test_repository_discovery_igno0/data/published/snapshots/snap_1/financial_facts.parquet')
+E    +  where WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1049/test_repository_discovery_igno0/data/financial_facts.parquet') = <finintel.storage.repository.ParquetRepository object at 0x0000019151C5F150>.path
+E    +  and   WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1049/test_repository_discovery_igno0/data/published/snapshots/snap_1/financial_facts.parquet') = resolve()
+E    +    where resolve = ((WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1049/test_repository_discovery_igno0/data/published/snapshots') / 'snap_1') / 'financial_facts.parquet').resolve
+=========================== short test summary info ===========================
+FAILED tests/unit/test_layer2_batch_incremental.py::test_streaming_batch_normalization_parity_and_bounded_memory
+FAILED tests/unit/test_layer3_storage.py::test_reader_can_read_while_publishing[False]
+FAILED tests/unit/test_layer3_storage.py::test_repository_discovery_ignores_staging_without_state
+3 failed, 6 passed, 90 deselected in 27.22s

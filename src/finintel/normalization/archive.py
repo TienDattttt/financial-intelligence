@@ -19,7 +19,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +30,7 @@ from importlib import import_module
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import polars as pl
 
@@ -721,30 +720,30 @@ def _load_manifest_rows(
     conditions = [
         "source_provider = 'fhsc'" if source == "fhsc" else "source_provider != 'fhsc'"
     ]
+    params: list[object] = []
     if tickers:
-        placeholders = ", ".join("?" for _ in tickers)
-        conditions.append(f"ticker_at_filing IN ({placeholders})")
+        conditions.append("ticker_at_filing = ANY(%s)")
+        params.append(list(tickers))
     try:
-        with state.connection() as conn:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filings_manifest'"
-                ).fetchone()
-                is None
-            ):
-                raise ContractViolationError(
-                    "No filing manifest is available for normalization."
-                )
+        if not state.table_exists("filings_manifest"):
+            raise ContractViolationError(
+                "No filing manifest is available for normalization."
+            )
+        with state.connection(dict_rows=True) as conn:
             rows = conn.execute(
                 f"SELECT * FROM filings_manifest WHERE {' AND '.join(conditions)} "
                 "ORDER BY issuer_id, raw_archive_path, statement_type, "
                 "period_end_date, revision_no, filing_id",
-                tickers,
+                tuple(params),
             ).fetchall()
-    except sqlite3.Error:
-        raise ContractViolationError(
-            "Unable to read the raw filing manifest."
-        ) from None
+    except ContractViolationError:
+        raise
+    except Exception as exc:
+        if state.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to read the raw filing manifest."
+            ) from None
+        raise
     return [dict(entry) for entry in rows]
 
 
@@ -856,137 +855,70 @@ def _parquet_row_count(path: Path) -> int:
 def _load_manifest_signatures(
     state: StateStore, *, source: str, tickers: tuple[str, ...]
 ) -> dict[str, dict[str, str]]:
-    """Load precomputed manifest_sig_sha256 per issuer via covering index, computing NULL/legacy rows via SQLite."""
+    """Load precomputed manifest_sig_sha256 per issuer, computing NULL rows in Python."""
     if source not in {"fhsc", "file"}:
         raise ContractViolationError("Unsupported normalization source.")
     conditions = [
         "source_provider = 'fhsc'" if source == "fhsc" else "source_provider != 'fhsc'"
     ]
+    params: list[object] = []
     if tickers:
-        placeholders = ", ".join("?" for _ in tickers)
-        conditions.append(f"ticker_at_filing IN ({placeholders})")
+        conditions.append("ticker_at_filing = ANY(%s)")
+        params.append(list(tickers))
     where_sql = " AND ".join(conditions)
     sig_cols = ", ".join(SIGNATURE_FIELDS)
     cur_issuer_filings: dict[str, dict[str, str]] = {}
-    sha256 = hashlib.sha256
     try:
-        with state.connection() as conn:
-            if (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filings_manifest'"
-                ).fetchone()
-                is None
-            ):
-                raise ContractViolationError(
-                    "No filing manifest is available for normalization."
-                )
-            col_names = {
-                str(row[1])
-                for row in conn.execute(
-                    "PRAGMA table_info(filings_manifest)"
-                ).fetchall()
-            }
-            old_factory = conn.row_factory
-            conn.row_factory = None
-            try:
-                if "manifest_sig_sha256" not in col_names:
-                    cursor = conn.execute(
-                        f"SELECT issuer_id, filing_id, CAST(json_array({sig_cols}) AS BLOB) "
-                        f"FROM filings_manifest WHERE {where_sql}",
-                        tickers,
-                    )
-                    last_iss_id: str | None = None
-                    cur_filings: dict[str, str] = {}
-                    for iss_id, fil_id, payload_blob in cursor:
-                        if not isinstance(iss_id, str) or not iss_id.strip():
-                            raise ContractViolationError(
-                                "Normalization requires issuer_id."
-                            )
-                        if not isinstance(fil_id, str) or not fil_id.strip():
-                            raise ContractViolationError(
-                                "Normalization requires filing_id."
-                            )
-                        if iss_id != last_iss_id:
-                            cur_filings = cur_issuer_filings.setdefault(iss_id, {})
-                            last_iss_id = iss_id
-                        raw_bytes = (
-                            payload_blob
-                            if isinstance(payload_blob, bytes)
-                            else str(payload_blob).encode("utf-8")
-                        )
-                        cur_filings[fil_id] = sha256(raw_bytes).hexdigest()
+        if not state.table_exists("filings_manifest"):
+            raise ContractViolationError(
+                "No filing manifest is available for normalization."
+            )
+        with state.connection(dict_rows=False) as conn:
+            cursor = conn.execute(
+                f"SELECT issuer_id, filing_id, manifest_sig_sha256 "
+                f"FROM filings_manifest WHERE {where_sql}",
+                tuple(params),
+            )
+            last_iss_id: str | None = None
+            cur_filings: dict[str, str] = {}
+            null_ids: list[str] = []
+            for iss_id, fil_id, sig_hex in cursor:
+                if not isinstance(iss_id, str) or not iss_id.strip():
+                    raise ContractViolationError("Normalization requires issuer_id.")
+                if not isinstance(fil_id, str) or not fil_id.strip():
+                    raise ContractViolationError("Normalization requires filing_id.")
+                if iss_id != last_iss_id:
+                    cur_filings = cur_issuer_filings.setdefault(iss_id, {})
+                    last_iss_id = iss_id
+                if isinstance(sig_hex, str) and sig_hex:
+                    cur_filings[fil_id] = sig_hex
                 else:
-                    cursor = conn.execute(
-                        f"SELECT issuer_id, filing_id, manifest_sig_sha256 "
-                        f"FROM filings_manifest WHERE {where_sql}",
-                        tickers,
-                    )
-                    last_iss_id = None
-                    cur_filings = {}
-                    null_ids: list[str] = []
-                    total_rows = 0
-                    for iss_id, fil_id, sig_hex in cursor:
-                        if not isinstance(iss_id, str) or not iss_id.strip():
-                            raise ContractViolationError(
-                                "Normalization requires issuer_id."
-                            )
-                        if not isinstance(fil_id, str) or not fil_id.strip():
-                            raise ContractViolationError(
-                                "Normalization requires filing_id."
-                            )
-                        total_rows += 1
-                        if iss_id != last_iss_id:
-                            cur_filings = cur_issuer_filings.setdefault(iss_id, {})
-                            last_iss_id = iss_id
-                        if isinstance(sig_hex, str) and sig_hex:
-                            cur_filings[fil_id] = sig_hex
-                        else:
-                            null_ids.append(fil_id)
-                    if null_ids:
-                        if len(null_ids) == total_rows:
-                            null_cursor = conn.execute(
-                                f"SELECT issuer_id, filing_id, CAST(json_array({sig_cols}) AS BLOB) "
-                                f"FROM filings_manifest WHERE {where_sql}",
-                                tickers,
-                            )
-                            for iss_id, fil_id, payload_blob in null_cursor:
-                                raw_bytes = (
-                                    payload_blob
-                                    if isinstance(payload_blob, bytes)
-                                    else str(payload_blob).encode("utf-8")
-                                )
-                                cur_issuer_filings[str(iss_id)][str(fil_id)] = sha256(
-                                    raw_bytes
-                                ).hexdigest()
-                        else:
-                            for start in range(0, len(null_ids), 500):
-                                batch_ids = null_ids[start : start + 500]
-                                id_placeholders = ", ".join("?" for _ in batch_ids)
-                                null_cursor = conn.execute(
-                                    f"SELECT issuer_id, filing_id, CAST(json_array({sig_cols}) AS BLOB) "
-                                    f"FROM filings_manifest WHERE filing_id IN ({id_placeholders})",
-                                    batch_ids,
-                                )
-                                for iss_id, fil_id, payload_blob in null_cursor:
-                                    raw_bytes = (
-                                        payload_blob
-                                        if isinstance(payload_blob, bytes)
-                                        else str(payload_blob).encode("utf-8")
-                                    )
-                                    cur_issuer_filings[str(iss_id)][str(fil_id)] = (
-                                        sha256(raw_bytes).hexdigest()
-                                    )
-            finally:
-                conn.row_factory = old_factory
-    except sqlite3.Error:
-        raise ContractViolationError(
-            "Unable to read the raw filing manifest."
-        ) from None
+                    null_ids.append(fil_id)
+        if null_ids:
+            with state.connection(dict_rows=True) as dict_conn:
+                null_rows = dict_conn.execute(
+                    f"SELECT issuer_id, filing_id, {sig_cols} "
+                    "FROM filings_manifest WHERE filing_id = ANY(%s)",
+                    (null_ids,),
+                ).fetchall()
+                for row in null_rows:
+                    row_map = dict(row)
+                    cur_issuer_filings[str(row_map["issuer_id"])][
+                        str(row_map["filing_id"])
+                    ] = compute_manifest_sig_sha256(row_map)
+    except ContractViolationError:
+        raise
+    except Exception as exc:
+        if state.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to read the raw filing manifest."
+            ) from None
+        raise
     return {iss_id: cur_issuer_filings[iss_id] for iss_id in sorted(cur_issuer_filings)}
 
 
 def _fetch_issuer_chunk_rows(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     source: str,
     tickers: tuple[str, ...],
@@ -1002,12 +934,12 @@ def _fetch_issuer_chunk_rows(
     )
     conditions = [
         "source_provider = 'fhsc'" if source == "fhsc" else "source_provider != 'fhsc'",
-        f"issuer_id IN ({', '.join('?' for _ in issuer_chunk)})",
+        "issuer_id = ANY(%s)",
     ]
-    params: list[str] = [*issuer_chunk]
+    params: list[object] = [list(issuer_chunk)]
     if tickers:
-        conditions.append(f"ticker_at_filing IN ({', '.join('?' for _ in tickers)})")
-        params.extend(tickers)
+        conditions.append("ticker_at_filing = ANY(%s)")
+        params.append(list(tickers))
     cols_sql = ", ".join(cols)
     try:
         raw_rows = conn.execute(
@@ -1015,12 +947,14 @@ def _fetch_issuer_chunk_rows(
             f"WHERE {' AND '.join(conditions)} "
             "ORDER BY issuer_id, raw_archive_path, statement_type, "
             "period_end_date, revision_no, filing_id",
-            params,
+            tuple(params),
         ).fetchall()
-    except sqlite3.Error:
-        raise ContractViolationError(
-            "Unable to read the raw filing manifest."
-        ) from None
+    except Exception as exc:
+        if StateStore.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to read the raw filing manifest."
+            ) from None
+        raise
     return [dict(zip(cols, entry, strict=True)) for entry in raw_rows]
 
 
@@ -1193,7 +1127,7 @@ def _write_meta(
 
 
 def _normalize_issuer_chunk(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     source: str,
     tickers: tuple[str, ...],
@@ -1357,7 +1291,7 @@ def normalize_archive_incremental(
                     seen_unmapped_rows = 0
 
                     with (
-                        state.connection() as conn,
+                        state.connection(dict_rows=False) as conn,
                         _PQ.ParquetFile(
                             prev_facts_path, read_dictionary=_FACT_DICT_COLS
                         ) as pf_f,
@@ -1400,127 +1334,118 @@ def normalize_archive_incremental(
                             u_w_schema = None
                             u_writer = None
 
-                        old_factory = conn.row_factory
-                        conn.row_factory = None
-                        try:
-                            f_kept_fut = pool.submit(
+                        f_kept_fut = pool.submit(
+                            _stream_kept_row_groups_from_pf,
+                            pf_f,
+                            f_writer,
+                            dirty_sorted,
+                            dirty_arr,
+                            pool,
+                        )
+                        u_kept_fut = (
+                            pool.submit(
                                 _stream_kept_row_groups_from_pf,
-                                pf_f,
-                                f_writer,
+                                pf_u,
+                                u_writer,
                                 dirty_sorted,
                                 dirty_arr,
                                 pool,
                             )
-                            u_kept_fut = (
-                                pool.submit(
-                                    _stream_kept_row_groups_from_pf,
-                                    pf_u,
-                                    u_writer,
-                                    dirty_sorted,
-                                    dirty_arr,
-                                    pool,
+                            if pf_u is not None and u_writer is not None
+                            else None
+                        )
+                        if active_dirty:
+                            first_chunk = active_dirty[:chunk_size]
+                            f_first, u_first, f_first_rows, u_first_rows = (
+                                _normalize_issuer_chunk(
+                                    conn,
+                                    source=source,
+                                    tickers=tickers,
+                                    issuer_chunk=first_chunk,
+                                    cache=cache,
+                                    configured=configured,
+                                    active_mapper=active_mapper,
+                                    period=None,
+                                    pool=None,
+                                    include_unmapped=include_unmapped,
                                 )
-                                if pf_u is not None and u_writer is not None
-                                else None
                             )
-                            if active_dirty:
-                                first_chunk = active_dirty[:chunk_size]
-                                f_first, u_first, f_first_rows, u_first_rows = (
-                                    _normalize_issuer_chunk(
-                                        conn,
-                                        source=source,
-                                        tickers=tickers,
-                                        issuer_chunk=first_chunk,
-                                        cache=cache,
-                                        configured=configured,
-                                        active_mapper=active_mapper,
-                                        period=None,
-                                        pool=None,
-                                        include_unmapped=include_unmapped,
-                                    )
+                        else:
+                            f_first = _EMPTY_FACT_ARROW
+                            u_first = _EMPTY_UNMAPPED_ARROW
+                            f_first_rows = 0
+                            u_first_rows = 0
+
+                        _write_meta(
+                            meta_dst,
+                            source=source,
+                            full_history=full_history,
+                            taxonomy_sha256=taxonomy_sha256,
+                            recomputed_issuers=recomputed_issuers,
+                            issuer_filings=cur_issuer_filings,
+                            include_unmapped=include_unmapped,
+                        )
+                        meta_written = True
+
+                        facts_rows = f_kept_fut.result()
+                        unmapped_rows = (
+                            u_kept_fut.result() if u_kept_fut is not None else 0
+                        )
+
+                        if f_first_rows > 0:
+                            _write_table_matching_schema(f_writer, f_w_schema, f_first)
+                            facts_rows += f_first_rows
+                        seen_unmapped_rows += u_first_rows
+                        if (
+                            include_unmapped
+                            and u_first_rows > 0
+                            and u_writer is not None
+                            and u_w_schema is not None
+                        ):
+                            _write_table_matching_schema(u_writer, u_w_schema, u_first)
+                            unmapped_rows += u_first_rows
+                        del f_first, u_first
+
+                        for b_idx, idx in enumerate(
+                            range(chunk_size, len(active_dirty), chunk_size)
+                        ):
+                            iss_chunk = active_dirty[idx : idx + chunk_size]
+                            f_new, u_new, f_new_rows, u_new_rows = (
+                                _normalize_issuer_chunk(
+                                    conn,
+                                    source=source,
+                                    tickers=tickers,
+                                    issuer_chunk=iss_chunk,
+                                    cache=cache,
+                                    configured=configured,
+                                    active_mapper=active_mapper,
+                                    period=None,
+                                    pool=pool,
+                                    include_unmapped=include_unmapped,
                                 )
-                            else:
-                                f_first = _EMPTY_FACT_ARROW
-                                u_first = _EMPTY_UNMAPPED_ARROW
-                                f_first_rows = 0
-                                u_first_rows = 0
-
-                            _write_meta(
-                                meta_dst,
-                                source=source,
-                                full_history=full_history,
-                                taxonomy_sha256=taxonomy_sha256,
-                                recomputed_issuers=recomputed_issuers,
-                                issuer_filings=cur_issuer_filings,
-                                include_unmapped=include_unmapped,
                             )
-                            meta_written = True
-
-                            facts_rows = f_kept_fut.result()
-                            unmapped_rows = (
-                                u_kept_fut.result() if u_kept_fut is not None else 0
-                            )
-
-                            if f_first_rows > 0:
+                            if f_new_rows > 0:
                                 _write_table_matching_schema(
-                                    f_writer, f_w_schema, f_first
+                                    f_writer, f_w_schema, f_new
                                 )
-                                facts_rows += f_first_rows
-                            seen_unmapped_rows += u_first_rows
+                                facts_rows += f_new_rows
+                            seen_unmapped_rows += u_new_rows
                             if (
                                 include_unmapped
-                                and u_first_rows > 0
+                                and u_new_rows > 0
                                 and u_writer is not None
                                 and u_w_schema is not None
                             ):
                                 _write_table_matching_schema(
-                                    u_writer, u_w_schema, u_first
+                                    u_writer, u_w_schema, u_new
                                 )
-                                unmapped_rows += u_first_rows
-                            del f_first, u_first
-
-                            for b_idx, idx in enumerate(
-                                range(chunk_size, len(active_dirty), chunk_size)
-                            ):
-                                iss_chunk = active_dirty[idx : idx + chunk_size]
-                                f_new, u_new, f_new_rows, u_new_rows = (
-                                    _normalize_issuer_chunk(
-                                        conn,
-                                        source=source,
-                                        tickers=tickers,
-                                        issuer_chunk=iss_chunk,
-                                        cache=cache,
-                                        configured=configured,
-                                        active_mapper=active_mapper,
-                                        period=None,
-                                        pool=pool,
-                                        include_unmapped=include_unmapped,
-                                    )
-                                )
-                                if f_new_rows > 0:
-                                    _write_table_matching_schema(
-                                        f_writer, f_w_schema, f_new
-                                    )
-                                    facts_rows += f_new_rows
-                                seen_unmapped_rows += u_new_rows
-                                if (
-                                    include_unmapped
-                                    and u_new_rows > 0
-                                    and u_writer is not None
-                                    and u_w_schema is not None
-                                ):
-                                    _write_table_matching_schema(
-                                        u_writer, u_w_schema, u_new
-                                    )
-                                    unmapped_rows += u_new_rows
-                                del f_new, u_new
-                                if b_idx % 5 == 4:
-                                    gc.collect()
-                                else:
-                                    gc.collect(1)
-                                _PA.default_memory_pool().release_unused()
-                        finally:
-                            conn.row_factory = old_factory
+                                unmapped_rows += u_new_rows
+                            del f_new, u_new
+                            if b_idx % 5 == 4:
+                                gc.collect()
+                            else:
+                                gc.collect(1)
+                            _PA.default_memory_pool().release_unused()
 
                         if facts_rows == 0:
                             _write_table_matching_schema(
@@ -1562,7 +1487,7 @@ def normalize_archive_incremental(
                 seen_unmapped_rows = 0
 
                 with (
-                    state.connection() as conn,
+                    state.connection(dict_rows=False) as conn,
                     _PQ.ParquetWriter(
                         facts_dst,
                         _FACT_ARROW_SCHEMA,
@@ -1588,56 +1513,39 @@ def normalize_archive_incremental(
                         if include_unmapped
                         else None
                     )
-                    old_factory = conn.row_factory
-                    conn.row_factory = None
-                    try:
-                        for b_idx, idx in enumerate(
-                            range(0, len(all_issuers), chunk_size)
-                        ):
-                            iss_chunk = all_issuers[idx : idx + chunk_size]
-                            f_new, u_new, f_new_rows, u_new_rows = (
-                                _normalize_issuer_chunk(
-                                    conn,
-                                    source=source,
-                                    tickers=tickers,
-                                    issuer_chunk=iss_chunk,
-                                    cache=cache,
-                                    configured=configured,
-                                    active_mapper=active_mapper,
-                                    period=period,
-                                    pool=pool,
-                                    include_unmapped=include_unmapped,
-                                )
+                    for b_idx, idx in enumerate(range(0, len(all_issuers), chunk_size)):
+                        iss_chunk = all_issuers[idx : idx + chunk_size]
+                        f_new, u_new, f_new_rows, u_new_rows = _normalize_issuer_chunk(
+                            conn,
+                            source=source,
+                            tickers=tickers,
+                            issuer_chunk=iss_chunk,
+                            cache=cache,
+                            configured=configured,
+                            active_mapper=active_mapper,
+                            period=period,
+                            pool=pool,
+                            include_unmapped=include_unmapped,
+                        )
+                        if f_new_rows > 0:
+                            f_writer.write_table(
+                                f_new,
+                                row_group_size=min(f_new_rows, _PARQUET_ROW_GROUP_SIZE),
                             )
-                            if f_new_rows > 0:
-                                f_writer.write_table(
-                                    f_new,
-                                    row_group_size=min(
-                                        f_new_rows, _PARQUET_ROW_GROUP_SIZE
-                                    ),
-                                )
-                                facts_rows += f_new_rows
-                            seen_unmapped_rows += u_new_rows
-                            if (
-                                include_unmapped
-                                and u_new_rows > 0
-                                and u_writer is not None
-                            ):
-                                u_writer.write_table(
-                                    u_new,
-                                    row_group_size=min(
-                                        u_new_rows, _PARQUET_ROW_GROUP_SIZE
-                                    ),
-                                )
-                                unmapped_rows += u_new_rows
-                            del f_new, u_new
-                            if b_idx % 5 == 4:
-                                gc.collect()
-                            else:
-                                gc.collect(1)
-                            _PA.default_memory_pool().release_unused()
-                    finally:
-                        conn.row_factory = old_factory
+                            facts_rows += f_new_rows
+                        seen_unmapped_rows += u_new_rows
+                        if include_unmapped and u_new_rows > 0 and u_writer is not None:
+                            u_writer.write_table(
+                                u_new,
+                                row_group_size=min(u_new_rows, _PARQUET_ROW_GROUP_SIZE),
+                            )
+                            unmapped_rows += u_new_rows
+                        del f_new, u_new
+                        if b_idx % 5 == 4:
+                            gc.collect()
+                        else:
+                            gc.collect(1)
+                        _PA.default_memory_pool().release_unused()
 
                     if facts_rows == 0 and (
                         unmapped_rows == 0

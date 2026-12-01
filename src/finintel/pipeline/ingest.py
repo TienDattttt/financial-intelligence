@@ -22,7 +22,6 @@ import json
 import logging
 import math
 import re
-import sqlite3
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -679,22 +678,15 @@ class _TickerFiscalCalendarTracker:
 
     def seed_from_archive(self, state: StateStore, raw_root: Path) -> None:
         """Warm quarter and annual BS/IS tables from previously archived FHSC payloads."""
-        if not state.path.exists() or not raw_root.exists():
+        if not raw_root.exists():
             return
         resolved_root = raw_root.resolve()
         try:
-            with state.connection() as conn:
-                rows = conn.execute(
-                    """SELECT DISTINCT statement_type, period_type, raw_archive_path
-                       FROM filings_manifest
-                       WHERE source_provider = 'fhsc'
-                         AND ticker_at_filing = ?
-                         AND statement_type IN ('BALANCE_SHEET', 'INCOME_STATEMENT')
-                         AND period_type IN ('QUARTER', 'ANNUAL')""",
-                    (self.ticker,),
-                ).fetchall()
-        except sqlite3.OperationalError:
-            return
+            rows = state.list_fhsc_archive_paths_for_ticker(self.ticker)
+        except Exception as exc:
+            if state.is_db_error(exc):
+                return
+            raise
         for db_row in rows:
             try:
                 stmt = StatementType(str(db_row["statement_type"]))
@@ -996,10 +988,7 @@ class IngestHandler:
             if self.config_dir.name == "config"
             else self.config_dir
         ).resolve()
-        state_parent = self.state.path.parent
-        state_root = (
-            state_parent.parent if state_parent.name == "metadata" else state_parent
-        ).resolve()
+        state_root = self.state.data_root.resolve()
         return (config_root, state_root, _FIXTURES_ROOT)
 
     def _resolve_confined(self, raw_path_text: str) -> Path:
@@ -1176,14 +1165,10 @@ class IngestHandler:
     def _resolve_raw_root(self) -> Path:
         if "raw_path" in self.settings:
             return self._resolve_confined(_text(self.settings, "raw_path"))
-        state_parent = self.state.path.parent
-        base_root = (
-            state_parent.parent if state_parent.name == "metadata" else state_parent
-        )
-        return base_root / "raw"
+        return self.state.data_root / "raw"
 
     def _resolve_checkpoint_dir(self) -> Path | None:
-        state_parent = self.state.path.parent
+        state_parent = self.state.metadata_dir
         if state_parent.is_symlink():
             return None
         return state_parent / "fhsc_checkpoints"
@@ -1257,47 +1242,32 @@ class IngestHandler:
     def _load_manifest_period_end_dates(
         self, target_tickers: Sequence[str]
     ) -> dict[DisclosureSlot, date]:
-        if not target_tickers or not self.state.path.exists():
+        if not target_tickers:
             return {}
         result: dict[DisclosureSlot, date] = {}
         try:
-            with self.state.connection() as conn:
-                for start in range(0, len(target_tickers), 500):
-                    chunk = tuple(target_tickers[start : start + 500])
-                    placeholders = ", ".join("?" for _ in chunk)
-                    rows = conn.execute(
-                        f"""SELECT ticker_at_filing, period_type, fiscal_year,
-                                   fiscal_quarter, statement_scope, period_end_date
-                            FROM filings_manifest
-                            WHERE source_provider = 'fhsc'
-                              AND ticker_at_filing IN ({placeholders})""",
-                        chunk,
-                    ).fetchall()
-                    for row in rows:
-                        try:
-                            scope = StatementScope(str(row["statement_scope"]))
-                            ptype = PeriodType(str(row["period_type"]))
-                            if (
-                                scope == StatementScope.UNKNOWN
-                                or ptype == PeriodType.SEMI_ANNUAL
-                            ):
-                                continue
-                            slot: DisclosureSlot = (
-                                str(row["ticker_at_filing"]),
-                                ptype,
-                                int(row["fiscal_year"]),
-                                int(row["fiscal_quarter"])
-                                if row["fiscal_quarter"] is not None
-                                else None,
-                                scope,
-                            )
-                            result[slot] = date.fromisoformat(
-                                str(row["period_end_date"])
-                            )
-                        except (ValueError, TypeError):
-                            continue
-        except sqlite3.OperationalError:
-            return {}
+            rows = self.state.list_manifest_period_end_dates(target_tickers)
+        except Exception as exc:
+            if self.state.is_db_error(exc):
+                return {}
+            raise
+        for row in rows:
+            try:
+                scope = StatementScope(str(row["statement_scope"]))
+                ptype = PeriodType(str(row["period_type"]))
+                if scope == StatementScope.UNKNOWN or ptype == PeriodType.SEMI_ANNUAL:
+                    continue
+                raw_fq = row.get("fiscal_quarter")
+                slot: DisclosureSlot = (
+                    str(row["ticker_at_filing"]),
+                    ptype,
+                    int(str(row["fiscal_year"])),
+                    int(str(raw_fq)) if raw_fq is not None else None,
+                    scope,
+                )
+                result[slot] = date.fromisoformat(str(row["period_end_date"]))
+            except (ValueError, TypeError):
+                continue
         return result
 
     def _load_standalone_consolidated_slots(

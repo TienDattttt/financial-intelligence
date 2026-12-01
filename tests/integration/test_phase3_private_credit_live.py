@@ -51,8 +51,10 @@ def _original_fpt_workbook() -> tuple[bytes, dict[tuple[str, int], float]]:
     )
     for sheet in book:
         for row in sheet.iter_rows(min_row=2):
+            row_number = row[0].row
+            assert row_number is not None
             for column, year in ((4, 2024), (5, 2025)):
-                sheet.cell(row[0].row, column).value = values.get(
+                sheet.cell(row_number, column).value = values.get(
                     (str(row[2].value), year)
                 )
     out = BytesIO()
@@ -206,10 +208,12 @@ def test_real_private_upload_score_and_metadata_integrity(tmp_path: Path) -> Non
                 and reloaded.json()["audit_status"] == "UNAUDITED_PRIVATE"
             )
         with psycopg.connect(os.environ["FININTEL_APP_PG_DSN"]) as conn:
-            report, saved = conn.execute(
+            saved_row = conn.execute(
                 "SELECT qg1_report_json, latest_score_json FROM private_credit_dossiers WHERE dossier_id=%s AND user_id=%s",
                 (dossier_id, user_id),
             ).fetchone()
+            assert saved_row is not None
+            report, saved = saved_row
             assert report["declaration"]["audit_evidence"] == "USER_DECLARED_UNVERIFIED"
             assert saved["ml_assessment"]["calibrated_distress_prob"] is None
             stored = conn.execute(

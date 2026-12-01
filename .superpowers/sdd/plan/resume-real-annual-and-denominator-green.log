@@ -1,0 +1,19 @@
+..                                                                       [100%]
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+2 passed, 9 warnings in 10.46s

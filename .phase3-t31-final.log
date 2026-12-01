@@ -1,0 +1,17 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 5 items
+
+tests/unit/test_analytics_vas_fixes.py::test_vn30_invested_capital_reconciles_every_valid_row VN30 capital identity: rows=429, max_residual=0.0
+PASSED
+tests/unit/test_analytics_vas_fixes.py::test_blank_vas_zero_lines_preserve_parent_equity_tax_and_ratios PASSED
+tests/unit/test_analytics_vas_fixes.py::test_real_recapitalization_uses_current_equity_for_leverage PASSED
+tests/unit/test_analytics_vas_fixes.py::test_tt99_legacy_borrowing_cost_fallback_has_explicit_flag PASSED
+tests/unit/test_analytics_vas_fixes.py::test_golden_vn30_snapshot_on_live_postgres_ducklake Golden snapshot: issuers=13, facts=25740, ratios=429, version=2
+PASSED
+
+============================== 5 passed in 8.19s ==============================

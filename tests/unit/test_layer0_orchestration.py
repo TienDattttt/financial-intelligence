@@ -1,7 +1,7 @@
 import json
 import multiprocessing
 import shutil
-import sqlite3
+import psycopg
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -39,7 +39,7 @@ def hold_run(database: Path, acquired: Any, release: Any) -> None:
             raise TimeoutError("Timed out waiting for the test to release the lock")
         return StepOutcome()
 
-    result = Runner(StateStore(database), {Stage.INGEST: hold}).run(
+    result = Runner(StateStore(data_root=database), {Stage.INGEST: hold}).run(
         RunRequest(source="file", stage=Stage.INGEST)
     )
     if result.exit_code:
@@ -49,7 +49,7 @@ def hold_run(database: Path, acquired: Any, release: Any) -> None:
 def test_concurrent_process_exits_successfully_without_starting_a_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    database = tmp_path / "state.sqlite"
+    database = tmp_path
     spawn = multiprocessing.get_context("spawn")
     acquired, release = spawn.Event(), spawn.Event()
     proc = spawn.Process(target=hold_run, args=(database, acquired, release))
@@ -61,13 +61,13 @@ def test_concurrent_process_exits_successfully_without_starting_a_run(
         def unexpected(context: StepContext) -> StepOutcome:
             pytest.fail("The second process obtained the lock")
 
-        result = Runner(StateStore(database), {Stage.INGEST: unexpected}).run(
+        result = Runner(StateStore(data_root=database), {Stage.INGEST: unexpected}).run(
             RunRequest(source="file", stage=Stage.INGEST)
         )
         assert result.run_id is None
         assert result.exit_code == 0
         assert "Another pipeline run is currently active" in caplog.text
-        with sqlite3.connect(database) as connection:
+        with StateStore(data_root=database).connection(dict_rows=False) as connection:
             assert (
                 connection.execute("SELECT COUNT(*) FROM pipeline_runs").fetchone()[0]
                 == 1
@@ -103,7 +103,7 @@ def test_retry_classification(
             raise error("untrusted source text")
         return StepOutcome()
 
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     outcome = Runner(store, {Stage.INGEST: step}, retry_sleep=waits.append).run(
         RunRequest(source="file", stage=Stage.INGEST)
     )
@@ -121,14 +121,14 @@ def test_expired_key_blocks_online_but_allows_file_source(
 ) -> None:
     monkeypatch.delenv("FHSC_API_KEY", raising=False)
     monkeypatch.delenv("VNSTOCK_FHSC_KEY_CREATED_AT", raising=False)
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     now = datetime.now(UTC)
     secret = "fake-key-used-by-test"
     store.register_fhsc_key(secret, now - timedelta(days=31))
     record = store.get_key("fhsc")
     assert record is not None and len(str(record["key_fingerprint"])) == 8
-    assert secret.encode() not in store.path.read_bytes()
+    assert secret not in json.dumps(record)
 
     def unreachable() -> None:
         pytest.fail("Expired or file-mode runs must not contact FHSC")
@@ -165,7 +165,7 @@ def test_fhsc_health_uses_the_locked_sdk(
 ) -> None:
     monkeypatch.setenv("FHSC_API_KEY", "test-fhsc-key")
     monkeypatch.delenv("VNSTOCK_FHSC_KEY_CREATED_AT", raising=False)
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     source = import_module("vnstock_oapi").source("fhsc")
     transport_class = import_module("vnstock_oapi.core.transport").Transport
@@ -198,7 +198,7 @@ def test_fhsc_health_reads_sdk_rotation_date_before_checking_the_connection(
 ) -> None:
     monkeypatch.setenv("FHSC_API_KEY", "test-fhsc-key")
     monkeypatch.delenv("VNSTOCK_FHSC_KEY_CREATED_AT", raising=False)
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     source_class = type(import_module("vnstock_oapi").source("fhsc"))
 
@@ -232,7 +232,7 @@ def test_runner_retries_transient_fhsc_preflight_before_ingest(
         return StepOutcome()
 
     result = Runner(
-        StateStore(tmp_path / "state.sqlite"),
+        StateStore(data_root=tmp_path),
         {Stage.INGEST: ingest},
         connectivity_check=check_connection,
         retry_sleep=waits.append,
@@ -245,7 +245,7 @@ def test_runner_retries_transient_fhsc_preflight_before_ingest(
 def test_expiring_environment_key_warns_before_online_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     monkeypatch.setenv("VNSTOCK_FHSC_KEY_CREATED_AT", "2026-10-20")
     calls: list[bool] = []
@@ -286,7 +286,7 @@ def test_rate_limit_stops_more_ingestion_and_continues_only_archived_scope(
         Stage, next_stage
     )
     handlers[Stage.INGEST] = ingest
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     result = Runner(store, handlers, connectivity_check=lambda: None).run(
         RunRequest(
             source="fhsc",
@@ -314,7 +314,7 @@ def test_cli_routes_a_scoped_replay_and_writes_json_logs(
 ) -> None:
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{(tmp_path / "state.sqlite").as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{tmp_path.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
     )
     observed: list[StepContext] = []
@@ -380,7 +380,7 @@ def test_partial_ingest_with_discovered_tickers_only_forwards_archived_scope(
 
     handlers = dict.fromkeys(Stage, stage)
     handlers[Stage.INGEST] = ingest
-    result = Runner(StateStore(tmp_path / "state.sqlite"), handlers).run(
+    result = Runner(StateStore(data_root=tmp_path), handlers).run(
         RunRequest(source="file", continue_on_partial_ingest=True)
     )
     assert result.status == RunStatus.PARTIAL_SUCCESS
@@ -405,7 +405,7 @@ def test_successful_batch_ingest_forwards_discovered_tickers(tmp_path: Path) -> 
 
     handlers = dict.fromkeys(Stage, stage)
     handlers[Stage.INGEST] = ingest
-    result = Runner(StateStore(tmp_path / "state.sqlite"), handlers).run(
+    result = Runner(StateStore(data_root=tmp_path), handlers).run(
         RunRequest(source="file")
     )
     assert result.status == RunStatus.SUCCEEDED
@@ -418,7 +418,7 @@ def test_runner_enforces_default_disk_threshold(
     monkeypatch.setattr(
         shutil, "disk_usage", lambda _: SimpleNamespace(free=100 * 1024**2 - 1)
     )
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
 
     def unexpected(context: StepContext) -> StepOutcome:
         pytest.fail("The handler must not run when disk space is below the default")
@@ -435,7 +435,7 @@ def test_runner_enforces_default_disk_threshold(
 def test_republishing_same_snapshot_refreshes_active_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("first", "CLI_MANUAL", {}, None)
     store.start_run("second", "CLI_MANUAL", {}, None)
@@ -453,8 +453,8 @@ def test_republishing_same_snapshot_refreshes_active_run(
     }
 
 
-def test_sqlite_uses_wal_and_recovers_an_interrupted_run(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+def test_postgres_recovers_an_interrupted_run(tmp_path: Path) -> None:
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("interrupted", "CLI_MANUAL", {}, None)
     store.start_step("interrupted", "INGEST")
@@ -467,14 +467,14 @@ def test_sqlite_uses_wal_and_recovers_an_interrupted_run(tmp_path: Path) -> None
     run = store.get_run("interrupted")
     assert run is not None and run["status"] == RunStatus.FAILED
     assert store.list_steps("interrupted")[0]["status"] == "FAILED"
-    with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    with store.connection() as conn:
+        assert conn.execute("SHOW fsync").fetchone()["fsync"] == "on"
 
 
 def test_missed_publish_contract_leaves_existing_active_snapshot(
     tmp_path: Path,
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     request = RunRequest(source="file", stage=Stage.PUBLISH)
     assert (
         Runner(store, {Stage.PUBLISH: lambda _: StepOutcome(snapshot_id="existing")})
@@ -490,18 +490,18 @@ def test_missed_publish_contract_leaves_existing_active_snapshot(
     assert active is not None and active["snapshot_id"] == "existing"
 
 
-def test_relative_state_path_follows_config_and_defaults_to_disk_threshold(
+def test_relative_data_root_follows_config_and_defaults_to_disk_threshold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = tmp_path / "config" / "settings.yaml"
     config.parent.mkdir()
-    config.write_text("state_path: ../data/metadata/state.sqlite\n", encoding="utf-8")
-    expected = tmp_path / "data" / "metadata" / "state.sqlite"
-    assert load_settings(config).state_path == expected
+    config.write_text("data_root: ../data\n", encoding="utf-8")
+    expected = tmp_path / "data"
+    assert load_settings(config).data_root == expected
 
     monkeypatch.chdir(tmp_path)
     settings = load_settings(Path("config/settings.yaml"))
-    assert settings.state_path == expected
+    assert settings.data_root == expected
     assert settings.min_free_bytes == 100 * 1024**2
 
 
@@ -522,7 +522,7 @@ def test_settings_reject_malformed_or_nonmapping_yaml(
 def test_unsuccessful_runs_cannot_promote_a_snapshot(
     tmp_path: Path, status: RunStatus
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("previous", "CLI_MANUAL", {}, None)
     store.finish_run("previous", RunStatus.SUCCEEDED, "existing")
@@ -539,7 +539,7 @@ def test_unsuccessful_runs_cannot_promote_a_snapshot(
 
 
 def test_health_rejects_naive_time_before_contacting_provider(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.register_fhsc_key("test-key", datetime(2026, 11, 16, tzinfo=UTC))
 
@@ -579,7 +579,7 @@ def test_health_cli_logs_failures_as_json_without_provider_text(
 ) -> None:
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{(tmp_path / "state.sqlite").as_posix()}"\n',
+        f'data_root: "{tmp_path.as_posix()}"\n',
         encoding="utf-8",
     )
     monkeypatch.delenv("VNSTOCK_FHSC_KEY_CREATED_AT", raising=False)
@@ -607,10 +607,10 @@ def test_lock_timeout_default_and_cli_exit_code_on_lock_contention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert runner.LOCK_TIMEOUT == 5
-    database = tmp_path / "state.sqlite"
+    database = tmp_path
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{database.as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{database.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
     )
     spawn = multiprocessing.get_context("spawn")
@@ -644,7 +644,7 @@ def test_fhsc_health_translates_status_probe_oapi_errors(
 ) -> None:
     monkeypatch.setenv("FHSC_API_KEY", "test-fhsc-key")
     monkeypatch.delenv("VNSTOCK_FHSC_KEY_CREATED_AT", raising=False)
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     errors = import_module("vnstock_oapi.errors")
     source_class = type(import_module("vnstock_oapi").source("fhsc"))
@@ -665,7 +665,7 @@ def test_key_expiring_in_less_than_24_hours_warns_at_least_one_day(
 ) -> None:
     monkeypatch.setenv("FHSC_API_KEY", "test-fhsc-key")
     monkeypatch.setenv("VNSTOCK_FHSC_KEY_CREATED_AT", "2026-10-17T12:00:00+00:00")
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     health_check(
         store,
@@ -682,7 +682,7 @@ def test_key_expiring_in_less_than_24_hours_warns_at_least_one_day(
 def test_state_store_publish_snapshot_syncs_with_runner_finalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     timestamps = iter(
         (
             "2026-11-16T00:00:00+00:00",
@@ -723,7 +723,7 @@ def test_ingest_handler_records_archived_tickers_for_partial_batch_continuation(
     config = tmp_path / "settings.yaml"
     config.write_text(
         f"""
-state_path: metadata/state.sqlite
+data_root: .
 min_free_bytes: 0
 ingestion:
   raw_path: raw
@@ -756,7 +756,7 @@ ingestion:
         encoding="utf-8",
     )
     settings = load_settings(config)
-    store = StateStore(settings.state_path)
+    store = StateStore(data_root=settings.data_root)
     from finintel.pipeline.ingest import IngestHandler
 
     ingest_handler = IngestHandler(store, config.parent, settings.ingestion)
@@ -781,9 +781,9 @@ def test_keyboard_interrupt_marks_step_and_run_failed_and_returns_130(
     tmp_path: Path,
 ) -> None:
     config = tmp_path / "settings.yaml"
-    database = tmp_path / "state.sqlite"
+    database = tmp_path
     config.write_text(
-        f'state_path: "{database.as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{database.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
     )
 
@@ -795,7 +795,7 @@ def test_keyboard_interrupt_marks_step_and_run_failed_and_returns_130(
         handlers={Stage.INGEST: interrupt},
     )
     assert code == 130
-    store = StateStore(database)
+    store = StateStore(data_root=database)
     with store.connection() as conn:
         run_row = conn.execute("SELECT run_id, status FROM pipeline_runs").fetchone()
         assert run_row is not None
@@ -813,7 +813,7 @@ def test_cli_formats_sibling_layer_logs_and_non_mapping_details_as_jsonl(
 
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{(tmp_path / "state.sqlite").as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{tmp_path.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
     )
     sibling_logger = logging.getLogger("finintel.storage")
@@ -876,42 +876,40 @@ def test_layer0_pipeline_modules_do_not_import_polars_or_pandas() -> None:
     assert violations == []
 
 
-def test_sqlite_check_constraints_reject_invalid_run_and_step_statuses(
+def test_postgres_check_constraints_reject_invalid_run_and_step_statuses(
     tmp_path: Path,
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(psycopg.IntegrityError):
         store.start_run("valid", "CLI_MANUAL", {}, None)
         with store.connection() as conn:
             conn.execute(
                 "UPDATE pipeline_runs SET status = 'INVALID_STATUS' WHERE run_id = 'valid'"
             )
     step_id = store.start_step("valid", Stage.INGEST)
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(psycopg.IntegrityError):
         store.finish_step(step_id, "INVALID_STEP_STATUS")
 
 
-def test_health_cli_skips_ddl_when_database_exists_and_get_key_handles_uninitialized_db(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_health_cli_is_idempotent_and_get_key_handles_uninitialized_schema(
+    tmp_path: Path,
 ) -> None:
-    store = StateStore(tmp_path / "uninitialized.sqlite")
+    store = StateStore(data_root=tmp_path, schema="pipeline_test_empty")
     assert store.get_key("fhsc") is None
-    with sqlite3.connect(store.path) as conn:
-        conn.execute("CREATE TABLE dummy (id INTEGER PRIMARY KEY)")
+    with store.connection() as conn:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS pipeline_test_empty")
+        conn.execute("CREATE TABLE pipeline_test_empty.dummy (id INTEGER PRIMARY KEY)")
     assert store.get_key("fhsc") is None
+    with store.connection() as conn:
+        conn.execute("DROP SCHEMA pipeline_test_empty CASCADE")
 
-    existing = StateStore(tmp_path / "existing.sqlite")
+    existing = StateStore(data_root=tmp_path)
     existing.initialize()
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{existing.path.as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{existing.data_root.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
-    )
-    monkeypatch.setattr(
-        StateStore,
-        "initialize",
-        lambda _: pytest.fail("health must not re-run DDL on an existing database"),
     )
     assert main(["--config", str(config), "health", "--source", "file"]) == 0
 
@@ -921,7 +919,7 @@ def test_unconfigured_stage_logs_error_and_returns_failed_exit_code(
 ) -> None:
     config = tmp_path / "settings.yaml"
     config.write_text(
-        f'state_path: "{(tmp_path / "state.sqlite").as_posix()}"\nmin_free_bytes: 0\n',
+        f'data_root: "{tmp_path.as_posix()}"\nmin_free_bytes: 0\n',
         encoding="utf-8",
     )
     assert (

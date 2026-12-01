@@ -1,0 +1,18 @@
+F.F                                                                      [100%]
+================================== FAILURES ===================================
+____ test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence ____
+tests\unit\test_serving_api.py:123: in test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence
+    assert parsed.walk_forward.test_years == [2021, 2022, 2023, 2024, 2025]
+E   assert [2025] == [2021, 2022, 2023, 2024, 2025]
+E     
+E     At index 0 diff: 2025 != 2021
+E     Right contains 4 more items, first extra item: 2022
+E     Use -v to get more diff
+_ test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat _
+tests\unit\test_serving_api.py:242: in test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat
+    assert one_json["total_issuers_evaluated"] == 1
+E   assert 0 == 1
+=========================== short test summary info ===========================
+FAILED tests/unit/test_serving_api.py::test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence
+FAILED tests/unit/test_serving_api.py::test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat
+2 failed, 1 passed in 66.84s (0:01:06)

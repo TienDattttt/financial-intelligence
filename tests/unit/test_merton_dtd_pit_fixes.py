@@ -110,7 +110,9 @@ def test_screener_fallback_uses_only_observed_prices_and_disclosures(
     for i, ratios in enumerate(
         (
             tables["financial_ratios.parquet"],
-        tables["financial_ratios.parquet"].with_columns(pl.lit(None, dtype=pl.Date).alias("available_at")),
+            tables["financial_ratios.parquet"].with_columns(
+                pl.lit(None, dtype=pl.Date).alias("available_at")
+            ),
         )
     ):
         run = f"pit-{i}"
@@ -142,7 +144,14 @@ def test_screener_fallback_uses_only_observed_prices_and_disclosures(
                 period_type="ANNUAL",
             ).tail(1)
             assert result["pe_ttm"][0] == pytest.approx(expected["pe_ttm"][0], abs=1e-6)
-            stale = _compute_pit_valuation_fallback(repo, statement_scope="CONSOLIDATED", period_type="ANNUAL", period_end_date=date(2024, 12, 31), as_of=date(2026, 11, 1), connection=None)
+            stale = _compute_pit_valuation_fallback(
+                repo,
+                statement_scope="CONSOLIDATED",
+                period_type="ANNUAL",
+                period_end_date=date(2024, 12, 31),
+                as_of=date(2026, 11, 1),
+                connection=None,
+            )
             assert stale.is_empty() or stale["pe_ttm"].null_count() == stale.height
         else:
             assert result.is_empty(), (

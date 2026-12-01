@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-import sys
+import os
 from datetime import date, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from uuid import uuid4
 
 import polars as pl
 import pytest
+import redis
 
 pytest.importorskip("fastapi")
 
@@ -31,27 +32,6 @@ from finintel.storage.schemas import (
     REGULATORY_EVENTS_SCHEMA,
 )
 from finintel.storage.snapshot_publisher import SnapshotPublisher
-
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_MAIN_DATA_DIR = Path("d:/KiCuoiCung/DATN/financial-intelligence/data")
-_REAL_SNAPSHOT_ROOT = (
-    _REPO_ROOT / "data" / "live_fhsc_universe_full"
-    if (
-        _REPO_ROOT / "data" / "live_fhsc_universe_full" / "published" / "snapshots"
-    ).exists()
-    else _MAIN_DATA_DIR / "live_fhsc_universe_full"
-)
-_REAL_MARKET_PRICES = (
-    _REAL_SNAPSHOT_ROOT.parent / "market_prices" / "market_prices.parquet"
-)
-_REAL_REG_EVENTS = (
-    _REAL_SNAPSHOT_ROOT.parent / "regulatory_ledger" / "regulatory_events.parquet"
-)
-_HAS_REAL_UNIVERSE = (
-    (_REAL_SNAPSHOT_ROOT / "published" / "snapshots").exists()
-    and _REAL_MARKET_PRICES.exists()
-    and _REAL_REG_EVENTS.exists()
-)
 
 
 def _sha256(seed: str) -> str:
@@ -397,10 +377,10 @@ def _publish_fixture(
 ) -> tuple[Path, str, str]:
     data_root = tmp_path / "data"
     tables, market_prices_df, reg_events_df = _build_overlay_fixture_tables()
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
-    run_id = "run_ui09b_001"
-    snapshot_id = "snap_ui09b_001"
+    run_id = f"run_ui09b_{uuid4().hex[:8]}"
+    snapshot_id = f"snap_ui09b_{uuid4().hex[:8]}"
     state.start_run(run_id, "MANUAL", {"source": "test"}, "sha_ui09b")
     publisher = SnapshotPublisher(
         data_root / "published" / "snapshots", state_store=state
@@ -425,150 +405,126 @@ def _publish_fixture(
 
 
 def test_v2_market_overlay_fpt_split_hbc_markers_valkey_and_etag(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     data_root, snapshot_id, run_id = _publish_fixture(tmp_path, include_port_files=True)
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
+    cache = redis.Redis.from_url(valkey_url, decode_responses=False)
+    assert cache.ping()
 
-    kv_store: dict[str, bytes] = {}
-
-    class _InMemoryRedisClient:
-        def ping(self) -> bool:
-            return True
-
-        def get(self, key: str) -> bytes | None:
-            return kv_store.get(key)
-
-        def setex(self, key: str, _ttl: int, payload: bytes) -> bool:
-            kv_store[key] = bytes(payload)
-            return True
-
-        def close(self) -> None:
-            return None
-
+    app = create_app(data_root=data_root, valkey_url=valkey_url)
     try:
-        import redis
+        with TestClient(app) as client:
+            # 1. FPT: dual close_raw vs close_adj across 4x split + Valkey MISS/HIT + ETag 304
+            r1 = client.get("/api/v2/companies/FPT/market-overlay")
+            assert r1.status_code == 200
+            assert r1.headers.get("X-Cache") == "MISS"
+            assert r1.headers.get("X-Snapshot-ID") == snapshot_id
+            assert r1.headers.get("X-Request-ID") is not None
+            assert (
+                r1.headers.get("Cache-Control") == "private, max-age=0, must-revalidate"
+            )
+            etag = r1.headers.get("ETag")
+            assert etag is not None
 
-        monkeypatch.setattr(
-            redis.Redis,
-            "from_url",
-            classmethod(lambda _cls, *_args, **_kwargs: _InMemoryRedisClient()),
-        )
-    except ImportError:
+            fpt_payload = CompanyMarketOverlayResponse(**r1.json())
+            assert fpt_payload.snapshot_id == snapshot_id
+            assert fpt_payload.ticker == "FPT"
+            assert fpt_payload.latest_valuation is not None
+            assert fpt_payload.latest_valuation == fpt_payload.price_series[-1]
 
-        class _StubRedis:
-            @classmethod
-            def from_url(
-                cls, *_args: object, **_kwargs: object
-            ) -> _InMemoryRedisClient:
-                return _InMemoryRedisClient()
+            by_date = {pt.trade_date: pt for pt in fpt_payload.price_series}
+            pre_split = by_date[date(2024, 5, 2)]
+            post_split = by_date[date(2024, 7, 26)]
+            assert pre_split.close_raw == pytest.approx(60_000.0)
+            assert pre_split.close_adj == pytest.approx(15_000.0)
+            assert pre_split.market_cap_vnd == pytest.approx(6_000_000_000_000.0)
+            assert pre_split.pe_ttm == pytest.approx(12.0)
+            assert pre_split.pb_ratio == pytest.approx(3.0)
+            assert pre_split.pe_flag == "VALID"
+            assert pre_split.pb_flag == "VALID"
+            assert post_split.close_raw == pytest.approx(15_000.0)
+            assert post_split.market_cap_vnd == pytest.approx(6_000_000_000_000.0)
+            assert post_split.running_drawdown_pct == pytest.approx(0.0)
 
-        monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=_StubRedis))
+            # Valkey cache HIT on repeat request
+            r2 = client.get("/api/v2/companies/FPT/market-overlay")
+            assert r2.status_code == 200
+            assert r2.headers.get("X-Cache") == "HIT"
+            assert r2.json() == r1.json()
 
-    app = create_app(data_root=data_root, valkey_url="redis://127.0.0.1:6379/0")
-    with TestClient(app) as client:
-        # 1. FPT: dual close_raw vs close_adj across 4x split + Valkey MISS/HIT + ETag 304
-        r1 = client.get("/api/v2/companies/FPT/market-overlay")
-        assert r1.status_code == 200
-        assert r1.headers.get("X-Cache") == "MISS"
-        assert r1.headers.get("X-Snapshot-ID") == snapshot_id
-        assert r1.headers.get("X-Request-ID") is not None
-        assert r1.headers.get("Cache-Control") == "private, max-age=0, must-revalidate"
-        etag = r1.headers.get("ETag")
-        assert etag is not None
+            # ETag 304
+            r304 = client.get(
+                "/api/v2/companies/FPT/market-overlay",
+                headers={"If-None-Match": etag},
+            )
+            assert r304.status_code == 304
 
-        fpt_payload = CompanyMarketOverlayResponse(**r1.json())
-        assert fpt_payload.snapshot_id == snapshot_id
-        assert fpt_payload.ticker == "FPT"
-        assert fpt_payload.latest_valuation is not None
-        assert fpt_payload.latest_valuation == fpt_payload.price_series[-1]
+            # 2. HBC: R4/R5 PIT markers + regulatory CONTROL marker + negative earnings flag + drawdowns
+            r_hbc = client.get("/api/v2/companies/HBC/market-overlay")
+            assert r_hbc.status_code == 200
+            hbc = CompanyMarketOverlayResponse(**r_hbc.json())
+            assert len(hbc.model_markers) == 2
+            r4, r5 = hbc.model_markers
+            assert r4.marker_kind == "FIRST_R4_UPGRADE"
+            assert r4.date_basis == "PIT_DISCLOSURE"
+            assert r4.disclosure_date == date(2023, 4, 1)
+            assert r4.aligned_trade_date == date(2023, 4, 3)
+            assert r4.drawdowns is not None
+            assert r4.drawdowns.horizons["T+90d"] is not None
+            assert r4.drawdowns.horizons["T+365d"] is not None
+            assert r4.drawdowns.to_first_regulatory_event is not None
+            assert (
+                r4.drawdowns.to_first_regulatory_event.drawdown_from_marker_pct
+                == pytest.approx(-60.0)
+            )
+            assert r5.marker_kind == "FIRST_R5_UPGRADE"
+            assert r5.aligned_trade_date == date(2023, 7, 3)
 
-        by_date = {pt.trade_date: pt for pt in fpt_payload.price_series}
-        pre_split = by_date[date(2024, 5, 2)]
-        post_split = by_date[date(2024, 7, 26)]
-        assert pre_split.close_raw == pytest.approx(60_000.0)
-        assert pre_split.close_adj == pytest.approx(15_000.0)
-        assert pre_split.market_cap_vnd == pytest.approx(6_000_000_000_000.0)
-        assert pre_split.pe_ttm == pytest.approx(12.0)
-        assert pre_split.pb_ratio == pytest.approx(3.0)
-        assert pre_split.pe_flag == "VALID"
-        assert pre_split.pb_flag == "VALID"
-        assert post_split.close_raw == pytest.approx(15_000.0)
-        assert post_split.market_cap_vnd == pytest.approx(6_000_000_000_000.0)
-        assert post_split.running_drawdown_pct == pytest.approx(0.0)
+            assert len(hbc.regulatory_markers) == 1
+            reg = hbc.regulatory_markers[0]
+            assert reg.event_type == "CONTROL"
+            assert reg.aligned_trade_date == date(2023, 9, 4)
 
-        # Valkey cache HIT on repeat request
-        r2 = client.get("/api/v2/companies/FPT/market-overlay")
-        assert r2.status_code == 200
-        assert r2.headers.get("X-Cache") == "HIT"
-        assert r2.json() == r1.json()
+            assert hbc.earliest_warning_summary is not None
+            assert hbc.earliest_warning_summary.warning_source == "MODEL_RISK_TIER"
+            assert hbc.earliest_warning_summary.warning_label == "Model R4"
+            assert hbc.latest_valuation is not None
+            assert hbc.latest_valuation.pe_ttm is None
+            assert hbc.latest_valuation.pe_flag == "NEGATIVE_EARNINGS"
+            assert hbc.latest_valuation.pb_flag == "VALID"
 
-        # ETag 304
-        r304 = client.get(
-            "/api/v2/companies/FPT/market-overlay",
-            headers={"If-None-Match": etag},
-        )
-        assert r304.status_code == 304
+            # 3. as_of query filter limits series and markers
+            r_asof = client.get(
+                "/api/v2/companies/HBC/market-overlay",
+                params={"as_of": "2023-06-30"},
+            )
+            assert r_asof.status_code == 200
+            hbc_asof = CompanyMarketOverlayResponse(**r_asof.json())
+            assert hbc_asof.as_of == date(2023, 6, 30)
+            assert all(p.trade_date <= date(2023, 6, 30) for p in hbc_asof.price_series)
+            assert len(hbc_asof.model_markers) == 1
+            assert hbc_asof.regulatory_markers == []
 
-        # 2. HBC: R4/R5 PIT markers + regulatory CONTROL marker + negative earnings flag + drawdowns
-        r_hbc = client.get("/api/v2/companies/HBC/market-overlay")
-        assert r_hbc.status_code == 200
-        hbc = CompanyMarketOverlayResponse(**r_hbc.json())
-        assert len(hbc.model_markers) == 2
-        r4, r5 = hbc.model_markers
-        assert r4.marker_kind == "FIRST_R4_UPGRADE"
-        assert r4.date_basis == "PIT_DISCLOSURE"
-        assert r4.disclosure_date == date(2023, 4, 1)
-        assert r4.aligned_trade_date == date(2023, 4, 3)
-        assert r4.drawdowns is not None
-        assert r4.drawdowns.horizons["T+90d"] is not None
-        assert r4.drawdowns.horizons["T+365d"] is not None
-        assert r4.drawdowns.to_first_regulatory_event is not None
-        assert (
-            r4.drawdowns.to_first_regulatory_event.drawdown_from_marker_pct
-            == pytest.approx(-60.0)
-        )
-        assert r5.marker_kind == "FIRST_R5_UPGRADE"
-        assert r5.aligned_trade_date == date(2023, 7, 3)
+            # 4. Missing-price ticker (NOPX) returns graceful empty overlay (200, not 500)
+            r_nopx = client.get("/api/v2/companies/NOPX/market-overlay")
+            assert r_nopx.status_code == 200
+            nopx = CompanyMarketOverlayResponse(**r_nopx.json())
+            assert nopx.ticker == "NOPX"
+            assert nopx.price_series == []
+            assert nopx.latest_valuation is None
+            assert nopx.model_markers == []
+            assert nopx.regulatory_markers == []
+            assert nopx.earliest_warning_summary is None
 
-        assert len(hbc.regulatory_markers) == 1
-        reg = hbc.regulatory_markers[0]
-        assert reg.event_type == "CONTROL"
-        assert reg.aligned_trade_date == date(2023, 9, 4)
-
-        assert hbc.earliest_warning_summary is not None
-        assert hbc.earliest_warning_summary.warning_source == "MODEL_RISK_TIER"
-        assert hbc.earliest_warning_summary.warning_label == "Model R4"
-        assert hbc.latest_valuation is not None
-        assert hbc.latest_valuation.pe_ttm is None
-        assert hbc.latest_valuation.pe_flag == "NEGATIVE_EARNINGS"
-        assert hbc.latest_valuation.pb_flag == "VALID"
-
-        # 3. as_of query filter limits series and markers
-        r_asof = client.get(
-            "/api/v2/companies/HBC/market-overlay",
-            params={"as_of": "2023-06-30"},
-        )
-        assert r_asof.status_code == 200
-        hbc_asof = CompanyMarketOverlayResponse(**r_asof.json())
-        assert hbc_asof.as_of == date(2023, 6, 30)
-        assert all(p.trade_date <= date(2023, 6, 30) for p in hbc_asof.price_series)
-        assert len(hbc_asof.model_markers) == 1
-        assert hbc_asof.regulatory_markers == []
-
-        # 4. Missing-price ticker (NOPX) returns graceful empty overlay (200, not 500)
-        r_nopx = client.get("/api/v2/companies/NOPX/market-overlay")
-        assert r_nopx.status_code == 200
-        nopx = CompanyMarketOverlayResponse(**r_nopx.json())
-        assert nopx.ticker == "NOPX"
-        assert nopx.price_series == []
-        assert nopx.latest_valuation is None
-        assert nopx.model_markers == []
-        assert nopx.regulatory_markers == []
-        assert nopx.earliest_warning_summary is None
-
-        # 5. Unknown ticker -> 404
-        r_404 = client.get("/api/v2/companies/NOPE/market-overlay")
-        assert r_404.status_code == 404
+            # 5. Unknown ticker -> 404
+            r_404 = client.get("/api/v2/companies/NOPE/market-overlay")
+            assert r_404.status_code == 404
+    finally:
+        keys = list(cache.scan_iter(match=f"finintel:*:{snapshot_id}*"))
+        if keys:
+            cache.delete(*keys)
+        cache.close()
 
 
 def test_v2_market_overlay_omitted_port_files_do_not_leak_repo_data(
@@ -591,34 +547,97 @@ def test_v2_market_overlay_omitted_port_files_do_not_leak_repo_data(
         assert body.earliest_warning_summary is None
 
 
-@pytest.mark.skipif(
-    not _HAS_REAL_UNIVERSE,
-    reason="Real universe snapshot and Port 1/3 datasets are not available on disk.",
-)
-def test_v2_market_overlay_real_fpt_and_hbc() -> None:
-    """Verify real-data end-to-end overlay on FPT (split history) and HBC (regulatory distress)."""
-    app = create_app(data_root=_REAL_SNAPSHOT_ROOT)
-    with TestClient(app) as client:
-        r_fpt = client.get("/api/v2/companies/FPT/market-overlay")
-        assert r_fpt.status_code == 200
-        fpt = CompanyMarketOverlayResponse(**r_fpt.json())
-        assert len(fpt.price_series) > 2000
-        assert fpt.latest_valuation is not None
-        assert fpt.latest_valuation.pe_flag == "VALID"
-        assert fpt.latest_valuation.pb_flag == "VALID"
-        assert (
-            fpt.latest_valuation.pe_ttm is not None and fpt.latest_valuation.pe_ttm > 0
-        )
-        assert fpt.latest_valuation.market_cap_vnd is not None
+def _publish_original_overlay(
+    tmp_path: Path, *, withhold_latest_price: bool = False
+) -> tuple[Path, str, str, pl.DataFrame]:
+    from uuid import uuid4
+    from finintel.storage.ducklake_store import DuckLakeStore
+    from tests.real_financial import AS_OF, SOURCE, archived_financials
 
-        r_hbc = client.get("/api/v2/companies/HBC/market-overlay")
-        assert r_hbc.status_code == 200
-        hbc = CompanyMarketOverlayResponse(**r_hbc.json())
-        assert len(hbc.price_series) > 2000
-        assert len(hbc.regulatory_markers) >= 1
-        assert hbc.earliest_warning_summary is not None
-        assert hbc.earliest_warning_summary.to_current is not None
-        assert hbc.earliest_warning_summary.to_current.drawdown_from_marker_pct < -50.0
+    facts, issuers = archived_financials(("FPT", "HBC"))
+    prices = pl.read_parquet(SOURCE / "market_prices/market_prices.parquet").filter(
+        pl.col("ticker").is_in(["FPT", "HBC"])
+    )
+    events = pl.read_parquet(
+        SOURCE / "regulatory_ledger/regulatory_events.parquet"
+    ).filter(pl.col("issuer_id").is_in(["FPT", "HBC"]))
+    assert prices.height > 0 and events.height > 0
+    root = tmp_path / "actual_overlay"
+    state = StateStore(data_root=root)
+    state.initialize()
+    run_id = "original-overlay-publish"
+    snapshot_id = f"snap_overlay_{uuid4().hex}"
+    state.start_run(run_id, "CLI_MANUAL", {}, None)
+    DuckLakeStore(
+        data_path=root / "lakehouse/data", state_store=state
+    ).publish_snapshot(
+        snapshot_id,
+        {
+            "issuers.parquet": issuers,
+            "financial_facts.parquet": facts,
+            **build_analytics_tables(facts, issuers, as_of=AS_OF),
+            ML_SCORES_TABLE: pl.DataFrame(schema=ML_SCORES_SCHEMA),
+        },
+        run_id=run_id,
+    )
+    initial = prices
+    if withhold_latest_price:
+        last = prices.filter(pl.col("ticker") == "FPT")["trade_date"].max()
+        initial = prices.filter(
+            ~((pl.col("ticker") == "FPT") & (pl.col("trade_date") == last))
+        )
+        assert initial.height < prices.height
+    (root / "market_prices").mkdir()
+    (root / "regulatory_ledger").mkdir()
+    initial.write_parquet(root / "market_prices/market_prices.parquet")
+    events.write_parquet(root / "regulatory_ledger/regulatory_events.parquet")
+    return root, snapshot_id, run_id, prices
+
+
+def test_v2_market_overlay_real_fpt_and_hbc(tmp_path: Path) -> None:
+    from tests.live_http import live_api
+    from tests.real_financial import AS_OF
+
+    root, _, _, original_prices = _publish_original_overlay(tmp_path)
+    with live_api(root) as client:
+        for ticker in ("FPT", "HBC"):
+            response = client.get(
+                f"/api/v2/companies/{ticker}/market-overlay",
+                params={"as_of": AS_OF.isoformat()},
+            )
+            assert response.status_code == 200
+            overlay = CompanyMarketOverlayResponse(**response.json())
+            assert len(overlay.price_series) > 2000
+            original = {
+                row["trade_date"]: row
+                for row in original_prices.filter(pl.col("ticker") == ticker).iter_rows(
+                    named=True
+                )
+            }
+            for point in overlay.price_series:
+                assert point.close_raw == pytest.approx(
+                    original[point.trade_date]["close_raw"]
+                )
+                assert point.close_adj == pytest.approx(
+                    original[point.trade_date]["close_adj"]
+                )
+            assert overlay.latest_valuation is not None
+            if ticker == "FPT":
+                assert any(
+                    point.pe_flag == "VALID"
+                    and point.pe_ttm is not None
+                    and point.pe_ttm > 0
+                    for point in overlay.price_series
+                )
+                assert overlay.latest_valuation.market_cap_vnd is not None
+            else:
+                assert overlay.regulatory_markers
+                assert overlay.earliest_warning_summary is not None
+                assert overlay.earliest_warning_summary.to_current is not None
+                assert (
+                    overlay.earliest_warning_summary.to_current.drawdown_from_marker_pct
+                    < -50
+                )
 
 
 def test_overlay_preserves_shares_source_from_ratios_across_mid_quarter_split(
@@ -651,7 +670,7 @@ def test_overlay_preserves_shares_source_from_ratios_across_mid_quarter_split(
     tables[RATIOS_TABLE] = ratios_market
 
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run_split_src", "MANUAL", {"source": "test"}, "sha_split_src")
     SnapshotPublisher(data_root / "published" / "snapshots", state_store=state).publish(

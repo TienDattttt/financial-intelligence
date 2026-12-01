@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -79,14 +78,9 @@ from finintel.ports.market_prices import validate_market_prices
 from finintel.ports.regulatory import validate_regulatory_events
 from finintel.quality.io import write_quarantine_forensics
 from finintel.quality.rules import QualityGateConfig
-from finintel.storage.manifest_export import (
-    build_filings_manifest_snapshot,
-    build_latest_facts_table,
-)
 from finintel.storage.schemas import (
     AUDIT_QUARANTINE_TABLE,
     BENCHMARKS_TABLE,
-    FILINGS_MANIFEST_TABLE,
     ML_SCORES_TABLE,
     MODEL_CARD_META_TABLE,
     PIT_VALUATION_MART_TABLE,
@@ -94,18 +88,18 @@ from finintel.storage.schemas import (
     RATIOS_TABLE,
     RED_FLAGS_TABLE,
 )
-from finintel.storage.snapshot_publisher import (
-    TableInput,
-    pipeline_write_lock,
-)
+from finintel.storage.snapshot_publisher import TableInput
 from finintel.transform import (
     MLTransformConfig,
     load_transform_state,
     run_blocking_publish_audits,
     run_incremental_analytics_transform,
-    write_transform_state,
 )
 from finintel.transform.incremental import write_ml_artifact_bundle
+from finintel.transform.publish_service import (
+    PipelinePublishService,
+    build_snapshot_id,
+)
 
 VN_TZ = timezone(timedelta(hours=7))
 FHSC_BACKFILL_POLICY = dg.BackfillPolicy.multi_run(max_partitions_per_run=10)
@@ -221,53 +215,32 @@ def _allocate_pipeline_run_id(state_store: StateStore, dagster_run_id: str) -> s
 def _load_manifest_period_end_dates(
     state: StateStore, target_tickers: Sequence[str]
 ) -> dict[DisclosureSlot, date]:
-    if not target_tickers or not state.path.exists():
+    if not target_tickers:
         return {}
     result: dict[DisclosureSlot, date] = {}
     try:
-        with state.connection() as conn:
-            table_exists = (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filings_manifest'"
-                ).fetchone()
-                is not None
-            )
-            if not table_exists:
-                return {}
-            for start in range(0, len(target_tickers), 500):
-                chunk = tuple(target_tickers[start : start + 500])
-                placeholders = ", ".join("?" for _ in chunk)
-                rows = conn.execute(
-                    f"""SELECT ticker_at_filing, period_type, fiscal_year,
-                               fiscal_quarter, statement_scope, period_end_date
-                        FROM filings_manifest
-                        WHERE source_provider = 'fhsc'
-                          AND ticker_at_filing IN ({placeholders})""",
-                    chunk,
-                ).fetchall()
-                for row in rows:
-                    try:
-                        scope = StatementScope(str(row["statement_scope"]))
-                        ptype = PeriodType(str(row["period_type"]))
-                        if (
-                            scope == StatementScope.UNKNOWN
-                            or ptype == PeriodType.SEMI_ANNUAL
-                        ):
-                            continue
-                        slot: DisclosureSlot = (
-                            str(row["ticker_at_filing"]),
-                            ptype,
-                            int(row["fiscal_year"]),
-                            int(row["fiscal_quarter"])
-                            if row["fiscal_quarter"] is not None
-                            else None,
-                            scope,
-                        )
-                        result[slot] = date.fromisoformat(str(row["period_end_date"]))
-                    except (ValueError, TypeError):
-                        continue
-    except sqlite3.OperationalError:
-        return {}
+        rows = state.list_manifest_period_end_dates(target_tickers)
+        for row in rows:
+            try:
+                scope = StatementScope(str(row["statement_scope"]))
+                ptype = PeriodType(str(row["period_type"]))
+                if scope == StatementScope.UNKNOWN or ptype == PeriodType.SEMI_ANNUAL:
+                    continue
+                fq_raw = row.get("fiscal_quarter")
+                slot: DisclosureSlot = (
+                    str(row["ticker_at_filing"]),
+                    ptype,
+                    int(str(row["fiscal_year"])),
+                    int(str(fq_raw)) if fq_raw is not None else None,
+                    scope,
+                )
+                result[slot] = date.fromisoformat(str(row["period_end_date"]))
+            except (ValueError, TypeError):
+                continue
+    except Exception as exc:
+        if StateStore.is_db_error(exc):
+            return {}
+        raise
     return result
 
 
@@ -307,8 +280,9 @@ def _find_latest_full_normalize_batch(
             candidate = parent / run_id
             if _is_valid_full_normalize_batch(candidate, source=source):
                 return candidate
-    except sqlite3.Error:
-        pass
+    except Exception as exc:
+        if not StateStore.is_db_error(exc):
+            raise
 
     candidates: list[tuple[int, str, Path]] = []
     for entry in parent.iterdir():
@@ -1003,7 +977,7 @@ def normalized_financial_facts(
     description=(
         "Execute single-writer incremental analytics transform, blocking pre-publish "
         "quality/DuPont audits, and single atomic multi-table snapshot publication under "
-        "pipeline.lock + state.sqlite RUNNING run."
+        "PostgreSQL advisory lock + RUNNING pipeline_runs row."
     ),
 )
 def published_financial_marts(
@@ -1013,7 +987,7 @@ def published_financial_marts(
     state: StateStoreResource,
     storage: StorageResource,
 ) -> dg.MaterializeResult[None]:
-    """Transform, audit, and atomically publish all financial mart tables under ``pipeline.lock``."""
+    """Transform, audit, and atomically publish all financial mart tables under PostgreSQL lock."""
     if config.source not in ("fhsc", "file"):
         raise ContractViolationError(
             f"PublishMartsConfig.source must be 'fhsc' or 'file', got {config.source!r}."
@@ -1024,10 +998,9 @@ def published_financial_marts(
     ml_cfg = _resolve_ml_config(config, paths=paths)
     storage_cfg = storage.resolve_storage_config(paths)
     lock_timeout = storage.resolve_lock_timeout()
-    lock_path = state.pipeline_lock_path()
 
     git_sha = _resolve_git_commit_sha(paths.resolved_project_root())
-    with pipeline_write_lock(lock_path, timeout=lock_timeout):
+    with state.pipeline_write_lock(timeout=lock_timeout):
         state_store = state.initialize()
         recovered = state_store.recover_interrupted_runs()
         if int(recovered.get("runs_recovered", 0)) > 0:
@@ -1153,39 +1126,24 @@ def published_financial_marts(
                     run_id=pipeline_run_id,
                 )
 
-            # Build serving helpers from clean_facts in RAM (single read, zero extra disk I/O).
-            latest_facts = build_latest_facts_table(
-                bundle.clean_facts, as_of=bundle.as_of
-            )
-            filings_manifest = build_filings_manifest_snapshot(
-                state_store, bundle.clean_facts
-            )
-
-            tables: dict[str, TableInput] = {
-                "issuers.parquet": bundle.issuers,
-                "financial_facts.parquet": bundle.clean_facts,
-                "latest_facts.parquet": latest_facts,
-                FILINGS_MANIFEST_TABLE: filings_manifest,
+            analytics_tables: dict[str, TableInput] = {
                 RATIOS_TABLE: bundle.financial_ratios,
                 BENCHMARKS_TABLE: bundle.industry_benchmarks,
                 RED_FLAGS_TABLE: bundle.accounting_red_flags,
                 ML_SCORES_TABLE: bundle.ml_scores,
-                QUALITY_SUMMARY_TABLE: updated_quality_summary,
-                AUDIT_QUARANTINE_TABLE: bundle.audit_quarantine,
             }
             if bundle.model_card_meta is not None:
-                tables[MODEL_CARD_META_TABLE] = bundle.model_card_meta
+                analytics_tables[MODEL_CARD_META_TABLE] = bundle.model_card_meta
             if (
                 bundle.pit_valuation_mart is not None
                 and not bundle.pit_valuation_mart.is_empty()
             ):
-                tables[PIT_VALUATION_MART_TABLE] = bundle.pit_valuation_mart
-            if storage_cfg.publish_unmapped:
-                unmapped_candidate = facts_path.with_name("unmapped_metrics.parquet")
-                if unmapped_candidate.is_file():
-                    tables["unmapped_metrics.parquet"] = unmapped_candidate
-
-            snapshot_id = _snapshot_id_for_run(pipeline_run_id)
+                analytics_tables[PIT_VALUATION_MART_TABLE] = bundle.pit_valuation_mart
+            quality_tables: dict[str, TableInput] = {
+                QUALITY_SUMMARY_TABLE: updated_quality_summary,
+                AUDIT_QUARANTINE_TABLE: bundle.audit_quarantine,
+            }
+            snapshot_id = build_snapshot_id(pipeline_run_id)
             with trace_span(
                 SPAN_STORAGE_PUBLISH,
                 {
@@ -1194,12 +1152,19 @@ def published_financial_marts(
                     "finintel.run_id": pipeline_run_id,
                 },
             ):
-                pub_info = storage.publish_snapshot(
-                    snapshot_id=snapshot_id,
-                    tables=tables,
-                    run_id=pipeline_run_id,
+                pub_result = PipelinePublishService().publish_tables(
                     state_store=state_store,
-                    paths=paths,
+                    data_root=paths.resolved_data_root(),
+                    storage_config=storage_cfg,
+                    run_id=pipeline_run_id,
+                    as_of=bundle.as_of,
+                    issuers=bundle.issuers,
+                    clean_facts=bundle.clean_facts,
+                    analytics_tables=analytics_tables,
+                    quality_tables=quality_tables,
+                    unmapped_metrics_path=facts_path.with_name(
+                        "unmapped_metrics.parquet"
+                    ),
                     metadata={
                         "run_id": pipeline_run_id,
                         "dagster_run_id": context.run.run_id,
@@ -1207,14 +1172,15 @@ def published_financial_marts(
                         "source": config.source,
                         "as_of": as_of.isoformat(),
                     },
+                    next_transform_state=bundle.next_transform_state,
+                    transform_state_path=transform_state_path,
+                    snapshot_id=snapshot_id,
+                    finish_state_run=True,
+                    sync_ops_qa=True,
                 )
+            pub_info = pub_result.pub_info
+            published_tables_count = len(pub_result.published_tables)
             record_wap_publish("published")
-            state_store.finish_run(pipeline_run_id, "SUCCEEDED", snapshot_id)
-            write_transform_state(
-                transform_state_path,
-                bundle.next_transform_state,
-                snapshot_id=snapshot_id,
-            )
             if (
                 bundle.ml_artifact_payload is not None
                 and ml_cfg.model_artifact_dir is not None
@@ -1275,7 +1241,7 @@ def published_financial_marts(
             "full_rebuild": bundle.diff.full_rebuild,
             "benchmarks_full_rebuild": bundle.diff.benchmarks_full_rebuild,
             "dirty_issuers_count": len(bundle.diff.dirty_issuers),
-            "published_tables_count": len(tables),
+            "published_tables_count": published_tables_count,
             "ratios_rows": bundle.financial_ratios.height,
             "benchmarks_rows": bundle.industry_benchmarks.height,
             "red_flags_rows": bundle.accounting_red_flags.height,
@@ -1391,7 +1357,7 @@ def select_seasonal_ingestion_batch(
     all_tickers = sorted(set(partition_keys) - exclude_tickers)
     if not all_tickers:
         return ()
-    if state_store is not None and state_store.path.is_file():
+    if state_store is not None and state_store.table_exists("ticker_watermarks"):
         return state_store.select_tickers_by_watermark(
             all_tickers, limit=max_partitions_per_run
         )
@@ -1435,7 +1401,7 @@ quarterly_ml_retrain_job = dg.define_asset_job(
     cron_schedule=os.getenv("FININTEL_INGEST_CRON", "").strip() or "*/30 * * * *",
     execution_timezone="Asia/Ho_Chi_Minh",
     default_status=dg.DefaultScheduleStatus.RUNNING,
-    description="30-min TT96-aware watermark sweep honoring SQLite cooldowns and 0.6 req/s pacing.",
+    description="30-min TT96-aware watermark sweep honoring PostgreSQL cooldowns and 0.6 req/s pacing.",
 )
 def seasonal_ingestion_schedule(
     context: dg.ScheduleEvaluationContext,
@@ -1521,26 +1487,6 @@ def regulatory_events_ledger_asset(
     )
 
 
-@dg.asset(
-    pool=PIPELINE_WRITE_POOL,
-    group_name="extension_ports",
-    description="Port 2 CAS-backed audited annual consolidated PDF discovery and archival.",
-)
-def curated_pdf_rag_asset(
-    context: dg.AssetExecutionContext,
-    paths: FinIntelPathsResource,
-    state: StateStoreResource,
-    storage: StorageResource,
-    disclosure_fetcher: DisclosureFetcherResource,
-) -> dg.MaterializeResult[None]:
-    """Sync Port 2 curated PDFs from ``RawArchive`` CAS receipts under ``pipeline.lock``."""
-    from finintel.orchestration.definitions import _exec_curated_pdf_rag_asset
-
-    return _exec_curated_pdf_rag_asset(
-        context, paths, state, storage, disclosure_fetcher
-    )
-
-
 market_prices_eod_job = dg.define_asset_job(
     name="market_prices_eod_job",
     selection=dg.AssetSelection.assets(market_prices_eod_asset),
@@ -1551,12 +1497,6 @@ regulatory_events_ledger_job = dg.define_asset_job(
     name="regulatory_events_ledger_job",
     selection=dg.AssetSelection.assets(regulatory_events_ledger_asset),
     description="Daily 19:15 ICT (12:15 UTC) regulatory events ledger sync.",
-)
-
-curated_pdf_rag_job = dg.define_asset_job(
-    name="curated_pdf_rag_job",
-    selection=dg.AssetSelection.assets(curated_pdf_rag_asset),
-    description="Weekly Sunday 02:00 ICT (Saturday 19:00 UTC) curated PDF RAG sync.",
 )
 
 market_prices_eod_schedule = dg.ScheduleDefinition(
@@ -1575,13 +1515,4 @@ regulatory_events_ledger_schedule = dg.ScheduleDefinition(
     execution_timezone="UTC",
     default_status=dg.DefaultScheduleStatus.RUNNING,
     description="Daily 12:15 UTC (19:15 ICT) Port 1 regulatory events ledger sync.",
-)
-
-curated_pdf_rag_schedule = dg.ScheduleDefinition(
-    name="curated_pdf_rag_schedule",
-    job=curated_pdf_rag_job,
-    cron_schedule="0 19 * * 6",
-    execution_timezone="UTC",
-    default_status=dg.DefaultScheduleStatus.RUNNING,
-    description="Saturday 19:00 UTC (Sunday 02:00 ICT) Port 2 curated PDF RAG sync.",
 )

@@ -20,6 +20,7 @@ dev = [
     "mypy==1.19.1",
     "pytest==9.0.2",
     "ruff==0.14.14",
+    "types-openpyxl>=3.1.5.20261122",
 ]
 ml = [
     "numpy==2.2.6",
@@ -53,12 +54,6 @@ platform = [
     "opentelemetry-instrumentation-fastapi==0.66b2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
     "xlsxwriter==3.2.2",
-]
-rag = [
-    "pymupdf==2.1",
-    "pgvector==0.5.1",
-    "google-genai==1.20.0",
-    "sentence-transformers==6.3.0",
 ]
 ocr = [
     "easyocr==1.7.2",

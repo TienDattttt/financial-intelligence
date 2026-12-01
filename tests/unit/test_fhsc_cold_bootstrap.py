@@ -25,7 +25,7 @@ def test_shipped_ingestion_config_resolves_real_fhsc_periods(tmp_path: Path) -> 
     cfg = load_settings_mapping(PROJECT / "config" / "settings.yaml")["ingestion"]
     assert isinstance(cfg, Mapping)
     settings = {**cfg, "issuers_path": str(issuers)}
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     request = RunRequest(
         source="fhsc",
         tickers=("FPT",),
@@ -57,7 +57,7 @@ def test_cold_issuer_bootstrap_replays_fhsc_catalog(tmp_path: Path) -> None:
     bootstrap_issuer_reference(
         output,
         tickers=tickers,
-        state=StateStore(tmp_path / "state.sqlite"),
+        state=StateStore(data_root=tmp_path),
         archived_catalog=FHSC_ARCHIVE,
         archive_as_of=date(2026, 11, 19),
     )
@@ -70,14 +70,14 @@ def test_cold_issuer_bootstrap_replays_fhsc_catalog(tmp_path: Path) -> None:
         bootstrap_issuer_reference(
             output,
             tickers=tickers,
-            state=StateStore(tmp_path / "state.sqlite"),
+            state=StateStore(data_root=tmp_path),
         )
         == ()
     )
 
 
 def test_failed_sweep_keeps_last_success_and_rotates(tmp_path: Path) -> None:
-    state = StateStore(tmp_path / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     success = "2026-11-22T08:00:00+00:00"
     failure = "2026-11-22T09:00:00+00:00"
     state.record_ticker_sweep_batch(("FPT",), swept_at=success)
@@ -93,7 +93,7 @@ def test_failed_sweep_keeps_last_success_and_rotates(tmp_path: Path) -> None:
 def test_bounded_fhsc_watermark_preserves_distinction_from_full_history(
     tmp_path: Path,
 ) -> None:
-    state = StateStore(tmp_path / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     scope = ("FPT", "BALANCE_SHEET", "QUARTER")
     state.record_fhsc_watermark(*scope, "WINDOW_COMPLETE")
     state.record_fhsc_watermark(*scope, "EARLY_STOPPED")

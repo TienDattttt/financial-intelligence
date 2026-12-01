@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -51,16 +52,70 @@ def _resolve_auth_service_from_request(request: Request) -> Any | None:
     return getattr(request.app.state, "_auth_service", None)
 
 
+_ProxyNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def _parse_trusted_proxies() -> tuple[_ProxyNetwork, ...]:
+    raw = os.getenv("FININTEL_TRUSTED_PROXIES", "").strip()
+    if not raw:
+        return ()
+    networks: list[_ProxyNetwork] = []
+    for item in raw.split(","):
+        token = item.strip()
+        if not token:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(token, strict=False))
+        except ValueError:
+            continue
+    return tuple(networks)
+
+
+def _is_trusted_proxy(host: str, networks: tuple[_ProxyNetwork, ...]) -> bool:
+    if not host or not networks:
+        return False
+    cleaned = host.strip().strip("[]")
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
 def extract_client_ip(request: Request) -> str:
-    """Extract client IP without trusting arbitrary spoofed headers outside proxy."""
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        first_hop = forwarded.split(",")[0].strip()
-        if first_hop:
-            return first_hop
+    """Extract client IP without trusting X-Forwarded-For from untrusted peers."""
     client = getattr(request, "client", None)
-    host = getattr(client, "host", None) if client is not None else None
-    return str(host or "unknown")
+    raw_host = getattr(client, "host", None) if client is not None else None
+    peer_host = str(raw_host).strip() if raw_host else ""
+    if not peer_host:
+        return "unknown"
+
+    trusted = _parse_trusted_proxies()
+    if not trusted or not _is_trusted_proxy(peer_host, trusted):
+        return peer_host
+
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if not forwarded:
+        return peer_host
+
+    valid_hops: list[str] = []
+    for raw_hop in forwarded.split(","):
+        hop = raw_hop.strip().strip("[]")
+        if not hop:
+            continue
+        try:
+            ipaddress.ip_address(hop)
+        except ValueError:
+            continue
+        valid_hops.append(hop)
+
+    if not valid_hops:
+        return peer_host
+
+    for hop in reversed(valid_hops):
+        if not _is_trusted_proxy(hop, trusted):
+            return hop
+    return valid_hops[0]
 
 
 def verify_csrf_request(request: Request) -> None:

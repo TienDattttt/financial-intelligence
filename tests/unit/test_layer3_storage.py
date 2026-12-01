@@ -6,7 +6,6 @@ from threading import Barrier, Event, Thread
 
 import polars as pl
 import pytest
-from filelock import ReadWriteLock, Timeout
 
 from finintel.exceptions import ContractViolationError
 from finintel.pipeline.runner import (
@@ -17,15 +16,15 @@ from finintel.pipeline.runner import (
     StepContext,
     StepOutcome,
 )
-from finintel.pipeline.state_store import StateStore
-from finintel.storage.repository import ParquetRepository
+from finintel.pipeline.state_store import PipelineLockTimeoutError, StateStore
+from finintel.storage.repository import ParquetRepository, clear_repository_caches
 from finintel.storage.schemas import (
     ISSUERS_SCHEMA,
     UNMAPPED_METRICS_SCHEMA,
     canonicalize_financial_facts,
     canonicalize_table,
 )
-from finintel.storage.snapshot_publisher import SnapshotPublisher
+from finintel.storage.snapshot_publisher import SnapshotPublisher, snapshot_write_lock
 
 
 def _facts() -> pl.DataFrame:
@@ -132,8 +131,11 @@ def test_reader_can_read_while_publishing(tmp_path: Path, explicit_file: bool) -
     root = tmp_path / "data" / "published" / "snapshots"
     # The legacy project-root layout is used until the direct snapshot root exists.
     (tmp_path / "published").mkdir()
-    publisher = SnapshotPublisher(root)
-    publisher.publish("snap_1", {"financial_facts.parquet": facts})
+    state = StateStore(data_root=tmp_path / "data")
+    state.initialize()
+    state.start_run("reader-1", "manual", {}, None)
+    publisher = SnapshotPublisher(root, state_store=state)
+    publisher.publish("snap_1", {"financial_facts.parquet": facts}, run_id="reader-1")
     query_started = Event()
     release_query = Event()
     as_of = date(2026, 2, 15)
@@ -151,21 +153,23 @@ def test_reader_can_read_while_publishing(tmp_path: Path, explicit_file: bool) -
 
     def publish_new_snapshots() -> None:
         updated = facts.with_columns(pl.lit(1.0).alias("value"))
-        publisher.publish("snap_2", {"financial_facts.parquet": updated})
-        publisher.publish("snap_3", {"financial_facts.parquet": updated})
+        for index in (2, 3):
+            state.start_run(f"reader-{index}", "manual", {}, None)
+            publisher.publish(
+                f"snap_{index}",
+                {"financial_facts.parquet": updated},
+                run_id=f"reader-{index}",
+            )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         read = executor.submit(repository.get_facts_as_of, as_of)
         try:
             assert query_started.wait(timeout=5)
-            rw_lock = ReadWriteLock(
-                root.parent / ".snapshots.publish.lock", is_singleton=False
-            )
-            try:
-                with pytest.raises(Timeout), rw_lock.write_lock(timeout=0):
-                    pytest.fail("The reader must hold the publisher and GC lock")
-            finally:
-                rw_lock.close()
+            with (
+                pytest.raises(PipelineLockTimeoutError),
+                snapshot_write_lock(root, timeout=0),
+            ):
+                pytest.fail("The reader must hold the publisher and GC lock")
             publish = executor.submit(publish_new_snapshots)
         finally:
             release_query.set()
@@ -240,7 +244,7 @@ def test_storage_contract_rejects_duplicates_cast_failures_and_partial_snapshots
 
 
 def test_gc_uses_state_store_and_rejects_failed_promotion(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     root = tmp_path / "snapshots"
     publisher = SnapshotPublisher(root, state_store=store)
@@ -283,7 +287,7 @@ def test_gc_uses_state_store_and_rejects_failed_promotion(tmp_path: Path) -> Non
 def test_gc_keeps_publication_order_after_late_run_finalization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_status: str
 ) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     root = tmp_path / "snapshots"
 
@@ -323,14 +327,15 @@ def test_gc_keeps_publication_order_after_late_run_finalization(
     assert run["finished_at"] == "2026-01-01T04:00:00+00:00"
 
 
-def test_state_store_migrates_legacy_publication_order(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+def test_postgres_publication_order_survives_idempotent_initialize(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     for index in (1, 2, 3):
         store.start_run(f"run-{index}", "manual", {}, None)
         store.publish_snapshot(f"run-{index}", f"snap_{index}")
     with store.connection() as conn:
-        conn.execute("ALTER TABLE pipeline_runs DROP COLUMN snapshot_publish_order")
         conn.execute(
             "UPDATE pipeline_runs SET published_snapshot_id = NULL WHERE run_id = 'run-3'"
         )
@@ -348,7 +353,7 @@ def test_state_store_migrates_legacy_publication_order(tmp_path: Path) -> None:
 
 
 def test_state_store_serializes_concurrent_snapshot_promotion(tmp_path: Path) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("run", "manual", {}, None)
     barrier = Barrier(2)
@@ -379,7 +384,7 @@ def test_runner_preserves_snapshot_after_post_promotion_gc_failure(
 ) -> None:
     data_root = tmp_path / "data"
     root = data_root / "published" / "snapshots"
-    store = StateStore(data_root / "metadata" / "state.sqlite")
+    store = StateStore(data_root=data_root)
 
     class FailingPublisher(SnapshotPublisher):
         def _collect_garbage_unlocked(self) -> None:
@@ -430,7 +435,7 @@ def test_gc_retains_legacy_snapshot_after_next_promotion(
     tmp_path: Path,
     finish_run: bool,
 ) -> None:
-    store = StateStore(tmp_path / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("run", "manual", {}, None)
     root = tmp_path / "snapshots"
@@ -464,7 +469,7 @@ def test_gc_retains_legacy_snapshot_after_next_promotion(
     assert not published.exists()
 
 
-def test_repository_discovery_ignores_staging_without_state(
+def test_repository_discovery_ignores_staging_with_postgres_pointer(
     tmp_path: Path,
 ) -> None:
     data_root = tmp_path / "data"
@@ -475,6 +480,10 @@ def test_repository_discovery_ignores_staging_without_state(
         snapshot_root / "_tmp_snap_2" / "financial_facts.parquet"
     )
     _facts().tail(1).write_parquet(snapshot_root / "snap_1" / "financial_facts.parquet")
+    state = StateStore(data_root=data_root)
+    state.initialize()
+    state.start_run("discovery", "manual", {}, None)
+    state.publish_snapshot("discovery", "snap_1")
     repository = ParquetRepository(data_root)
     assert (
         repository.path
@@ -482,20 +491,40 @@ def test_repository_discovery_ignores_staging_without_state(
     )
 
 
-@pytest.mark.parametrize("invalid_state", ["corrupt", "empty", "directory"])
-def test_repository_surfaces_sqlite_lookup_errors(
-    tmp_path: Path, invalid_state: str
+@pytest.mark.parametrize(
+    "snapshot_id,version", [("invalid", 1), ("snap_missing", 999999)]
+)
+def test_repository_surfaces_postgres_pointer_errors(
+    tmp_path: Path, snapshot_id: str, version: int
 ) -> None:
-    root = tmp_path / "published" / "snapshots"
-    SnapshotPublisher(root).publish("snap_1", {"financial_facts.parquet": _facts()})
-    state_path = tmp_path / "metadata" / "state.sqlite"
-    state_path.parent.mkdir()
-    if invalid_state == "directory":
-        state_path.mkdir()
-    else:
-        state_path.write_bytes(b"invalid SQLite" if invalid_state == "corrupt" else b"")
+    import psycopg
+    from finintel.storage.ducklake_store import DuckLakeStore
 
-    with pytest.raises(ContractViolationError, match="Unable to read active snapshot"):
+    source = Path(__file__).resolve().parents[2] / "data/universe_600_800/curated"
+    issuers = pl.read_parquet(source / "issuers.parquet").filter(
+        pl.col("ticker") == "FPT"
+    )
+    facts = (
+        pl.scan_parquet(source / "financial_facts/ml03b_full/financial_facts.parquet")
+        .filter(pl.col("issuer_id") == "FPT")
+        .collect()
+    )
+    state = StateStore(data_root=tmp_path)
+    state.initialize()
+    state.start_run("pointer-error", "CLI_MANUAL", {}, None)
+    lake = DuckLakeStore(data_path=tmp_path / "lakehouse/data", state_store=state)
+    lake.publish_snapshot(
+        "snap_pointer_error",
+        {"issuers.parquet": issuers, "financial_facts.parquet": facts},
+        run_id="pointer-error",
+    )
+    with psycopg.connect(os.environ["FININTEL_DUCKLAKE_PG_DSN"]) as conn:
+        conn.execute(
+            "UPDATE public.finintel_active_snapshot SET snapshot_id = %s, ducklake_version = %s",
+            (snapshot_id, version),
+        )
+    clear_repository_caches()
+    with pytest.raises(ContractViolationError):
         ParquetRepository(tmp_path).get_facts_as_of(date(2026, 2, 15))
 
 
@@ -505,7 +534,7 @@ def test_repository_uses_curated_facts_when_state_has_no_active_facts(
     has_active_snapshot: bool,
 ) -> None:
     root = tmp_path / "published" / "snapshots"
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     facts = _facts().head(1)
     if has_active_snapshot:
@@ -537,7 +566,7 @@ def test_repository_rejects_missing_active_snapshot(
     root = tmp_path / "published" / "snapshots"
     if has_snapshot_root:
         root.mkdir(parents=True)
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("active", "manual", {}, None)
     store.publish_snapshot("active", "snap_missing")
@@ -762,7 +791,7 @@ def test_snapshot_session_and_pinning_prevent_cross_table_read_skew(
 ) -> None:
     data_root = tmp_path / "data"
     root = data_root / "published" / "snapshots"
-    store = StateStore(data_root / "metadata" / "state.sqlite")
+    store = StateStore(data_root=data_root)
     store.initialize()
     publisher = SnapshotPublisher(root, state_store=store)
 
@@ -806,7 +835,7 @@ def test_snapshot_session_and_pinning_prevent_cross_table_read_skew(
 def test_post_commit_interrupt_preserves_destination_and_locked_gc_preserves_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     root = tmp_path / "snapshots"
     publisher = SnapshotPublisher(root, state_store=store)
@@ -820,7 +849,7 @@ def test_post_commit_interrupt_preserves_destination_and_locked_gc_preserves_ord
 
     def commit_then_interrupt(run_id: str, snapshot_id: str) -> None:
         original_publish_snapshot(run_id, snapshot_id)
-        raise KeyboardInterrupt("simulated interrupt after SQLite commit")
+        raise KeyboardInterrupt("simulated interrupt after PostgreSQL commit")
 
     monkeypatch.setattr(store, "publish_snapshot", commit_then_interrupt)
     store.start_run("run-1", "manual", {}, None)
@@ -879,7 +908,7 @@ def test_repository_separates_published_tables_from_curated_and_disambiguates_ba
     tmp_path: Path,
 ) -> None:
     data_root = tmp_path / "data"
-    store = StateStore(data_root / "metadata" / "state.sqlite")
+    store = StateStore(data_root=data_root)
     store.initialize()
     curated = data_root / "curated"
     curated.mkdir(parents=True)

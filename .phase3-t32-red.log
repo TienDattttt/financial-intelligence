@@ -1,0 +1,35 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 3 items
+
+tests/unit/test_stress_test_fx_accounting.py::test_fx_principal_revaluation_is_debt_and_ebt_but_not_cfo FAILED [ 33%]
+tests/unit/test_stress_test_fx_accounting.py::test_repricing_uses_short_term_share_or_explicit_floating_share FAILED [ 66%]
+tests/unit/test_stress_test_fx_accounting.py::test_missing_gross_margin_never_turns_opex_into_cogs FAILED [100%]
+
+================================== FAILURES ===================================
+__________ test_fx_principal_revaluation_is_debt_and_ebt_but_not_cfo __________
+tests\unit\test_stress_test_fx_accounting.py:23: in test_fx_principal_revaluation_is_debt_and_ebt_but_not_cfo
+    assert shocked["stressed_total_debt"] - base["stressed_total_debt"] == pytest.approx(principal_loss)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'stressed_total_debt'
+_______ test_repricing_uses_short_term_share_or_explicit_floating_share _______
+tests\unit\test_stress_test_fx_accounting.py:33: in test_repricing_uses_short_term_share_or_explicit_floating_share
+    assert default["stressed_borrowing_cost_ttm"] - inputs["borrowing_cost_ttm"][0] == pytest.approx(inputs["BS_SHORT_TERM_BORROWINGS"][0] * 0.01)
+E   assert 210734874861.39 == 191696974979.55002 � 1.9e+05
+E     
+E     comparison failed
+E     Obtained: 210734874861.39
+E     Expected: 191696974979.55002 � 1.9e+05
+____________ test_missing_gross_margin_never_turns_opex_into_cogs _____________
+tests\unit\test_stress_test_fx_accounting.py:43: in test_missing_gross_margin_never_turns_opex_into_cogs
+    assert result["stressed_cogs_ttm"] == inputs["cogs_ttm"][0]
+E   assert 56259432665757.0 == 44224295588297.0
+=========================== short test summary info ===========================
+FAILED tests/unit/test_stress_test_fx_accounting.py::test_fx_principal_revaluation_is_debt_and_ebt_but_not_cfo
+FAILED tests/unit/test_stress_test_fx_accounting.py::test_repricing_uses_short_term_share_or_explicit_floating_share
+FAILED tests/unit/test_stress_test_fx_accounting.py::test_missing_gross_margin_never_turns_opex_into_cogs
+============================== 3 failed in 2.58s ==============================

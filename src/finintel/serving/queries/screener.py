@@ -333,7 +333,6 @@ class ScreenerQueryMixin(_QueryServiceBase):
         resolved_ext = replace(
             resolved_ext,
             as_of=resolved_ext.as_of
-            or period_end_date
             or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date(),
         )
         validate_extended_filters(resolved_ext)
@@ -470,7 +469,6 @@ class ScreenerQueryMixin(_QueryServiceBase):
         resolved_ext = replace(
             resolved_ext,
             as_of=resolved_ext.as_of
-            or period_end_date
             or datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")).date(),
         )
         validate_extended_filters(resolved_ext)

@@ -50,7 +50,6 @@ def _snapshot_inputs(snapshot_id: str) -> dict[str, pl.DataFrame]:
         alias = config.catalog_alias
         ensure_ducklake_attached(
             connection,
-            catalog_path=config.catalog_sqlite_path,
             data_path=config.lakehouse_data_path,
             catalog_alias=alias,
             catalog_driver=config.catalog_driver,

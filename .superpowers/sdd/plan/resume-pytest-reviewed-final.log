@@ -1,0 +1,140 @@
+........................................................................ [ 10%]
+........................................................................ [ 20%]
+........................................................................ [ 31%]
+........................................................................ [ 41%]
+........................................................................ [ 51%]
+........................................................................ [ 62%]
+.....................F..ss.............................................. [ 72%]
+................s..........s............................................ [ 82%]
+........................................................................ [ 93%]
+...............................................                          [100%]
+================================== FAILURES ===================================
+________ test_security_cors_defaults_semaphore_and_error_sanitization _________
+
+published_parquet_root = (WindowsPath('C:/Users/dat/AppData/Local/Temp/pytest-of-dat/pytest-1183/test_security_cors_defaults_se0/data'), 'snap_test_b3_001')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001CCD2272850>
+
+    def test_security_cors_defaults_semaphore_and_error_sanitization(
+        published_parquet_root: tuple[Path, str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        data_root, _ = published_parquet_root
+    
+        # Default uvicorn bind host must be loopback 127.0.0.1.
+        assert DEFAULT_API_HOST == "127.0.0.1"
+    
+        # Deny-by-default CORS when FININTEL_CORS_ORIGINS is unset.
+        monkeypatch.delenv("FININTEL_CORS_ORIGINS", raising=False)
+        app_default = create_app(data_root=data_root)
+        with TestClient(app_default) as client:
+            resp = client.get(
+                "/api/v1/health", headers={"Origin": "https://untrusted.example"}
+            )
+            assert resp.status_code == 200
+            assert "access-control-allow-origin" not in {k.lower() for k in resp.headers}
+    
+        # Explicit CORS allowlist via FININTEL_CORS_ORIGINS allows only configured origin.
+        monkeypatch.setenv("FININTEL_CORS_ORIGINS", "http://localhost:8501")
+        app_cors = create_app(data_root=data_root)
+        with TestClient(app_cors) as client:
+            allowed = client.get(
+                "/api/v1/health", headers={"Origin": "http://localhost:8501"}
+            )
+            assert allowed.status_code == 200
+            assert (
+                allowed.headers.get("access-control-allow-origin")
+                == "http://localhost:8501"
+            )
+            denied = client.get(
+                "/api/v1/health", headers={"Origin": "https://evil.example"}
+            )
+            assert denied.status_code == 200
+            assert "access-control-allow-origin" not in {k.lower() for k in denied.headers}
+        monkeypatch.delenv("FININTEL_CORS_ORIGINS", raising=False)
+    
+        # Stress-test Semaphore(4) saturation returns 503 Service Unavailable with Retry-After.
+        app_sem = create_app(
+            data_root=data_root,
+            stress_max_concurrency=4,
+            stress_semaphore_timeout=0.05,
+        )
+        with TestClient(app_sem) as client:
+            sem: threading.Semaphore = app_sem.state.stress_semaphore
+            for _ in range(4):
+                assert sem.acquire(blocking=False)
+            try:
+                r_busy = client.post("/api/v1/stress-test", json={"scenario_name": "Busy"})
+                assert r_busy.status_code == 503
+                assert r_busy.headers.get("Retry-After") == "1"
+            finally:
+                for _ in range(4):
+                    sem.release()
+    
+        # Global error sanitizer: 500, 422, 404 NEVER leak file paths or tracebacks.
+        app_err = create_app(data_root=data_root)
+        with TestClient(app_err, raise_server_exceptions=False) as client:
+    
+            def _boom(*_args: Any, **_kwargs: Any) -> Any:
+                raise RuntimeError(
+                    r"Fatal error reading C:\Users\secret\data\financial_ratios.parquet"
+                )
+    
+            monkeypatch.setattr(DashboardQueryService, "get_snapshot_overview", _boom)
+            r_500 = client.get("/api/v1/snapshot/overview")
+>           assert r_500.status_code == 500
+E           assert 200 == 500
+E            +  where 200 = <Response [200 OK]>.status_code
+
+tests\unit\test_layer5_fastapi_serving.py:1279: AssertionError
+----------------------------- Captured log setup ------------------------------
+ERROR    opentelemetry.exporter.otlp.proto.http.trace_exporter:http.py:222 Failed to export spans batch due to timeout, max retries or shutdown.
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:505 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:515 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1183\test_security_cors_defaults_se0\data (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:505 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:515 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1183\test_security_cors_defaults_se0\data (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:505 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:515 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1183\test_security_cors_defaults_se0\data (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:505 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:515 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1183\test_security_cors_defaults_se0\data (ContractViolationError).
+============================== warnings summary ===============================
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232: BetaWarning: Parameter `backfill_policy` of function `asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+    return fn(*args, **kwargs)
+
+tests/integration/test_option_b_e2e_platform.py: 69 warnings
+tests/integration/test_phase3_private_credit_live.py: 1 warning
+tests/integration/test_phase5_serving_concurrency_pinning.py: 12 warnings
+tests/unit/test_arch07_08_postgres_pointer.py: 3 warnings
+tests/unit/test_layer5_fastapi_serving.py: 68 warnings
+tests/unit/test_layer5_fastapi_serving_v2_extensions.py: 10 warnings
+tests/unit/test_phase2_audit_remediation.py: 31 warnings
+tests/unit/test_ui09b_serving_overlay.py: 2 warnings
+tests/unit/test_v3_fx_stress_bonds.py: 3 warnings
+tests/unit/test_v3_identity_workspace.py: 1 warning
+tests/unit/test_v3_infra_ha_storage.py: 2 warnings
+tests/unit/test_v3_valuation_mart_screener.py: 19 warnings
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+tests/unit/test_arch06_automation.py::test_initial_ml_schedule_waits_for_financial_data_on_a_fresh_instance
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\definitions\definitions_class.py:556: UserWarning: Starting in dagster 1.11, get_schedule_def will return a ScheduleDefinition without resolving resource dependencies on it or its target.
+    warnings.warn(
+
+tests/unit/test_v3_b2b_api.py::test_sliding_window_rate_limiter_valkey_lua_path
+tests/unit/test_v3_b2b_api.py::test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit
+tests/unit/test_v3_b2b_api.py::test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\api_gateway\rate_limiter.py:180: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    client.setex(f"finintel:b2b:revoked:{key_hash}", 86400, "1")
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_layer5_fastapi_serving.py::test_security_cors_defaults_semaphore_and_error_sanitization
+1 failed, 690 passed, 4 skipped, 228 warnings in 1643.57s (0:27:23)
+Transient error HTTPConnectionPool(host='127.0.0.1', port=4318): Max retries exceeded with url: /v1/traces (Caused by NewConnectionError("HTTPConnection(host='127.0.0.1', port=4318): Failed to establish a new connection: [WinError 10061] No connection could be made because the target machine actively refused it")) encountered while exporting spans batch, retrying in 1.20s.
+Failed to export spans batch due to timeout, max retries or shutdown.

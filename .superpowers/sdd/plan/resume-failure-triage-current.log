@@ -1,0 +1,376 @@
+...FF..FF....F.......FF........FFFFFFFFFFF                               [100%]
+================================== FAILURES ===================================
+__________ test_ml_cadence_decoupled_retrain_vs_incremental_scoring ___________
+tests\unit\test_arch06_automation.py:252: in test_ml_cadence_decoupled_retrain_vs_incremental_scoring
+    b_train = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1758: in run_incremental_analytics_transform
+    ) = _train_ml_with_bundle(
+src\finintel\transform\incremental.py:1221: in _train_ml_with_bundle
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:948: in train_distress_model
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:1009: in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:642: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+_______ test_published_financial_marts_auto_sync_never_wipes_ml_scores ________
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py:243: in dagster_event_sequence_for_step
+    yield from check.generator(step_events)
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py:505: in core_dagster_event_sequence_for_step
+    for user_event in _step_output_error_checked_user_event_sequence(
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py:184: in _step_output_error_checked_user_event_sequence
+    for user_event in user_event_sequence:
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py:88: in _process_asset_results_to_events
+    for user_event in user_event_sequence:
+.venv\Lib\site-packages\dagster\_core\execution\plan\compute.py:188: in execute_core_compute
+    for step_output in _yield_compute_results(step_context, inputs, compute_fn, compute_context):
+.venv\Lib\site-packages\dagster\_core\execution\plan\compute.py:157: in _yield_compute_results
+    for event in iterate_with_context(
+.venv\Lib\site-packages\dagster\_utils\__init__.py:392: in iterate_with_context
+    with context_fn():
+C:\Users\dat\AppData\Local\Programs\Python\Python311\Lib\contextlib.py:158: in __exit__
+    self.gen.throw(typ, value, traceback)
+.venv\Lib\site-packages\dagster\_core\execution\plan\utils.py:87: in op_execution_error_boundary
+    raise error_cls(
+E   dagster._core.errors.DagsterExecutionStepExecutionError: Error occurred while executing op "published_financial_marts":
+
+During handling of the above exception, another exception occurred:
+tests\unit\test_arch06_automation.py:563: in test_published_financial_marts_auto_sync_never_wipes_ml_scores
+    res_retrain = dg.materialize(
+.venv\Lib\site-packages\dagster\_core\definitions\materialize.py:109: in materialize
+    ).execute_in_process(
+.venv\Lib\site-packages\dagster\_core\definitions\job_definition.py:822: in execute_in_process
+    return core_execute_in_process(
+.venv\Lib\site-packages\dagster\_core\execution\execute_in_process.py:157: in core_execute_in_process
+    event_list = list(execute_run_iterable)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv\Lib\site-packages\dagster\_core\execution\api.py:873: in __iter__
+    yield from self.iterator(
+.venv\Lib\site-packages\dagster\_core\execution\api.py:742: in job_execution_iterator
+    for event in job_context.executor.execute(job_context, execution_plan):
+.venv\Lib\site-packages\dagster\_core\executor\in_process.py:71: in execute
+    yield from iter(
+.venv\Lib\site-packages\dagster\_core\execution\api.py:873: in __iter__
+    yield from self.iterator(
+.venv\Lib\site-packages\dagster\_core\executor\in_process.py:28: in inprocess_execution_iterator
+    yield from inner_plan_execution_iterator(
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py:85: in inner_plan_execution_iterator
+    for step_event in check.generator(dagster_event_sequence_for_step(step_context)):
+.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py:316: in dagster_event_sequence_for_step
+    raise dagster_user_error.user_exception
+.venv\Lib\site-packages\dagster\_core\execution\plan\utils.py:57: in op_execution_error_boundary
+    yield
+.venv\Lib\site-packages\dagster\_utils\__init__.py:394: in iterate_with_context
+    next_output = next(iterator)
+                  ^^^^^^^^^^^^^^
+.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py:136: in _coerce_op_compute_fn_to_iterator
+    result = invoke_compute_fn(
+.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py:116: in invoke_compute_fn
+    return fn(context, **args_to_pass) if context_arg_provided else fn(**args_to_pass)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\orchestration\assets.py:1105: in published_financial_marts
+    bundle = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1758: in run_incremental_analytics_transform
+    ) = _train_ml_with_bundle(
+src\finintel\transform\incremental.py:1221: in _train_ml_with_bundle
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:948: in train_distress_model
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:1009: in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:642: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+---------------------------- Captured stderr call -----------------------------
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - RUN_START - Started execution of run for "__ephemeral_asset_job__".
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - ENGINE_EVENT - Executing steps in process (pid: 2632)
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - RESOURCE_INIT_STARTED - Starting initialization of resources [io_manager, paths, state, storage].
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - RESOURCE_INIT_SUCCESS - Finished initialization of resources [io_manager, paths, state, storage].
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - LOGS_CAPTURED - Capturing logs for process (pid: 2632).
+2026-12-01 11:15:01 +0700 - dagster - DEBUG - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - published_financial_marts - STEP_START - Started execution of step "published_financial_marts".
+2026-12-01 11:15:03 +0700 - dagster - ERROR - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - published_financial_marts - STEP_FAILURE - Execution of step "published_financial_marts" failed.
+
+dagster._core.errors.DagsterExecutionStepExecutionError: Error occurred while executing op "published_financial_marts"::
+
+finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+
+Stack Trace:
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\utils.py", line 57, in op_execution_error_boundary
+    yield
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_utils\__init__.py", line 394, in iterate_with_context
+    next_output = next(iterator)
+                  ^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py", line 136, in _coerce_op_compute_fn_to_iterator
+    result = invoke_compute_fn(
+             ^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py", line 116, in invoke_compute_fn
+    return fn(context, **args_to_pass) if context_arg_provided else fn(**args_to_pass)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\orchestration\assets.py", line 1105, in published_financial_marts
+    bundle = run_incremental_analytics_transform(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\transform\incremental.py", line 1758, in run_incremental_analytics_transform
+    ) = _train_ml_with_bundle(
+        ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\transform\incremental.py", line 1221, in _train_ml_with_bundle
+    training = train_distress_model(
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 948, in train_distress_model
+    trained = train_distress_model(
+              ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 1009, in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 642, in _build_inner_oof_folds
+    raise InsufficientModelData(
+
+2026-12-01 11:15:03 +0700 - dagster - ERROR - __ephemeral_asset_job__ - 4e623c33-c2df-49b9-b52b-b1f8d174fc31 - 2632 - RUN_FAILURE - Execution of run for "__ephemeral_asset_job__" failed. An exception was thrown during execution.
+
+finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+
+Stack Trace:
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\api.py", line 742, in job_execution_iterator
+    for event in job_context.executor.execute(job_context, execution_plan):
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\executor\in_process.py", line 71, in execute
+    yield from iter(
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\api.py", line 873, in __iter__
+    yield from self.iterator(
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\executor\in_process.py", line 28, in inprocess_execution_iterator
+    yield from inner_plan_execution_iterator(
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py", line 85, in inner_plan_execution_iterator
+    for step_event in check.generator(dagster_event_sequence_for_step(step_context)):
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py", line 316, in dagster_event_sequence_for_step
+    raise dagster_user_error.user_exception
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\utils.py", line 57, in op_execution_error_boundary
+    yield
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_utils\__init__.py", line 394, in iterate_with_context
+    next_output = next(iterator)
+                  ^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py", line 136, in _coerce_op_compute_fn_to_iterator
+    result = invoke_compute_fn(
+             ^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute_generator.py", line 116, in invoke_compute_fn
+    return fn(context, **args_to_pass) if context_arg_provided else fn(**args_to_pass)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\orchestration\assets.py", line 1105, in published_financial_marts
+    bundle = run_incremental_analytics_transform(
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\transform\incremental.py", line 1758, in run_incremental_analytics_transform
+    ) = _train_ml_with_bundle(
+        ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\transform\incremental.py", line 1221, in _train_ml_with_bundle
+    training = train_distress_model(
+               ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 948, in train_distress_model
+    trained = train_distress_model(
+              ^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 1009, in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\ml\supervised\train.py", line 642, in _build_inner_oof_folds
+    raise InsufficientModelData(
+
+The above exception occurred during handling of the following exception:
+dagster._core.errors.DagsterExecutionStepExecutionError: Error occurred while executing op "published_financial_marts":
+
+Stack Trace:
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_plan.py", line 243, in dagster_event_sequence_for_step
+    yield from check.generator(step_events)
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py", line 505, in core_dagster_event_sequence_for_step
+    for user_event in _step_output_error_checked_user_event_sequence(
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py", line 184, in _step_output_error_checked_user_event_sequence
+    for user_event in user_event_sequence:
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\execute_step.py", line 88, in _process_asset_results_to_events
+    for user_event in user_event_sequence:
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute.py", line 188, in execute_core_compute
+    for step_output in _yield_compute_results(step_context, inputs, compute_fn, compute_context):
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\compute.py", line 157, in _yield_compute_results
+    for event in iterate_with_context(
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_utils\__init__.py", line 392, in iterate_with_context
+    with context_fn():
+  File "C:\Users\dat\AppData\Local\Programs\Python\Python311\Lib\contextlib.py", line 158, in __exit__
+    self.gen.throw(typ, value, traceback)
+  File "D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\execution\plan\utils.py", line 87, in op_execution_error_boundary
+    raise error_cls(
+
+__ test_stress_test_def01_def05_risk01_dso_dio_cogs_clamp_and_regime_guards ___
+tests\unit\test_layer4_forensic_and_stress.py:965: in test_stress_test_def01_def05_risk01_dso_dio_cogs_clamp_and_regime_guards
+    assert wc["stressed_cfo_ttm"] == pytest.approx(146.0 * vnd, abs=1e-4)
+E   assert None == 1460000000.0 � 1.0e-04
+E     
+E     comparison failed
+E     Obtained: None
+E     Expected: 1460000000.0 � 1.0e-04
+_ test_build_ml_artifacts_scores_tt200_and_tt99_quarters_while_keeping_annual_classical_only _
+tests\unit\test_layer4_ml.py:454: in test_build_ml_artifacts_scores_tt200_and_tt99_quarters_while_keeping_annual_classical_only
+    artifacts = build_ml_artifacts(
+src\finintel\ml\tables.py:1020: in build_ml_artifacts
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:948: in train_distress_model
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:1009: in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:642: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+_______ test_ml_pipeline_guardrails_and_publishable_ml_scores_snapshot ________
+tests\unit\test_layer4_ml_supervised.py:515: in test_ml_pipeline_guardrails_and_publishable_ml_scores_snapshot
+    AnalyticsHandler(
+src\finintel\pipeline\analytics.py:230: in __call__
+    bundle = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1773: in run_incremental_analytics_transform
+    ml_artifacts = build_ml_artifacts(
+src\finintel\ml\tables.py:1020: in build_ml_artifacts
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:948: in train_distress_model
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:1009: in train_distress_model
+    oof_strategy, inner_folds = _build_inner_oof_folds(train, y_train)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\finintel\ml\supervised\train.py:642: in _build_inner_oof_folds
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Insufficient purged temporal history; shuffled/grouped CV is forbidden.
+_________ test_p1_1_explain_float32_tolerance_and_two_way_incremental _________
+tests\unit\test_layer4_ml_supervised.py:2325: in test_p1_1_explain_float32_tolerance_and_two_way_incremental
+    trained = train_distress_model(
+src\finintel\ml\supervised\train.py:864: in train_distress_model
+    raise ContractViolationError(
+E   finintel.exceptions.ContractViolationError: Supervised inputs require corporate regime and the Altman baseline feature.
+_________ test_20_threads_200_concurrent_requests_and_shutdown_close __________
+tests\unit\test_layer5_fastapi_serving.py:1015: in test_20_threads_200_concurrent_requests_and_shutdown_close
+    assert len(close_calls) == 0
+E   assert 1 == 0
+E    +  where 1 = len([True])
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1161\test_20_threads_200_concurrent0\data (ContractViolationError).
+__________ test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts ___________
+tests\unit\test_option_b_incremental_transform.py:1139: in test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts
+    bundle_two_way = run_incremental_analytics_transform(
+src\finintel\transform\incremental.py:1773: in run_incremental_analytics_transform
+    ml_artifacts = build_ml_artifacts(
+src\finintel\ml\tables.py:1020: in build_ml_artifacts
+    training = train_distress_model(
+src\finintel\ml\supervised\train.py:1044: in train_distress_model
+    raise InsufficientModelData(
+E   finintel.ml.unsupervised.InsufficientModelData: Calibration must follow maturity of early-stopping labels.
+___________________ test_d3_annual_broad_coverage_filtering ___________________
+tests\unit\test_phase2_audit_remediation.py:208: in test_d3_annual_broad_coverage_filtering
+    assert r_scr.json()["period_end_date"] == "2025-12-31"
+E   AssertionError: assert '2026-06-30' == '2025-12-31'
+E     
+E     - 2025-12-31
+E     + 2026-06-30
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1161\test_d3_annual_broad_coverage_0\data_root (ContractViolationError).
+___________ test_d8_near_zero_denominator_guards_layer4_and_layer5 ____________
+tests\unit\test_phase2_audit_remediation.py:673: in test_d8_near_zero_denominator_guards_layer4_and_layer5
+    assert stressed["stressed_borrowing_cost_ttm"] == pytest.approx(12_340_000.0)
+E   assert None == 12340000.0 � 12.34
+E     
+E     comparison failed
+E     Obtained: None
+E     Expected: 12340000.0 � 12.34
+_________ test_composite_etag_freshness_dtd_query_guard_and_sanitizer _________
+tests\unit\test_serving_latency_budget.py:267: in test_composite_etag_freshness_dtd_query_guard_and_sanitizer
+    assert overlay.latest_valuation.dtd_flag == "VALID"
+E   AssertionError: assert 'MISSING_DEBT_DATA' == 'VALID'
+E     
+E     - VALID
+E     + MISSING_DEBT_DATA
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1161\test_composite_etag_freshness_0\data (ContractViolationError).
+__________ test_v1_screener_export_full_dataset_bom_headers_and_etag __________
+tests\unit\test_ui05_screener_export.py:230: in test_v1_screener_export_full_dataset_bom_headers_and_etag
+    assert r_page.json()["total"] == 240
+E   assert 0 == 240
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1161\test_v1_screener_export_full_d0\data (ContractViolationError).
+______ test_v1_screener_export_filter_sort_parity_and_formula_injection _______
+tests\unit\test_ui05_screener_export.py:271: in test_v1_screener_export_filter_sort_parity_and_formula_injection
+    assert len(rows_all) == 160
+E   assert 0 == 160
+E    +  where 0 = len([])
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=C:\Users\dat\AppData\Local\Temp\pytest-of-dat\pytest-1161\test_v1_screener_export_filter0\data (ContractViolationError).
+___________________ test_v2_market_overlay_real_fpt_and_hbc ___________________
+tests\unit\test_ui09b_serving_overlay.py:603: in test_v2_market_overlay_real_fpt_and_hbc
+    assert r_fpt.status_code == 200
+E   assert 404 == 200
+E    +  where 404 = <Response [404 Not Found]>.status_code
+------------------------------ Captured log call ------------------------------
+WARNING  finintel.serving.dependencies:dependencies.py:504 Startup DuckLake pointer reconciliation skipped (ContractViolationError).
+WARNING  finintel.serving.dependencies:dependencies.py:514 Boot guard: published data is not ready under data_root=D:\KiCuoiCung\DATN\financial-intelligence\data\live_fhsc_universe_full (ContractViolationError).
+__________ test_tt99_mrm_gate_verdicts_boundaries_and_nan_inf_guard ___________
+tests\unit\test_v3_compliance_mrm.py:228: in test_tt99_mrm_gate_verdicts_boundaries_and_nan_inf_guard
+    assert rep_nan.verdict == TT99GateVerdict.DRIFT_BREACH
+E   AssertionError: assert <TT99GateVerd...DRIFT_BREACH'> == <TT99GateVerd...READY_FOR_GA'>
+E     
+E     - READY_FOR_GA
+E     + DRIFT_BREACH
+____ test_fx_stress_test_zero_regression_exact_math_and_null_preservation _____
+tests\unit\test_v3_fx_stress_bonds.py:527: in test_fx_stress_test_zero_regression_exact_math_and_null_preservation
+    ???
+E   assert 103333333333.33333 == 200000000000.0 � 2.0e+05
+E     
+E     comparison failed
+E     Obtained: 103333333333.33333
+E     Expected: 200000000000.0 � 2.0e+05
+____ test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence ____
+tests\unit\test_serving_api.py:123: in test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence
+    assert parsed.walk_forward.test_years == [2021, 2022, 2023, 2024, 2025]
+E   assert [2025] == [2021, 2022, 2023, 2024, 2025]
+E     
+E     At index 0 diff: 2025 != 2021
+E     Right contains 4 more items, first extra item: 2022
+E     Use -v to get more diff
+_ test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat _
+tests\unit\test_serving_api.py:242: in test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat
+    & (pl.col("period_type") == "QUARTER")
+E   assert 0 == 1
+============================== warnings summary ===============================
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\dagster\_core\decorator_utils.py:232: BetaWarning: Parameter `backfill_policy` of function `asset` is currently in beta, and may have breaking changes in minor version releases, with behavior changes in patch releases.
+    return fn(*args, **kwargs)
+
+.venv\Lib\site-packages\fastapi\testclient.py:1
+  D:\KiCuoiCung\DATN\financial-intelligence\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/unit/test_phase2_audit_remediation.py::test_d3_annual_broad_coverage_filtering
+tests/unit/test_phase2_audit_remediation.py::test_d3_annual_broad_coverage_filtering
+tests/unit/test_phase2_audit_remediation.py::test_d3_annual_broad_coverage_filtering
+tests/unit/test_ui05_screener_export.py::test_v1_screener_export_full_dataset_bom_headers_and_etag
+  D:\KiCuoiCung\DATN\financial-intelligence\src\finintel\serving\cache.py:191: DeprecationWarning: Call to deprecated setex. (Use 'set' instead.) -- Deprecated since version 2.6.12.
+    self._client.setex(key, ttl, payload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/unit/test_arch06_automation.py::test_ml_cadence_decoupled_retrain_vs_incremental_scoring
+FAILED tests/unit/test_arch06_automation.py::test_published_financial_marts_auto_sync_never_wipes_ml_scores
+FAILED tests/unit/test_layer4_forensic_and_stress.py::test_stress_test_def01_def05_risk01_dso_dio_cogs_clamp_and_regime_guards
+FAILED tests/unit/test_layer4_ml.py::test_build_ml_artifacts_scores_tt200_and_tt99_quarters_while_keeping_annual_classical_only
+FAILED tests/unit/test_layer4_ml_supervised.py::test_ml_pipeline_guardrails_and_publishable_ml_scores_snapshot
+FAILED tests/unit/test_layer4_ml_supervised.py::test_p1_1_explain_float32_tolerance_and_two_way_incremental
+FAILED tests/unit/test_layer5_fastapi_serving.py::test_20_threads_200_concurrent_requests_and_shutdown_close
+FAILED tests/unit/test_option_b_incremental_transform.py::test_ml_disabled_vs_enabled_guardrails_and_pit_artifacts
+FAILED tests/unit/test_phase2_audit_remediation.py::test_d3_annual_broad_coverage_filtering
+FAILED tests/unit/test_phase2_audit_remediation.py::test_d8_near_zero_denominator_guards_layer4_and_layer5
+FAILED tests/unit/test_serving_latency_budget.py::test_composite_etag_freshness_dtd_query_guard_and_sanitizer
+FAILED tests/unit/test_ui05_screener_export.py::test_v1_screener_export_full_dataset_bom_headers_and_etag
+FAILED tests/unit/test_ui05_screener_export.py::test_v1_screener_export_filter_sort_parity_and_formula_injection
+FAILED tests/unit/test_ui09b_serving_overlay.py::test_v2_market_overlay_real_fpt_and_hbc
+FAILED tests/unit/test_v3_compliance_mrm.py::test_tt99_mrm_gate_verdicts_boundaries_and_nan_inf_guard
+FAILED tests/unit/test_v3_fx_stress_bonds.py::test_fx_stress_test_zero_regression_exact_math_and_null_preservation
+FAILED tests/unit/test_serving_api.py::test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence
+FAILED tests/unit/test_serving_api.py::test_stress_test_tickers_filter_single_watchlist_nonexistent_and_backward_compat
+18 failed, 24 passed, 7 warnings in 223.71s (0:03:43)

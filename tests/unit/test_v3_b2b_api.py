@@ -17,7 +17,6 @@ import pytest
 
 from finintel.analytics.tables import build_analytics_tables
 from finintel.api_gateway import (
-    InMemoryApiGatewayStore,
     SlidingWindowRateLimiter,
     generate_api_key,
     hash_api_key,
@@ -26,7 +25,9 @@ from finintel.api_gateway import (
     rotate_api_key_record,
     verify_api_key_hash,
 )
+from finintel.api_gateway._pg_store import PostgresApiGatewayStore
 from finintel.auth.dependencies import UserRole
+from finintel.auth.passwords import hash_password, sha256_hex
 from finintel.domain.compliance import CURRENT_CONSENT_POLICY_VERSION
 from finintel.storage.repository import ParquetRepository
 from finintel.storage.schemas import (
@@ -231,6 +232,18 @@ def _build_minimal_snapshot(
     active_ptr = data_root / "published" / "active_snapshot.json"
     active_ptr.parent.mkdir(parents=True, exist_ok=True)
     active_ptr.write_text(json.dumps({"snapshot_id": snapshot_id}), encoding="utf-8")
+    if (
+        os.getenv("FININTEL_STATE_PG_DSN", "").strip()
+        or os.getenv("FININTEL_APP_PG_DSN", "").strip()
+    ):
+        from finintel.pipeline.state_store import StateStore
+
+        state = StateStore(data_root=data_root)
+        state.initialize()
+        run_id = f"run-{snapshot_id}"
+        if state.get_run(run_id) is None:
+            state.start_run(run_id, "CLI_MANUAL", {}, None)
+        state.finish_run(run_id, "SUCCEEDED", snapshot_id)
     ParquetRepository(data_root=data_root)
 
 
@@ -293,8 +306,22 @@ def test_api_key_generation_hashing_and_rotation() -> None:
     assert is_well_formed_api_key(pt_live)
     assert verify_api_key_hash(pt_live, hash_live)
 
-    store = InMemoryApiGatewayStore()
+    from finintel.auth._pg_store import PostgresAppStore
+
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app_store = PostgresAppStore(app_dsn)
+    store = PostgresApiGatewayStore(app_dsn)
     uid = uuid4()
+    owner_email = f"b2b_key_{uid.hex[:8]}@finintel.vn"
+    app_store.create_user(
+        user_id=uid,
+        email=owner_email,
+        email_sha256=sha256_hex(owner_email),
+        display_name="Key Owner",
+        password_hash=hash_password("KeyOwnerPass!2026"),
+        role=UserRole.RESEARCHER,
+        consents=[],
+    )
     created = store.create_api_key(
         user_id=uid,
         name="Notebook Key",
@@ -370,31 +397,13 @@ def test_sliding_window_rate_limiter_enforces_minute_and_daily_caps() -> None:
 
 
 def test_sliding_window_rate_limiter_valkey_lua_path() -> None:
-    """V3-25: Valkey sliding-window Lua path enforces limits and revocation cache."""
+    """V3-25: Live Valkey sliding-window Lua path enforces limits and revocation cache."""
+    import redis
 
-    class _FakeRedis:
-        def __init__(self) -> None:
-            self.calls = 0
-            self.revoked: set[str] = set()
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
+    redis.Redis.from_url(valkey_url, decode_responses=True).flushdb()
 
-        def eval(self, _script: str, _numkeys: int, *_args: Any) -> list[int]:
-            self.calls += 1
-            if self.calls <= 2:
-                return [1, self.calls, self.calls, 0, 0]
-            return [0, 2, 2, 17, 1]
-
-        def delete(self, _key: str) -> None:
-            return None
-
-        def setex(self, key: str, _ttl: int, _val: str) -> None:
-            self.revoked.add(key)
-
-        def get(self, key: str) -> str | None:
-            return "1" if key in self.revoked else None
-
-    limiter = SlidingWindowRateLimiter(valkey_url="redis://localhost:6379/0")
-    fake = _FakeRedis()
-    limiter._redis_client = fake
+    limiter = SlidingWindowRateLimiter(valkey_url=valkey_url)
     kid = uuid4()
 
     d1 = limiter.check_and_consume(key_id=kid, rate_limit_per_min=2, daily_limit=10)
@@ -402,7 +411,7 @@ def test_sliding_window_rate_limiter_valkey_lua_path() -> None:
     d2 = limiter.check_and_consume(key_id=kid, rate_limit_per_min=2, daily_limit=10)
     assert d2.allowed is True and d2.remaining == 0
     d3 = limiter.check_and_consume(key_id=kid, rate_limit_per_min=2, daily_limit=10)
-    assert d3.allowed is False and d3.retry_after == 17
+    assert d3.allowed is False and (d3.retry_after or 0) >= 1
 
     limiter.mark_key_revoked("abc123")
     assert limiter.is_key_revoked_cached("abc123") is True
@@ -412,48 +421,46 @@ def _make_test_client(
     tmp_path: Path,
     *,
     role: UserRole = UserRole.RESEARCHER,
-) -> tuple[Any, Any, InMemoryApiGatewayStore, Any]:
+) -> tuple[Any, Any, PostgresApiGatewayStore, Any]:
     from contextlib import contextmanager
 
+    import psycopg
+    import redis
     from fastapi.testclient import TestClient
 
-    from finintel.auth._store import InMemoryAppStore, UserRecord
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.service import AuthService
     from finintel.serving.api import create_app
 
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
+    redis.Redis.from_url(valkey_url, decode_responses=True).flushdb()
+
     data_root = tmp_path / "data_root"
     _build_minimal_snapshot(data_root)
-    app_store = InMemoryAppStore()
-    gw_store = InMemoryApiGatewayStore()
+    app_store = PostgresAppStore(app_dsn)
+    gw_store = PostgresApiGatewayStore(app_dsn)
 
-    app = create_app(data_root=data_root, valkey_url="")
+    app = create_app(data_root=data_root, valkey_url=valkey_url)
     app.state._app_store = app_store
     app.state._api_gateway_store = gw_store
 
+    email = f"b2b_{role.value.lower()}_{uuid4().hex[:6]}@finintel.vn"
     auth_svc = AuthService(app_store)
     profile = auth_svc.register(
-        email="researcher@finintel.vn",
+        email=email,
         password="VeryStrongPassword!2026",
         display_name="Minh Researcher",
         accepted_consent_version=CURRENT_CONSENT_POLICY_VERSION.version,
         accept_account_core=True,
     )
     if role != UserRole.USER:
-        stored = app_store._users[profile.user_id]
-        app_store._users[profile.user_id] = UserRecord(
-            user_id=stored.user_id,
-            email=stored.email,
-            email_sha256=stored.email_sha256,
-            display_name=stored.display_name,
-            password_hash=stored.password_hash,
-            role=role,
-            is_active=stored.is_active,
-            email_verified_at=stored.email_verified_at,
-            failed_login_attempts=stored.failed_login_attempts,
-            locked_until=stored.locked_until,
-            created_at=stored.created_at,
-            updated_at=stored.updated_at,
-        )
+        with psycopg.connect(app_dsn) as conn:
+            conn.execute(
+                "UPDATE users SET role = %s WHERE user_id = %s",
+                (role.value, profile.user_id),
+            )
+            conn.commit()
 
     @contextmanager
     def _ctx() -> Any:
@@ -461,7 +468,7 @@ def _make_test_client(
             login_resp = client.post(
                 "/api/v3/auth/login",
                 json={
-                    "email": "researcher@finintel.vn",
+                    "email": email,
                     "password": "VeryStrongPassword!2026",
                 },
                 headers={"X-Requested-With": "FinIntel-Web"},
@@ -855,15 +862,27 @@ def test_b2b_webhooks_receive_live_alert_events_via_dispatcher() -> None:
 
     import httpx as httpx_mod
 
-    from finintel.alerts._store import InMemoryAlertStore
+    from finintel.alerts._pg_store import PostgresAlertStore
     from finintel.alerts.detector import AlertEvent, AlertEventType
     from finintel.alerts.dispatcher import AlertDispatcher
-    from finintel.api_gateway._memory_store import InMemoryApiGatewayStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel_sdk import verify_webhook_signature
 
-    alert_store = InMemoryAlertStore()
-    gw_store = InMemoryApiGatewayStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app_store = PostgresAppStore(app_dsn)
+    alert_store = PostgresAlertStore(app_dsn)
+    gw_store = PostgresApiGatewayStore(app_dsn)
     owner_id = uuid4()
+    owner_email = f"wh_owner_{owner_id.hex[:8]}@finintel.vn"
+    app_store.create_user(
+        user_id=owner_id,
+        email=owner_email,
+        email_sha256=sha256_hex(owner_email),
+        display_name="Webhook Owner",
+        password_hash=hash_password("WhOwnerPass!2026"),
+        role=UserRole.RESEARCHER,
+        consents=[],
+    )
     secret_match = "whsec_b2b_match_secret_123456"
     ep_match = gw_store.create_webhook(
         user_id=owner_id,

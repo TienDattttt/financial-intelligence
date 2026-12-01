@@ -54,11 +54,12 @@ def _key_expiry(store: StateStore) -> datetime | None:
     if supplied_key and created:
         provisioned_at = _parse_stamp(created)
         expires_at = provisioned_at + FHSC_KEY_LIFETIME
-        if store.path.exists() and (
+        if (
             entry is None
             or entry.get("key_fingerprint") != fingerprint
             or entry.get("expires_at") != expires_at.isoformat()
         ):
+            store.initialize()
             store.register_fhsc_key(supplied_key, provisioned_at)
         return expires_at
     if entry is not None and (
@@ -155,7 +156,7 @@ def _check_connection(
     store: StateStore | None = None,
     pacing_sleeper: Callable[[float], None] | None = None,
 ) -> None:
-    if store is not None and store.path.exists():
+    if store is not None:
         store.acquire_host_pacing_slot(
             _resolve_probe_host(probe),
             min_interval_seconds=DEFAULT_FHSC_MIN_INTERVAL_SECONDS,
@@ -181,8 +182,8 @@ def health_check(
     """Run the disk check for all sources and key checks before online ingestion."""
     if min_free_bytes < 0:
         raise ContractViolationError("min_free_bytes must be non-negative.")
-    store.path.parent.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(store.path.parent).free < min_free_bytes:
+    store.data_root.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(store.data_root).free < min_free_bytes:
         raise InsufficientDiskSpaceError(
             "Free disk space is below the configured minimum."
         )

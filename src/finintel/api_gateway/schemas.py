@@ -8,7 +8,6 @@ from typing import Any, Literal
 ApiScope = Literal[
     "read:derived_risk",
     "write:webhooks",
-    "read:rag",
     "read:raw_statements",
 ]
 KeyPrefixMode = Literal["res", "live"]

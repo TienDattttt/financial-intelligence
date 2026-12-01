@@ -8,19 +8,21 @@ Verified Sources:
     - OWASP SSRF Prevention Cheat Sheet (HTTPS allowlist, no redirects, bounded size/timeout):
       https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html
     - Runtime API verification in project ``.venv`` (Python 3.11.9, ``dagster==1.13.30``,
-      ``httpx==0.28.1``, ``filelock==4.2.10``):
+      ``httpx==0.28.1``, ``psycopg==3.3.9``):
       - ``dg.ConfigurableResource`` subclasses preserve overridden methods across Dagster
         execution cloning (whereas ``PrivateAttr`` is dropped on clone).
-      - ``finintel.storage.snapshot_publisher.pipeline_write_lock`` coordinates exclusively
-        with ``Runner.run`` via ``<state_dir>/pipeline.lock``.
+      - ``finintel.storage.snapshot_publisher.pipeline_write_lock`` and
+        ``StateStoreResource.pipeline_write_lock`` coordinate exclusively via PostgreSQL
+        advisory locks with ``Runner.run``.
 """
 
 import argparse
 import json
+import logging
 import math
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +32,7 @@ import httpx
 import yaml  # type: ignore[import-untyped]
 from pydantic import PrivateAttr
 
+from finintel.config import resolve_runtime_config
 from finintel.exceptions import ContractViolationError
 from finintel.ingestion.issuer_bootstrap import bootstrap_issuer_reference
 from finintel.ingestion.ssrf_guard import MAX_HTML_JSON_BYTES
@@ -48,16 +51,16 @@ from finintel.pipeline.ingest import (
     MAX_DISCLOSURE_TIMEOUT_SECONDS,
     fetch_disclosure_bytes_with_retry,
 )
-from finintel.pipeline.state_store import StateStore
+from finintel.pipeline.state_store import (
+    DEFAULT_STATE_DSN_ENV,
+    DEFAULT_STATE_SCHEMA,
+    StateStore,
+)
 from finintel.storage.curated_gc import collect_curated_garbage
 from finintel.storage.ducklake_store import (
-    CatalogDriver,
     DuckLakeStore,
-    StorageBackend,
-    StorageCatalogConfig,
     StorageConfig,
-    StorageRetentionConfig,
-    validate_sql_identifier,
+    reconcile_postgres_active_snapshot_on_startup,
 )
 from finintel.storage.object_store import ObjectStoreConfig
 from finintel.storage.repository import ParquetRepository
@@ -69,6 +72,7 @@ from finintel.storage.snapshot_publisher import (
 )
 
 TRANSFORM_STATE_FILENAME = "_transform_state.json"
+logger = logging.getLogger("finintel.orchestration.resources")
 
 
 def _resolve_under(base: Path, raw_path: str) -> Path:
@@ -150,27 +154,37 @@ class FinIntelPathsResource(dg.ConfigurableResource["FinIntelPathsResource"]):
 
 
 class StateStoreResource(dg.ConfigurableResource["StateStoreResource"]):
-    """Dagster resource wrapping ``finintel.pipeline.state_store.StateStore``."""
+    """Dagster resource wrapping ``finintel.pipeline.state_store.PostgresStateStore``."""
 
-    state_path: str = "data/metadata/state.sqlite"
+    data_root: str = "data"
+    pg_dsn_env: str = DEFAULT_STATE_DSN_ENV
+    pg_dsn: str | None = None
+    schema_name: str = DEFAULT_STATE_SCHEMA
 
-    def resolved_path(self) -> Path:
+    def resolved_data_root(self) -> Path:
         env_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
-        if env_root and self.state_path == "data/metadata/state.sqlite":
-            return (Path(env_root).resolve() / "metadata" / "state.sqlite").resolve()
-        return Path(self.state_path).resolve()
-
-    def pipeline_lock_path(self) -> Path:
-        """Return the ``pipeline.lock`` path shared with CLI ``Runner.run``."""
-        return self.resolved_path().with_name("pipeline.lock").resolve()
+        if env_root and self.data_root == "data":
+            return Path(env_root).resolve()
+        return Path(self.data_root).resolve()
 
     def get_store(self) -> StateStore:
-        return StateStore(self.resolved_path())
+        return StateStore(
+            dsn=self.pg_dsn,
+            data_root=self.resolved_data_root(),
+            schema=self.schema_name,
+            dsn_env=self.pg_dsn_env,
+        )
 
     def initialize(self) -> StateStore:
         store = self.get_store()
         store.initialize()
         return store
+
+    def pipeline_write_lock(
+        self, *, timeout: float = DEFAULT_PIPELINE_LOCK_TIMEOUT
+    ) -> AbstractContextManager[None]:
+        """Acquire the distributed PostgreSQL ``pipeline_write`` advisory lock."""
+        return self.get_store().advisory_lock("pipeline_write", timeout=timeout)
 
 
 class StorageResource(dg.ConfigurableResource["StorageResource"]):
@@ -178,7 +192,6 @@ class StorageResource(dg.ConfigurableResource["StorageResource"]):
 
     backend: str | None = None
     catalog_driver: str | None = None
-    catalog_sqlite_path: str | None = None
     postgres_dsn_env: str | None = None
     lakehouse_data_path: str | None = None
     catalog_alias: str | None = None
@@ -202,167 +215,25 @@ class StorageResource(dg.ConfigurableResource["StorageResource"]):
 
     def resolve_storage_config(self, paths: FinIntelPathsResource) -> StorageConfig:
         """Resolve effective ``StorageConfig`` from ``settings.yaml`` plus explicit overrides."""
+        from finintel.transform.publish_service import resolve_effective_storage_config
+
         settings = paths.load_settings_dict()
         raw_storage = settings.get("storage")
-        if raw_storage is not None and not isinstance(raw_storage, Mapping):
-            raise ContractViolationError("settings.yaml 'storage' must be a mapping.")
-        effective_raw_storage: Mapping[str, object] | None = raw_storage
-        default_data_root = (paths.resolved_project_root() / "data").resolve()
-        resolved_data_root = paths.resolved_data_root()
-        if isinstance(raw_storage, Mapping) and (
-            bool(os.getenv("FININTEL_DATA_ROOT", "").strip())
-            or resolved_data_root != default_data_root
-        ):
-            rebased = dict(raw_storage)
-            if rebased.get("data_path") == "../data/lakehouse/data" or bool(
-                os.getenv("FININTEL_DATA_ROOT", "").strip()
-            ):
-                rebased.pop("data_path", None)
-            raw_cat_obj = rebased.get("catalog")
-            if isinstance(raw_cat_obj, Mapping):
-                cat_copy = dict(raw_cat_obj)
-                if cat_copy.get(
-                    "sqlite_path"
-                ) == "../data/metadata/ducklake_catalog.sqlite" or bool(
-                    os.getenv("FININTEL_DATA_ROOT", "").strip()
-                ):
-                    cat_copy.pop("sqlite_path", None)
-                rebased["catalog"] = cat_copy
-            effective_raw_storage = rebased
-
-        base = StorageConfig.from_mapping(
-            effective_raw_storage,
+        return resolve_effective_storage_config(
+            raw_storage if isinstance(raw_storage, Mapping) else None,
             config_dir=paths.resolved_config_dir(),
-            data_root=resolved_data_root,
-        )
-
-        pg_env_override = os.getenv("FININTEL_DUCKLAKE_PG_DSN_ENV", "").strip()
-        pg_env = (
-            self.postgres_dsn_env.strip()
-            if self.postgres_dsn_env is not None
-            else (pg_env_override or base.catalog.postgres_dsn_env)
-        )
-        if not pg_env:
-            raise ContractViolationError(
-                "StorageResource.postgres_dsn_env must be non-empty."
-            )
-
-        env_driver = os.getenv("FININTEL_DUCKLAKE_CATALOG_DRIVER", "").strip().lower()
-        effective_driver: CatalogDriver
-        if self.catalog_driver is None:
-            if env_driver:
-                if env_driver not in ("sqlite", "postgres"):
-                    raise ContractViolationError(
-                        "FININTEL_DUCKLAKE_CATALOG_DRIVER must be 'sqlite' or 'postgres'."
-                    )
-                effective_driver = "postgres" if env_driver == "postgres" else "sqlite"
-            elif os.getenv(pg_env, "").strip():
-                effective_driver = "postgres"
-            else:
-                effective_driver = base.catalog.driver
-        elif self.catalog_driver in ("sqlite", "postgres"):
-            effective_driver = (
-                "postgres" if self.catalog_driver == "postgres" else "sqlite"
-            )
-        else:
-            raise ContractViolationError(
-                "StorageResource.catalog_driver must be 'sqlite' or 'postgres'."
-            )
-
-        env_backend = os.getenv("FININTEL_STORAGE_BACKEND", "").strip().lower()
-        effective_backend: StorageBackend
-        if self.backend is None:
-            if env_backend:
-                if env_backend not in ("ducklake", "parquet"):
-                    raise ContractViolationError(
-                        "FININTEL_STORAGE_BACKEND must be 'ducklake' or 'parquet'."
-                    )
-                effective_backend = (
-                    "ducklake" if env_backend == "ducklake" else "parquet"
-                )
-            elif effective_driver == "postgres":
-                effective_backend = "ducklake"
-            else:
-                effective_backend = base.backend
-        elif self.backend in ("ducklake", "parquet"):
-            effective_backend = "ducklake" if self.backend == "ducklake" else "parquet"
-        else:
-            raise ContractViolationError(
-                f"StorageResource.backend must be 'ducklake' or 'parquet', got {self.backend!r}."
-            )
-
-        sqlite_path = (
-            _resolve_under(paths.resolved_project_root(), self.catalog_sqlite_path)
-            if self.catalog_sqlite_path is not None
-            else base.catalog.sqlite_path
-        )
-
-        lake_data = (
-            _resolve_under(paths.resolved_project_root(), self.lakehouse_data_path)
-            if self.lakehouse_data_path is not None
-            else base.data_path
-        )
-        alias = (
-            validate_sql_identifier(self.catalog_alias, label="catalog_alias")
-            if self.catalog_alias is not None
-            else base.catalog_alias
-        )
-
-        keep_snaps = (
-            self.keep_snapshots
-            if self.keep_snapshots is not None
-            else base.retention.keep_snapshots
-        )
-        min_age = (
-            self.min_snapshot_age_seconds
-            if self.min_snapshot_age_seconds is not None
-            else base.retention.min_snapshot_age_seconds
-        )
-        curated_keep = (
-            self.curated_keep_runs
-            if self.curated_keep_runs is not None
-            else base.retention.curated_keep_runs
-        )
-        if keep_snaps < 2:
-            raise ContractViolationError("keep_snapshots must be >= 2.")
-        if min_age < 0:
-            raise ContractViolationError("min_snapshot_age_seconds must be >= 0.")
-        if curated_keep < 1:
-            raise ContractViolationError("curated_keep_runs must be >= 1.")
-
-        publish_unmapped = (
-            self.publish_unmapped
-            if self.publish_unmapped is not None
-            else base.publish_unmapped
-        )
-        override_data_path = (
-            self.override_data_path
-            if self.override_data_path is not None
-            else base.override_data_path
-        )
-
-        env_object_store = ObjectStoreConfig.from_env()
-        effective_object_store = (
-            env_object_store if env_object_store.is_remote else base.object_store
-        )
-
-        return StorageConfig(
-            backend=effective_backend,
-            catalog=StorageCatalogConfig(
-                driver=effective_driver,
-                sqlite_path=sqlite_path,
-                postgres_dsn_env=pg_env,
-            ),
-            data_path=lake_data,
-            catalog_alias=alias,
-            retention=StorageRetentionConfig(
-                keep_snapshots=keep_snaps,
-                min_snapshot_age_seconds=min_age,
-                curated_keep_runs=curated_keep,
-            ),
-            publish_unmapped=publish_unmapped,
-            override_data_path=override_data_path,
-            object_store=effective_object_store,
+            data_root=paths.resolved_data_root(),
+            project_root=paths.resolved_project_root(),
+            backend=self.backend,
+            catalog_driver=self.catalog_driver,
+            postgres_dsn_env=self.postgres_dsn_env,
+            lakehouse_data_path=self.lakehouse_data_path,
+            catalog_alias=self.catalog_alias,
+            keep_snapshots=self.keep_snapshots,
+            min_snapshot_age_seconds=self.min_snapshot_age_seconds,
+            curated_keep_runs=self.curated_keep_runs,
+            publish_unmapped=self.publish_unmapped,
+            override_data_path=self.override_data_path,
         )
 
     def build_repository(self, paths: FinIntelPathsResource) -> ParquetRepository:
@@ -370,7 +241,6 @@ class StorageResource(dg.ConfigurableResource["StorageResource"]):
         cfg = self.resolve_storage_config(paths)
         return ParquetRepository(
             data_root=paths.resolved_data_root(),
-            catalog_path=cfg.catalog.sqlite_path,
             lakehouse_data_path=cfg.data_path,
             catalog_alias=cfg.catalog_alias,
             catalog_driver=cfg.catalog.driver,
@@ -428,12 +298,11 @@ class StorageResource(dg.ConfigurableResource["StorageResource"]):
         state_store: StateStore,
         paths: FinIntelPathsResource,
     ) -> dict[str, object]:
-        """Acquire ``pipeline.lock`` and execute backend maintenance + curated GC."""
+        """Acquire the PostgreSQL ``pipeline_write`` advisory lock and run maintenance + GC."""
         cfg = self.resolve_storage_config(paths)
         timeout = self.resolve_lock_timeout()
-        lock_path = state_store.path.with_name("pipeline.lock")
 
-        with pipeline_write_lock(lock_path, timeout=timeout):
+        with pipeline_write_lock(state_store, timeout=timeout):
             recovered_interrupted_runs = state_store.recover_interrupted_runs()
             unpromoted_snapshots: list[dict[str, object]] = []
             warnings: list[str] = []
@@ -445,26 +314,17 @@ class StorageResource(dg.ConfigurableResource["StorageResource"]):
 
             backend_result: dict[str, object]
             if cfg.backend == "ducklake":
-                if (
-                    cfg.catalog.driver == "sqlite"
-                    and not cfg.catalog.sqlite_path.is_file()
-                ):
-                    backend_result = {
-                        "skipped": True,
-                        "reason": "ducklake_catalog_not_initialized",
-                    }
-                else:
-                    store = DuckLakeStore.from_config(cfg, state_store=state_store)
-                    unpromoted_snapshots = store.reconcile_unpromoted_snapshots()
-                    if unpromoted_snapshots:
-                        snap_ids = [
-                            str(item.get("snapshot_id", ""))
-                            for item in unpromoted_snapshots
-                        ]
-                        warnings.append(
-                            f"Detected {len(unpromoted_snapshots)} unpromoted DuckLake snapshot(s): {', '.join(snap_ids)}."
-                        )
-                    backend_result = store.maintain()
+                store = DuckLakeStore.from_config(cfg, state_store=state_store)
+                unpromoted_snapshots = store.reconcile_unpromoted_snapshots()
+                if unpromoted_snapshots:
+                    snap_ids = [
+                        str(item.get("snapshot_id", ""))
+                        for item in unpromoted_snapshots
+                    ]
+                    warnings.append(
+                        f"Detected {len(unpromoted_snapshots)} unpromoted DuckLake snapshot(s): {', '.join(snap_ids)}."
+                    )
+                backend_result = store.maintain()
             else:
                 publisher = SnapshotPublisher(
                     paths.resolved_data_root() / "published" / "snapshots",
@@ -812,11 +672,11 @@ def bootstrap_dagster_instance(
     pool_limits: Mapping[str, int] | None = None,
     prune_removed: bool = False,
 ) -> dict[str, object]:
-    """Bootstrap Dagster instance concurrency pools and corporate ticker partitions (H-03).
+    """Bootstrap Dagster instance concurrency pools, partitions, and snapshot pointer reconciliation (H-03).
 
-    Intended to run against both SQLite and fresh Tier-1 PostgreSQL (``dagster_state``)
-    instances so ``fhsc_api_pool=1`` and ``public_disclosure_pool=3`` are always persisted
-    in ``event_logs`` before any Dagster daemon/sensor launches runs.
+    Intended for Tier-1 PostgreSQL (``dagster_state``) instances so ``fhsc_api_pool=1``,
+    ``public_disclosure_pool=3``, and ``pipeline_write_pool=1`` are persisted before
+    any Dagster daemon or sensor launches runs.
     """
     from finintel.orchestration.partitions import (
         configure_concurrency_pools,
@@ -852,10 +712,28 @@ def bootstrap_dagster_instance(
             prune_removed=prune_removed,
         )
 
+    reconciled: list[dict[str, object]] = []
+    try:
+        runtime_cfg = resolve_runtime_config()
+        if runtime_cfg.backend != "parquet":
+            reconciled = reconcile_postgres_active_snapshot_on_startup(
+                data_path=runtime_cfg.lakehouse_data_path,
+                catalog_alias=runtime_cfg.catalog_alias,
+                postgres_dsn_env=runtime_cfg.postgres_dsn_env,
+                object_store=ObjectStoreConfig.from_env(),
+                read_only_catalog=False,
+            )
+    except Exception as exc:
+        logger.warning(
+            "Startup DuckLake pointer reconciliation skipped during Dagster bootstrap: %s",
+            type(exc).__name__,
+        )
+
     return {
         "dagster_home": resolved_home.as_posix(),
         "pool_limits": applied_pools,
         "synced_partitions_count": len(synced_tickers),
+        "reconciled_unpromoted_snapshots": reconciled,
     }
 
 
@@ -908,14 +786,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     issuers_path = args.issuers_path or paths.resolved_issuers_path()
     universe_path = args.universe_tickers_path or DEFAULT_UNIVERSE_TICKERS_PATH
     if not issuers_path.is_file():
-        lock_path = StateStoreResource().pipeline_lock_path()
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with pipeline_write_lock(lock_path):
+        state_res = StateStoreResource()
+        with state_res.pipeline_write_lock():
             if not issuers_path.is_file():
                 bootstrap_issuer_reference(
                     issuers_path,
                     tickers=load_universe_tickers_yaml(universe_path),
-                    state=StateStoreResource().get_store(),
+                    state=state_res.initialize(),
                     archived_catalog=args.issuer_catalog,
                     archive_as_of=args.issuer_catalog_as_of,
                 )

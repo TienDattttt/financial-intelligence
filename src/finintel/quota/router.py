@@ -1,16 +1,12 @@
-"""FastAPI router for ``/api/v3/quota/me`` and ``/api/v3/ops/quota/system-budget`` (V3-19/V3-21)."""
+"""FastAPI router for ``/api/v3/quota/me`` (V3-19)."""
 
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from finintel.auth.dependencies import (
-    AuthenticatedUser,
-    UserRole,
-    get_optional_user,
-    require_role,
-)
+from finintel.auth.dependencies import get_optional_user
 from finintel.quota.guard import (
+    QuotaBackendUnavailableError,
     QuotaGuard,
     ValkeyBackedQuotaStore,
     get_default_quota_store,
@@ -37,26 +33,26 @@ def create_quota_router(
     *,
     get_quota_guard: Callable[[], QuotaGuard],
 ) -> "APIRouter":
-    """Build standalone FastAPI router for Fair-Use Quota status & Ops system budget."""
-    from fastapi import APIRouter, Depends, Request
+    """Build standalone FastAPI router for Fair-Use Quota status."""
+    from fastapi import APIRouter, HTTPException, Request
 
-    QuotaMeterStatus, MyQuotaResponse, SystemBudgetResponse = build_quota_schemas()
+    QuotaMeterStatus, MyQuotaResponse = build_quota_schemas()
     router = APIRouter(tags=["v3-quota"])
 
     @router.get("/api/v3/quota/me", response_model=MyQuotaResponse)
     def get_my_quota(request: Request) -> Any:
         user = get_optional_user(request)
         guard = get_quota_guard()
-        snap = guard.get_user_status(user=user)
+        try:
+            snap = guard.get_user_status(user=user)
+        except QuotaBackendUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=exc.detail) from None
         return MyQuotaResponse(
             authenticated=snap.authenticated,
             role=snap.role,
             quota_date=snap.quota_date,
             timezone="Asia/Ho_Chi_Minh",
             reset_at=snap.reset_at,
-            cross_border_rag_consent=snap.cross_border_rag_consent,
-            circuit_breaker_open=snap.circuit_breaker_open,
-            circuit_breaker_reopen_at=snap.circuit_breaker_reopen_at,
             meters=[
                 QuotaMeterStatus(
                     meter=m.meter,
@@ -68,29 +64,6 @@ def create_quota_router(
                 )
                 for m in snap.meters
             ],
-        )
-
-    @router.get(
-        "/api/v3/ops/quota/system-budget",
-        response_model=SystemBudgetResponse,
-    )
-    def get_system_budget(
-        _ops_user: AuthenticatedUser = Depends(require_role(UserRole.INTERNAL_OPS)),
-    ) -> Any:
-        guard = get_quota_guard()
-        budget = guard.get_system_budget()
-        return SystemBudgetResponse(
-            budget_date=budget.budget_date,
-            timezone="Asia/Ho_Chi_Minh",
-            reset_at=budget.reset_at,
-            gemini_requests_used=budget.gemini_requests_used,
-            gemini_requests_cap=budget.gemini_requests_cap,
-            gemini_utilization_ratio=budget.gemini_utilization_ratio,
-            circuit_breaker_ratio=budget.circuit_breaker_ratio,
-            circuit_breaker_open=budget.circuit_breaker_open,
-            vision_pages_used=budget.vision_pages_used,
-            vision_pages_cap=budget.vision_pages_cap,
-            vision_pages_remaining=budget.vision_pages_remaining,
         )
 
     return router
@@ -114,14 +87,12 @@ def mount_quota_router(
             )
         ).strip() or None
         resolved_pg = os.getenv("FININTEL_APP_PG_DSN", "").strip() or None
-        if resolved_valkey or resolved_pg:
+        if resolved_pg is not None:
             guard = QuotaGuard(
                 ValkeyBackedQuotaStore(valkey_url=resolved_valkey, pg_dsn=resolved_pg)
             )
         else:
-            from finintel.quota.guard import InMemoryQuotaStore
-
-            guard = QuotaGuard(InMemoryQuotaStore())
+            guard = QuotaGuard(ValkeyBackedQuotaStore(valkey_url=resolved_valkey))
     else:
         guard = quota_guard
 

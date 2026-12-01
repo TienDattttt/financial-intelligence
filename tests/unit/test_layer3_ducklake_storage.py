@@ -1,4 +1,4 @@
-"""TDD tests for Layer 3 DuckLake storage, ReadWriteLock, pushdown, recovery, and Curated GC.
+"""TDD tests for Layer 3 DuckLake storage, PostgreSQL advisory RWLock, pushdown, recovery, and Curated GC.
 
 Verified Sources:
 - DuckLake Official Documentation: https://ducklake.select/docs/stable/
@@ -9,7 +9,8 @@ Verified Sources:
 - DuckDB Parquet Tips & Secrets Manager Docs:
   https://duckdb.org/docs/stable/data/parquet/tips
   https://duckdb.org/docs/stable/configuration/secrets_manager
-- filelock ReadWriteLock Docs: https://py-filelock.readthedocs.io/
+- PostgreSQL Official Documentation — Advisory Locks:
+  https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS
 - Gate B0 Measured Evidence: docs/evidence/option_b_spike_report.json
 """
 
@@ -24,11 +25,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any, Literal, cast
 
 import duckdb
 import polars as pl
 import pytest
-from filelock import FileLock
 
 from finintel.exceptions import ContractViolationError
 from finintel.pipeline.cli import load_settings
@@ -55,6 +56,8 @@ from finintel.storage import (
 from finintel.storage.ducklake_store import (
     build_postgres_secret_statements,
     ensure_ducklake_attached,
+    reconcile_postgres_active_snapshot_on_startup,
+    upsert_postgres_active_snapshot,
 )
 from finintel.storage.manifest_export import build_latest_facts_table
 from finintel.storage.schemas import (
@@ -231,10 +234,9 @@ def _make_ducklake_env(
     min_snapshot_age_seconds: int = 0,
 ) -> tuple[Path, StateStore, DuckLakeStore]:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
         keep_snapshots=keep_snapshots,
@@ -278,7 +280,7 @@ def _publish_ducklake_version(
 
 
 # ---------------------------------------------------------------------------
-# 1. Zero Reader-Reader Blocking (8 threads + Windows subprocess ReadWriteLock)
+# 1. Zero Reader-Reader Blocking (8 threads + Multi-Process Postgres RWLock)
 # ---------------------------------------------------------------------------
 
 
@@ -286,7 +288,7 @@ def test_parquet_snapshot_session_allows_8_concurrent_readers_without_blocking(
     tmp_path: Path,
 ) -> None:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-1", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(
@@ -352,51 +354,47 @@ def test_ducklake_snapshot_session_allows_8_concurrent_readers_without_blocking(
     assert not errors
 
 
-def test_rwlock_windows_subprocess_concurrent_readers_and_writer_exclusion(
+def test_rwlock_subprocess_concurrent_readers_and_writer_exclusion(
     tmp_path: Path,
 ) -> None:
-    lock_path = tmp_path / ".snapshots.publish.lock"
+    lock_root = tmp_path / "snapshots"
+    lock_root.mkdir(parents=True, exist_ok=True)
     ready_dir = tmp_path / "ready"
     ready_dir.mkdir()
     release_flag = tmp_path / "release.flag"
+    repo_src = str(Path(__file__).resolve().parents[2] / "src")
+    sub_env = {**os.environ, "PYTHONPATH": repo_src}
 
     reader_code = (
         "import sys, time\n"
         "from pathlib import Path\n"
-        "from filelock import ReadWriteLock\n"
+        "from finintel.storage.snapshot_publisher import snapshot_read_lock\n"
         "lock_p, ready_p, rel_p = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])\n"
-        "rw = ReadWriteLock(lock_p, is_singleton=False)\n"
-        "try:\n"
-        "    with rw.read_lock(timeout=10.0):\n"
-        "        ready_p.write_text('ok', encoding='utf-8')\n"
-        "        deadline = time.monotonic() + 15.0\n"
-        "        while not rel_p.exists():\n"
-        "            if time.monotonic() > deadline:\n"
-        "                raise TimeoutError('release_flag timeout')\n"
-        "            time.sleep(0.02)\n"
-        "finally:\n"
-        "    rw.close()\n"
+        "with snapshot_read_lock(lock_p, timeout=10.0):\n"
+        "    ready_p.write_text('ok', encoding='utf-8')\n"
+        "    deadline = time.monotonic() + 15.0\n"
+        "    while not rel_p.exists():\n"
+        "        if time.monotonic() > deadline:\n"
+        "            raise TimeoutError('release_flag timeout')\n"
+        "        time.sleep(0.02)\n"
     )
     writer_code = (
         "import json, sys, time\n"
         "from pathlib import Path\n"
-        "from filelock import ReadWriteLock, Timeout\n"
+        "from finintel.pipeline.state_store import PipelineLockTimeoutError\n"
+        "from finintel.storage.snapshot_publisher import snapshot_write_lock\n"
         "lock_p, probed_p = Path(sys.argv[1]), Path(sys.argv[2])\n"
-        "rw = ReadWriteLock(lock_p, is_singleton=False)\n"
+        "blocked = False\n"
         "try:\n"
-        "    blocked = False\n"
-        "    try:\n"
-        "        with rw.write_lock(timeout=0.0):\n"
-        "            pass\n"
-        "    except Timeout:\n"
-        "        blocked = True\n"
-        "    probed_p.write_text('ok', encoding='utf-8')\n"
-        "    t0 = time.monotonic()\n"
-        "    with rw.write_lock(timeout=10.0):\n"
-        "        elapsed = time.monotonic() - t0\n"
-        "    print(json.dumps({'blocked': blocked, 'elapsed': elapsed}), flush=True)\n"
-        "finally:\n"
-        "    rw.close()\n"
+        "    with snapshot_write_lock(lock_p, timeout=0.0):\n"
+        "        pass\n"
+        "except PipelineLockTimeoutError:\n"
+        "    blocked = True\n"
+        "probed_p.write_text('ok', encoding='utf-8')\n"
+        "t0 = time.monotonic()\n"
+        "with snapshot_write_lock(lock_p, timeout=10.0):\n"
+        "    elapsed = time.monotonic() - t0\n"
+        "print(json.dumps({'blocked': blocked, 'elapsed': elapsed}), flush=True)\n"
     )
 
     readers: list[subprocess.Popen[str]] = []
@@ -408,10 +406,11 @@ def test_rwlock_windows_subprocess_concurrent_readers_and_writer_exclusion(
                     sys.executable,
                     "-c",
                     reader_code,
-                    str(lock_path),
+                    str(lock_root),
                     str(ready_dir / f"r{idx}"),
                     str(release_flag),
                 ],
+                env=sub_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -420,7 +419,9 @@ def test_rwlock_windows_subprocess_concurrent_readers_and_writer_exclusion(
 
         deadline = time.monotonic() + 15.0
         while not all((ready_dir / f"r{idx}").exists() for idx in range(3)):
-            assert time.monotonic() < deadline, "Readers failed to enter read_lock"
+            assert time.monotonic() < deadline, (
+                "Readers failed to enter snapshot_read_lock"
+            )
             time.sleep(0.02)
 
         probed_flag = ready_dir / "writer_probed"
@@ -429,15 +430,18 @@ def test_rwlock_windows_subprocess_concurrent_readers_and_writer_exclusion(
                 sys.executable,
                 "-c",
                 writer_code,
-                str(lock_path),
+                str(lock_root),
                 str(probed_flag),
             ],
+            env=sub_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
         while not probed_flag.exists():
-            assert time.monotonic() < deadline, "Writer failed to probe write_lock"
+            assert time.monotonic() < deadline, (
+                "Writer failed to probe snapshot_write_lock"
+            )
             time.sleep(0.02)
 
         release_flag.write_text("go", encoding="utf-8")
@@ -474,12 +478,11 @@ def test_ducklake_concurrent_readers_zero_skew_with_non_owning_cursor_and_mainta
     _publish_ducklake_version(state, store, 1)
 
     ro_base = duckdb.connect(":memory:")
-    ro_base.execute("LOAD ducklake; LOAD sqlite;")
-    cat_sql = store.catalog_path.as_posix().replace("'", "''")
-    data_sql = store.data_path.as_posix().replace("'", "''")
-    ro_base.execute(
-        f"ATTACH 'ducklake:sqlite:{cat_sql}' AS finintel_lake "
-        f"(DATA_PATH '{data_sql}', READ_ONLY)"
+    ensure_ducklake_attached(
+        ro_base,
+        data_path=store.data_path,
+        catalog_alias=store.catalog_alias,
+        read_only=True,
     )
 
     repo = ParquetRepository(data_root=data_root)
@@ -625,14 +628,13 @@ def test_ducklake_writer_serialization_with_pipeline_lock_and_runner_no_deadlock
     data_root, state, store = _make_ducklake_env(tmp_path)
     _publish_ducklake_version(state, store, 1)
 
-    # Holding pipeline.lock in another thread MUST block DuckLakeStore.maintain().
-    lock_path = state.path.with_name("pipeline.lock")
+    # Holding pipeline_write advisory lock in another thread MUST block DuckLakeStore.maintain().
     entered = threading.Event()
     release = threading.Event()
     maintain_done = threading.Event()
 
     def hold_pipeline_lock() -> None:
-        with FileLock(lock_path, timeout=5.0):
+        with state.advisory_lock("pipeline_write", timeout=5.0):
             entered.set()
             assert release.wait(timeout=5.0)
 
@@ -672,10 +674,7 @@ def test_ducklake_writer_serialization_with_pipeline_lock_and_runner_no_deadlock
             {},
             storage_settings={
                 "backend": "ducklake",
-                "catalog": {
-                    "driver": "sqlite",
-                    "sqlite_path": "../data/metadata/ducklake_catalog.sqlite",
-                },
+                "catalog": {"driver": "postgres"},
                 "data_path": "../data/lakehouse/data",
                 "retention": {"keep_snapshots": 2, "min_snapshot_age_seconds": 0},
             },
@@ -710,9 +709,9 @@ def test_ducklake_crash_between_phase1_and_phase2_and_rollback(
     with pytest.raises(FileNotFoundError):
         repo.read_table("unmapped_metrics.parquet")
 
-    # Simulate crash right after Phase 1 (DuckLake commit) before Phase 2 (state.sqlite promotion).
+    # Simulate crash right after Phase 1 (DuckLake commit) before Phase 2 (Postgres promotion).
     def crash_promotion(run_id: str, snapshot_id: str) -> None:
-        raise RuntimeError("simulated crash before state.sqlite promotion")
+        raise RuntimeError("simulated crash before state promotion")
 
     monkeypatch.setattr(state, "publish_snapshot", crash_promotion)
     state.start_run("run-crash", "CLI_MANUAL", {}, None)
@@ -769,7 +768,7 @@ def test_repository_filters_projection_pushdown_and_sqli_guards(
     tmp_path: Path, backend: str
 ) -> None:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-1", "CLI_MANUAL", {}, None)
 
@@ -780,17 +779,16 @@ def test_repository_filters_projection_pushdown_and_sqli_guards(
     }
     if backend == "ducklake":
         store = DuckLakeStore(
-            catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
             data_path=data_root / "lakehouse" / "data",
             state_store=state,
         )
         store.publish_snapshot("snap_001", tables, run_id="run-1")
+        repo = ParquetRepository(data_root=data_root, backend="ducklake")
     else:
         SnapshotPublisher(
             data_root / "published" / "snapshots", state_store=state
         ).publish("snap_001", tables, run_id="run-1")
-
-    repo = ParquetRepository(data_root=data_root)
+        repo = ParquetRepository(data_root=data_root, backend="parquet")
     meta = repo.get_snapshot_metadata()
     assert meta["storage_backend"] == backend
     assert meta["snapshot_id"] == "snap_001"
@@ -838,12 +836,11 @@ def test_repository_filters_projection_pushdown_and_sqli_guards(
     if backend == "ducklake":
         con = duckdb.connect(":memory:")
         try:
-            con.execute("LOAD ducklake; LOAD sqlite;")
-            cat_sql = (data_root / "metadata" / "ducklake_catalog.sqlite").as_posix()
-            lake_sql = (data_root / "lakehouse" / "data").as_posix()
-            con.execute(
-                f"ATTACH 'ducklake:sqlite:{cat_sql}' AS finintel_lake "
-                f"(DATA_PATH '{lake_sql}', READ_ONLY)"
+            ensure_ducklake_attached(
+                con,
+                data_path=data_root / "lakehouse" / "data",
+                catalog_alias="finintel_lake",
+                read_only=True,
             )
             ver = meta["ducklake_version"]
             assert isinstance(ver, int)
@@ -1045,7 +1042,7 @@ def test_curated_gc_enforces_all_7_fail_closed_safety_invariants(
     tmp_path: Path,
 ) -> None:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     curated = data_root / "curated"
     curated.mkdir(parents=True, exist_ok=True)
@@ -1161,7 +1158,7 @@ def test_publish_handler_reads_clean_facts_once_and_respects_publish_unmapped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     curated = data_root / "curated"
     curated.mkdir(parents=True, exist_ok=True)
@@ -1206,14 +1203,11 @@ def test_publish_handler_reads_clean_facts_once_and_respects_publish_unmapped(
     monkeypatch.setattr(pl, "read_parquet", spy_read_parquet)
 
     storage_cfg: dict[str, object] = (
-        {}
+        {"backend": "parquet"}
         if backend == "parquet"
         else {
             "backend": "ducklake",
-            "catalog": {
-                "driver": "sqlite",
-                "sqlite_path": "../data/metadata/ducklake_catalog.sqlite",
-            },
+            "catalog": {"driver": "postgres"},
             "data_path": "../data/lakehouse/data",
         }
     )
@@ -1236,7 +1230,9 @@ def test_publish_handler_reads_clean_facts_once_and_respects_publish_unmapped(
         f"Expected 1 read of clean_financial_facts, got {clean_reads}"
     )
 
-    repo = ParquetRepository(data_root=data_root)
+    repo = ParquetRepository(
+        data_root=data_root, backend="parquet" if backend == "parquet" else "ducklake"
+    )
     assert repo.get_snapshot_metadata()["storage_backend"] == backend
     # Default publish_unmapped=False must omit unmapped_metrics.parquet.
     with pytest.raises(FileNotFoundError):
@@ -1285,7 +1281,7 @@ def test_settings_default_to_parquet_backend_when_storage_omitted(
 ) -> None:
     cfg = tmp_path / "config" / "settings.yaml"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text("state_path: ../data/metadata/state.sqlite\n", encoding="utf-8")
+    cfg.write_text("data_root: ../data\n", encoding="utf-8")
     settings = load_settings(cfg)
     assert settings.storage == {}
     resolved = StorageConfig.from_mapping(
@@ -1369,7 +1365,7 @@ def test_curated_gc_preserves_asymmetric_analytics_and_quality_for_ticker_scoped
     """P1 #1 regression: deleting financial_facts/r1 must NOT erase _normalize_meta.json before
     evaluating quality/r1 and analytics/r1 when cli_args_json contains configured tickers."""
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     curated = data_root / "curated"
     old_ts = time.time() - 7200
@@ -1429,9 +1425,9 @@ def test_curated_gc_preserves_asymmetric_analytics_and_quality_for_ticker_scoped
 def test_curated_gc_waits_for_pipeline_lock_and_skips_symlinks_deterministically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify curated_gc serializes on pipeline.lock and skips symlinked entries."""
+    """Verify curated_gc serializes on PostgreSQL advisory lock and skips symlinked entries."""
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     curated = data_root / "curated"
 
@@ -1452,14 +1448,13 @@ def test_curated_gc_waits_for_pipeline_lock_and_skips_symlinks_deterministically
 
     monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
 
-    lock_path = state.path.with_name("pipeline.lock")
     entered = threading.Event()
     release = threading.Event()
     gc_done = threading.Event()
     removed_out: list[Path] = []
 
     def hold_lock() -> None:
-        with FileLock(lock_path, timeout=5.0):
+        with state.advisory_lock("pipeline_write", timeout=5.0):
             entered.set()
             assert release.wait(timeout=5.0)
 
@@ -1487,64 +1482,58 @@ def test_curated_gc_waits_for_pipeline_lock_and_skips_symlinks_deterministically
 
 
 @pytest.mark.parametrize("backend_mode", ["ducklake", "auto"])
-def test_repository_supports_postgres_catalog_driver_without_local_sqlite_file(
+def test_repository_supports_postgres_catalog_driver_without_local_metadata_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend_mode: str,
 ) -> None:
-    """P1 #2 regression: ParquetRepository with catalog_driver='postgres' MUST NOT require
-    a local ducklake_catalog.sqlite file and must invoke ensure_ducklake_attached."""
-    # Publish snap_001 into an isolated backing DuckLake catalog simulating remote Postgres.
-    remote_root = tmp_path / "remote_pg_sim"
-    remote_state = StateStore(remote_root / "metadata" / "state.sqlite")
+    """P1 #2 regression: ParquetRepository with catalog_driver='postgres' works without
+    any local metadata directory using live Docker PostgreSQL."""
+    remote_root = tmp_path / "remote_pg"
+    remote_state = StateStore(data_root=remote_root)
     remote_state.initialize()
     remote_store = DuckLakeStore(
-        catalog_path=remote_root / "metadata" / "backing_catalog.sqlite",
         data_path=remote_root / "lakehouse" / "data",
         state_store=remote_state,
     )
     snap_id, ver = _publish_ducklake_version(remote_state, remote_store, 1)
 
-    # Local deployment data_root has ONLY state.sqlite (NO local ducklake_catalog.sqlite).
     local_root = tmp_path / "local_pg_deploy"
-    local_state = StateStore(local_root / "metadata" / "state.sqlite")
-    local_state.initialize()
-    local_state.start_run("run-1", "CLI_MANUAL", {"source": "fhsc"}, None)
-    local_state.publish_snapshot("run-1", snap_id)
-    assert not (local_root / "metadata" / "ducklake_catalog.sqlite").exists()
+    local_root.mkdir(parents=True, exist_ok=True)
+    assert not (local_root / "metadata").exists()
 
     attach_calls: list[tuple[str, str, bool]] = []
     real_attach = ensure_ducklake_attached
 
-    def mocked_attach(
+    def spy_attach(
         connection: duckdb.DuckDBPyConnection,
         *,
-        catalog_path: Path,
         data_path: Path,
         catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
+        catalog_driver: Literal["postgres"] = "postgres",
         postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
         read_only: bool = True,
+        override_data_path: bool = False,
     ) -> None:
-        _ = (catalog_path, data_path)
         attach_calls.append((catalog_driver, postgres_dsn_env, read_only))
         real_attach(
             connection,
-            catalog_path=remote_store.catalog_path,
-            data_path=remote_store.data_path,
+            data_path=data_path,
             catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
+            catalog_driver=catalog_driver,
+            postgres_dsn_env=postgres_dsn_env,
             read_only=read_only,
+            override_data_path=override_data_path,
         )
 
     monkeypatch.setattr(
-        "finintel.storage.repository.ensure_ducklake_attached", mocked_attach
+        "finintel.storage.repository.ensure_ducklake_attached", spy_attach
     )
 
     repo = ParquetRepository(
         data_root=local_root,
+        lakehouse_data_path=remote_store.data_path,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_TEST_PG_DSN",
         backend="ducklake" if backend_mode == "ducklake" else "auto",
     )
     meta = repo.get_snapshot_metadata()
@@ -1553,7 +1542,7 @@ def test_repository_supports_postgres_catalog_driver_without_local_sqlite_file(
     assert meta["ducklake_version"] == ver
     assert attach_calls
     assert all(
-        drv == "postgres" and env == "FININTEL_TEST_PG_DSN" and ro is True
+        drv == "postgres" and env == "FININTEL_DUCKLAKE_PG_DSN" and ro is True
         for drv, env, ro in attach_calls
     )
 
@@ -1587,7 +1576,6 @@ def test_postgres_attach_redacts_password_on_duckdb_error(
     with pytest.raises(ContractViolationError) as exc_info:
         ensure_ducklake_attached(
             fake_conn,  # type: ignore[arg-type]
-            catalog_path=tmp_path / "unused.sqlite",
             data_path=tmp_path / "lake_data",
             catalog_driver="postgres",
             postgres_dsn_env="FININTEL_TEST_PG_ERR_DSN",
@@ -1602,21 +1590,20 @@ def test_parquet_snapshot_session_get_facts_as_of_reuses_session_connection(
 ) -> None:
     """P3 regression: get_facts_as_of() in Parquet snapshot_session reuses non-owning connection."""
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-1", "CLI_MANUAL", {}, None)
     SnapshotPublisher(data_root / "published" / "snapshots", state_store=state).publish(
         "snap_001", {"financial_facts.parquet": _sample_facts()}, run_id="run-1"
     )
 
-    repo = ParquetRepository(data_root=data_root)
+    repo = ParquetRepository(data_root=data_root, backend="parquet")
     base_conn = duckdb.connect(":memory:")
     cursor = base_conn.cursor()
     try:
         with repo.snapshot_session(connection=cursor) as pinned:
             facts = pinned.get_facts_as_of(date(2026, 2, 1))
             assert facts.height == 3
-        # Non-owning cursor MUST remain open after session exit.
         assert cursor.execute("SELECT 42").fetchone() == (42,)
     finally:
         cursor.close()
@@ -1632,7 +1619,6 @@ def test_ducklake_snapshot_cache_hit_eliminates_catalog_and_where_1_eq_0_roundtr
 
     repo = ParquetRepository(data_root=data_root)
 
-    # 1. Cold pass warms binding, table resolution, and table data caches.
     with repo.snapshot_session() as pinned1:
         assert pinned1.snapshot_id == "snap_001"
         meta1 = pinned1.get_snapshot_metadata()
@@ -1647,8 +1633,6 @@ def test_ducklake_snapshot_cache_hit_eliminates_catalog_and_where_1_eq_0_roundtr
         )
         assert df1["company_name_vn"].to_list() == ["FPT Corp v1"]
 
-    # 2. Warm pass: spy on ensure_ducklake_attached and connection.execute to prove zero
-    # redundant catalog / _snapshot_audit / WHERE 1=0 queries run on cache hits.
     import finintel.storage.repository as repo_mod
 
     attach_calls: list[str] = []
@@ -1657,22 +1641,22 @@ def test_ducklake_snapshot_cache_hit_eliminates_catalog_and_where_1_eq_0_roundtr
     def _spy_attach(
         connection: duckdb.DuckDBPyConnection,
         *,
-        catalog_path: Path,
         data_path: Path,
         catalog_alias: str = "finintel_lake",
         read_only: bool = True,
-        catalog_driver: str = "sqlite",
+        catalog_driver: str = "postgres",
         postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
+        override_data_path: bool = False,
     ) -> None:
         attach_calls.append("attach")
         orig_attach(
             connection,
-            catalog_path=catalog_path,
             data_path=data_path,
             catalog_alias=catalog_alias,
             read_only=read_only,
-            catalog_driver="postgres" if catalog_driver == "postgres" else "sqlite",
+            catalog_driver="postgres",
             postgres_dsn_env=postgres_dsn_env,
+            override_data_path=override_data_path,
         )
 
     monkeypatch.setattr(repo_mod, "ensure_ducklake_attached", _spy_attach)
@@ -1712,10 +1696,8 @@ def test_ducklake_snapshot_cache_hit_eliminates_catalog_and_where_1_eq_0_roundtr
     assert not any("WHERE 1 = 0" in sql for sql in executed_sql)
     assert not any("_snapshot_audit" in sql for sql in executed_sql)
 
-    # Restore real ensure_ducklake_attached before publishing snap_002.
     monkeypatch.setattr(repo_mod, "ensure_ducklake_attached", orig_attach)
 
-    # 3. Publish snap_002 -> repository must immediately observe snap_002 with zero stale reads.
     _publish_ducklake_version(state, store, 2)
     with repo.snapshot_session() as pinned2:
         assert pinned2.snapshot_id == "snap_002"
@@ -1728,7 +1710,6 @@ def test_ducklake_snapshot_cache_hit_eliminates_catalog_and_where_1_eq_0_roundtr
         )
         assert df2["company_name_vn"].to_list() == ["FPT Corp v2"]
 
-    # 4. Rollback to snap_001 -> repository must immediately observe snap_001 again.
     store.rollback_snapshot("snap_001", state)
     with repo.snapshot_session() as pinned_rb:
         assert pinned_rb.snapshot_id == "snap_001"
@@ -1775,7 +1756,6 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
         try:
             ensure_ducklake_attached(
                 con,
-                catalog_path=store.catalog_path,
                 data_path=store.data_path,
                 catalog_alias=store.catalog_alias,
                 read_only=True,
@@ -1794,8 +1774,6 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
     ratios_files_v1 = _list_files("financial_ratios", ver1)
     assert issuers_files_v1 and facts_files_v1 and manifest_files_v1 and ratios_files_v1
 
-    # Publish snap_hs_002: ONLY financial_ratios changes; issuers is passed in reversed row order
-    # to verify canonical hash determinism.
     ratios_v2 = _sample_ratios(row_count=6, value_offset=0.05)
     state.start_run("run-hs-2", "CLI_MANUAL", {"source": "fhsc"}, None)
     ver2 = store.publish_snapshot(
@@ -1812,20 +1790,16 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
     state.finish_run("run-hs-2", "SUCCEEDED", "snap_hs_002")
     assert ver2 == ver1 + 1
 
-    # Unchanged tables MUST reuse exact Parquet file paths (zero write amplification).
     assert _list_files("issuers", ver2) == issuers_files_v1
     assert _list_files("financial_facts", ver2) == facts_files_v1
     assert _list_files("filings_manifest", ver2) == manifest_files_v1
-    # Changed table MUST write a fresh Parquet file.
     ratios_files_v2 = _list_files("financial_ratios", ver2)
     assert ratios_files_v2 != ratios_files_v1
 
-    # Verify audit metadata records skipped_tables accurately.
     con = duckdb.connect(":memory:")
     try:
         ensure_ducklake_attached(
             con,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -1845,7 +1819,6 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
     finally:
         con.close()
 
-    # Add an Extension Port table outside MANAGED_MART_TABLES, then publish snap_hs_003.
     rw_con = store._open_rw_connection()
     try:
         rw_con.execute(
@@ -1875,12 +1848,10 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
     state.finish_run("run-hs-3", "SUCCEEDED", "snap_hs_003")
     assert ver3 > ver2
 
-    # Extension Port table MUST still exist and be readable.
     ro_con = duckdb.connect(":memory:")
     try:
         ensure_ducklake_attached(
             ro_con,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -1892,8 +1863,6 @@ def test_ducklake_hash_skip_reuses_unchanged_parquet_files_and_preserves_extensi
     finally:
         ro_con.close()
 
-    # Run maintain(keep_snapshots=2, min_snapshot_age_seconds=0) -> expires ver1,
-    # while unchanged Parquet files referenced by ver2/ver3 remain intact & readable.
     store.maintain(keep_snapshots=2, min_snapshot_age_seconds=0)
     repo = ParquetRepository(data_root=data_root)
     with repo.snapshot_session() as pinned3:
@@ -1935,7 +1904,6 @@ def test_ducklake_hash_skip_all_tables_unchanged_still_commits_audit_snapshot(
     try:
         ensure_ducklake_attached(
             con,
-            catalog_path=store.catalog_path,
             data_path=store.data_path,
             catalog_alias=store.catalog_alias,
             read_only=True,
@@ -1960,81 +1928,37 @@ def test_ducklake_hash_skip_all_tables_unchanged_still_commits_audit_snapshot(
         assert pinned.read_table("financial_facts.parquet").height == 3
 
 
-def test_ducklake_maintain_and_reconcile_repair_stale_postgres_pointer(
+def test_ducklake_maintain_and_startup_preserve_authoritative_postgres_pointer(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """P2-7: maintain() and reconcile_unpromoted_snapshots() repair stale non-None Postgres pointer."""
-    from finintel.storage.ducklake_store import PostgresActiveSnapshotPointer
+    """T2.3: startup and maintenance follow the public pointer over the journal."""
+    from finintel.storage.ducklake_store import read_postgres_active_snapshot
+
+    with pytest.raises(ContractViolationError, match="postgres"):
+        DuckLakeStore(
+            data_path=tmp_path / "bad_lake",
+            state_store=StateStore(data_root=tmp_path),
+            catalog_driver=cast(Any, "unsupported_driver"),
+        )
 
     data_root = tmp_path / "pg_reconcile_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    real_archive = Path(__file__).resolve().parents[2] / "data/universe_600_800/curated"
+    real_issuers = pl.read_parquet(real_archive / "issuers.parquet").filter(
+        pl.col("ticker") == "FPT"
+    )
+    real_facts = (
+        pl.scan_parquet(
+            real_archive / "financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(pl.col("issuer_id") == "FPT")
+        .collect()
+    )
+    state = StateStore(data_root=data_root)
     state.initialize()
-    backing_sqlite = data_root / "metadata" / "backing_catalog.sqlite"
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (catalog_path, catalog_driver, postgres_dsn_env, override_data_path)
-        real_attach(
-            connection,
-            catalog_path=backing_sqlite,
-            data_path=data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
-        )
-
-    pg_box: dict[str, PostgresActiveSnapshotPointer | None] = {"ptr": None}
-
-    def fake_upsert(
-        *,
-        postgres_dsn_env: str,
-        catalog_alias: str,
-        snapshot_id: str,
-        ducklake_version: int,
-        run_id: str,
-        published_at: str,
-    ) -> None:
-        _ = (postgres_dsn_env, catalog_alias)
-        pg_box["ptr"] = PostgresActiveSnapshotPointer(
-            snapshot_id=snapshot_id,
-            ducklake_version=ducklake_version,
-            run_id=run_id,
-            published_at=published_at,
-        )
-
-    def fake_read(
-        *, postgres_dsn_env: str, catalog_alias: str
-    ) -> PostgresActiveSnapshotPointer | None:
-        _ = (postgres_dsn_env, catalog_alias)
-        return pg_box["ptr"]
-
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.ensure_ducklake_attached", mocked_attach
-    )
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.upsert_postgres_active_snapshot", fake_upsert
-    )
-    monkeypatch.setattr(
-        "finintel.storage.ducklake_store.read_postgres_active_snapshot", fake_read
-    )
-
     store = DuckLakeStore(
-        catalog_path=backing_sqlite,
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_P27_PG_DSN",
         keep_snapshots=2,
         min_snapshot_age_seconds=0,
     )
@@ -2043,42 +1967,71 @@ def test_ducklake_maintain_and_reconcile_repair_stale_postgres_pointer(
     ver1 = store.publish_snapshot(
         "snap_p27_001",
         {
-            "issuers.parquet": _sample_issuers("v1"),
-            "financial_facts.parquet": _sample_facts(value_offset=1.0),
+            "issuers.parquet": real_issuers,
+            "financial_facts.parquet": real_facts,
         },
         run_id="run-1",
     )
     state.finish_run("run-1", "SUCCEEDED", "snap_p27_001")
 
     state.start_run("run-2", "CLI_MANUAL", {"source": "fhsc"}, None)
-    ver2 = store.publish_snapshot(
+    store.publish_snapshot(
         "snap_p27_002",
         {
-            "issuers.parquet": _sample_issuers("v2"),
-            "financial_facts.parquet": _sample_facts(value_offset=2.0),
+            "issuers.parquet": real_issuers,
+            "financial_facts.parquet": real_facts,
         },
         run_id="run-2",
     )
     state.finish_run("run-2", "SUCCEEDED", "snap_p27_002")
 
-    # Simulate Postgres pointer left stuck at snap_p27_001 while state.sqlite promoted snap_p27_002.
-    stale_ptr = PostgresActiveSnapshotPointer(
+    # Select a retained snapshot while the compatibility journal still selects a newer one.
+    upsert_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env,
+        catalog_alias=store.catalog_alias,
         snapshot_id="snap_p27_001",
         ducklake_version=ver1,
         run_id="run-1",
         published_at="2026-01-01T00:00:00+00:00",
     )
-    pg_box["ptr"] = stale_ptr
-    orphans = store.reconcile_unpromoted_snapshots()
-    assert orphans == []
-    assert pg_box["ptr"] is not None
-    assert pg_box["ptr"].snapshot_id == "snap_p27_002"
-    assert pg_box["ptr"].ducklake_version == ver2
+    reconcile_postgres_active_snapshot_on_startup(
+        data_path=store.data_path,
+        catalog_alias=store.catalog_alias,
+        postgres_dsn_env=store.postgres_dsn_env,
+        state_store=state,
+        read_only_catalog=True,
+    )
+    ptr_after_startup = read_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env,
+        catalog_alias=store.catalog_alias,
+    )
+    assert ptr_after_startup is not None
+    assert ptr_after_startup.snapshot_id == "snap_p27_001"
+    assert ptr_after_startup.ducklake_version == ver1
+    active = state.active_snapshot()
+    assert active is not None and active["snapshot_id"] == "snap_p27_001"
 
-    # Simulate stale Postgres pointer again and verify maintain() reconciles it to snap_p27_002.
-    pg_box["ptr"] = stale_ptr
+    # Maintenance also preserves the authoritative selection.
+    upsert_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env,
+        catalog_alias=store.catalog_alias,
+        snapshot_id="snap_p27_001",
+        ducklake_version=ver1,
+        run_id="run-1",
+        published_at="2026-01-01T00:00:00+00:00",
+    )
     maint = store.maintain(keep_snapshots=2, min_snapshot_age_seconds=0)
-    assert pg_box["ptr"] is not None
-    assert pg_box["ptr"].snapshot_id == "snap_p27_002"
-    assert pg_box["ptr"].ducklake_version == ver2
-    assert ver1 in maint["protected_versions"]  # type: ignore[operator]
+    ptr_after_maint = read_postgres_active_snapshot(
+        postgres_dsn_env=store.postgres_dsn_env,
+        catalog_alias=store.catalog_alias,
+    )
+    assert ptr_after_maint is not None
+    assert ptr_after_maint.snapshot_id == "snap_p27_001"
+    assert ptr_after_maint.ducklake_version == ver1
+    protected_versions = maint["protected_versions"]
+    assert isinstance(protected_versions, list)
+    assert ver1 in protected_versions
+    metadata_dir = data_root / "metadata"
+    assert not metadata_dir.exists() or not any(
+        p.suffix in {".db", ".wal", ".lock"} for p in metadata_dir.iterdir()
+    )

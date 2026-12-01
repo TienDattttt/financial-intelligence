@@ -72,6 +72,8 @@ class PrivateCreditStoreProtocol(Protocol):
 
     def delete_dossier(self, *, dossier_id: UUID, user_id: UUID) -> bool: ...
 
+    def purge_expired_dossiers(self, *, now: datetime | None = None) -> int: ...
+
 
 class InMemoryPrivateCreditStore:
     """Thread-safe offline store enforcing strict user_id isolation (zero IDOR)."""
@@ -174,6 +176,18 @@ class InMemoryPrivateCreditStore:
                 return False
             del self._dossiers[dossier_id]
             return True
+
+    def purge_expired_dossiers(self, *, now: datetime | None = None) -> int:
+        cutoff = now or datetime.now(UTC)
+        with self._lock:
+            expired_ids = [
+                did
+                for did, rec in self._dossiers.items()
+                if rec.retention_expires_at < cutoff
+            ]
+            for did in expired_ids:
+                del self._dossiers[did]
+            return len(expired_ids)
 
 
 class PostgresPrivateCreditStore:
@@ -415,3 +429,29 @@ class PostgresPrivateCreditStore:
                 deleted = bool(cur.rowcount and cur.rowcount > 0)
             conn.commit()
         return deleted
+
+    def purge_expired_dossiers(self, *, now: datetime | None = None) -> int:
+        cutoff = now or datetime.now(UTC)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    DELETE FROM private_credit_facts
+                    WHERE dossier_id IN (
+                        SELECT dossier_id
+                        FROM private_credit_dossiers
+                        WHERE retention_expires_at < %(cutoff)s
+                    )
+                    """,
+                    {"cutoff": cutoff},
+                )
+                cur.execute(
+                    """
+                    DELETE FROM private_credit_dossiers
+                    WHERE retention_expires_at < %(cutoff)s
+                    """,
+                    {"cutoff": cutoff},
+                )
+                purged = int(cur.rowcount or 0)
+            conn.commit()
+        return purged

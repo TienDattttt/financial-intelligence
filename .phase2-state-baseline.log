@@ -1,0 +1,15 @@
+============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.7.0 -- D:\KiCuoiCung\DATN\financial-intelligence\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: D:\KiCuoiCung\DATN\financial-intelligence
+configfile: pyproject.toml
+plugins: anyio-4.16.0, platformdirs-4.14.5
+collecting ... collected 5 items
+
+tests/integration/test_postgres_state_store.py::test_pipeline_state_001_sql_applies_idempotently_and_creates_all_tables PASSED [ 20%]
+tests/integration/test_postgres_state_store.py::test_postgres_state_store_run_step_snapshot_and_watermarks PASSED [ 40%]
+tests/integration/test_postgres_state_store.py::test_postgres_advisory_lock_contention_across_two_processes PASSED [ 60%]
+tests/integration/test_postgres_state_store.py::test_postgres_host_pacing_slot_atomic_across_two_processes PASSED [ 80%]
+tests/integration/test_postgres_state_store.py::test_runner_advisory_lock_prevents_concurrent_process_run PASSED [100%]
+
+============================== 5 passed in 7.52s ==============================

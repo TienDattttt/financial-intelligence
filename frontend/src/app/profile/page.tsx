@@ -33,10 +33,6 @@ const CONSENT_LABELS: Record<ConsentPurpose, { title: string; detail: string }> 
     title: "Thông báo cảnh báo rủi ro",
     detail: "Gửi tóm tắt biến động rủi ro cho các mã trong danh mục theo dõi qua email/Telegram.",
   },
-  CROSS_BORDER_LLM_RAG: {
-    title: "Đối chiếu thuyết minh BCTC (Điều 20 Luật 91/2025)",
-    detail: "Gửi câu hỏi tài chính đã loại bỏ thông tin định danh cá nhân tới mô hình phân tích.",
-  },
 };
 
 export default function ProfilePage() {

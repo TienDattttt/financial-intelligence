@@ -120,7 +120,6 @@ def create_auth_router(
                 accepted_consent_version=body.accepted_consent_version,
                 accept_account_core=body.accept_account_core,
                 accept_alert_notifications=body.accept_alert_notifications,
-                accept_cross_border_llm_rag=body.accept_cross_border_llm_rag,
                 client_ip=extract_client_ip(request),
             )
         except AuthError as exc:

@@ -10,11 +10,15 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from finintel.api_gateway.keys import DEFAULT_DAILY_LIMIT, DEFAULT_RATE_LIMIT_PER_MIN
+from finintel.quota.policies import current_quota_window, seconds_until_reset
+
+if TYPE_CHECKING:
+    from finintel.api_gateway.keys import ApiGatewayStoreProtocol
 
 _SLIDING_WINDOW_LUA = """
 local min_key = KEYS[1]
@@ -82,13 +86,6 @@ def rate_limit_headers(decision: RateLimitDecision) -> dict[str, str]:
     return headers
 
 
-def _seconds_until_utc_midnight(now_dt: datetime) -> int:
-    next_midnight = (now_dt + timedelta(days=1)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    return max(1, math.ceil((next_midnight - now_dt).total_seconds()))
-
-
 class SlidingWindowRateLimiter:
     """Sliding-window (60s) + daily-quota limiter backed by Valkey or in-memory state."""
 
@@ -98,10 +95,14 @@ class SlidingWindowRateLimiter:
         valkey_url: str | None = None,
         window_seconds: int = 60,
         clock_fn: Callable[[], float] | None = None,
+        pg_dsn: str | None = None,
+        store_resolver: Callable[[], ApiGatewayStoreProtocol | None] | None = None,
     ) -> None:
         self._valkey_url = (valkey_url or "").strip() or None
         self._window_seconds = max(1, int(window_seconds))
         self._clock = clock_fn or time.time
+        self._pg_dsn = (pg_dsn or "").strip() or None
+        self._store_resolver = store_resolver
         self._lock = threading.Lock()
         self._windows: dict[UUID, deque[float]] = {}
         self._daily_counts: dict[tuple[str, UUID], int] = {}
@@ -126,6 +127,48 @@ class SlidingWindowRateLimiter:
         except Exception:
             return None
 
+    def _resolve_pg_store(
+        self, explicit_store: ApiGatewayStoreProtocol | None = None
+    ) -> ApiGatewayStoreProtocol | None:
+        if explicit_store is not None:
+            return explicit_store
+        if self._store_resolver is not None:
+            try:
+                resolved = self._store_resolver()
+                if resolved is not None:
+                    return resolved
+            except Exception:
+                return None
+        from finintel.auth._pg_store import resolve_app_pg_dsn
+
+        dsn = resolve_app_pg_dsn(self._pg_dsn)
+        if not dsn:
+            return None
+        from finintel.api_gateway._pg_store import PostgresApiGatewayStore
+
+        return PostgresApiGatewayStore(dsn=dsn)
+
+    def _fail_closed_revocation_check(
+        self,
+        key_hash: str,
+        *,
+        store: ApiGatewayStoreProtocol | None = None,
+    ) -> bool:
+        """Query authoritative store directly when Valkey is down; fail closed on any error."""
+        active_store = self._resolve_pg_store(store)
+        if active_store is None:
+            return True
+        try:
+            record = active_store.find_key_by_hash(key_hash)
+        except Exception:
+            return True
+        if record is None or not record.is_usable():
+            if record is not None and record.revoked_at is not None:
+                with self._lock:
+                    self._revoked_cache.add(key_hash)
+            return True
+        return False
+
     def mark_key_revoked(self, key_hash: str) -> None:
         """Immediately record revocation locally and purge any cached key entry in Valkey."""
         with self._lock:
@@ -138,21 +181,29 @@ class SlidingWindowRateLimiter:
             except Exception:
                 pass
 
-    def is_key_revoked_cached(self, key_hash: str) -> bool:
-        """Fast-path check whether ``key_hash`` was marked revoked in-process or in Valkey."""
+    def is_key_revoked_cached(
+        self,
+        key_hash: str,
+        *,
+        store: ApiGatewayStoreProtocol | None = None,
+    ) -> bool:
+        """Check revocation in-process/Valkey; fail closed via PostgreSQL if Valkey fails."""
         with self._lock:
             if key_hash in self._revoked_cache:
                 return True
+        if not self._valkey_url:
+            return False
         client = self._get_redis()
-        if client is not None:
-            try:
-                if client.get(f"finintel:b2b:revoked:{key_hash}") is not None:
-                    with self._lock:
-                        self._revoked_cache.add(key_hash)
-                    return True
-            except Exception:
-                pass
-        return False
+        if client is None:
+            return self._fail_closed_revocation_check(key_hash, store=store)
+        try:
+            if client.get(f"finintel:b2b:revoked:{key_hash}") is not None:
+                with self._lock:
+                    self._revoked_cache.add(key_hash)
+                return True
+            return False
+        except Exception:
+            return self._fail_closed_revocation_check(key_hash, store=store)
 
     def check_and_consume(
         self,
@@ -166,8 +217,9 @@ class SlidingWindowRateLimiter:
         per_day = max(1, int(daily_limit))
         now_ts = float(self._clock())
         now_dt = datetime.fromtimestamp(now_ts, tz=UTC)
-        day_str = now_dt.date().isoformat()
-        day_ttl = _seconds_until_utc_midnight(now_dt)
+        qdate, reset_at = current_quota_window(now_dt)
+        day_str = qdate.isoformat()
+        day_ttl = seconds_until_reset(reset_at, now_dt)
 
         client = self._get_redis()
         if client is not None:
