@@ -47,20 +47,15 @@ import {
   filtersToApiQueryParams,
   filtersToUrlPatch,
   formatScreenerExportError,
-  getSavedScreensServerSnapshot,
-  getSavedScreensSnapshot,
   getVisibleColumnsServerSnapshot,
   getVisibleColumnsSnapshot,
   parseContentDispositionFilename,
   parseScreenerFilters,
-  renameSavedScreen,
   resetVisibleColumns,
-  saveScreenerView,
   SCREENER_COLUMN_GROUPS,
   SCREENER_OPTIONAL_COLUMNS,
   showAllScreenerColumns,
   subscribeColumnPrefs,
-  subscribeSavedScreens,
   toggleVisibleColumn,
   toggleVisibleColumnGroup,
   VALID_EXCHANGES,
@@ -75,7 +70,7 @@ import {
   setTableDensity,
   subscribePreferences,
 } from "@/lib/watchlist-store";
-import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { useSavedScreensWorkspace, useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
 import { WorkspaceWatchlistStatus } from "@/components/watchlist/WorkspaceWatchlistControls";
 import { cn } from "@/lib/utils";
 import type {
@@ -108,11 +103,8 @@ function ScreenerContent() {
   const watchlist = useWatchlistWorkspace();
   const { targetName: watchlistName, toggleTicker: onToggleWatchlist } = watchlist;
   const watchlistBusy = !watchlist.isReady || watchlist.isPending;
-  const savedScreens = React.useSyncExternalStore(
-    subscribeSavedScreens,
-    getSavedScreensSnapshot,
-    getSavedScreensServerSnapshot,
-  );
+  const savedScreensWorkspace = useSavedScreensWorkspace();
+  const savedScreens = savedScreensWorkspace.screens;
   const visibleColumns = React.useSyncExternalStore(
     subscribeColumnPrefs,
     getVisibleColumnsSnapshot,
@@ -404,9 +396,12 @@ function ScreenerContent() {
     [updateParams],
   );
 
-  const handleSaveCurrentScreen = (e: React.FormEvent) => {
+  const handleSaveCurrentScreen = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = saveScreenerView(saveNameDraft, currentFilterState);
+    const res = await savedScreensWorkspace.saveScreen(
+      saveNameDraft,
+      currentFilterState,
+    );
     if (!res.ok) {
       setSaveFeedback(res.error);
       return;
@@ -416,9 +411,9 @@ function ScreenerContent() {
     setSaveFormOpen(false);
   };
 
-  const handleRenameSubmit = (e: React.FormEvent, id: string) => {
+  const handleRenameSubmit = async (e: React.FormEvent, id: string) => {
     e.preventDefault();
-    const res = renameSavedScreen(id, editingNameDraft);
+    const res = await savedScreensWorkspace.renameScreen(id, editingNameDraft);
     if (!res.ok) {
       setSaveFeedback(res.error);
       return;
@@ -576,6 +571,8 @@ function ScreenerContent() {
         onApplyPreset={applyFilterPreset}
         onSaveCurrentScreen={handleSaveCurrentScreen}
         onRenameSubmit={handleRenameSubmit}
+        onDeleteScreen={savedScreensWorkspace.deleteScreen}
+        isPending={savedScreensWorkspace.isPending}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 lg:hidden">

@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 import math
 import time
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import polars as pl
 
@@ -72,11 +72,10 @@ ACCOUNTING_BASE_FEATURES: tuple[str, ...] = (
     "revenue_growth_yoy",
     "consecutive_loss_quarters",
 )
-_DEFAULT_TIER_CUTOFFS: tuple[float, float, float, float] = (0.010, 0.025, 0.060, 0.150)
 _COVERAGE_WARNING_VI = (
     "Chế độ Kế toán thuần túy (ACCOUNTING_ONLY_MODE): Doanh nghiệp chưa niêm yết không có "
     "dữ liệu giá thị trường (Merton DTD) và mốc nộp công bố TT96/2020; các biến này được đặt "
-    "NULL tường minh và xác suất chỉ phản ánh sức khỏe báo cáo tài chính."
+    "NULL tường minh và đánh giá chỉ phản ánh sức khỏe báo cáo tài chính."
 )
 
 
@@ -137,7 +136,18 @@ def _score_accounting_only_ml(
         ),
     )
 
-    if ml_training_result is not None:
+    supported_periods = (
+        getattr(ml_training_result, "period_types", ("QUARTER",))
+        if ml_training_result is not None
+        else ()
+    )
+    actual_periods = set(classical_latest["period_type"].drop_nulls().to_list())
+    coverage_warning = _COVERAGE_WARNING_VI
+    if ml_training_result is not None and not actual_periods.issubset(
+        supported_periods
+    ):
+        coverage_warning += " Mô hình hiện có được huấn luyện cho báo cáo quý; hồ sơ năm dùng chỉ báo Altman chưa hiệu chuẩn."
+    if ml_training_result is not None and actual_periods.issubset(supported_periods):
         train_mod = importlib.import_module("finintel.ml.supervised.train")
         model_features = tuple(getattr(ml_training_result, "features", ()) or ())
         extra_missing = [
@@ -161,13 +171,14 @@ def _score_accounting_only_ml(
         return PrivateMlAccountingOnlyResult(
             ml_mode="ACCOUNTING_ONLY_MODE",
             calibrated_distress_prob=_opt_float(srow.get("calibrated_distress_prob")),
+            is_calibrated=_opt_float(srow.get("calibrated_distress_prob")) is not None,
             risk_tier=str(srow["risk_tier"])
             if srow.get("risk_tier") is not None
             else None,
             model_version="xgboost-layer4b-v2",
             accounting_feature_coverage=round(coverage, 4),
             missing_market_tt96_features=list(MISSING_MARKET_TT96_FEATURES),
-            coverage_warning_vi=_COVERAGE_WARNING_VI,
+            coverage_warning_vi=coverage_warning,
         )
 
     if altman_z is None:
@@ -175,37 +186,25 @@ def _score_accounting_only_ml(
             ml_mode="ACCOUNTING_ONLY_MODE",
             calibrated_distress_prob=None,
             risk_tier=None,
-            model_version="accounting-only-calibrated-v1",
+            model_version="altman-zpp-heuristic-uncalibrated",
             accounting_feature_coverage=round(coverage, 4),
             missing_market_tt96_features=list(MISSING_MARKET_TT96_FEATURES),
-            coverage_warning_vi=_COVERAGE_WARNING_VI,
+            coverage_warning_vi=coverage_warning,
         )
 
-    # Calibrated accounting-only logistic mapping anchored at Altman Z''=1.10 distress threshold
-    # scaled onto the FinIntel R1..R5 TTC band (using train.py cutoffs when available).
+    # Uncalibrated heuristic only: this mapping has no empirical PD calibration evidence.
     margin = -(altman_z - 1.10) - 2.60
     clipped = max(-60.0, min(60.0, margin))
     prob = 1.0 / (1.0 + math.exp(-clipped))
-    c1, c2, c3, c4 = _DEFAULT_TIER_CUTOFFS
-    if prob < c1:
-        tier = "R1"
-    elif prob < c2:
-        tier = "R2"
-    elif prob < c3:
-        tier = "R3"
-    elif prob < c4:
-        tier = "R4"
-    else:
-        tier = "R5"
-
     return PrivateMlAccountingOnlyResult(
         ml_mode="ACCOUNTING_ONLY_MODE",
-        calibrated_distress_prob=round(prob, 6),
-        risk_tier=tier,
-        model_version="accounting-only-calibrated-v1",
+        calibrated_distress_prob=None,
+        heuristic_distress_score=round(prob, 6),
+        risk_tier=None,
+        model_version="altman-zpp-heuristic-uncalibrated",
         accounting_feature_coverage=round(coverage, 4),
         missing_market_tt96_features=list(MISSING_MARKET_TT96_FEATURES),
-        coverage_warning_vi=_COVERAGE_WARNING_VI,
+        coverage_warning_vi=coverage_warning,
     )
 
 
@@ -230,6 +229,9 @@ def score_private_dossier(
     started = time.perf_counter()
     issuer_id = f"PRIV_{dossier.source_sha256[:12].upper()}"
     latest_period = max(f.period_end_date for f in non_null_facts)
+    declaration = dossier.qg1_report_json.get("declaration", {})
+    declaration = declaration if isinstance(declaration, dict) else {}
+    month = declaration.get("fiscal_year_start_month")
     facts_df, issuers_df = facts_to_canonical_polars(
         non_null_facts,
         issuer_id=issuer_id,
@@ -238,12 +240,19 @@ def score_private_dossier(
         icb_code_level2=dossier.icb_code_level2,
         statement_scope=dossier.statement_scope,
         taxonomy_version=dossier.taxonomy_version,
+        audit_status=str(declaration.get("audit_status", "UNAUDITED_PRIVATE")),
+        audit_opinion=str(declaration.get("audit_opinion", "UNKNOWN")),
+        period_type=cast(
+            Literal["ANNUAL", "QUARTER"], declaration.get("period_type", "ANNUAL")
+        ),
+        fiscal_year_start_month=int(month) if isinstance(month, int) else None,
+        available_at=dossier.created_at.date(),
     )
 
     periods = prepare_periods(
         facts_df,
         issuers_df,
-        as_of=latest_period,
+        as_of=dossier.created_at.date(),
         include_ml_inputs=True,
         market_prices=None,
     )

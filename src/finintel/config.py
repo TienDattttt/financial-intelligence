@@ -1,7 +1,7 @@
 """Unified runtime configuration resolver for FinIntel V2 storage, serving & orchestration.
 
 Precedence order:
-    explicit argument > environment variable > ``config/settings.yaml`` > local SQLite/auto fallback.
+    explicit argument > environment variable > ``config/settings.yaml`` > PostgreSQL/auto fallback.
 
 Guardrails:
     - Keeps all ``platform``-group dependencies (``dagster``, ``psycopg``, ``redis``,
@@ -39,6 +39,34 @@ StorageBackendMode = Literal["auto", "parquet", "ducklake"]
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_ROOT = DEFAULT_PROJECT_ROOT / "data"
 DEFAULT_SETTINGS_PATH = DEFAULT_PROJECT_ROOT / "config" / "settings.yaml"
+DEFAULT_STATE_PG_DSN_ENV = "FININTEL_APP_PG_DSN"
+DEFAULT_STATE_SCHEMA = "pipeline_state"
+
+
+def resolved_ml_models_dir(
+    *,
+    data_root: Path | None = None,
+    metadata_dir: Path | None = None,
+    artifact_dir: str | Path | None = None,
+    project_root: Path | None = None,
+) -> Path:
+    """Shared artifact path for publishers and serving: explicit > env > metadata/ml_models."""
+    selected = (
+        str(artifact_dir).strip()
+        if artifact_dir is not None
+        else os.getenv("FININTEL_ML_ARTIFACT_DIR", "").strip()
+    )
+    if selected:
+        candidate = Path(selected)
+        return (
+            candidate
+            if candidate.is_absolute()
+            else (project_root or DEFAULT_PROJECT_ROOT) / candidate
+        ).resolve()
+    if metadata_dir is not None:
+        return (metadata_dir / "ml_models").resolve()
+    root = data_root if data_root is not None else resolve_runtime_config().data_root
+    return (root / "metadata" / "ml_models").resolve()
 
 
 @dataclass(frozen=True)
@@ -49,14 +77,14 @@ class FinIntelRuntimeConfig:
     config_dir: Path
     data_root: Path
     settings_path: Path | None
-    state_path: Path
     backend: StorageBackendMode
     catalog_driver: CatalogDriver
-    catalog_sqlite_path: Path
     postgres_dsn_env: str
     postgres_dsn_configured: bool
     lakehouse_data_path: Path
     catalog_alias: str
+    state_pg_dsn_env: str = DEFAULT_STATE_PG_DSN_ENV
+    state_schema: str = DEFAULT_STATE_SCHEMA
     valkey_url: str | None = field(default=None, repr=False)
     cors_origins: tuple[str, ...] = ()
 
@@ -105,6 +133,8 @@ def resolve_runtime_config(
     backend: StorageBackendMode | None = None,
     catalog_driver: CatalogDriver | None = None,
     postgres_dsn_env: str | None = None,
+    state_pg_dsn_env: str | None = None,
+    state_schema: str | None = None,
     valkey_url: str | None = None,
     cors_origins: Sequence[str] | None = None,
 ) -> FinIntelRuntimeConfig:
@@ -176,7 +206,7 @@ def resolve_runtime_config(
         raw_serving_obj if isinstance(raw_serving_obj, Mapping) else {}
     )
 
-    # 1. Postgres DSN environment variable name
+    # 1. Postgres DSN environment variables & state schema
     env_pg_dsn_var = os.getenv("FININTEL_DUCKLAKE_PG_DSN_ENV", "").strip()
     yaml_pg_dsn_var = raw_catalog.get("postgres_dsn_env") or raw_serving.get(
         "ducklake_pg_dsn_env"
@@ -192,54 +222,77 @@ def resolve_runtime_config(
     if not resolved_pg_env:
         raise ContractViolationError("postgres_dsn_env must be non-empty.")
 
+    env_state_dsn_var = os.getenv("FININTEL_STATE_PG_DSN_ENV", "").strip()
+    yaml_state_dsn_var = raw_settings.get("state_pg_dsn_env")
+    if state_pg_dsn_env is not None:
+        resolved_state_dsn_env = state_pg_dsn_env.strip()
+    elif env_state_dsn_var:
+        resolved_state_dsn_env = env_state_dsn_var
+    elif isinstance(yaml_state_dsn_var, str) and yaml_state_dsn_var.strip():
+        resolved_state_dsn_env = yaml_state_dsn_var.strip()
+    else:
+        resolved_state_dsn_env = DEFAULT_STATE_PG_DSN_ENV
+    if not resolved_state_dsn_env:
+        raise ContractViolationError("state_pg_dsn_env must be non-empty.")
+
+    env_state_schema = os.getenv("FININTEL_STATE_SCHEMA", "").strip()
+    yaml_state_schema = raw_settings.get("state_schema")
+    if state_schema is not None:
+        raw_state_schema = state_schema.strip()
+    elif env_state_schema:
+        raw_state_schema = env_state_schema
+    elif isinstance(yaml_state_schema, str) and yaml_state_schema.strip():
+        raw_state_schema = yaml_state_schema.strip()
+    else:
+        raw_state_schema = DEFAULT_STATE_SCHEMA
+    resolved_state_schema = validate_sql_identifier(
+        raw_state_schema, label="state_schema"
+    )
+
     postgres_dsn_configured = bool(os.getenv(resolved_pg_env, "").strip())
 
-    # 2. Catalog driver (explicit > env driver > active Postgres DSN > settings.yaml > sqlite)
+    # 2. Catalog driver (PostgreSQL only)
     env_driver = os.getenv("FININTEL_DUCKLAKE_CATALOG_DRIVER", "").strip().lower()
     yaml_driver = raw_catalog.get("driver")
-    raw_driver_val: str
     if catalog_driver is not None:
-        raw_driver_val = catalog_driver
+        raw_driver_val = str(catalog_driver).strip().lower()
     elif env_driver:
         raw_driver_val = env_driver
-    elif postgres_dsn_configured:
-        raw_driver_val = "postgres"
     elif isinstance(yaml_driver, str) and yaml_driver.strip():
         raw_driver_val = yaml_driver.strip().lower()
     else:
-        raw_driver_val = "sqlite"
+        raw_driver_val = "postgres"
 
-    if raw_driver_val not in ("sqlite", "postgres"):
+    if raw_driver_val != "postgres":
         raise ContractViolationError(
-            f"catalog_driver must be 'sqlite' or 'postgres', got {raw_driver_val!r}."
+            f"Only 'postgres' catalog_driver is supported, got {raw_driver_val!r}."
         )
-    resolved_driver: CatalogDriver = (
-        "postgres" if raw_driver_val == "postgres" else "sqlite"
-    )
+    resolved_driver: CatalogDriver = "postgres"
 
-    # 3. Storage backend (explicit > env > postgres implies ducklake > settings.yaml > auto)
+    # 3. Storage backend (explicit > env > settings.yaml > postgres DSN -> ducklake > auto)
     env_backend = os.getenv("FININTEL_STORAGE_BACKEND", "").strip().lower()
     yaml_backend = raw_storage.get("backend")
-    raw_backend_val: str
     if backend is not None:
-        raw_backend_val = backend
+        raw_backend_val = str(backend).strip().lower()
     elif env_backend:
         raw_backend_val = env_backend
-    elif resolved_driver == "postgres":
-        raw_backend_val = "ducklake"
     elif isinstance(yaml_backend, str) and yaml_backend.strip():
         candidate_backend = yaml_backend.strip().lower()
         if (
             data_root_overridden
             and candidate_backend == "ducklake"
-            and not (
-                resolved_data_root / "metadata" / "ducklake_catalog.sqlite"
-            ).is_file()
+            and not (resolved_data_root / "lakehouse" / "data").is_dir()
             and (resolved_data_root / "published" / "snapshots").is_dir()
         ):
             raw_backend_val = "auto"
         else:
             raw_backend_val = candidate_backend
+    elif postgres_dsn_configured and not (
+        data_root_overridden
+        and not (resolved_data_root / "lakehouse" / "data").is_dir()
+        and (resolved_data_root / "published" / "snapshots").is_dir()
+    ):
+        raw_backend_val = "ducklake"
     else:
         raw_backend_val = "auto"
 
@@ -255,20 +308,6 @@ def resolve_runtime_config(
 
     # 4. Paths & alias (explicit data_root or FININTEL_DATA_ROOT always wins over YAML ../data defaults)
     use_yaml_paths = resolved_settings_path is not None and not data_root_overridden
-    raw_state = raw_settings.get("state_path")
-    if isinstance(raw_state, str) and raw_state.strip() and use_yaml_paths:
-        state_path = _resolve_under(config_dir, raw_state.strip())
-    else:
-        state_path = (resolved_data_root / "metadata" / "state.sqlite").resolve()
-
-    raw_sqlite = raw_catalog.get("sqlite_path")
-    if isinstance(raw_sqlite, str) and raw_sqlite.strip() and use_yaml_paths:
-        catalog_sqlite_path = _resolve_under(config_dir, raw_sqlite.strip())
-    else:
-        catalog_sqlite_path = (
-            resolved_data_root / "metadata" / "ducklake_catalog.sqlite"
-        ).resolve()
-
     raw_lake_data = raw_storage.get("data_path")
     if isinstance(raw_lake_data, str) and raw_lake_data.strip() and use_yaml_paths:
         lakehouse_data_path = _resolve_under(config_dir, raw_lake_data.strip())
@@ -327,14 +366,14 @@ def resolve_runtime_config(
         config_dir=config_dir,
         data_root=resolved_data_root,
         settings_path=resolved_settings_path,
-        state_path=state_path,
         backend=resolved_backend,
         catalog_driver=resolved_driver,
-        catalog_sqlite_path=catalog_sqlite_path,
         postgres_dsn_env=resolved_pg_env,
         postgres_dsn_configured=postgres_dsn_configured,
         lakehouse_data_path=lakehouse_data_path,
         catalog_alias=catalog_alias,
+        state_pg_dsn_env=resolved_state_dsn_env,
+        state_schema=resolved_state_schema,
         valkey_url=resolved_valkey,
         cors_origins=resolved_cors,
     )

@@ -254,12 +254,21 @@ def build_pit_valuation_mart(
         .otherwise(pl.lit("MISSING_PRICE"))
     )
 
-    if "eps_ttm_estimated" in aligned_joined.columns:
-        eps_expr = c("eps_ttm_estimated").cast(pl.Float64)
-    elif "IS_NET_INCOME_PARENT" in aligned_joined.columns:
-        eps_expr = c("IS_NET_INCOME_PARENT").cast(pl.Float64) / pit_shares
-    else:
-        eps_expr = pl.lit(None, dtype=pl.Float64)
+    ni_name = next(
+        (
+            name
+            for name in (
+                "net_income_parent_ttm",
+                "IS_NET_INCOME_PARENT_TTM",
+                "IS_NET_INCOME_PARENT",
+            )
+            if name in aligned_joined.columns
+        ),
+        None,
+    )
+    earnings = (
+        c(ni_name).cast(pl.Float64) if ni_name else pl.lit(None, dtype=pl.Float64)
+    )
 
     eq_expr = (
         c("parent_equity").cast(pl.Float64)
@@ -270,13 +279,17 @@ def build_pit_valuation_mart(
     pe_flag = (
         pl.when(~close_valid)
         .then(pl.lit("MISSING_PRICE"))
-        .when(eps_expr.is_null() | ~eps_expr.is_finite())
+        .when(~shares_valid)
+        .then(pl.lit("MISSING_SHARES"))
+        .when(~mcap_raw.is_finite())
+        .then(pl.lit("MISSING_PRICE"))
+        .when(earnings.is_null() | ~earnings.is_finite())
         .then(
             pl.when(~shares_valid)
             .then(pl.lit("MISSING_SHARES"))
             .otherwise(pl.lit("MISSING_INPUT"))
         )
-        .when(eps_expr <= 0.0)
+        .when(earnings <= 0.0)
         .then(pl.lit("NEGATIVE_DENOMINATOR"))
         .otherwise(pl.lit("OK"))
     )
@@ -302,7 +315,7 @@ def build_pit_valuation_mart(
             .cast(pl.Float64)
             .alias("market_cap_vnd"),
             pl.when(pe_flag == "OK")
-            .then(c("close_raw_vnd") / eps_expr)
+            .then(mcap_raw / earnings)
             .otherwise(pl.lit(None, dtype=pl.Float64))
             .cast(pl.Float64)
             .alias("pe_ttm"),

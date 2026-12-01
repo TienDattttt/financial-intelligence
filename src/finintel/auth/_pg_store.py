@@ -425,17 +425,39 @@ class PostgresAppStore(PostgresWorkspaceMixin):
             conn.commit()
         return revoked
 
-    def revoke_all_sessions(self, *, user_id: UUID, revoked_at: datetime) -> int:
+    def revoke_all_sessions(
+        self,
+        *,
+        user_id: UUID,
+        revoked_at: datetime,
+        exclude_session_id: UUID | None = None,
+    ) -> int:
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE user_sessions
-                    SET revoked_at = %(revoked_at)s
-                    WHERE user_id = %(user_id)s AND revoked_at IS NULL
-                    """,
-                    {"user_id": user_id, "revoked_at": revoked_at},
-                )
+                if exclude_session_id is not None:
+                    cur.execute(
+                        """
+                        UPDATE user_sessions
+                        SET revoked_at = %(revoked_at)s
+                        WHERE user_id = %(user_id)s
+                          AND revoked_at IS NULL
+                          AND session_id <> %(exclude_session_id)s
+                        """,
+                        {
+                            "user_id": user_id,
+                            "revoked_at": revoked_at,
+                            "exclude_session_id": exclude_session_id,
+                        },
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE user_sessions
+                        SET revoked_at = %(revoked_at)s
+                        WHERE user_id = %(user_id)s AND revoked_at IS NULL
+                        """,
+                        {"user_id": user_id, "revoked_at": revoked_at},
+                    )
                 count = int(cur.rowcount or 0)
             conn.commit()
         return count

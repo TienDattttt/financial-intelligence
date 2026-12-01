@@ -38,14 +38,17 @@ from finintel.config import parse_cors_origins, resolve_runtime_config
 from finintel.serving.cache import ValkeyResponseCache
 from finintel.serving.observability import mark_current_process_dead
 from finintel.serving.queries import DashboardQueryService
-from finintel.storage.ducklake_store import ensure_ducklake_attached
+from finintel.storage.ducklake_store import (
+    ensure_ducklake_attached,
+    reconcile_postgres_active_snapshot_on_startup,
+)
 from finintel.storage.object_store import ObjectStoreConfig
 from finintel.storage.repository import (
     _CACHE_LOCK,
     _POSTGRES_POINTER_CACHE,
-    POSTGRES_POINTER_CACHE_TTL_SECONDS,
     ParquetRepository,
     _read_postgres_active_snapshot_pointer_cached,
+    clear_repository_caches,
 )
 
 logger = logging.getLogger("finintel.serving.dependencies")
@@ -55,6 +58,9 @@ DEFAULT_API_PORT = 8000
 DEFAULT_DUCKDB_MEMORY_LIMIT = "2GB"
 DEFAULT_STRESS_MAX_CONCURRENCY = 4
 DEFAULT_STRESS_SEMAPHORE_TIMEOUT = 5.0
+DEFAULT_SNAPSHOT_SYNC_INTERVAL_SECONDS = 3.0
+PIN_SNAPSHOT_HEADER_NAME = "X-Pin-Snapshot-ID"
+_UNPINNED_PATHS = frozenset({"/api/v1/health", "/health/live", "/health/ready"})
 DEFAULT_CSP_POLICY = (
     "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
     "object-src 'none'; form-action 'self'"
@@ -227,7 +233,7 @@ def _evict_l1b_for_active_snapshot(active_snapshot_id: str) -> int:
                     continue
                 _, snap_token = parsed
                 token_sid = (
-                    snap_token[1]
+                    snap_token[0]
                     if isinstance(snap_token, tuple) and len(snap_token) >= 2
                     else snap_token
                 )
@@ -239,7 +245,7 @@ def _evict_l1b_for_active_snapshot(active_snapshot_id: str) -> int:
         stale_roots = [
             root
             for root, tok in _ACTIVE_L1B_SNAPSHOT_BY_ROOT.items()
-            if (tok[1] if isinstance(tok, tuple) and len(tok) >= 2 else tok)
+            if (tok[0] if isinstance(tok, tuple) and len(tok) >= 2 else tok)
             != active_snapshot_id
         ]
         for root in stale_roots:
@@ -256,7 +262,7 @@ def _resolve_sync_interval_seconds(explicit: float | None) -> float:
         return float(explicit)
     raw = os.getenv("FININTEL_SNAPSHOT_SYNC_INTERVAL_SECONDS", "").strip()
     if not raw:
-        return POSTGRES_POINTER_CACHE_TTL_SECONDS
+        return DEFAULT_SNAPSHOT_SYNC_INTERVAL_SECONDS
     try:
         parsed = float(raw)
     except ValueError as exc:
@@ -286,11 +292,56 @@ class SnapshotPointerSync:
         )
         self._lock = threading.Lock()
         self._last_snapshot_id = initial_snapshot_id
+        self._poller_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._poller_thread: threading.Thread | None = None
 
     @property
     def last_snapshot_id(self) -> str | None:
         with self._lock:
             return self._last_snapshot_id
+
+    @property
+    def is_poller_running(self) -> bool:
+        with self._poller_lock:
+            return self._poller_thread is not None and self._poller_thread.is_alive()
+
+    def start_background_poller(self) -> None:
+        """Start daemon thread polling Postgres active snapshot pointer off request threads."""
+        with self._poller_lock:
+            if self._poller_thread is not None and self._poller_thread.is_alive():
+                return
+            self._stop_event.clear()
+            poll_interval = max(self._sync_interval_seconds, 0.1)
+
+            def _poll_loop() -> None:
+                while not self._stop_event.wait(poll_interval):
+                    try:
+                        self.sync(force=True)
+                    except Exception as exc:
+                        logger.warning(
+                            "Background snapshot pointer poll failed (%s).",
+                            type(exc).__name__,
+                        )
+
+            thread = threading.Thread(
+                target=_poll_loop,
+                name="finintel-snapshot-sync",
+                daemon=True,
+            )
+            self._poller_thread = thread
+            thread.start()
+
+    def stop_background_poller(self, *, timeout: float = 2.0) -> None:
+        """Signal the background snapshot poller to stop and wait briefly for exit."""
+        with self._poller_lock:
+            self._stop_event.set()
+            thread = self._poller_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        with self._poller_lock:
+            if self._poller_thread is thread:
+                self._poller_thread = None
 
     def sync(self, *, force: bool = False) -> SnapshotSyncResult:
         """Check ``finintel_active_snapshot`` and evict stale L1B caches if rolled over."""
@@ -366,27 +417,20 @@ def _attach_ducklake_read_only_if_applicable(
     conn: duckdb.DuckDBPyConnection,
     repository: ParquetRepository,
 ) -> None:
-    """Attach the configured DuckLake catalog in ``READ_ONLY`` mode when present.
-
-    In PostgreSQL catalog mode (``ARCH-08``), attaching does not require local
-    ``state.sqlite`` or ``data/metadata/`` because the active snapshot pointer is
-    served from ``public.finintel_active_snapshot`` on PostgreSQL.
-    """
+    """Attach the configured PostgreSQL DuckLake catalog in ``READ_ONLY`` mode when present."""
     if repository._backend == "parquet":
         return
-    located = repository._find_ducklake_catalog()
-    if located is None:
+    lake_data = repository._find_ducklake_catalog()
+    if lake_data is None:
         if repository._backend == "ducklake":
             raise FileNotFoundError(
                 "DuckLake catalog was explicitly configured but could not be located."
             )
         return
-    cat_path, _state_path, lake_data = located
     object_store = ObjectStoreConfig.from_env()
     if object_store.is_remote:
         object_store.attach_remote_ducklake(
             conn,
-            catalog_path=cat_path,
             catalog_alias=repository._catalog_alias,
             catalog_driver=repository._catalog_driver,
             postgres_dsn_env=repository._postgres_dsn_env,
@@ -395,7 +439,6 @@ def _attach_ducklake_read_only_if_applicable(
         return
     ensure_ducklake_attached(
         conn,
-        catalog_path=cat_path,
         data_path=lake_data,
         catalog_alias=repository._catalog_alias,
         catalog_driver=repository._catalog_driver,
@@ -438,11 +481,31 @@ def build_lifespan(
         response_cache = ValkeyResponseCache(url=runtime_cfg.valkey_url)
 
         duckdb_conn = duckdb.connect(":memory:")
+        snapshot_sync: SnapshotPointerSync | None = None
         try:
             duckdb_conn.execute(f"SET threads = {threads};")
             duckdb_conn.execute(f"SET memory_limit = '{memory_limit}';")
             active_sid_init: str | None = None
             try:
+                if (
+                    repo._backend != "parquet"
+                    and os.environ.get(repo._postgres_dsn_env, "").strip()
+                ):
+                    try:
+                        reconciled = reconcile_postgres_active_snapshot_on_startup(
+                            data_path=runtime_cfg.lakehouse_data_path,
+                            catalog_alias=repo._catalog_alias,
+                            postgres_dsn_env=repo._postgres_dsn_env,
+                            object_store=ObjectStoreConfig.from_env(),
+                            read_only_catalog=True,
+                        )
+                        if reconciled:
+                            clear_repository_caches()
+                    except Exception as exc:
+                        logger.warning(
+                            "Startup DuckLake pointer reconciliation skipped (%s).",
+                            type(exc).__name__,
+                        )
                 _attach_ducklake_read_only_if_applicable(duckdb_conn, repo)
                 snap_meta = repo.get_snapshot_metadata(connection=duckdb_conn)
                 active_sid = snap_meta.get("snapshot_id")
@@ -468,16 +531,20 @@ def build_lifespan(
             app.state.duckdb_memory_limit = memory_limit
             app.state.repository = repo
             app.state.query_service = DashboardQueryService(repo)
-            app.state.snapshot_sync = SnapshotPointerSync(
+            snapshot_sync = SnapshotPointerSync(
                 repo, initial_snapshot_id=active_sid_init
             )
+            app.state.snapshot_sync = snapshot_sync
             app.state.response_cache = response_cache
             app.state.stress_semaphore = threading.Semaphore(stress_max_concurrency)
             app.state.stress_max_concurrency = int(stress_max_concurrency)
             app.state.stress_semaphore_timeout = float(stress_semaphore_timeout)
+            snapshot_sync.start_background_poller()
             yield
         finally:
             mark_current_process_dead(getattr(app.state, "_prometheus_live_gauges", ()))
+            if snapshot_sync is not None:
+                snapshot_sync.stop_background_poller()
             response_cache.close()
             duckdb_conn.close()
 
@@ -506,11 +573,25 @@ def get_db_cursor(request: Request) -> Iterator[duckdb.DuckDBPyConnection]:
 
 
 def get_query_service(request: Request) -> DashboardQueryService:
-    """Synchronous FastAPI dependency returning the app-scoped ``DashboardQueryService``."""
-    sync = getattr(request.app.state, "snapshot_sync", None)
-    if isinstance(sync, SnapshotPointerSync):
-        sync.sync()
-    return cast(DashboardQueryService, request.app.state.query_service)
+    """Return active or header-pinned ``DashboardQueryService`` without blocking on pointer sync."""
+    base_service = cast(DashboardQueryService, request.app.state.query_service)
+    if request.url.path not in _UNPINNED_PATHS:
+        raw_pin = request.headers.get(PIN_SNAPSHOT_HEADER_NAME)
+        if raw_pin and raw_pin.strip():
+            conn = getattr(request.app.state, "duckdb_conn", None)
+            cursor = (
+                conn.cursor() if isinstance(conn, duckdb.DuckDBPyConnection) else None
+            )
+            try:
+                pinned_repo = base_service.repository.pin_snapshot(
+                    raw_pin, connection=cursor
+                )
+            finally:
+                if cursor is not None:
+                    cursor.close()
+            if pinned_repo is not None:
+                return DashboardQueryService(pinned_repo)
+    return base_service
 
 
 def get_stress_semaphore(request: Request) -> tuple[threading.Semaphore, float]:

@@ -19,6 +19,7 @@ from finintel.api_gateway.rate_limiter import (
     SlidingWindowRateLimiter,
     rate_limit_headers,
 )
+from finintel.quota.policies import current_quota_window
 
 if TYPE_CHECKING:
     from fastapi import Request, Response
@@ -116,7 +117,7 @@ def authenticate_api_key_request(
         )
 
     candidate_hash = hash_api_key(plaintext)
-    if rate_limiter.is_key_revoked_cached(candidate_hash):
+    if rate_limiter.is_key_revoked_cached(candidate_hash, store=store):
         raise HTTPException(
             status_code=401,
             detail="API Key đã bị thu hồi.",
@@ -130,6 +131,7 @@ def authenticate_api_key_request(
         )
 
     now = datetime.now(UTC)
+    usage_date, _ = current_quota_window(now)
     if not record.is_usable(now=now):
         raise HTTPException(
             status_code=401,
@@ -144,7 +146,7 @@ def authenticate_api_key_request(
     if not decision.allowed:
         headers = rate_limit_headers(decision)
         store.record_usage(
-            usage_date=now.date(),
+            usage_date=usage_date,
             key_id=record.key_id,
             user_id=record.user_id,
             endpoint=endpoint_label,
@@ -195,12 +197,13 @@ def build_api_key_dependency(
             endpoint_label=endpoint_label,
         )
         now = datetime.now(UTC)
+        usage_date, _ = current_quota_window(now)
         store = get_store()
 
         if requires_raw_redistribution and not is_raw_redistribution_enabled():
             if store is not None:
                 store.record_usage(
-                    usage_date=now.date(),
+                    usage_date=usage_date,
                     key_id=ctx.key.key_id,
                     user_id=ctx.key.user_id,
                     endpoint=endpoint_label,
@@ -220,7 +223,7 @@ def build_api_key_dependency(
         if required_scope not in ctx.key.scopes:
             if store is not None:
                 store.record_usage(
-                    usage_date=now.date(),
+                    usage_date=usage_date,
                     key_id=ctx.key.key_id,
                     user_id=ctx.key.user_id,
                     endpoint=endpoint_label,
@@ -250,8 +253,9 @@ def record_open_api_hit(
     if store is None:
         return
     now = datetime.now(UTC)
+    usage_date, _ = current_quota_window(now)
     store.record_usage(
-        usage_date=now.date(),
+        usage_date=usage_date,
         key_id=ctx.key.key_id,
         user_id=ctx.key.user_id,
         endpoint=endpoint,

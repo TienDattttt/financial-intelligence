@@ -251,7 +251,7 @@ def test_detector_emits_all_five_event_types_and_zero_for_unchanged(
     )
     curr_ml = pl.DataFrame(
         [
-            _make_ml_row("BBB", period_end=p1, risk_tier="R4", filing_id="FIL_BBB_Q3"),
+            _make_ml_row("BBB", period_end=p2, risk_tier="R4", filing_id="FIL_BBB_Q4"),
             _make_ml_row(
                 "UNCH", period_end=p1, risk_tier="R2", filing_id="FIL_UNCH_Q3"
             ),
@@ -553,19 +553,23 @@ def test_dispatcher_consent_idempotency_retry_dead_letter_and_daily_digest(
     """V3-17: Enforce PDPL consent, idempotent fan-out, Telegram, Daily Digest cap, and dead-letter."""
     _ = tmp_path
     pytest.importorskip("argon2")
-    from finintel.alerts._store import AlertSubscriptionUpsert, InMemoryAlertStore
+    import os
+
+    from finintel.alerts._pg_store import PostgresAlertStore
+    from finintel.alerts._store import AlertSubscriptionUpsert
     from finintel.alerts.detector import AlertEvent, AlertEventType
     from finintel.alerts.dispatcher import AlertDispatcher
-    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.rate_limit import AuthRateLimiter
     from finintel.auth.service import AuthService
     from finintel.domain.compliance import CURRENT_CONSENT_POLICY_VERSION
     from finintel.workspace.service import WorkspaceService
 
-    app_store = InMemoryAppStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app_store = PostgresAppStore(app_dsn)
     auth_svc = AuthService(app_store, rate_limiter=AuthRateLimiter())
     ws_svc = WorkspaceService(app_store)
-    alert_store = InMemoryAlertStore(app_store=app_store)
+    alert_store = PostgresAlertStore(app_dsn)
 
     # User 1: has ALERT_NOTIFICATIONS consent + HPG in watchlist + In-App, Telegram, Email Digest, Webhook
     u1 = auth_svc.register(
@@ -773,12 +777,14 @@ def test_alerts_router_endpoints_idor_ssrf_and_mark_read(tmp_path: Path) -> None
     """V3-18: Alerts HTTP router enforces auth, CSRF, zero IDOR, SSRF check, and mark-read."""
     pytest.importorskip("fastapi")
     pytest.importorskip("argon2")
+    import os
+
     from fastapi.testclient import TestClient
 
-    from finintel.alerts._store import InMemoryAlertStore
+    from finintel.alerts._pg_store import PostgresAlertStore
     from finintel.alerts.detector import AlertEvent, AlertEventType
     from finintel.alerts.dispatcher import AlertDispatcher, verify_webhook_signature
-    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.rate_limit import AuthRateLimiter
     from finintel.auth.service import AuthService
     from finintel.domain.compliance import CURRENT_CONSENT_POLICY_VERSION
@@ -790,15 +796,16 @@ def test_alerts_router_endpoints_idor_ssrf_and_mark_read(tmp_path: Path) -> None
     data_root = tmp_path / "data_alerts_api"
     issuers = _make_issuers(["HPG"])
     snapshots_root = data_root / "published" / "snapshots"
-    st = StateStore(data_root / "metadata" / "state.sqlite")
+    st = StateStore(data_root=data_root)
     st.initialize()
     st.start_run("run-alerts", "CLI_MANUAL", {}, None)
     SnapshotPublisher(snapshots_root, state_store=st).publish(
         "snap_alerts_api", {"issuers.parquet": issuers}, run_id="run-alerts"
     )
 
-    app_store = InMemoryAppStore()
-    alert_store = InMemoryAlertStore(app_store=app_store)
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app_store = PostgresAppStore(app_dsn)
+    alert_store = PostgresAlertStore(app_dsn)
     captured_webhooks: list[tuple[bytes, str]] = []
 
     def _public_resolver(
@@ -817,7 +824,9 @@ def test_alerts_router_endpoints_idor_ssrf_and_mark_read(tmp_path: Path) -> None
         transport=httpx.MockTransport(_wh_handler), follow_redirects=False
     )
 
-    app = create_app(data_root=data_root)
+    app = create_app(
+        data_root=data_root, valkey_url=os.environ.get("FININTEL_VALKEY_URL")
+    )
     app.state._app_store = app_store
     app.state._alert_store = alert_store
     app.state._alerts_http_client = wh_client

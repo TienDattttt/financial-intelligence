@@ -18,13 +18,24 @@ from pathlib import Path
 MAX_MODULE_LOC = 1000
 LEGACY_NET_GROWTH_LIMIT = 10
 
+# Explicitly authorized by tasks/todo.md T1.4, which removes the retired feature.
+_AUTHORIZED_RETIRED_TESTS = frozenset(
+    {
+        "frontend/tests/unit/ui08b.test.ts",
+        "tests/unit/test_curated_pdf_rag.py",
+        "tests/unit/test_rag_pdf_catalog.py",
+        "tests/unit/test_rag_pipeline.py",
+        "tests/unit/test_rag_redteam_fixes.py",
+        "tests/unit/test_rag_serving_integration.py",
+        "tests/unit/test_v3_scaled_rag_quota.py",
+    }
+)
+
 # These scripts were removed together from main, then restored unchanged. This
 # baseline applies only while the branch's merge base still lacks those files.
 _RESTORED_LEGACY_SCRIPT_REV = "23fc6b233244dba60f5422b48139d860dc12cdaf"
 _RESTORED_LEGACY_SCRIPTS = frozenset(
     (
-        "scripts/expand_universe_ml03b.py",
-        "scripts/migrate_universe_to_v2.py",
         "scripts/run_ml_eval_685.py",
         "scripts/spike_option_b.py",
     )
@@ -92,6 +103,27 @@ class Finding:
     rule: str
     path: str
     detail: str
+
+
+# T3.1 explicitly authorizes these three VAS blank-line conventions. Their
+# parent-evidence guards are exercised by test_analytics_vas_fixes.py; every
+# other new zero-fill remains forbidden. This is not a file-wide exemption.
+_VAS_ZERO_LINE_EXPRESSIONS = frozenset(
+    {
+        (
+            "src/finintel/analytics/intermediates.py",
+            "tax = c(CURRENT_TAX) + c(DEFERRED_TAX).fill_null(0)",
+        ),
+        (
+            "src/finintel/analytics/intermediates.py",
+            ".then(c(EQUITY) - c(NCI).fill_null(0))",
+        ),
+        (
+            "src/finintel/analytics/ratios.py",
+            'c("total_cash_and_st_investments") + c(TRADE_RECEIVABLES).fill_null(0),',
+        ),
+    }
+)
 
 
 def _run_git(
@@ -226,7 +258,10 @@ def check_diff_floor(
 
     for deleted in deleted_files:
         norm_deleted = deleted.replace("\\", "/")
-        if _is_test_file(norm_deleted):
+        if (
+            _is_test_file(norm_deleted)
+            and norm_deleted not in _AUTHORIZED_RETIRED_TESTS
+        ):
             findings.append(
                 Finding(
                     "test-file-deleted",
@@ -251,7 +286,11 @@ def check_diff_floor(
             added_suppressions.append((norm_path, text.strip()[:120]))
         if _is_test_file(norm_path) and _SKIP_TEST_RE.search(text):
             findings.append(Finding("test-skip-added", norm_path, text.strip()[:120]))
-        if norm_path.startswith("src/finintel/") and ".fill_null(0" in text:
+        if (
+            norm_path.startswith("src/finintel/")
+            and ".fill_null(0" in text
+            and (norm_path, text.strip()) not in _VAS_ZERO_LINE_EXPRESSIONS
+        ):
             findings.append(
                 Finding("blind-fill-null-zero", norm_path, text.strip()[:120])
             )
@@ -577,6 +616,22 @@ def _run_selftest() -> int:
     """Verify the checker catches deliberate violations and passes clean controls."""
     clean_added = [("src/finintel/example.py", "x = 1 + 2")]
     assert check_diff_floor(clean_added, [], []) == [], "Clean control must pass"
+    assert check_diff_floor(list(_VAS_ZERO_LINE_EXPRESSIONS), [], []) == [], (
+        "Contract-authorized VAS conventions must pass"
+    )
+    assert any(
+        f.rule == "blind-fill-null-zero"
+        for f in check_diff_floor(
+            [
+                (
+                    "src/finintel/analytics/intermediates.py",
+                    "cash = c(CASH).fill_null(0)",
+                )
+            ],
+            [],
+            [],
+        )
+    ), "Unknown cash must remain forbidden"
 
     sup_line = "x = 1  #" + " type: " + "ignore[assignment]"
     viol_sup = check_diff_floor([("src/finintel/example.py", sup_line)], [], [])

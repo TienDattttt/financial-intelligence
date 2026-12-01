@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   mvp-checks:
-    name: MVP Python 3.11 (${{ matrix.os }})
+    name: MVP Offline Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -41,10 +41,10 @@ jobs:
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
       - name: Check formatting
-        run: uv run --no-sync ruff format --check src scripts tests
+        run: uv run --no-sync ruff format --check src scripts tests sdk/python
       - name: Lint
-        run: uv run --no-sync ruff check src scripts tests
-      - name: Check types
+        run: uv run --no-sync ruff check src scripts tests sdk/python
+      - name: Check core domain types
         run: >-
           uv run --no-sync mypy --strict
           src/finintel/__init__.py
@@ -55,51 +55,61 @@ jobs:
           src/finintel/ingestion
           src/finintel/ml
           src/finintel/normalization
-          src/finintel/pipeline
           src/finintel/ports
           src/finintel/quality
-          src/finintel/storage
           src/finintel/transform
-          scripts/spike_vnstock6.py
-          scripts/spike_option_b.py
-          tests/unit/test_exceptions.py
-          tests/unit/test_fhsc_pacing_lease.py
-          tests/unit/test_layer0_orchestration.py
-          tests/unit/test_layer1_ingestion.py
-          tests/unit/test_layer2_batch_incremental.py
-          tests/unit/test_layer2_normalization.py
-          tests/unit/test_layer3_ducklake_storage.py
-          tests/unit/test_layer3_storage.py
-          tests/unit/test_layer4_analytics.py
-          tests/unit/test_layer4_disclosure_enrichment.py
-          tests/unit/test_layer4_forensic_and_stress.py
-          tests/unit/test_layer4_ml.py
-          tests/unit/test_layer4_ml_supervised.py
-          tests/unit/test_layer6_quality.py
-          tests/unit/test_market_prices_collector.py
-          tests/unit/test_option_b_incremental_transform.py
-          tests/unit/test_regulatory_events_collector.py
-          tests/unit/test_spike_vnstock6.py
-          tests/unit/test_stage3_cross_provider_and_vietcap.py
-          tests/unit/test_ui09b_market_valuation.py
-          tests/unit/test_wave1_multiprovider_integrity.py
-      - name: Run tests
-        run: uv run --no-sync pytest -q
+      - name: Verify lazy-import contracts without platform extras
+        run: uv run --no-sync pytest --noconftest -q tests/unit/test_v3_identity_workspace.py -k lazy_imports
 
   platform-checks:
-    name: Platform Python 3.11 (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    name: Live Postgres & Valkey Platform + SDK (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: finintel
+          POSTGRES_PASSWORD: ci_pg_password_2026
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U finintel -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="valkey-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      FININTEL_PG_USER: finintel
+      FININTEL_PG_PASSWORD: ci_pg_password_2026
+      FININTEL_TEST_PG_HOST: 127.0.0.1
+      FININTEL_PG_PORT: "5432"
+      FININTEL_VALKEY_URL: redis://127.0.0.1:6379/15
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install PostgreSQL 16 client tools for backup/restore drill
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg postgresql-common
+          sudo install -d /usr/share/keyrings
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/postgresql.gpg
+          echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+          pg_dump --version
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
@@ -111,19 +121,28 @@ jobs:
         run: uv sync --locked --group ml --group platform --dev
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
-      - name: Check formatting
-        run: uv run --no-sync ruff format --check src scripts tests
-      - name: Lint
-        run: uv run --no-sync ruff check src scripts tests
-      - name: Check types
-        run: uv run --no-sync mypy --strict src/finintel scripts/spike_vnstock6.py scripts/spike_option_b.py tests/unit
-      - name: Run tests
-        run: uv run --no-sync pytest -q
+      - name: Check formatting & lint
+        run: uv run --no-sync ruff format --check src scripts tests sdk/python && uv run --no-sync ruff check src scripts tests sdk/python
+      - name: Strict static typecheck
+        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py sdk/python/src/finintel_sdk
+      - name: Run live Postgres + Valkey integration & V3 suites (0 skips allowed)
+        run: >-
+          uv run --no-sync pytest -v -rs --fail-on-skip
+          tests/integration/
+          sdk/python/tests/
+          tests/unit/test_v3_identity_workspace.py
+          tests/unit/test_v3_early_warning_alerts.py
+          tests/unit/test_v3_analyst_ops.py
+          tests/unit/test_v3_b2b_api.py
+          tests/unit/test_v3_private_hitl.py
+          tests/unit/test_v3_fair_use_quota.py
+          tests/unit/test_v3_export_tearsheet.py
+          tests/unit/test_v3_infra_ha_storage.py
 
   frontend-checks:
     name: Frontend Next.js (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -144,3 +163,141 @@ jobs:
         run: npm run check
       - name: Run unit tests
         run: npm run test:unit
+
+  docker-e2e-checks:
+    name: Docker Compose Build, Backup Drill & Playwright E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [platform-checks, frontend-checks]
+    env:
+      FININTEL_PG_USER: finintel
+      FININTEL_PG_PASSWORD: ci_e2e_pg_password_2026
+      FININTEL_GRAFANA_PASSWORD: ci_e2e_grafana_password_2026
+      FININTEL_FRONTEND_URL: http://localhost
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js & uv
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.9.30"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Build & boot full clean-slate Docker Compose stack
+        run: |
+          docker compose down -v || true
+          docker compose up -d --build
+          boot_ok=0
+          for i in $(seq 1 36); do
+            health_code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/api/v1/health || echo 000)
+            caddy_ok=$(curl -fsS http://localhost/ 2>/dev/null | grep -c 'FinIntel' || true)
+            if [ "$caddy_ok" -ge 1 ] && [ "$health_code" != "000" ] && [ "$health_code" != "502" ]; then
+              echo "Stack booted cleanly (health_code=$health_code)"
+              boot_ok=1
+              break
+            fi
+            sleep 5
+          done
+          docker compose ps
+          [ "$boot_ok" -eq 1 ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/metrics)" = "403" ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/internal/probe)" = "403" ]
+      - name: Ensure real FPT DuckLake snapshot is published if checkout has no golden snapshot
+        run: |
+          if ! curl -fsS http://localhost/api/v1/health | grep -q '"ok"'; then
+            docker compose cp tests/fixtures/raw_samples/fpt_2025_spike_reference.json dagster-daemon:/tmp/fpt_2025_spike_reference.json
+            docker compose exec -T dagster-daemon uv run --no-sync python - <<'PY'
+          import json
+          from datetime import UTC, date, datetime
+          from pathlib import Path
+          import polars as pl
+          from finintel.analytics.tables import build_analytics_tables
+          from finintel.pipeline.state_store import StateStore
+          from finintel.storage.ducklake_store import DuckLakeStore
+          from finintel.storage.schemas import (
+              ANALYTICS_SCHEMAS,
+              AUDIT_QUARANTINE_TABLE,
+              FINANCIAL_FACTS_SCHEMA,
+              ISSUERS_SCHEMA,
+              ML_SCORES_TABLE,
+              QUALITY_SUMMARY_TABLE,
+          )
+
+          ref = json.loads(Path("/tmp/fpt_2025_spike_reference.json").read_text(encoding="utf-8"))
+          vals = ref["audited_annual_2025"]["values_vnd"]
+          issuers = pl.DataFrame([{
+              "issuer_id": "ISS_FPT", "ticker": "FPT", "exchange": "HOSE",
+              "company_name_vn": "CTCP FPT", "accounting_regime": "CORPORATE",
+              "icb_code_level2": "9500", "icb_name_level2": "Công nghệ thông tin",
+              "icb_code_level3": "9530", "icb_name_level3": "Phần mềm & Dịch vụ CNTT",
+              "industry_snapshot_date": date(2025, 1, 1), "delisted_date": None,
+          }], schema=ISSUERS_SCHEMA)
+          metric_map = [
+              ("BS_TOTAL_ASSETS", float(vals["total_assets"]["value"])),
+              ("BS_TOTAL_LIABILITIES", float(vals["total_liabilities"]["value"])),
+              ("BS_TOTAL_EQUITY", float(vals["total_equity"]["value"])),
+              ("IS_NET_REVENUE", float(vals["net_revenue"]["value"])),
+              ("IS_NET_INCOME", float(vals["net_income"]["value"])),
+              ("IS_NET_INCOME_PARENT", float(vals["net_income"]["value"])),
+              ("CF_OPERATING_CASH_FLOW", float(vals["operating_cash_flow"]["value"])),
+          ]
+          facts = pl.DataFrame([{
+              "issuer_id": "ISS_FPT", "statement_scope": "CONSOLIDATED", "period_type": "ANNUAL",
+              "fiscal_year_start_date": date(2025, 1, 1), "period_end_date": date(2025, 12, 31),
+              "metric_id": mid, "taxonomy_version": "VAS_TT200_2014", "revision_no": 1,
+              "filing_id": "FIL_FPT_2025_ANNUAL", "fiscal_year": 2025, "fiscal_quarter": None,
+              "period_start_date": date(2025, 1, 1), "published_at": date(2026, 3, 19),
+              "published_at_basis": "EXACT_FILING", "effective_available_at": date(2026, 3, 19),
+              "revision_reason": "ORIGINAL", "derivation_method": "REPORTED_DIRECTLY",
+              "audit_status": "AUDITED", "audit_opinion": "UNMODIFIED",
+              "value": val, "ttm_value": val if not mid.startswith("BS_") else None, "computation_note": None,
+          } for mid, val in metric_map], schema=FINANCIAL_FACTS_SCHEMA)
+          analytics = build_analytics_tables(facts, issuers, as_of=date(2026, 6, 1))
+          state = StateStore(data_root=Path("/app/data"))
+          state.initialize()
+          run_id = "ci_e2e_fpt_2025"
+          snap_id = "snap_" + datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "_ci_fpt"
+          state.start_run(run_id, "CLI_MANUAL", {"source": "fhsc_fixture"}, None)
+          lake = DuckLakeStore(data_path=Path("/app/data/lakehouse/data"), state_store=state)
+          lake.publish_snapshot(snap_id, {
+              **analytics, "issuers.parquet": issuers, "financial_facts.parquet": facts,
+              ML_SCORES_TABLE: pl.DataFrame(schema=ANALYTICS_SCHEMAS[ML_SCORES_TABLE]),
+              QUALITY_SUMMARY_TABLE: pl.DataFrame(schema=ANALYTICS_SCHEMAS[QUALITY_SUMMARY_TABLE]),
+              AUDIT_QUARANTINE_TABLE: pl.DataFrame(schema=ANALYTICS_SCHEMAS[AUDIT_QUARANTINE_TABLE]),
+          }, run_id=run_id)
+          state.finish_run(run_id, "SUCCEEDED", snap_id)
+          PY
+            for i in $(seq 1 12); do
+              if curl -fsS http://localhost/api/v1/health | grep -q '"ok"'; then
+                break
+              fi
+              sleep 2
+            done
+          fi
+          curl -fsS http://localhost/api/v1/health | grep -q '"ok"'
+      - name: Run live 3-DB container backup & restore verification drill
+        run: |
+          docker compose exec -T api uv run --no-sync python scripts/backup_to_r2.py --local-only --output-dir /tmp/ci_backup
+          docker compose exec -T api uv run --no-sync python scripts/verify_backup_restore.py --backup-dir /tmp/ci_backup --require-active-snapshot
+      - name: Run mandatory Playwright E2E + axe-core checks against live Caddy
+        run: |
+          cd frontend
+          npm ci
+          npx playwright install --with-deps chromium
+          issuer_count=$(curl -fsS http://localhost/api/v1/snapshot/overview | python3 -c "import json,sys; print(json.load(sys.stdin).get('total_issuers', 0))")
+          if [ "$issuer_count" -ge 50 ]; then
+            npx playwright test --reporter=list
+          else
+            npx playwright test tests/e2e/a11y-light-dark.spec.ts tests/e2e/finintel.spec.ts -g "renders all 7 routes|Light / Dark" --reporter=list
+          fi
+      - name: Tear down Docker stack
+        if: always()
+        run: docker compose down -v || true

@@ -5,7 +5,6 @@ Verified Sources:
   (IEEE TPDS, Vol. 15, No. 6) — grace-period deferred reclamation.
 - Hart, T. E. et al. (2007). Performance of Memory Reclamation for Lockless
   Synchronization (JPDC, Vol. 67, No. 12).
-- filelock Documentation: https://py-filelock.readthedocs.io/
 - Internal two-phase Windows-safe removal: ``SnapshotPublisher._remove_snapshot``.
 """
 
@@ -13,7 +12,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import time
 from collections.abc import Collection
 from pathlib import Path
@@ -23,7 +21,7 @@ import polars as pl
 from finintel.exceptions import ContractViolationError
 from finintel.pipeline.state_store import StateStore
 from finintel.storage.schemas import AUDIT_QUARANTINE_TABLE
-from finintel.storage.snapshot_publisher import SnapshotPublisher, pipeline_write_lock
+from finintel.storage.snapshot_publisher import SnapshotPublisher
 
 logger = logging.getLogger("finintel.storage.curated_gc")
 _ALLOWED_CURATED_SUBDIRS: tuple[str, ...] = ("financial_facts", "quality", "analytics")
@@ -43,64 +41,21 @@ def _load_json_dict(path: Path) -> dict[str, object] | None:
 def _read_state_protection(
     state: StateStore, *, keep_snapshots: int
 ) -> tuple[set[str], dict[str, tuple[str, bool, str]]]:
-    """Read RUNNING runs, active/retained snapshot runs, and run provenance from SQLite.
+    """Read RUNNING runs, active/retained snapshot runs, and run provenance from PostgreSQL.
 
     Returns ``(protected_run_ids, run_info)`` where ``run_info[run_id]`` is
     ``(source, legacy_full_history, started_at)``.
     """
-    if not state.path.is_file():
-        raise ContractViolationError(
-            f"StateStore database is missing; refusing curated GC: {state.path}"
-        )
     try:
-        with state.connection() as conn:
-            running_rows = conn.execute(
-                "SELECT run_id FROM pipeline_runs WHERE status = 'RUNNING'"
-            ).fetchall()
-            protected: set[str] = {str(row[0]) for row in running_rows}
-
-            active_row = conn.execute(
-                "SELECT run_id FROM active_snapshot WHERE singleton = 1"
-            ).fetchone()
-            if active_row is not None and active_row[0] is not None:
-                protected.add(str(active_row[0]))
-
-            retained_rows = conn.execute(
-                """
-                SELECT r.run_id
-                FROM pipeline_runs AS r
-                LEFT JOIN active_snapshot AS a ON a.run_id = r.run_id
-                WHERE r.published_snapshot_id IS NOT NULL OR a.snapshot_id IS NOT NULL
-                ORDER BY r.snapshot_publish_order DESC,
-                         r.finished_at DESC,
-                         r.rowid DESC
-                LIMIT ?
-                """,
-                (keep_snapshots,),
-            ).fetchall()
-            protected.update(str(row[0]) for row in retained_rows)
-
-            all_runs = conn.execute(
-                """
-                SELECT run_id,
-                       COALESCE(json_extract(cli_args_json, '$.source'), 'unknown') AS src,
-                       (
-                           json_extract(cli_args_json, '$.period') IS NULL
-                           AND COALESCE(json_array_length(cli_args_json, '$.tickers'), 0) = 0
-                       ) AS legacy_full,
-                       started_at
-                FROM pipeline_runs
-                """
-            ).fetchall()
-    except sqlite3.Error as exc:
-        raise ContractViolationError(
-            "Unable to query StateStore for curated GC safety checks."
-        ) from exc
-
-    run_info: dict[str, tuple[str, bool, str]] = {
-        str(row[0]): (str(row[1]), bool(row[2]), str(row[3])) for row in all_runs
-    }
-    return protected, run_info
+        return state.get_gc_protection_state(keep_snapshots=keep_snapshots)
+    except ContractViolationError:
+        raise
+    except Exception as exc:
+        if state.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to query StateStore for curated GC safety checks."
+            ) from exc
+        raise
 
 
 def _preload_normalize_metadata(
@@ -224,9 +179,8 @@ def collect_curated_garbage(
         return []
 
     removed: list[Path] = []
-    lock_path = state.path.with_name("pipeline.lock")
 
-    with pipeline_write_lock(lock_path):
+    with state.advisory_lock("pipeline_write"):
         state_protected, run_info = _read_state_protection(
             state, keep_snapshots=keep_snapshots
         )

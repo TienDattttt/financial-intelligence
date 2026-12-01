@@ -21,6 +21,7 @@ from finintel.api_gateway.keys import (
 from finintel.api_gateway.middleware import is_raw_redistribution_enabled
 from finintel.api_gateway.open_router import create_open_research_router
 from finintel.api_gateway.rate_limiter import SlidingWindowRateLimiter
+from finintel.quota.policies import current_quota_window
 from finintel.auth._store import AppStoreProtocol, InMemoryAppStore
 from finintel.auth.dependencies import (
     AuthenticatedUser,
@@ -221,7 +222,7 @@ def create_b2b_management_router(
         user: AuthenticatedUser = Depends(require_researcher),
     ) -> ApiUsageSummaryResponse:
         store = _require_store()
-        today = datetime.now(UTC).date()
+        today, _ = current_quota_window()
         end_d = to_date or today
         start_d = from_date or (end_d - timedelta(days=13))
         if start_d > end_d:
@@ -274,8 +275,6 @@ def mount_api_gateway_router(
         if valkey_url is not None
         else (os.getenv("FININTEL_VALKEY_URL") or os.getenv("FININTEL_REDIS_URL") or "")
     ).strip() or None
-    limiter = rate_limiter or SlidingWindowRateLimiter(valkey_url=resolved_valkey)
-    api.state._api_gateway_limiter = limiter
 
     def _resolve_app_store() -> AppStoreProtocol | None:
         resolver = getattr(api.state, "_resolve_app_store", None)
@@ -306,6 +305,12 @@ def mount_api_gateway_router(
             pg_store = PostgresApiGatewayStore(dsn=dsn)
             api.state._api_gateway_store = pg_store
             return pg_store
+
+    limiter = rate_limiter or SlidingWindowRateLimiter(
+        valkey_url=resolved_valkey,
+        store_resolver=_resolve_gateway_store,
+    )
+    api.state._api_gateway_limiter = limiter
 
     api.state._resolve_api_gateway_store = _resolve_gateway_store
     api.include_router(

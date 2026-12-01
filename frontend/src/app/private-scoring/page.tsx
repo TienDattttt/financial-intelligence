@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/primitives";
 import { useAuthSession } from "@/hooks/use-auth-workspace";
 import { privateCreditApi } from "@/lib/auth-api";
+import { parsePrivateStressShockInputs } from "@/lib/private-scoring-helpers";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/lib/compliance";
 import { ALTMAN_ZONE_META, BENEISH_FLAG_META, getRiskTierMeta, STATEMENT_SCOPE_LABELS, TAXONOMY_LABELS } from "@/lib/domain-labels";
 import { formatDateVi, formatMultiple, formatNumber, formatPercent, formatVndBillions } from "@/lib/format";
@@ -93,10 +94,10 @@ export default function PrivateScoringPage() {
 
   const scoreMutation = useMutation({
     mutationFn: ({ dossierId }: { dossierId: string }) =>
-      privateCreditApi.scoreDossier(dossierId, {
-        interest_rate_shock_bps: Number.parseFloat(rateShockBps) || 200,
-        revenue_shock_pct: (Number.parseFloat(revShockPct) || -15) / 100,
-      }),
+      privateCreditApi.scoreDossier(
+        dossierId,
+        parsePrivateStressShockInputs(rateShockBps, revShockPct),
+      ),
     onSuccess: (data) => {
       setScoreResult(data);
       setErrorMsg(null);

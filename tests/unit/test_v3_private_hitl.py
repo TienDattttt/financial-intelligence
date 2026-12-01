@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -283,7 +284,7 @@ def _create_test_snapshot(data_root: Path) -> None:
     from finintel.storage.snapshot_publisher import SnapshotPublisher
 
     snapshots_root = data_root / "published" / "snapshots"
-    state_store = StateStore(data_root / "metadata" / "state.sqlite")
+    state_store = StateStore(data_root=data_root)
     state_store.initialize()
     state_store.start_run("run-priv-hitl-test", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(snapshots_root, state_store=state_store)
@@ -327,6 +328,9 @@ def _create_test_snapshot(data_root: Path) -> None:
 def _register_and_login_accounts(
     app: Any, app_store: Any, clients_roles: tuple[tuple[Any, str, Any], ...]
 ) -> None:
+    import psycopg
+
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
     for client, email, role in clients_roles:
         reg = client.post(
             "/api/v3/auth/register",
@@ -341,7 +345,12 @@ def _register_and_login_accounts(
         assert reg.status_code == 201
         rec = app_store.get_user_by_email(email)
         assert rec is not None
-        app_store._users[rec.user_id] = type(rec)(**{**rec.__dict__, "role": role})
+        with psycopg.connect(app_dsn) as conn:
+            conn.execute(
+                "UPDATE users SET role = %s WHERE user_id = %s",
+                (role.value, rec.user_id),
+            )
+            conn.commit()
         assert (
             client.post(
                 "/api/v3/auth/login",
@@ -359,19 +368,22 @@ def test_private_credit_scoring_isolation_rbac_and_idor(tmp_path: Path) -> None:
 
     from fastapi.testclient import TestClient
 
-    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.dependencies import UserRole
     from finintel.auth.email import InMemoryEmailOutbox
-    from finintel.private_credit._store import InMemoryPrivateCreditStore
+    from finintel.private_credit._store import PostgresPrivateCreditStore
     from finintel.serving.api import create_app
 
     data_root = tmp_path / "data_priv_test"
     _create_test_snapshot(data_root)
     before_fp = _snapshot_tree_fingerprint(data_root)
 
-    app = create_app(data_root=data_root, valkey_url="")
-    app_store = InMemoryAppStore()
-    priv_store = InMemoryPrivateCreditStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app = create_app(
+        data_root=data_root, valkey_url=os.environ.get("FININTEL_VALKEY_URL")
+    )
+    app_store = PostgresAppStore(app_dsn)
+    priv_store = PostgresPrivateCreditStore(app_dsn)
     app.state._app_store = app_store
     app.state._private_credit_store = priv_store
     app.state._email_sender = InMemoryEmailOutbox()
@@ -534,10 +546,10 @@ def test_hitl_feedback_rbac_aggregation_and_zero_ml_mutation(tmp_path: Path) -> 
 
     from fastapi.testclient import TestClient
 
-    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth._pg_store import PostgresAppStore
     from finintel.auth.dependencies import UserRole
     from finintel.auth.email import InMemoryEmailOutbox
-    from finintel.hitl._store import InMemoryHitlStore
+    from finintel.hitl._store import PostgresHitlStore
     from finintel.serving.api import create_app
 
     data_root = tmp_path / "data_hitl_test"
@@ -551,9 +563,12 @@ def test_hitl_feedback_rbac_aggregation_and_zero_ml_mutation(tmp_path: Path) -> 
         / "regulatory_events.parquet"
     )
 
-    app = create_app(data_root=data_root, valkey_url="")
-    app_store = InMemoryAppStore()
-    hitl_store = InMemoryHitlStore()
+    app_dsn = os.environ["FININTEL_APP_PG_DSN"]
+    app = create_app(
+        data_root=data_root, valkey_url=os.environ.get("FININTEL_VALKEY_URL")
+    )
+    app_store = PostgresAppStore(app_dsn)
+    hitl_store = PostgresHitlStore(app_dsn)
     app.state._app_store = app_store
     app.state._hitl_store = hitl_store
     app.state._email_sender = InMemoryEmailOutbox()
@@ -611,7 +626,30 @@ def test_hitl_feedback_rbac_aggregation_and_zero_ml_mutation(tmp_path: Path) -> 
         assert c_user.get("/api/v3/hitl/summary").status_code == 403
         assert c_res.get("/api/v3/hitl/summary").status_code == 403
 
-        # INTERNAL_OPS gets aggregated false-positive rate by signal_code x icb_code_level2
+        # INTERNAL_OPS gets deduplicated false-positive rate (latest verdict for same ticker+period+signal wins)
+        sum_dedup = c_ops.get("/api/v3/hitl/summary")
+        assert sum_dedup.status_code == 200
+        dedup_body = sum_dedup.json()
+        assert dedup_body["total_feedback"] == 1
+        assert dedup_body["overall_false_positive_rate"] == pytest.approx(0.0)
+        assert dedup_body["items"][0]["confirmed_risk_count"] == 1
+        assert dedup_body["items"][0]["benign_exception_count"] == 0
+
+        # Submit for a distinct period so total_feedback becomes 2 with 50% false-positive rate
+        fb3 = c_user.post(
+            "/api/v3/hitl/feedback",
+            json={
+                "ticker": "HPG",
+                "period_end_date": "2025-09-30",
+                "signal_code": "RF_09_FROZEN_CIP_CAPITALIZATION",
+                "verdict": "BENIGN_DOMAIN_EXCEPTION",
+                "reason_category": "TRANSIENT_CAPEX_EXPANSION",
+                "note": "Kỳ trước đang đầu tư dự án.",
+            },
+            headers=csrf,
+        )
+        assert fb3.status_code == 201
+
         sum_res = c_ops.get("/api/v3/hitl/summary")
         assert sum_res.status_code == 200
         body = sum_res.json()
@@ -698,6 +736,12 @@ def test_private_credit_scoring_with_real_training_result_handles_null_market_fe
                 cols[feat] = dte_vals.tolist()
             else:
                 cols[feat] = rng.normal(0.15, 0.30, size=n_rows).tolist()
+        years = [year_base + (i % 6) for i in range(n_rows)]
+        quarters = [((i // 6) % 4) + 1 for i in range(n_rows)]
+        periods = [date(y, q * 3, 28) for y, q in zip(years, quarters, strict=True)]
+        label_avails = [
+            date(y + 1, q * 3, 28) for y, q in zip(years, quarters, strict=True)
+        ]
         return pl.DataFrame(
             {
                 **cols,
@@ -705,18 +749,19 @@ def test_private_credit_scoring_with_real_training_result_handles_null_market_fe
                 "accounting_regime": ["CORPORATE"] * n_rows,
                 "statement_scope": ["CONSOLIDATED"] * n_rows,
                 "period_type": ["QUARTER"] * n_rows,
-                "fiscal_year": [year_base + (i % 2) for i in range(n_rows)],
-                "fiscal_quarter": [(i % 4) + 1 for i in range(n_rows)],
-                "period_end_date": [date(year_base, 12, 31)] * n_rows,
+                "fiscal_year": years,
+                "fiscal_quarter": quarters,
+                "period_end_date": periods,
                 "filing_id": [f"F_{seed}_{i:03d}" for i in range(n_rows)],
                 "taxonomy_version": ["VAS_TT200_2014"] * n_rows,
-                "_period_available_at": [date(year_base, 12, 31)] * n_rows,
+                "_period_available_at": periods,
+                "label_available_at": label_avails,
                 "distress_target": targets,
             }
         )
 
     train_df = _build_fold(seed=11, n_rows=220, year_base=2019)
-    valid_df = _build_fold(seed=22, n_rows=100, year_base=2021)
+    valid_df = _build_fold(seed=22, n_rows=100, year_base=2026)
     trained_result = train_distress_model(
         train_df, valid_df, features=MERTON_ABLATION_FEATURES
     )
@@ -739,12 +784,20 @@ def test_private_credit_scoring_with_real_training_result_handles_null_market_fe
         tax_code=parsed.tax_code,
         icb_code_level2=parsed.icb_code_level2,
         statement_scope=parsed.statement_scope,
-        taxonomy_version=parsed.taxonomy_version,
+        taxonomy_version="VAS_TT200_2014",
         unit_multiplier=parsed.unit_multiplier,
         source_filename=parsed.source_filename,
         source_sha256=parsed.source_sha256,
         qg1_status=parsed.qg1.status,
-        qg1_report_json={"discrepancies": [], "warnings": [], "info_signals": []},
+        qg1_report_json={
+            "discrepancies": [],
+            "warnings": [],
+            "info_signals": [],
+            "declaration": {
+                "period_type": "QUARTER",
+                "fiscal_year_start_month": 1,
+            },
+        },
         periods=parsed.periods,
         facts=parsed.facts,
         latest_score_json=None,

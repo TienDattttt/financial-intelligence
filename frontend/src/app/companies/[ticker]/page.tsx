@@ -16,7 +16,6 @@ const COMPANY_TABS: readonly { id: CompanyTab; label: string }[] = [
   { id: "ratios", label: "Tỷ số & Ngành" },
   { id: "quality", label: "Chất lượng LN & Cờ đỏ" },
   { id: "model", label: "Mô hình & SHAP" },
-  { id: "documents", label: "Điều tra Thuyết minh (PDF)" },
   { id: "lineage", label: "Nguồn dữ liệu" },
 ];
 import { FinancialsTab } from "@/components/company/FinancialsTab";
@@ -28,10 +27,6 @@ import { SourcesTab } from "@/components/company/SourcesTab";
 import { DataCoverageNotice } from "@/components/financial/DataCoverageNotice";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
-import {
-  DocumentInvestigationPanel,
-  type DocumentInvestigationPreset,
-} from "@/components/rag/DocumentInvestigationPanel";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -96,12 +91,10 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
     periodView,
     snapshotId,
     cacheSnapshotKey,
-    ragAvailable,
     openSourceDrawer,
     closeSourceDrawer,
   } = useAppState();
   const querySnapshotKey = cacheSnapshotKey ?? snapshotId;
-  const isRagEnabled = ragAvailable ?? true;
   const { palette } = useChartTheme();
 
   const watchlist = useWatchlistWorkspace();
@@ -139,8 +132,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
     React.useState<StatementType>("INCOME_STATEMENT");
   const [periodsLimit, setPeriodsLimit] = React.useState<number>(12);
   const [lineageFilter, setLineageFilter] = React.useState("");
-  const [ragPreset, setRagPreset] =
-    React.useState<DocumentInvestigationPreset | null>(null);
 
   React.useEffect(() => {
     closeSourceDrawer();
@@ -158,7 +149,12 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   const dictQuery = useMetaDictionary(querySnapshotKey);
   const issuersQuery = useAllIssuers(querySnapshotKey);
   const filingsQuery = useCompanyFilings(ticker, { statementScope }, querySnapshotKey);
-  const overlayQuery = useCompanyMarketOverlay(ticker, statementScope, querySnapshotKey);
+  const overlayQuery = useCompanyMarketOverlay(
+    ticker,
+    statementScope,
+    querySnapshotKey,
+    queryPeriodEndDate,
+  );
   const bondSignalsQuery = useCompanyBondSignals(ticker, statementScope, querySnapshotKey);
 
   const loadedTicker = profileQuery.data?.ticker;
@@ -245,18 +241,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
       });
     },
     [router, searchParams, ticker],
-  );
-
-  const handleInvestigateRedFlag = React.useCallback(
-    (flagCode: string, presetQuestion: string) => {
-      setRagPreset({
-        flagCode,
-        question: presetQuestion,
-        requestNonce: Date.now(),
-      });
-      setTabAndParams("documents");
-    },
-    [setTabAndParams],
   );
 
   const issuerMeta = React.useMemo(
@@ -640,7 +624,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
         onToggleWatchlist={() => watchlist.toggleTicker(profile.ticker)}
         activeTab={activeTab}
         onChangeTab={(tab) => setTabAndParams(tab)}
-        ragAvailable={isRagEnabled}
       />
 
       {watchlist.error ? (
@@ -719,7 +702,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
           periodType={periodType}
           periodEndDate={periodEndDate}
           onNavigateTab={setTabAndParams}
-          onInvestigateRedFlag={handleInvestigateRedFlag}
           onOpenSourceDrawer={openSourceDrawer}
           bondSignals={bondSignalsQuery.data}
           bondLoading={bondSignalsQuery.isLoading}
@@ -768,7 +750,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
           periodType={periodType}
           redFlagDict={dictQuery.data?.red_flags ?? []}
           activePeriodEnd={activePeriodEnd}
-          onInvestigateRedFlag={handleInvestigateRedFlag}
           filings={filingsQuery.data?.items ?? []}
           filingsLoading={filingsQuery.isLoading}
         />
@@ -788,14 +769,6 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
           onDistressPeriodClick={handleDistressPeriodClick}
           periodType={periodType}
           ratioDictMap={ratioDictMap}
-        />
-      ) : activeTab === "documents" ? (
-        <DocumentInvestigationPanel
-          key={`${profile.ticker}-${ragPreset?.requestNonce ?? 0}`}
-          ticker={profile.ticker}
-          companyName={profile.company_name_vn ?? issuerMeta?.company_name_vn ?? null}
-          initialPreset={ragPreset}
-          ragAvailable={isRagEnabled}
         />
       ) : (
         <SourcesTab

@@ -26,7 +26,6 @@ export type CompanyTab =
   | "ratios"
   | "quality"
   | "model"
-  | "documents"
   | "lineage";
 
 export const COMPANY_TABS: readonly { id: CompanyTab; label: string }[] = [
@@ -35,7 +34,6 @@ export const COMPANY_TABS: readonly { id: CompanyTab; label: string }[] = [
   { id: "ratios", label: "Tỷ số & Ngành" },
   { id: "quality", label: "Chất lượng LN & Cờ đỏ" },
   { id: "model", label: "Mô hình & SHAP" },
-  { id: "documents", label: "Điều tra Thuyết minh (PDF)" },
   { id: "lineage", label: "Nguồn dữ liệu" },
 ];
 
@@ -57,7 +55,6 @@ export function CompanyHeader({
   onToggleWatchlist,
   activeTab,
   onChangeTab,
-  ragAvailable = true,
 }: {
   ticker: string;
   companyName: string;
@@ -76,7 +73,6 @@ export function CompanyHeader({
   onToggleWatchlist: () => void;
   activeTab: CompanyTab;
   onChangeTab: (tab: CompanyTab) => void;
-  ragAvailable?: boolean;
 }) {
   const metaLine = [
     sectorLevel2 ?? "Chưa phân loại",
@@ -168,11 +164,6 @@ export function CompanyHeader({
           options={COMPANY_TABS.map((t) => ({
             value: t.id,
             label: t.label,
-            disabled: t.id === "documents" && !ragAvailable,
-            title:
-              t.id === "documents" && !ragAvailable
-                ? "Dịch vụ tra cứu Thuyết minh PDF hiện chưa bật"
-                : undefined,
           }))}
         />
       </div>

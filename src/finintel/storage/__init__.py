@@ -2,7 +2,8 @@
 
 Verified Sources:
 - DuckLake Official Documentation: https://ducklake.select/docs/stable/
-- filelock ReadWriteLock Documentation: https://py-filelock.readthedocs.io/
+- PostgreSQL Official Documentation — Advisory Locks:
+  https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS
 - Internal Layer 3 specification: docs/v2_specs/04_STREAM_B1_LAYER3_DUCKLAKE_STORAGE_AND_CURATED_GC.md
 """
 

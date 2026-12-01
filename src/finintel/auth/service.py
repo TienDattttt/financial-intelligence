@@ -16,7 +16,11 @@ from finintel.auth._store import (
     UserRecord,
 )
 from finintel.auth.dependencies import AuthenticatedUser, UserRole
-from finintel.auth.email import ResendEmailAdapter, TransactionalEmailSender
+from finintel.auth.email import (
+    DeliveryResult,
+    ResendEmailAdapter,
+    TransactionalEmailSender,
+)
 from finintel.auth.passwords import (
     generate_opaque_token,
     hash_password,
@@ -179,7 +183,6 @@ class AuthService:
         accepted_consent_version: str,
         accept_account_core: bool,
         accept_alert_notifications: bool = False,
-        accept_cross_border_llm_rag: bool = False,
         client_ip: str = "",
     ) -> UserProfileView:
         clean_email = normalize_email(email)
@@ -222,16 +225,6 @@ class AuthService:
                 source_channel="register_form",
                 recorded_at=now,
                 withdrawn_at=None if accept_alert_notifications else now,
-            ),
-            ConsentDbRecord(
-                consent_id=uuid4(),
-                user_id=user_id,
-                purpose=ConsentPurpose.CROSS_BORDER_LLM_RAG,
-                policy_version=CURRENT_CONSENT_POLICY_VERSION.version,
-                granted=bool(accept_cross_border_llm_rag),
-                source_channel="register_form",
-                recorded_at=now,
-                withdrawn_at=None if accept_cross_border_llm_rag else now,
             ),
         ]
         try:
@@ -509,11 +502,20 @@ class AuthService:
             created_at=now,
         )
         self._store.create_reset_token(reset_record)
-        self._email_sender.send_password_reset_email(
+        delivery = self._email_sender.send_password_reset_email(
             to_email=user.email,
             reset_token=raw_token,
             expires_minutes=RESET_TOKEN_TTL_MINUTES,
         )
+        delivery_ok = delivery.ok if isinstance(delivery, DeliveryResult) else True
+        delivery_error = (
+            delivery.error
+            if isinstance(delivery, DeliveryResult) and not delivery_ok
+            else None
+        )
+        metadata: dict[str, object] = {"dispatched": delivery_ok}
+        if delivery_error:
+            metadata["error"] = delivery_error
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,
@@ -521,9 +523,9 @@ class AuthService:
             action="AUTH_PASSWORD_RESET_REQUEST",
             resource_type="password_reset",
             resource_id=str(reset_record.reset_id),
-            outcome="SUCCESS",
+            outcome="SUCCESS" if delivery_ok else "DELIVERY_FAILED",
             client_ip=client_ip,
-            metadata={"dispatched": True},
+            metadata=metadata,
         )
 
     def confirm_password_reset(
@@ -603,6 +605,11 @@ class AuthService:
         self._store.update_user_password(
             user_id=user.user_id, password_hash=hash_password(new_password)
         )
+        revoked_others = self._store.revoke_all_sessions(
+            user_id=user.user_id,
+            revoked_at=datetime.now(UTC),
+            exclude_session_id=user.session_id,
+        )
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,
@@ -612,6 +619,7 @@ class AuthService:
             resource_id=str(user.user_id),
             outcome="SUCCESS",
             client_ip=client_ip,
+            metadata={"revoked_other_sessions": revoked_others},
         )
 
     def get_profile(self, user: AuthenticatedUser) -> UserProfileView:

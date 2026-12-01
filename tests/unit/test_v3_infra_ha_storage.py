@@ -139,7 +139,7 @@ def test_v3_07_ducklake_store_keeps_local_default_and_supports_remote_object_sto
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    state = StateStore(tmp_path / "metadata" / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     local_cfg = StorageConfig.from_mapping(
         {"backend": "ducklake"},
@@ -244,7 +244,7 @@ def test_v3_08_security_headers_and_strict_vercel_cors(
     assert vercel_origins == ("https://finintel-app.vercel.app",)
 
     data_root = tmp_path / "sec_data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     state.start_run("run-sec-1", "CLI_MANUAL", {"source": "fhsc"}, None)
     publisher = SnapshotPublisher(
@@ -286,7 +286,6 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("fastapi")
-    import duckdb
     from fastapi.testclient import TestClient
 
     from finintel.serving.api import create_app
@@ -297,10 +296,6 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
         _SNAPSHOT_OVERVIEW_CACHE,
         clear_query_caches,
     )
-    from finintel.storage.ducklake_store import (
-        PostgresActiveSnapshotPointer,
-        ensure_ducklake_attached,
-    )
     from finintel.storage.repository import ParquetRepository, clear_repository_caches
     from tests.unit.test_arch07_08_postgres_pointer import _build_minimal_serving_tables
 
@@ -308,10 +303,9 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
     clear_query_caches()
 
     writer_root = tmp_path / "writer"
-    writer_state = StateStore(writer_root / "metadata" / "state.sqlite")
+    writer_state = StateStore(data_root=writer_root)
     writer_state.initialize()
     writer_store = DuckLakeStore(
-        catalog_path=writer_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=writer_root / "lakehouse" / "data",
         state_store=writer_state,
     )
@@ -323,90 +317,21 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
     )
     writer_state.finish_run("run-r-1", "SUCCEEDED", "snap_roll_001")
 
-    writer_state.start_run("run-r-2", "CLI_MANUAL", {"source": "fhsc"}, None)
-    ver2 = writer_store.publish_snapshot(
-        "snap_roll_002",
-        _build_minimal_serving_tables(marker="v2", model_version="v2.0.0"),
-        run_id="run-r-2",
-    )
-    writer_state.finish_run("run-r-2", "SUCCEEDED", "snap_roll_002")
-
-    monkeypatch.setenv(
-        "FININTEL_TEST_V308_PG_DSN",
-        "postgresql://finintel:secret@127.0.0.1:5432/ducklake_catalog",
-    )
-    pointer_box: dict[str, PostgresActiveSnapshotPointer | None] = {
-        "ptr": PostgresActiveSnapshotPointer(
-            snapshot_id="snap_roll_001",
-            ducklake_version=ver1,
-            run_id="run-r-1",
-            published_at="2026-02-01T00:00:00+00:00",
-        )
-    }
-
-    def fake_pg_read(
-        *, postgres_dsn_env: str, catalog_alias: str
-    ) -> PostgresActiveSnapshotPointer | None:
-        _ = (postgres_dsn_env, catalog_alias)
-        return pointer_box["ptr"]
-
-    real_attach = ensure_ducklake_attached
-
-    def mocked_attach(
-        connection: duckdb.DuckDBPyConnection,
-        *,
-        catalog_path: Path,
-        data_path: Path,
-        catalog_alias: str = "finintel_lake",
-        catalog_driver: str = "sqlite",
-        postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
-        read_only: bool = True,
-        override_data_path: bool = False,
-    ) -> None:
-        _ = (
-            catalog_path,
-            data_path,
-            catalog_driver,
-            postgres_dsn_env,
-            override_data_path,
-        )
-        real_attach(
-            connection,
-            catalog_path=writer_store.catalog_path,
-            data_path=writer_store.data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="sqlite",
-            read_only=read_only,
-        )
-
-    monkeypatch.setattr(
-        "finintel.storage.repository.read_postgres_active_snapshot", fake_pg_read
-    )
-    monkeypatch.setattr(
-        "finintel.storage.repository.ensure_ducklake_attached", mocked_attach
-    )
-    monkeypatch.setattr(
-        "finintel.serving.dependencies.ensure_ducklake_attached", mocked_attach
-    )
-
     serving_root = tmp_path / "serving_node"
     serving_root.mkdir()
     repo_1 = ParquetRepository(
         data_root=serving_root,
         lakehouse_data_path=writer_store.data_path,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_TEST_V308_PG_DSN",
         backend="ducklake",
     )
     repo_2 = ParquetRepository(
         data_root=serving_root,
         lakehouse_data_path=writer_store.data_path,
         catalog_driver="postgres",
-        postgres_dsn_env="FININTEL_TEST_V308_PG_DSN",
         backend="ducklake",
     )
 
-    # 1. Two DashboardQueryService instances warm up on snap_roll_001.
     svc_1 = DashboardQueryService(repo_1)
     svc_2 = DashboardQueryService(repo_2)
     sync_1 = SnapshotPointerSync(svc_1.repository, sync_interval_seconds=0.0)
@@ -418,7 +343,6 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
     assert svc_2.get_snapshot_overview().snapshot_id == "snap_roll_001"
     assert any("snap_roll_001" in str(k) for k in _SNAPSHOT_OVERVIEW_CACHE)
 
-    # 2. Two FastAPI apps sharing the same pointer also serve snap_roll_001.
     monkeypatch.setenv("FININTEL_SNAPSHOT_SYNC_INTERVAL_SECONDS", "0")
     app_1 = create_app(repository=repo_1, duckdb_threads=1)
     app_2 = create_app(repository=repo_2, duckdb_threads=1)
@@ -432,13 +356,14 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
             r2.status_code == 200 and r2.headers.get("X-Snapshot-ID") == "snap_roll_001"
         )
 
-        # 3. Rollover finintel_active_snapshot pointer: snap_roll_001 -> snap_roll_002.
-        pointer_box["ptr"] = PostgresActiveSnapshotPointer(
-            snapshot_id="snap_roll_002",
-            ducklake_version=ver2,
+        # Real publish of snap_roll_002 updates Postgres active pointer.
+        writer_state.start_run("run-r-2", "CLI_MANUAL", {"source": "fhsc"}, None)
+        writer_store.publish_snapshot(
+            "snap_roll_002",
+            _build_minimal_serving_tables(marker="v2", model_version="v2.0.0"),
             run_id="run-r-2",
-            published_at="2026-02-02T00:00:00+00:00",
         )
+        writer_state.finish_run("run-r-2", "SUCCEEDED", "snap_roll_002")
 
         res_1 = sync_1.sync()
         res_2 = sync_2.sync()
@@ -446,7 +371,7 @@ def test_v3_08_two_query_service_instances_evict_l1b_on_pg_snapshot_rollover(
         assert res_2.changed is True and res_2.active_snapshot_id == "snap_roll_002"
         assert not any("snap_roll_001" in str(k) for k in _SNAPSHOT_OVERVIEW_CACHE)
         assert all(
-            val != (0, "snap_roll_001", ver1)
+            val != ("snap_roll_001", ver1)
             for val in _ACTIVE_L1B_SNAPSHOT_BY_ROOT.values()
         )
 
@@ -472,24 +397,36 @@ def _parse_mem_limit_bytes(raw: str) -> int:
     raise ValueError(f"Unsupported mem_limit unit: {raw!r}")
 
 
-def test_v3_09_docker_compose_free_budget_and_network_isolation() -> None:
+def test_v3_09_docker_compose_unified_budget_and_network_isolation() -> None:
     import importlib
     from typing import Any
 
     yaml_mod: Any = importlib.import_module("yaml")
 
     repo_root = Path(__file__).resolve().parents[2]
-    compose_path = repo_root / "docker-compose.free.yml"
-    caddy_path = repo_root / "config" / "gateway" / "Caddyfile.free"
+    compose_path = repo_root / "docker-compose.yml"
+    legacy_free_path = repo_root / "docker-compose.free.yml"
+    caddy_path = repo_root / "config" / "gateway" / "Caddyfile"
+    frontend_dockerfile = repo_root / "frontend" / "Dockerfile"
+    env_example_path = repo_root / ".env.example"
     workflow_path = repo_root / ".github" / "workflows" / "free-etl-fallback.yml"
     runbook_path = repo_root / "docs" / "runbooks" / "free_cloud_deploy.md"
 
     assert compose_path.is_file()
+    assert not legacy_free_path.exists()
     assert caddy_path.is_file()
+    assert frontend_dockerfile.is_file()
+    assert env_example_path.is_file()
     assert workflow_path.is_file()
     assert runbook_path.is_file()
 
-    data = yaml_mod.safe_load(compose_path.read_text(encoding="utf-8"))
+    compose_raw = compose_path.read_text(encoding="utf-8")
+    assert "finintel_dev" not in compose_raw
+    assert "change_me_in_env" not in compose_raw
+    assert 'GF_AUTH_ANONYMOUS_ENABLED: "true"' not in compose_raw
+    assert "${FININTEL_PG_PASSWORD:?" in compose_raw
+
+    data = yaml_mod.safe_load(compose_raw)
     assert isinstance(data, dict)
     services = data["services"]
     networks = data["networks"]
@@ -500,38 +437,51 @@ def test_v3_09_docker_compose_free_budget_and_network_isolation() -> None:
     assert set(services.keys()) >= {
         "caddy",
         "api",
+        "frontend",
         "postgres",
         "valkey",
+        "app-migrate",
         "dagster-daemon",
         "dagster-webserver",
+        "backup",
+        "prometheus",
+        "tempo",
+        "grafana",
     }
-    assert services["postgres"]["image"] == "pgvector/pgvector:pg16"
+    assert services["postgres"]["image"] == "postgres:16-alpine"
     assert services["valkey"]["image"] == "valkey/valkey:8-alpine"
 
-    total_mem_bytes = 0
+    total_core_mem_bytes = 0
     for svc_name, svc in services.items():
         assert "mem_limit" in svc, f"{svc_name} missing mem_limit"
-        total_mem_bytes += _parse_mem_limit_bytes(str(svc["mem_limit"]))
         svc_networks = set(svc.get("networks", []))
+        assert "internal_net" in svc_networks
         if svc_name == "caddy":
             ports = [str(p) for p in svc.get("ports", [])]
             assert any(":80" in p for p in ports)
             assert any(":443" in p for p in ports)
+            health_test = " ".join(str(x) for x in svc["healthcheck"]["test"])
+            assert "caddy version" not in health_test
+            assert "http://127.0.0.1:2020/healthz" in health_test
         else:
-            assert "ports" not in svc, f"{svc_name} must not expose public ports"
-            assert "internal_net" in svc_networks
-            if svc_name in {"api", "dagster-daemon"}:
-                assert svc_networks == {"internal_net", "egress_net"}
-            else:
-                assert svc_networks == {"internal_net"}
+            for port_spec in svc.get("ports", []):
+                assert str(port_spec).startswith("127.0.0.1:"), (
+                    f"{svc_name} must bind ports strictly to 127.0.0.1, got {port_spec!r}"
+                )
+        if not svc.get("profiles"):
+            total_core_mem_bytes += _parse_mem_limit_bytes(str(svc["mem_limit"]))
 
-    # Total container mem_limit MUST remain strictly < 8 GB for OCI 12 GB RAM.
-    assert total_mem_bytes < 8 * (1024**3)
-    assert str(services["api"]["environment"]["FININTEL_WORKERS"]) == "1"
+    # Total core container mem_limit MUST remain strictly < 8 GB for OCI 12 GB RAM.
+    assert total_core_mem_bytes < 8 * (1024**3)
+    assert services["grafana"]["environment"]["GF_AUTH_ANONYMOUS_ENABLED"] == "false"
 
     caddy_text = caddy_path.read_text(encoding="utf-8")
-    assert "respond /metrics 403" in caddy_text
+    assert "path /metrics /internal/*" in caddy_text
+    assert "respond 403" in caddy_text
     assert "reverse_proxy api:8000" in caddy_text
+    assert "reverse_proxy frontend:3000" in caddy_text
+    assert "max_size 20MB" in caddy_text
+    assert "max_size 2MB" in caddy_text
     assert "Strict-Transport-Security" in caddy_text
 
     wf = yaml_mod.safe_load(workflow_path.read_text(encoding="utf-8"))
@@ -603,7 +553,9 @@ def test_v3_09_backup_to_r2_retention_and_dry_run_cli(
 
     data_root = tmp_path / "data"
     (data_root / "metadata").mkdir(parents=True)
-    (data_root / "metadata" / "state.sqlite").write_bytes(b"sqlite-dummy")
+    (data_root / "metadata" / "_transform_state.json").write_text(
+        "{}", encoding="utf-8"
+    )
     monkeypatch.setenv("FININTEL_S3_ACCESS_KEY_ID", "SECRET_KEY_MUST_NOT_PRINT")
     monkeypatch.setenv("FININTEL_S3_SECRET_ACCESS_KEY", "SECRET_VAL_MUST_NOT_PRINT")
 
@@ -675,7 +627,6 @@ def test_v3_09_r2_env_wiring_in_storage_resource_and_serving_dependencies(
         self: ObjectStoreConfig,
         connection: duckdb.DuckDBPyConnection,
         *,
-        catalog_path: Path,
         catalog_alias: str,
         catalog_driver: str,
         postgres_dsn_env: str,
@@ -687,7 +638,6 @@ def test_v3_09_r2_env_wiring_in_storage_resource_and_serving_dependencies(
             {
                 "backend": self.backend,
                 "bucket": self.bucket,
-                "catalog_path": catalog_path,
                 "catalog_alias": catalog_alias,
                 "catalog_driver": catalog_driver,
                 "postgres_dsn_env": postgres_dsn_env,

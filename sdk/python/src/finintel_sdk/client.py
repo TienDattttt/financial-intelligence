@@ -79,6 +79,10 @@ def verify_webhook_signature(
     return hmac.compare_digest(expected, clean_sig)
 
 
+def _transport_backoff_seconds(attempt: int) -> float:
+    return float(min(0.5 * (2**attempt), 10.0))
+
+
 def _parse_retry_after(headers: Mapping[str, str], attempt: int) -> float:
     raw = headers.get("Retry-After") or headers.get("retry-after")
     if raw is not None:
@@ -88,7 +92,7 @@ def _parse_retry_after(headers: Mapping[str, str], attempt: int) -> float:
                 return min(val, 60.0)
         except ValueError:
             pass
-    return float(min(0.5 * (2**attempt), 10.0))
+    return _transport_backoff_seconds(attempt)
 
 
 def _extract_error_detail(response: httpx.Response) -> str:
@@ -181,13 +185,22 @@ class FinIntelClient:
             if cached is not None:
                 req_headers["If-None-Match"] = cached[0]
 
-            response = self._client.request(
-                method,
-                path,
-                params=clean_params,
-                json=json_body,
-                headers=req_headers,
-            )
+            try:
+                response = self._client.request(
+                    method,
+                    path,
+                    params=clean_params,
+                    json=json_body,
+                    headers=req_headers,
+                )
+            except httpx.TransportError as exc:
+                if attempt < self._max_retries:
+                    self._sleep(_transport_backoff_seconds(attempt))
+                    continue
+                raise FinIntelSDKError(
+                    f"Transport error communicating with FinIntel API: {exc}",
+                    status_code=None,
+                ) from exc
             self.last_headers = dict(response.headers)
 
             if response.status_code == 304 and cached is not None:
@@ -350,13 +363,22 @@ class AsyncFinIntelClient:
             if cached is not None:
                 req_headers["If-None-Match"] = cached[0]
 
-            response = await self._client.request(
-                method,
-                path,
-                params=clean_params,
-                json=json_body,
-                headers=req_headers,
-            )
+            try:
+                response = await self._client.request(
+                    method,
+                    path,
+                    params=clean_params,
+                    json=json_body,
+                    headers=req_headers,
+                )
+            except httpx.TransportError as exc:
+                if attempt < self._max_retries:
+                    await self._sleep(_transport_backoff_seconds(attempt))
+                    continue
+                raise FinIntelSDKError(
+                    f"Transport error communicating with FinIntel API: {exc}",
+                    status_code=None,
+                ) from exc
             self.last_headers = dict(response.headers)
 
             if response.status_code == 304 and cached is not None:

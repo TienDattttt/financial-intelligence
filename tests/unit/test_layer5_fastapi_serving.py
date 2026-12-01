@@ -38,7 +38,6 @@ from finintel.analytics.stress_test import (  # noqa: E402
     summarize_stress_by_sector,
 )
 from finintel.analytics.tables import build_analytics_tables  # noqa: E402
-from finintel.exceptions import ContractViolationError  # noqa: E402
 from finintel.pipeline.state_store import StateStore  # noqa: E402
 from finintel.quality.gate import evaluate_quality_gate, verify_analytics_quality_gate  # noqa: E402
 from finintel.serving.api import create_app  # noqa: E402
@@ -548,7 +547,7 @@ def published_parquet_root(
     tmp_path: Path, synthetic_tables: dict[str, pl.DataFrame]
 ) -> tuple[Path, str]:
     data_root = tmp_path / "data"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_test_b3_001"
     snapshot_id = "snap_test_b3_001"
@@ -566,7 +565,7 @@ def published_no_ml_root(
     tmp_path: Path, synthetic_tables: dict[str, pl.DataFrame]
 ) -> tuple[Path, str]:
     data_root = tmp_path / "data_no_ml"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_test_noml_001"
     snapshot_id = "snap_test_noml_001"
@@ -606,7 +605,6 @@ def test_all_10_routes_etag_304_and_38_lineage_cards(
             "status": "ok",
             "active_snapshot_id": snapshot_id,
             "storage_backend": "parquet",
-            "rag_available": False,
         }
 
         # Route 2: GET /api/v1/snapshot/overview
@@ -934,46 +932,37 @@ def test_http_404_and_422_strict_validation(
 # ==============================================================================
 
 
-def test_20_threads_200_concurrent_requests_and_shutdown_close(
-    published_parquet_root: tuple[Path, str],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_20_threads_200_concurrent_requests_and_shutdown_close(tmp_path: Path) -> None:
+    import asyncio
+    from uuid import uuid4
+    from tests.live_http import live_api
+    from tests.unit.test_arch02_cache_hygiene import _real_cache_tables
     from finintel.serving.freshness import format_composite_etag
+    from finintel.pipeline.state_store import StateStore
+    from finintel.storage.ducklake_store import DuckLakeStore
 
-    data_root, snapshot_id = published_parquet_root
+    data_root = tmp_path / "actual_threaded_serving"
+    state = StateStore(data_root=data_root)
+    state.initialize()
+    state.start_run("actual-threaded-publish", "CLI_MANUAL", {}, None)
+    snapshot_id = f"snap_threads_{uuid4().hex}"
+    lake = DuckLakeStore(data_path=data_root / "lakehouse/data", state_store=state)
+    lake.publish_snapshot(
+        snapshot_id, _real_cache_tables(), run_id="actual-threaded-publish"
+    )
     expected_etag = format_composite_etag(snapshot_id, data_root)
-
-    # Verify sync def cursor dependency and sync def DB-reading routes.
     assert not inspect.iscoroutinefunction(get_db_cursor)
-
-    close_calls: list[bool] = []
-    real_connect = duckdb.connect
-
-    class _TrackedConnection:
-        def __init__(self, inner: duckdb.DuckDBPyConnection) -> None:
-            self._inner = inner
-
-        def cursor(self) -> duckdb.DuckDBPyConnection:
-            return self._inner.cursor()
-
-        def execute(self, *args: Any, **kwargs: Any) -> Any:
-            return self._inner.execute(*args, **kwargs)
-
-        def close(self) -> None:
-            close_calls.append(True)
-            self._inner.close()
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._inner, name)
-
-    def _spy_connect(database: str = ":memory:", **kwargs: Any) -> Any:
-        conn = real_connect(database, **kwargs)
-        if database == ":memory:":
-            return _TrackedConnection(conn)
-        return conn
-
-    monkeypatch.setattr("finintel.serving.dependencies.duckdb.connect", _spy_connect)
     app = create_app(data_root=data_root)
+
+    async def verify_lifespan() -> duckdb.DuckDBPyConnection:
+        async with app.router.lifespan_context(app):
+            root_conn: duckdb.DuckDBPyConnection = app.state.duckdb_conn
+            assert root_conn.execute("SELECT 1").fetchone() == (1,)
+            return root_conn
+
+    root_conn = asyncio.run(verify_lifespan())
+    with pytest.raises(duckdb.ConnectionException, match="closed"):
+        root_conn.execute("SELECT 1")
 
     # Confirm all /api/v1 route handlers are synchronous defs (not async def).
     api_routes = [
@@ -1012,8 +1001,7 @@ def test_20_threads_200_concurrent_requests_and_shutdown_close(
         ),
     ]
 
-    with TestClient(app) as client:
-        assert len(close_calls) == 0
+    with live_api(data_root) as client:
 
         def _worker(idx: int) -> tuple[int, str | None, str | None]:
             method, url, body = request_plan[idx % len(request_plan)]
@@ -1032,22 +1020,18 @@ def test_20_threads_200_concurrent_requests_and_shutdown_close(
         assert all(etag == expected_etag for _, etag, _ in results)
         assert all(snap == snapshot_id for _, _, snap in results)
 
-    # Lifespan shutdown MUST invoke duckdb_conn.close() cleanly.
-    assert len(close_calls) == 1
-
 
 def test_ducklake_read_only_lifespan_attach_and_serve(
     tmp_path: Path, synthetic_tables: dict[str, pl.DataFrame]
 ) -> None:
     data_root = tmp_path / "lake_data_root"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_lake_b3_001"
     snapshot_id = "snap_lake_b3_001"
     state.start_run(run_id, "MANUAL", {"backend": "ducklake"}, None)
 
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
@@ -1066,7 +1050,6 @@ def test_ducklake_read_only_lifespan_attach_and_serve(
             "status": "ok",
             "active_snapshot_id": snapshot_id,
             "storage_backend": "ducklake",
-            "rag_available": False,
         }
         r_ov = client.get("/api/v1/snapshot/overview")
         assert r_ov.status_code == 200
@@ -1226,18 +1209,73 @@ def test_serving_queries_helpers_and_zero_anti_patterns() -> None:
 
 
 def test_security_cors_defaults_semaphore_and_error_sanitization(
-    published_parquet_root: tuple[Path, str],
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    data_root, _ = published_parquet_root
+    import socket
+    import time
+    from collections.abc import Iterator
+    from contextlib import contextmanager
+    from uuid import uuid4
+
+    import httpx
+    import uvicorn
+    from fastapi import FastAPI
+
+    from tests.unit.test_arch02_cache_hygiene import _real_cache_tables
+
+    @contextmanager
+    def serve(app: FastAPI) -> Iterator[httpx.Client]:
+        with socket.socket() as reservation:
+            reservation.bind(("127.0.0.1", 0))
+            port = reservation.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        try:
+            with httpx.Client(
+                base_url=f"http://127.0.0.1:{port}", timeout=10
+            ) as client:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    assert thread.is_alive(), "Actual Uvicorn server exited."
+                    try:
+                        if client.get("/health/live", timeout=1).status_code == 200:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    raise TimeoutError("Actual Uvicorn server did not become live.")
+                yield client
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+            if thread.is_alive():
+                server.force_exit = True
+                thread.join(timeout=5)
+            assert not thread.is_alive(), "Actual Uvicorn server did not stop."
+
+    data_root = tmp_path / "original_security"
+    state = StateStore(data_root=data_root)
+    state.initialize()
+    run_id = f"security-{uuid4().hex}"
+    state.start_run(run_id, "CLI_MANUAL", {}, None)
+    lake = DuckLakeStore(data_path=data_root / "lakehouse/data", state_store=state)
+    snapshot_id = f"snap_{run_id}"
+    lake.publish_snapshot(snapshot_id, _real_cache_tables(), run_id=run_id)
+    state.finish_run(run_id, "SUCCEEDED", snapshot_id)
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
 
     # Default uvicorn bind host must be loopback 127.0.0.1.
     assert DEFAULT_API_HOST == "127.0.0.1"
 
     # Deny-by-default CORS when FININTEL_CORS_ORIGINS is unset.
     monkeypatch.delenv("FININTEL_CORS_ORIGINS", raising=False)
-    app_default = create_app(data_root=data_root)
-    with TestClient(app_default) as client:
+    app_default = create_app(data_root=data_root, valkey_url=valkey_url)
+    with serve(app_default) as client:
         resp = client.get(
             "/api/v1/health", headers={"Origin": "https://untrusted.example"}
         )
@@ -1246,8 +1284,8 @@ def test_security_cors_defaults_semaphore_and_error_sanitization(
 
     # Explicit CORS allowlist via FININTEL_CORS_ORIGINS allows only configured origin.
     monkeypatch.setenv("FININTEL_CORS_ORIGINS", "http://localhost:8501")
-    app_cors = create_app(data_root=data_root)
-    with TestClient(app_cors) as client:
+    app_cors = create_app(data_root=data_root, valkey_url=valkey_url)
+    with serve(app_cors) as client:
         allowed = client.get(
             "/api/v1/health", headers={"Origin": "http://localhost:8501"}
         )
@@ -1266,10 +1304,11 @@ def test_security_cors_defaults_semaphore_and_error_sanitization(
     # Stress-test Semaphore(4) saturation returns 503 Service Unavailable with Retry-After.
     app_sem = create_app(
         data_root=data_root,
+        valkey_url=valkey_url,
         stress_max_concurrency=4,
         stress_semaphore_timeout=0.05,
     )
-    with TestClient(app_sem) as client:
+    with serve(app_sem) as client:
         sem: threading.Semaphore = app_sem.state.stress_semaphore
         for _ in range(4):
             assert sem.acquire(blocking=False)
@@ -1281,34 +1320,38 @@ def test_security_cors_defaults_semaphore_and_error_sanitization(
             for _ in range(4):
                 sem.release()
 
-    # Global error sanitizer: 500, 422, 404 NEVER leak file paths or tracebacks.
-    app_err = create_app(data_root=data_root)
-    with TestClient(app_err, raise_server_exceptions=False) as client:
-
-        def _boom(*_args: Any, **_kwargs: Any) -> Any:
-            raise RuntimeError(
-                r"Fatal error reading C:\Users\secret\data\financial_ratios.parquet"
-            )
-
-        monkeypatch.setattr(DashboardQueryService, "get_snapshot_overview", _boom)
+    # Close an actual owned DuckDB connection; no query/HTTP replacement.
+    app_err = create_app(data_root=data_root, valkey_url=valkey_url)
+    with serve(app_err) as client:
+        app_err.state.duckdb_conn.close()
         r_500 = client.get("/api/v1/snapshot/overview")
         assert r_500.status_code == 500
         assert r_500.json() == {"detail": "Internal serving error"}
-        assert "secret" not in r_500.text
-        assert ".parquet" not in r_500.text
 
-        def _contract_err(*_args: Any, **_kwargs: Any) -> Any:
-            raise ContractViolationError(
-                "Invalid table at /srv/finintel/published/snapshots/snap_1/financial_ratios.parquet"
-            )
-
-        monkeypatch.setattr(
-            DashboardQueryService, "get_snapshot_overview", _contract_err
-        )
-        r_422 = client.get("/api/v1/snapshot/overview")
-        assert r_422.status_code == 422
-        assert "/srv/" not in r_422.text
-        assert ".parquet" not in r_422.text
+    # Withhold real temporary DuckLake files to exercise its actual read error.
+    app_storage = create_app(data_root=data_root, valkey_url=valkey_url)
+    issuer_files = list((lake.data_path / "main/issuers").glob("*.parquet"))
+    assert issuer_files, "The original issuer rows must be persisted in DuckLake."
+    withheld: list[tuple[Path, Path]] = []
+    with serve(app_storage) as client:
+        try:
+            for path in issuer_files:
+                unavailable = path.with_suffix(".unavailable")
+                path.rename(unavailable)
+                withheld.append((path, unavailable))
+            r_422 = client.get("/api/v1/companies/FPT/profile")
+            assert r_422.status_code == 422
+            for leaked in (str(data_root), ".parquet", "Traceback", "issuer_id"):
+                assert leaked not in r_422.text
+        finally:
+            for path, unavailable in withheld:
+                unavailable.rename(path)
+        recovered = client.get("/api/v1/companies/FPT/profile")
+        assert recovered.status_code == 200
+        assert recovered.json()["ticker"] == "FPT"
+        missing = client.get("/api/v1/companies/UNKNOWN9/profile")
+        assert missing.status_code == 404
+        assert str(data_root) not in missing.text
 
 
 def test_snapshot_without_ml_table_serves_profile_and_screener_200(
@@ -1334,7 +1377,7 @@ def test_sector_risk_summary_high_red_flag_count_matches_screener_min_2(
     tmp_path: Path, synthetic_tables: dict[str, pl.DataFrame]
 ) -> None:
     data_root = tmp_path / "data_rf_threshold"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
     run_id = "run_test_rf2_001"
     snapshot_id = "snap_test_rf2_001"
@@ -1576,7 +1619,7 @@ class TestEmpiricalRealSnapshotServing:
 
         # Publish rebuilt V2 snapshot strictly into tmp_path (never mutating snap_dir!).
         data_root = tmp_path / "empirical_v2_data"
-        state = StateStore(data_root / "metadata" / "state.sqlite")
+        state = StateStore(data_root=data_root)
         state.initialize()
         state.start_run("emp_v2_run", "MANUAL", {"empirical": True}, None)
         publisher = SnapshotPublisher(
@@ -1820,7 +1863,7 @@ def test_ml07a_serving_exposes_credit_risk_triad_and_supports_legacy_snapshots(
 
     # 4. Backward compatibility: legacy snapshot parquet WITHOUT the 4 ML-07a columns still serves 200 OK
     legacy_root = tmp_path / "legacy_data"
-    state = StateStore(legacy_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=legacy_root)
     state.initialize()
     state.start_run("run_legacy", "MANUAL", {"source": "test"}, None)
     publisher = SnapshotPublisher(
@@ -1865,77 +1908,42 @@ def test_ml07a_serving_exposes_credit_risk_triad_and_supports_legacy_snapshots(
 def test_arch03b_valkey_l2_lineage_headers_and_cors_across_all_17_routes(
     tmp_path: Path,
     synthetic_tables: dict[str, pl.DataFrame],
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ARCH-03b: Valkey L2 MISS->HIT, lineage headers on 17/17 routes & M-02 CORS expose_headers."""
+    from uuid import uuid4
+
+    import redis
+
     data_root = tmp_path / "lake_arch03b"
-    state = StateStore(data_root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=data_root)
     state.initialize()
-    run_id = "run_arch03b_001"
-    snapshot_id = "snap_arch03b_001"
+    suffix = uuid4().hex[:8]
+    run_id = f"run_arch03b_{suffix}"
+    snapshot_id = f"snap_arch03b_{suffix}"
     expected_git_sha = "0123456789abcdef0123456789abcdef01234567"
     state.start_run(run_id, "MANUAL", {"backend": "ducklake"}, expected_git_sha)
 
     store = DuckLakeStore(
-        catalog_path=data_root / "metadata" / "ducklake_catalog.sqlite",
         data_path=data_root / "lakehouse" / "data",
         state_store=state,
     )
-    try:
-        store.publish_snapshot(
-            snapshot_id,
-            synthetic_tables,
-            run_id=run_id,
-            metadata={"dagster_run_id": run_id, "git_commit_sha": expected_git_sha},
-        )
-    except duckdb.Error as exc:
-        pytest.skip(f"DuckLake extension unavailable in this environment: {exc}")
+    store.publish_snapshot(
+        snapshot_id,
+        synthetic_tables,
+        run_id=run_id,
+        metadata={"dagster_run_id": run_id, "git_commit_sha": expected_git_sha},
+    )
     state.finish_run(run_id, "SUCCEEDED", snapshot_id)
 
-    # In-memory Redis/Valkey wire store exercising real ValkeyResponseCache serialization & keys.
-    kv_store: dict[str, bytes] = {}
-
-    class _InMemoryRedisClient:
-        def ping(self) -> bool:
-            return True
-
-        def get(self, key: str) -> bytes | None:
-            return kv_store.get(key)
-
-        def setex(self, key: str, _ttl: int, payload: bytes) -> bool:
-            kv_store[key] = bytes(payload)
-            return True
-
-        def close(self) -> None:
-            return None
-
-    import sys
-    from types import SimpleNamespace
-
-    try:
-        import redis
-
-        monkeypatch.setattr(
-            redis.Redis,
-            "from_url",
-            classmethod(lambda _cls, *_args, **_kwargs: _InMemoryRedisClient()),
-        )
-    except ImportError:
-
-        class _StubRedis:
-            @classmethod
-            def from_url(
-                cls, *_args: object, **_kwargs: object
-            ) -> _InMemoryRedisClient:
-                return _InMemoryRedisClient()
-
-        monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(Redis=_StubRedis))
+    valkey_url = os.environ["FININTEL_VALKEY_URL"]
+    cache = redis.Redis.from_url(valkey_url, decode_responses=False)
+    assert cache.ping()
 
     repo = ParquetRepository(data_root=data_root, backend="ducklake")
     app = create_app(
         repository=repo,
         cors_origins=["http://localhost:3000"],
-        valkey_url="redis://127.0.0.1:6379/0",
+        valkey_url=valkey_url,
     )
 
     # All 17 /api/* routes (10 v1 + 7 v2)
@@ -1958,70 +1966,76 @@ def test_arch03b_valkey_l2_lineage_headers_and_cors_across_all_17_routes(
     ]
     stress_payload = {"scenario_name": "ARCH03b Cache Test", "revenue_shock_pct": -0.1}
 
-    with TestClient(app) as client:
-        # 1. Verify /api/v1/health lineage + M-02 CORS expose_headers
-        r_health = client.get(
-            "/api/v1/health",
-            headers={"Origin": "http://localhost:3000"},
-        )
-        assert r_health.status_code == 200
-        assert r_health.headers.get("X-Snapshot-ID") == snapshot_id
-        assert r_health.headers.get("X-Dagster-Run-ID") == run_id
-        assert r_health.headers.get("X-Git-Commit-SHA") == expected_git_sha
-        exposed = {
-            h.strip()
-            for h in r_health.headers.get("access-control-expose-headers", "").split(
-                ","
+    try:
+        with TestClient(app) as client:
+            # 1. Verify /api/v1/health lineage + M-02 CORS expose_headers
+            r_health = client.get(
+                "/api/v1/health",
+                headers={"Origin": "http://localhost:3000"},
             )
-            if h.strip()
-        }
-        assert {
-            "ETag",
-            "Cache-Control",
-            "X-Request-ID",
-            "X-Snapshot-ID",
-            "X-Dagster-Run-ID",
-            "X-Git-Commit-SHA",
-            "X-Cache",
-        }.issubset(exposed)
+            assert r_health.status_code == 200
+            assert r_health.headers.get("X-Snapshot-ID") == snapshot_id
+            assert r_health.headers.get("X-Dagster-Run-ID") == run_id
+            assert r_health.headers.get("X-Git-Commit-SHA") == expected_git_sha
+            exposed = {
+                h.strip()
+                for h in r_health.headers.get(
+                    "access-control-expose-headers", ""
+                ).split(",")
+                if h.strip()
+            }
+            assert {
+                "ETag",
+                "Cache-Control",
+                "X-Request-ID",
+                "X-Snapshot-ID",
+                "X-Dagster-Run-ID",
+                "X-Git-Commit-SHA",
+                "X-Cache",
+            }.issubset(exposed)
 
-        # 2. Verify all 15 GET data routes emit MISS -> HIT + identical JSON + lineage headers
-        for url in get_data_routes:
-            r1 = client.get(url, headers={"Origin": "http://localhost:3000"})
-            assert r1.status_code == 200, f"GET {url} failed: {r1.text}"
-            assert r1.headers.get("X-Cache") == "MISS", f"Expected MISS on {url}"
-            assert r1.headers.get("X-Snapshot-ID") == snapshot_id
-            assert r1.headers.get("X-Dagster-Run-ID") == run_id
-            assert r1.headers.get("X-Git-Commit-SHA") == expected_git_sha
+            # 2. Verify all 15 GET data routes emit MISS -> HIT + identical JSON + lineage headers
+            for url in get_data_routes:
+                r1 = client.get(url, headers={"Origin": "http://localhost:3000"})
+                assert r1.status_code == 200, f"GET {url} failed: {r1.text}"
+                assert r1.headers.get("X-Cache") == "MISS", f"Expected MISS on {url}"
+                assert r1.headers.get("X-Snapshot-ID") == snapshot_id
+                assert r1.headers.get("X-Dagster-Run-ID") == run_id
+                assert r1.headers.get("X-Git-Commit-SHA") == expected_git_sha
 
-            r2 = client.get(url, headers={"Origin": "http://localhost:3000"})
-            assert r2.status_code == 200
-            assert r2.headers.get("X-Cache") == "HIT", f"Expected HIT on {url}"
-            assert r2.headers.get("X-Snapshot-ID") == snapshot_id
-            assert r2.headers.get("X-Dagster-Run-ID") == run_id
-            assert r2.headers.get("X-Git-Commit-SHA") == expected_git_sha
-            assert r2.json() == r1.json()
+                r2 = client.get(url, headers={"Origin": "http://localhost:3000"})
+                assert r2.status_code == 200
+                assert r2.headers.get("X-Cache") == "HIT", f"Expected HIT on {url}"
+                assert r2.headers.get("X-Snapshot-ID") == snapshot_id
+                assert r2.headers.get("X-Dagster-Run-ID") == run_id
+                assert r2.headers.get("X-Git-Commit-SHA") == expected_git_sha
+                assert r2.json() == r1.json()
 
-        # 3. Verify POST /api/v1/stress-test emits MISS -> HIT, preserves no-store & lineage headers
-        rs1 = client.post(
-            "/api/v1/stress-test",
-            json=stress_payload,
-            headers={"Origin": "http://localhost:3000"},
-        )
-        assert rs1.status_code == 200
-        assert rs1.headers.get("X-Cache") == "MISS"
-        assert rs1.headers.get("Cache-Control") == "private, no-store"
-        assert rs1.headers.get("X-Snapshot-ID") == snapshot_id
-        assert rs1.headers.get("X-Dagster-Run-ID") == run_id
-        assert rs1.headers.get("X-Git-Commit-SHA") == expected_git_sha
+            # 3. Verify POST /api/v1/stress-test emits MISS -> HIT, preserves no-store & lineage headers
+            rs1 = client.post(
+                "/api/v1/stress-test",
+                json=stress_payload,
+                headers={"Origin": "http://localhost:3000"},
+            )
+            assert rs1.status_code == 200
+            assert rs1.headers.get("X-Cache") == "MISS"
+            assert rs1.headers.get("Cache-Control") == "private, no-store"
+            assert rs1.headers.get("X-Snapshot-ID") == snapshot_id
+            assert rs1.headers.get("X-Dagster-Run-ID") == run_id
+            assert rs1.headers.get("X-Git-Commit-SHA") == expected_git_sha
 
-        rs2 = client.post(
-            "/api/v1/stress-test",
-            json=stress_payload,
-            headers={"Origin": "http://localhost:3000"},
-        )
-        assert rs2.status_code == 200
-        assert rs2.headers.get("X-Cache") == "HIT"
-        assert rs2.headers.get("Cache-Control") == "private, no-store"
-        assert rs2.json() == rs1.json()
-        assert len(kv_store) == 16
+            rs2 = client.post(
+                "/api/v1/stress-test",
+                json=stress_payload,
+                headers={"Origin": "http://localhost:3000"},
+            )
+            assert rs2.status_code == 200
+            assert rs2.headers.get("X-Cache") == "HIT"
+            assert rs2.headers.get("Cache-Control") == "private, no-store"
+            assert rs2.json() == rs1.json()
+            assert len(list(cache.scan_iter(match=f"finintel:*:{snapshot_id}*"))) == 16
+    finally:
+        keys = list(cache.scan_iter(match=f"finintel:*:{snapshot_id}*"))
+        if keys:
+            cache.delete(*keys)
+        cache.close()

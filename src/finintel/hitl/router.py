@@ -80,11 +80,7 @@ def create_hitl_router(
         _: None = Depends(verify_csrf_request),
     ) -> HitlFeedbackItem:
         svc = _service()
-        resolved_icb = (
-            None
-            if body.icb_code_level2
-            else _lookup_icb_level2_readonly(request, body.ticker.strip().upper())
-        )
+        resolved_icb = _lookup_icb_level2_readonly(request, body.ticker.strip().upper())
         return svc.submit_feedback(
             actor=actor,
             payload=body,

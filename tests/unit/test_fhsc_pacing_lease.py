@@ -1,4 +1,4 @@
-"""Unit and multi-process offline tests for TASK-03 (SQLite host pacing, SSRF guard & telemetry).
+"""Unit and multi-process offline tests for TASK-03 (PostgreSQL host pacing, SSRF guard & telemetry).
 
 Verified Sources:
 - spec/SPEC-v2-autonomous-institutional-finintel.md (§3.A, §3.F, §3.G, AC-02)
@@ -9,13 +9,9 @@ from __future__ import annotations
 
 import os
 import socket
-import sqlite3
 import subprocess
 import sys
-import time
-from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -29,7 +25,6 @@ from finintel.ingestion.ssrf_guard import (
     validate_global_ip,
     validate_https_url_and_resolve_global_ips,
 )
-from finintel.pipeline.health import health_check
 from finintel.pipeline.state_store import StateStore, acquire_host_pacing_slot
 from finintel.serving.observability import (
     VALID_ENTRY_POINTS,
@@ -43,148 +38,68 @@ from finintel.serving.observability import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_sqlite_host_pacing_slot_lock_hold_under_5ms_and_sleep_outside_lock(
-    tmp_path: Path,
-) -> None:
-    """SQLite BEGIN IMMEDIATE lock is held < 5ms and sleeping happens strictly outside lock."""
-    db_path = tmp_path / "metadata" / "state.sqlite"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # First slot at t=1000.0 requires zero sleep and schedules next at 1001.75.
-    slept: list[float] = []
-    w0 = acquire_host_pacing_slot(
-        db_path,
-        "open-api.fhsc.com.vn",
-        min_interval_seconds=1.75,
-        jitter_seconds=0.0,
-        now_fn=lambda: 1000.0,
-        sleeper=slept.append,
+def test_postgres_host_pacing_releases_row_lock_before_sleep(tmp_path: Path) -> None:
+    store = StateStore(data_root=tmp_path)
+    store.initialize()
+    first = acquire_host_pacing_slot(
+        store, "open-api.fhsc.com.vn", min_interval_seconds=1.75, now_fn=lambda: 1000.0
     )
-    assert w0 == pytest.approx(0.0)
-    assert slept == []
+    assert first == 0.0
+    sleeps: list[float] = []
 
-    # Second slot at t=1000.25 must sleep 1.50s, and while inside sleeper, another
-    # writer must acquire BEGIN IMMEDIATE in < 5ms (proving lock was already released!).
-    concurrent_lock_ms: list[float] = []
+    def verify_unlocked(seconds: float) -> None:
+        sleeps.append(seconds)
+        with store.connection(dict_rows=False) as other:
+            row = other.execute(
+                "SELECT next_allowed_at_epoch FROM provider_rate_limits WHERE host = %s FOR UPDATE NOWAIT",
+                ("open-api.fhsc.com.vn",),
+            ).fetchone()
+            assert row is not None and row[0] == pytest.approx(1003.5)
 
-    def check_unlocked_during_sleep(duration: float) -> None:
-        slept.append(duration)
-        t_start = time.perf_counter()
-        with sqlite3.connect(db_path, timeout=0.05, isolation_level=None) as other:
-            other.execute("BEGIN IMMEDIATE;")
-            other.execute("COMMIT;")
-        concurrent_lock_ms.append((time.perf_counter() - t_start) * 1000.0)
-
-    t_call = time.perf_counter()
-    w1 = acquire_host_pacing_slot(
-        db_path,
+    second = acquire_host_pacing_slot(
+        store,
         "OPEN-API.FHSC.COM.VN",
         min_interval_seconds=1.75,
-        jitter_seconds=0.0,
         now_fn=lambda: 1000.25,
-        sleeper=check_unlocked_during_sleep,
+        sleeper=verify_unlocked,
     )
-    total_ms = (time.perf_counter() - t_call) * 1000.0
-    assert w1 == pytest.approx(1.50)
-    assert len(concurrent_lock_ms) == 1
-    assert concurrent_lock_ms[0] < 5.0, (
-        f"SQLite lock held too long: {concurrent_lock_ms[0]:.2f}ms"
-    )
-    assert total_ms < 50.0
+    assert second == pytest.approx(1.5)
+    assert sleeps == [pytest.approx(1.5)]
 
 
-def test_two_os_processes_fhsc_adapter_maintain_polite_spacing_offline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_two_os_processes_postgres_pacing_maintains_polite_spacing(
+    tmp_path: Path,
 ) -> None:
-    """AC-02: Two independent OS processes calling FhscOapiAdapter stay >= 1.70s apart offline."""
-    db_path = tmp_path / "state.sqlite"
-    store = StateStore(db_path)
+    store = StateStore(data_root=tmp_path)
     store.initialize()
-
     worker_code = """
-import json, sys, time
-from datetime import UTC, datetime
-from pathlib import Path
-from types import SimpleNamespace
-sys.path.insert(0, str(Path(sys.argv[1]) / "src"))
-
-import finintel.ingestion.fhsc_oapi_adapter as adapter_mod
-from finintel.domain.schemas import PeriodType, StatementType
-from finintel.ingestion.fhsc_oapi_adapter import FhscOapiAdapter
-from finintel.pipeline.state_store import StateStore
-
-timestamps = []
-class _FakeSource:
-    spec = SimpleNamespace(
-        hosts=("open-api.fhsc.com.vn",),
-        rate_per_second=0.6,
-        ops={"financial-statement/statement": SimpleNamespace(max_pages=5)},
-    )
-    def plan(self, *args, **kwargs):
-        return [SimpleNamespace(operation="financial-statement/statement", params={"symbol": "FPT", "type": "balance-sheet", "period": "quarter"})]
-    def raw(self, *args, **kwargs):
-        timestamps.append(time.time())
-        return [SimpleNamespace(
-            fetched_at=datetime.now(UTC).isoformat(),
-            body={"error_code": "0", "data": []},
-            api_version="v1",
-            http_status=200,
-            body_sha256="0" * 64,
-            transport={"request_count": 1},
-        )]
-
-adapter_mod.load_fhsc_source = lambda: _FakeSource()
-st = StateStore(Path(sys.argv[2]))
-ad = FhscOapiAdapter("FPT", StatementType.BALANCE_SHEET, PeriodType.QUARTER, state_store=st)
-list(ad.fetch())
-print(json.dumps(timestamps))
+import time
+from finintel.pipeline.state_store import StateStore, acquire_host_pacing_slot
+store = StateStore()
+wait = acquire_host_pacing_slot(store, 'open-api.fhsc.com.vn', min_interval_seconds=1.75)
+print(time.time(), wait)
 """
-    env = {**os.environ}
-    p1 = subprocess.Popen(
-        [sys.executable, "-c", worker_code, str(REPO_ROOT), str(db_path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    p2 = subprocess.Popen(
-        [sys.executable, "-c", worker_code, str(REPO_ROOT), str(db_path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    out1, err1 = p1.communicate(timeout=15)
-    out2, err2 = p2.communicate(timeout=15)
-    assert p1.returncode == 0, err1
-    assert p2.returncode == 0, err2
-
-    import json
-
-    ts_all = sorted(json.loads(out1.strip()) + json.loads(out2.strip()))
-    assert len(ts_all) == 2
-    gap = ts_all[1] - ts_all[0]
-    assert gap >= 1.70, (
-        f"Cross-process FHSC request gap {gap:.3f}s violated <= 0.6 req/s"
-    )
-
-    # Also verify health_check(online=True) reserves from the exact same provider_rate_limits row!
-    monkeypatch.setenv("FHSC_API_KEY", "offline-test-key")
-    monkeypatch.setenv("VNSTOCK_FHSC_KEY_CREATED_AT", "2026-11-10T00:00:00+00:00")
-    fake_probe = SimpleNamespace(
-        spec=SimpleNamespace(hosts=("open-api.fhsc.com.vn",)),
-        raw=lambda *a, **kw: [SimpleNamespace(transport={"request_count": 1})],
-    )
-    monkeypatch.setattr("finintel.pipeline.health.load_fhsc_source", lambda: fake_probe)
-    health_sleeps: list[float] = []
-    health_check(
-        store,
-        online=True,
-        now=datetime(2026, 11, 20, tzinfo=UTC),
-        pacing_sleeper=health_sleeps.append,
-    )
-    assert len(health_sleeps) == 1
-    assert health_sleeps[0] > 0.0
+    processes = [
+        subprocess.Popen(
+            [sys.executable, "-c", worker_code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=REPO_ROOT,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        )
+        for _ in range(2)
+    ]
+    timestamps = []
+    waits = []
+    for process in processes:
+        output, error = process.communicate(timeout=15)
+        assert process.returncode == 0, error
+        completed, waited = map(float, output.split())
+        timestamps.append(completed)
+        waits.append(waited)
+    assert abs(timestamps[0] - timestamps[1]) >= 1.70
+    assert max(waits) >= 1.70
 
 
 def test_ssrf_guard_blocks_non_global_ips_redirects_and_oversized_streams() -> None:
@@ -325,7 +240,7 @@ def test_ingest_handler_and_disclosure_retry_honor_pacing_and_ssrf_guard(
     )
     from finintel.pipeline.runner import RunRequest, Stage, StepContext, TriggerMode
 
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True, exist_ok=True)

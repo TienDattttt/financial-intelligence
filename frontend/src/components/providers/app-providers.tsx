@@ -17,6 +17,7 @@ import {
   useMetaPeriods,
 } from "@/hooks/use-finintel-queries";
 import {
+  setPinnedSnapshotId,
   subscribeObservedSnapshotId,
   type DataFreshnessItem,
 } from "@/lib/api-client";
@@ -47,7 +48,6 @@ export interface AppContextValue {
   periodView: PeriodView;
   snapshotId: string | null;
   cacheSnapshotKey: string;
-  ragAvailable: boolean;
   hasSeparateData: boolean;
   publishedAt: string | null;
   freshness: DataFreshnessItem | null;
@@ -181,6 +181,7 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
   const activeSnapshotRef = useRef<string | null>(snapshotId);
   useEffect(() => {
     activeSnapshotRef.current = snapshotId;
+    setPinnedSnapshotId(snapshotId);
   }, [snapshotId]);
 
   const [initialSnapshotId, setInitialSnapshotId] = useState<string | null>(null);
@@ -204,8 +205,6 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
   }, [queryClient]);
 
   const metaPeriods = useMetaPeriods(cacheSnapshotKey);
-
-  const ragAvailable = health.data?.rag_available ?? false;
 
   const hasSeparateData = useMemo(() => {
     if (!metaPeriods.data) return true;
@@ -283,7 +282,6 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       periodView,
       snapshotId,
       cacheSnapshotKey,
-      ragAvailable,
       hasSeparateData,
       publishedAt: metaPeriods.data?.published_at ?? null,
       freshness: metaPeriods.data?.freshness ?? null,
@@ -311,7 +309,6 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       periodType,
       periodView,
       queryPeriodEndDate,
-      ragAvailable,
       resolvedTheme,
       setPeriodType,
       setStatementScope,

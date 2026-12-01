@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class CompanyRiskReport(BaseModel):
@@ -50,16 +50,36 @@ class StressScenarioInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    scenario_name: str = "Kịch bản sốc lãi suất +200bps"
+    scenario_name: str = Field(
+        default="Kịch bản sốc lãi suất +200bps", min_length=1, max_length=120
+    )
     statement_scope: Literal["CONSOLIDATED", "SEPARATE"] = "CONSOLIDATED"
     period_type: Literal["QUARTER", "ANNUAL"] = "QUARTER"
     period_end_date: date | None = None
-    tickers: list[str] | None = None
-    interest_rate_shock_bps: float = Field(default=0.0, ge=-500.0, le=2000.0)
-    revenue_shock_pct: float = Field(default=0.0, ge=-0.8, le=0.5)
-    gross_margin_shock_pp: float = Field(default=0.0, ge=-0.5, le=0.5)
+    tickers: list[str] | None = Field(default=None, max_length=100)
+    interest_rate_shock_bps: float = Field(
+        default=0.0, ge=-500.0, le=1500.0, allow_inf_nan=False
+    )
+    revenue_shock_pct: float = Field(default=0.0, ge=-0.8, le=0.5, allow_inf_nan=False)
+    gross_margin_shock_pp: float = Field(
+        default=0.0, ge=-0.5, le=0.20, allow_inf_nan=False
+    )
     dso_shock_days: int = Field(default=0, ge=-90, le=180)
     dio_shock_days: int = Field(default=0, ge=-90, le=180)
+    fx_depreciation_pct: float = Field(
+        default=0.0, ge=-0.30, le=0.50, allow_inf_nan=False
+    )
+    floating_debt_ratio: float | None = Field(
+        default=None, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+
+    @field_validator("scenario_name")
+    @classmethod
+    def _validate_scenario_name(cls, raw: str) -> str:
+        cleaned = raw.strip()
+        if not cleaned:
+            raise ValueError("scenario_name must not be empty.")
+        return cleaned
 
 
 class StressTestResult(BaseModel):

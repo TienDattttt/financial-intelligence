@@ -1,0 +1,66 @@
+# FinIntel Unified Caddy 2 Reverse Proxy
+# - Default site address `:80` serves local one-click E2E at http://localhost
+# - Set FININTEL_SITE_ADDRESS to a public domain (e.g. app.finintel.vn) for automatic HTTPS
+# - Enforces 20MB request body limit on /api/v3/private-credit/* and 2MB default elsewhere
+# - Blocks public access to /metrics and /internal/*
+
+http://127.0.0.1:2020 {
+	respond /healthz "ok" 200
+}
+
+{$FININTEL_SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Never expose Prometheus metrics or internal routes to external traffic.
+	@blocked_internal {
+		path /metrics /internal/*
+	}
+	handle @blocked_internal {
+		respond 403
+	}
+
+	@private_credit {
+		path /api/v3/private-credit/*
+	}
+	handle @private_credit {
+		header Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		request_body {
+			max_size 20MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@public_api {
+		path /api/* /health/*
+	}
+	handle @public_api {
+		header Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy frontend:3000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}

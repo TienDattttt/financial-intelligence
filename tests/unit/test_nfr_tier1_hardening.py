@@ -78,7 +78,7 @@ def _make_minimal_snapshot(root: Path, snapshot_id: str) -> Path:
         ),
         encoding="utf-8",
     )
-    state = StateStore(root / "metadata" / "state.sqlite")
+    state = StateStore(data_root=root)
     state.initialize()
     run_id = f"run_{snapshot_id}"
     state.start_run(run_id, "MANUAL", {"test": True}, None)

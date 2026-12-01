@@ -154,7 +154,7 @@ def test_dod_quarantine_1_of_20_issuers_publishes_19_clean_issuers(
 
     # Publish the 19 clean issuers + quality tables atomically to a new snapshot.
     snapshots_root = tmp_path / "published" / "snapshots"
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("run-20", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(snapshots_root, state_store=store)
@@ -182,7 +182,7 @@ def test_dod_batch_circuit_breaker_3_of_10_unit_scale_jump_preserves_previous_sn
 ) -> None:
     """DoD #1b: 3/10 (30% > 10%) 1000x unit scale jump -> raise CriticalDataQualityError & keep old snapshot."""
     snapshots_root = tmp_path / "published" / "snapshots"
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("run-prev", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(snapshots_root, state_store=store)

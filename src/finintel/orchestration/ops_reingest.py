@@ -11,6 +11,9 @@ from finintel.orchestration.assets import (
     fhsc_ingestion_job,
     raw_fhsc_filings,
 )
+from finintel.orchestration.orphan_pipelines import (
+    issuer_lifecycle_sync_sensor as issuer_lifecycle_sync_sensor,
+)
 from finintel.orchestration.partitions import CORPORATE_TICKERS_PARTITION_NAME
 from finintel.orchestration.resources import StateStoreResource
 

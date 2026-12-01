@@ -738,7 +738,7 @@ def test_normalize_cli_replays_verified_fhsc_page(
     payload = (ROOT / "tests/fixtures/raw_samples/fhsc_fpt_bs_2026q2.json").read_bytes()
     row = json.loads(payload)["data"][0]
     archive_root = tmp_path / "raw"
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     archive = RawArchive(archive_root, state)
     (stored,) = archive.store(
         RawFilingBundle(
@@ -764,9 +764,7 @@ def test_normalize_cli_replays_verified_fhsc_page(
         )
     )
     settings = tmp_path / "settings.yaml"
-    settings.write_text(
-        "state_path: metadata/state.sqlite\nmin_free_bytes: 0\n", encoding="utf-8"
-    )
+    settings.write_text("data_root: .\nmin_free_bytes: 0\n", encoding="utf-8")
     args = [
         "--config",
         str(settings),
@@ -826,7 +824,7 @@ def test_file_archive_enforces_manifest_guards_and_required_unit(
 ) -> None:
     source = tmp_path / "income.csv"
     source.write_text("raw_metric_key,raw_value\n10,135\n", encoding="utf-8")
-    state = StateStore(tmp_path / "metadata/state.sqlite")
+    state = StateStore(data_root=tmp_path)
     root = tmp_path / "raw"
     (stored,) = RawArchive(root, state).store(
         next(FileAdapter(source, filing(2025), source_provider="issuer").fetch())
@@ -834,7 +832,7 @@ def test_file_archive_enforces_manifest_guards_and_required_unit(
     with state.connection() as conn:
         for key, value in manifest_edits.items():
             conn.execute(
-                f"UPDATE filings_manifest SET {key} = ? WHERE filing_id = ?",
+                f"UPDATE filings_manifest SET {key} = %s WHERE filing_id = %s",
                 (value, stored.filing_id),
             )
     with pytest.raises(ContractViolationError, match=message):
@@ -851,16 +849,14 @@ def test_normalize_cli_offline_comparative_column(tmp_path: Path) -> None:
     source = tmp_path / "income.csv"
     source.write_text("raw_metric_key,raw_value,prior\n10,135,120\n", encoding="utf-8")
     current = replace(filing(2026), published_at=date(2027, 3, 10))
-    archive = RawArchive(
-        tmp_path / "raw", StateStore(tmp_path / "metadata/state.sqlite")
-    )
+    archive = RawArchive(tmp_path / "raw", StateStore(data_root=tmp_path))
     (stored,) = archive.store(
         next(FileAdapter(source, current, source_provider="issuer").fetch())
     )
     source.unlink()
     settings = tmp_path / "settings.yaml"
     settings.write_text(
-        f"""state_path: metadata/state.sqlite
+        f"""data_root: .
 min_free_bytes: 0
 normalization:
   filings:

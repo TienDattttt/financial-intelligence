@@ -15,12 +15,20 @@ RESEND_API_URL = "https://api.resend.com/emails"
 DEFAULT_EMAIL_FROM = "FinIntel <noreply@finintel.local>"
 
 
+@dataclass(frozen=True, slots=True)
+class DeliveryResult:
+    """Structured result of attempting a transactional email delivery."""
+
+    ok: bool
+    error: str | None = None
+
+
 class TransactionalEmailSender(Protocol):
     """Protocol for transactional auth email delivery."""
 
     def send_password_reset_email(
         self, *, to_email: str, reset_token: str, expires_minutes: int
-    ) -> None:
+    ) -> DeliveryResult:
         """Deliver a short-lived password reset token to ``to_email``."""
 
 
@@ -42,7 +50,7 @@ class InMemoryEmailOutbox:
 
     def send_password_reset_email(
         self, *, to_email: str, reset_token: str, expires_minutes: int
-    ) -> None:
+    ) -> DeliveryResult:
         self.sent.append(
             SentEmailRecord(
                 to_email=to_email,
@@ -51,6 +59,7 @@ class InMemoryEmailOutbox:
                 expires_minutes=expires_minutes,
             )
         )
+        return DeliveryResult(ok=True)
 
 
 class ResendEmailAdapter:
@@ -85,14 +94,14 @@ class ResendEmailAdapter:
 
     def send_password_reset_email(
         self, *, to_email: str, reset_token: str, expires_minutes: int
-    ) -> None:
+    ) -> DeliveryResult:
         email_hash_prefix = sha256_hex(to_email)[:12]
         if not self._api_key:
-            logger.info(
+            logger.warning(
                 "Resend API key not configured; skipping outbound reset email for subject=%s.",
                 email_hash_prefix,
             )
-            return
+            return DeliveryResult(ok=False, error="RESEND_API_KEY_NOT_CONFIGURED")
 
         import httpx
 
@@ -125,9 +134,12 @@ class ResendEmailAdapter:
                 email_hash_prefix,
                 type(exc).__name__,
             )
+            return DeliveryResult(ok=False, error=type(exc).__name__)
+        return DeliveryResult(ok=True)
 
 
 __all__ = [
+    "DeliveryResult",
     "InMemoryEmailOutbox",
     "ResendEmailAdapter",
     "SentEmailRecord",

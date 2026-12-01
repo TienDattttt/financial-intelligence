@@ -189,7 +189,7 @@ def test_latest_facts_and_repo_prefer_fhsc_over_vietcap_and_preserve_null_restat
 def test_filings_manifest_snapshot_exports_vietcap_iq_lineage_rows(
     tmp_path: Path,
 ) -> None:
-    state = StateStore(tmp_path / "metadata" / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     state.initialize()
     facts = pl.DataFrame(
         [

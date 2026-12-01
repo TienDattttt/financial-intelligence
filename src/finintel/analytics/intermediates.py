@@ -34,6 +34,12 @@ from datetime import date, timedelta
 import polars as pl
 
 from finintel.analytics.restatements import attach_pre_vs_post_audit_restatement
+from finintel.analytics.vas_defaults import (
+    with_blank_deferred_tax,
+    borrowing_cost_provenance,
+    reported_capital_fields,
+    synthesize_missing_selling_expenses,
+)
 from finintel.domain.schemas import _roll_to_next_vn_business_day
 from finintel.exceptions import ContractViolationError
 from finintel.normalization.mapper import FACT_SCHEMA
@@ -207,7 +213,7 @@ CORPORATE = pl.col("accounting_regime") == "CORPORATE"
 
 DEBT_INPUTS = (ST_DEBT, LT_DEBT, BONDS)
 CASH_INPUTS = (CASH, INVESTMENTS)
-CAPITAL_INPUTS = (*DEBT_INPUTS, EQUITY, CASH)
+CAPITAL_INPUTS = (*DEBT_INPUTS, EQUITY, *CASH_INPUTS)
 PARENT_INPUTS = (EQUITY, NCI)
 EBIT_INPUTS = (EBT, INTEREST, BORROWING_COSTS)
 EBITDA_INPUTS = (*EBIT_INPUTS, DEPRECIATION)
@@ -311,55 +317,15 @@ def _visible_facts(
     )
 
 
-def _synthesize_missing_selling_expenses(facts: pl.DataFrame) -> pl.DataFrame:
-    """Synthesize IS_SELLING_EXPENSES = 0.0 per individual filing before TTM when GP, Admin, and OP (Code 30) exist."""
-    if facts.is_empty():
-        return facts
-    filing_key = [
-        "issuer_id",
-        "statement_scope",
-        "period_type",
-        "fiscal_year_start_date",
-        "period_start_date",
-        "period_end_date",
-        "filing_id",
-        "source_provider",
-        "derivation_method",
-    ]
-    has_gp = (
-        ((METRIC == GROSS_PROFIT) & pl.col("value").is_not_null())
-        .any()
-        .over(filing_key)
-    )
-    has_admin = (
-        ((METRIC == ADMIN_EXPENSES) & pl.col("value").is_not_null())
-        .any()
-        .over(filing_key)
-    )
-    has_selling_row = (METRIC == SELLING_EXPENSES).any().over(filing_key)
-    synthesized = (
-        facts.filter(
-            (METRIC == OPERATING_PROFIT)
-            & pl.col("value").is_not_null()
-            & has_gp
-            & has_admin
-            & ~has_selling_row
-        )
-        .unique(subset=filing_key, keep="last")
-        .with_columns(
-            pl.lit(SELLING_EXPENSES).alias("metric_id"),
-            pl.lit(0.0, dtype=pl.Float64).alias("value"),
-        )
-    )
-    if synthesized.is_empty():
-        return facts
-    return pl.concat([facts, synthesized], how="vertical_relaxed")
-
-
 def _period_amounts(
     facts: pl.DataFrame, stocks: tuple[str, ...], flows: tuple[str, ...]
 ) -> pl.DataFrame:
-    facts = _synthesize_missing_selling_expenses(facts)
+    facts = with_blank_deferred_tax(
+        facts, current_tax=CURRENT_TAX, deferred_tax=DEFERRED_TAX
+    )
+    facts = synthesize_missing_selling_expenses(
+        facts, (GROSS_PROFIT, SELLING_EXPENSES, ADMIN_EXPENSES, OPERATING_PROFIT)
+    )
     facts = coalesce_cross_provider_facts(facts)
     reports = facts.filter(
         (pl.col("revision_reason") != "RESTATED_REGIME_CHANGE")
@@ -555,7 +521,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         pl.any_horizontal(*(c(name).is_not_null() for name in DEBT_INPUTS))
     ).then(c(ST_DEBT).fill_null(0) + c(LT_DEBT).fill_null(0) + c(BONDS).fill_null(0))
     ebt = c(EBT)
-    tax = c(CURRENT_TAX) + c(DEFERRED_TAX)
+    tax = c(CURRENT_TAX) + c(DEFERRED_TAX).fill_null(0)
     annual = c("period_type") == "ANNUAL"
     debt_cost = (
         pl.when(c("taxonomy_version") == "VAS_TT99_2025")
@@ -605,7 +571,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(debt)
         .alias("total_debt"),
         pl.when(c("statement_scope") == "CONSOLIDATED")
-        .then(c(EQUITY) - c(NCI))
+        .then(c(EQUITY) - c(NCI).fill_null(0))
         .otherwise(c(EQUITY))
         .alias("parent_equity"),
         pl.when(CORPORATE)
@@ -615,6 +581,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(c(CURRENT_ASSETS) - c(CURRENT_LIABILITIES))
         .alias("working_capital"),
         debt_cost.alias("_borrowing_cost_ttm"),
+        borrowing_cost_provenance(debt_cost, BORROWING_COSTS),
         pl.when(CORPORATE & ~input_has("mixed", INTEREST, BORROWING_COSTS))
         .then(debt_cost)
         .alias("borrowing_cost_ttm"),
@@ -659,6 +626,9 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         pl.when(annual).then(c(EPS)).alias("eps_basic_reported"),
     )
     return result.with_columns(
+        *reported_capital_fields(
+            CORPORATE, input_has("mixed", PARENT_EARNINGS), PARENT_EARNINGS, ST_DEBT
+        ),
         pl.coalesce(
             "implied_weighted_shares",
             explicit_zero_treasury_shares,
@@ -672,7 +642,9 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         .then(pl.lit("SHARES_OUTSTANDING_MARKET"))
         .alias("eps_estimate_basis"),
         (c("total_debt") - c("total_cash_and_st_investments")).alias("net_debt"),
-        (c("total_debt") + c(EQUITY) - c(CASH)).alias("invested_capital"),
+        ((c("total_debt") - c("total_cash_and_st_investments")) + c(EQUITY)).alias(
+            "invested_capital"
+        ),
         (c("ebit_ttm") + c(DEPRECIATION).abs()).alias("ebitda_ttm"),
         (c("ebit_ttm") * (1 - c("effective_tax_rate"))).alias("nopat_ttm"),
         _intermediate_flag("ebit_ttm", *EBIT_INPUTS).alias("ebit_flag"),
@@ -1341,4 +1313,6 @@ def prepare_periods(
             visible_facts,
             statutory_delay_days=statutory_delay_days,
         )
-    return assembled.sort(PERIOD)
+    return assembled.with_columns(
+        pl.col("_period_available_at").alias("available_at")
+    ).sort(PERIOD)

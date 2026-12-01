@@ -15,7 +15,6 @@ import hashlib
 import json
 import math
 import re
-import sqlite3
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -122,7 +121,6 @@ _CAFEF_UNSCOPED_EXCLUDE_TERMS: tuple[str, ...] = (
     "đại hội",
     "riêng",
 )
-_SQLITE_IN_CHUNK_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -773,42 +771,13 @@ def _load_fhsc_manifest_rows(
     archive: RawArchive, clean_tickers: tuple[str, ...] | None
 ) -> list[dict[str, object]]:
     try:
-        with archive.state.connection() as conn:
-            if clean_tickers is None:
-                return [
-                    dict(row)
-                    for row in conn.execute(
-                        "SELECT * FROM filings_manifest WHERE source_provider = 'fhsc' "
-                        "ORDER BY ticker_at_filing, period_end_date, statement_type, revision_no"
-                    ).fetchall()
-                ]
-            rows: list[dict[str, object]] = []
-            for start in range(0, len(clean_tickers), _SQLITE_IN_CHUNK_SIZE):
-                chunk = clean_tickers[start : start + _SQLITE_IN_CHUNK_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                rows.extend(
-                    dict(row)
-                    for row in conn.execute(
-                        f"SELECT * FROM filings_manifest "
-                        f"WHERE source_provider = 'fhsc' "
-                        f"AND ticker_at_filing IN ({placeholders}) "
-                        f"ORDER BY ticker_at_filing, period_end_date, statement_type, revision_no",
-                        chunk,
-                    ).fetchall()
-                )
-            rows.sort(
-                key=lambda r: (
-                    str(r.get("ticker_at_filing", "")),
-                    str(r.get("period_end_date", "")),
-                    str(r.get("statement_type", "")),
-                    _row_revision_no(r),
-                )
-            )
-            return rows
-    except sqlite3.Error as exc:
-        raise ContractViolationError(
-            "Unable to read filings_manifest for enrichment."
-        ) from exc
+        return archive.state.list_fhsc_manifest_rows(clean_tickers)
+    except Exception as exc:
+        if archive.state.is_db_error(exc):
+            raise ContractViolationError(
+                "Unable to read filings_manifest for enrichment."
+            ) from exc
+        raise
 
 
 def load_fhsc_standalone_consolidated_slots(
@@ -816,7 +785,7 @@ def load_fhsc_standalone_consolidated_slots(
     target_tickers: Sequence[str],
 ) -> dict[str, set[tuple[PeriodType, int, int | None]]]:
     """Return ``(period_type, fiscal_year, fiscal_quarter)`` slots where FHSC BS has zero/null NCI."""
-    if not target_tickers or not archive.state.path.exists():
+    if not target_tickers:
         return {}
     clean_tickers = tuple(
         dict.fromkeys(
@@ -827,33 +796,16 @@ def load_fhsc_standalone_consolidated_slots(
     )
     if not clean_tickers:
         return {}
-    rows: list[dict[str, object]] = []
     try:
-        with archive.state.connection() as conn:
-            has_table = (
-                conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'filings_manifest'"
-                ).fetchone()
-                is not None
-            )
-            if not has_table:
-                return {}
-            for start in range(0, len(clean_tickers), _SQLITE_IN_CHUNK_SIZE):
-                chunk = clean_tickers[start : start + _SQLITE_IN_CHUNK_SIZE]
-                placeholders = ", ".join("?" for _ in chunk)
-                rows.extend(
-                    dict(row)
-                    for row in conn.execute(
-                        f"""SELECT * FROM filings_manifest
-                            WHERE source_provider = 'fhsc'
-                              AND statement_type = 'BALANCE_SHEET'
-                              AND statement_scope = 'CONSOLIDATED'
-                              AND ticker_at_filing IN ({placeholders})""",
-                        chunk,
-                    ).fetchall()
-                )
-    except sqlite3.Error:
-        return {}
+        rows = archive.state.list_fhsc_manifest_rows(
+            clean_tickers,
+            statement_type="BALANCE_SHEET",
+            statement_scope="CONSOLIDATED",
+        )
+    except Exception as exc:
+        if archive.state.is_db_error(exc):
+            return {}
+        raise
 
     result: dict[str, set[tuple[PeriodType, int, int | None]]] = {
         ticker: set() for ticker in clean_tickers
@@ -1146,8 +1098,10 @@ def enrich_fhsc_manifest_disclosures(
             )
             receipt_sha256 = _evidence_receipt_sha256(payload, run_id)
             incoming_dt = fetched_at.astimezone(UTC)
-            with archive.state.connection() as conn:
-                conn.execute("BEGIN IMMEDIATE")
+            with (
+                archive.state.advisory_lock("raw_archive", timeout=5.0),
+                archive.state.connection(dict_rows=True) as conn,
+            ):
                 for row, enriched_meta, rec in superseded_items:
                     filing_id = str(row["filing_id"])
                     attrs = json.loads(str(row.get("provider_attrs_json") or "{}"))
@@ -1188,7 +1142,7 @@ def enrich_fhsc_manifest_disclosures(
                         **row,
                         "audit_status": str(enriched_meta.audit_status),
                         "published_at": pub_iso,
-                        "published_at_basis": enriched_meta.published_at_basis,
+                        "published_at_basis": str(enriched_meta.published_at_basis),
                         "effective_available_at": eff_iso,
                         "is_filed_late": enriched_meta.is_filed_late,
                         "provider_attrs_json": attrs_json,
@@ -1196,18 +1150,18 @@ def enrich_fhsc_manifest_disclosures(
                     sig_sha = compute_manifest_sig_sha256(sig_row)
                     conn.execute(
                         """UPDATE filings_manifest
-                           SET audit_status = ?,
-                               published_at = ?,
-                               published_at_basis = ?,
-                               effective_available_at = ?,
-                               is_filed_late = ?,
-                               provider_attrs_json = ?,
-                               manifest_sig_sha256 = ?
-                           WHERE filing_id = ?""",
+                           SET audit_status = %s,
+                               published_at = %s,
+                               published_at_basis = %s,
+                               effective_available_at = %s,
+                               is_filed_late = %s,
+                               provider_attrs_json = %s,
+                               manifest_sig_sha256 = %s
+                           WHERE filing_id = %s""",
                         (
                             str(enriched_meta.audit_status),
                             pub_iso,
-                            enriched_meta.published_at_basis,
+                            str(enriched_meta.published_at_basis),
                             eff_iso,
                             enriched_meta.is_filed_late,
                             attrs_json,
@@ -1218,28 +1172,30 @@ def enrich_fhsc_manifest_disclosures(
 
     if calendar_sync_targets:
         sig_cols = ", ".join(MANIFEST_SIGNATURE_FIELDS)
-        with archive.state.connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with (
+            archive.state.advisory_lock("raw_archive", timeout=5.0),
+            archive.state.connection(dict_rows=True) as conn,
+        ):
             for filing_id, pub_iso, eff_iso, is_late in calendar_sync_targets:
                 cur = conn.execute(
                     """UPDATE filings_manifest
-                       SET effective_available_at = ?,
-                           is_filed_late = ?,
+                       SET effective_available_at = %s,
+                           is_filed_late = %s,
                            manifest_sig_sha256 = NULL
-                       WHERE filing_id = ?
-                         AND published_at = ?
+                       WHERE filing_id = %s
+                         AND published_at = %s
                          AND published_at_basis = 'EXACT_FILING'""",
                     (eff_iso, is_late, filing_id, pub_iso),
                 )
                 if cur.rowcount > 0:
                     refreshed_row = conn.execute(
-                        f"SELECT {sig_cols} FROM filings_manifest WHERE filing_id = ?",
+                        f"SELECT {sig_cols} FROM filings_manifest WHERE filing_id = %s",
                         (filing_id,),
                     ).fetchone()
                     if refreshed_row is not None:
                         sig_sha = compute_manifest_sig_sha256(dict(refreshed_row))
                         conn.execute(
-                            "UPDATE filings_manifest SET manifest_sig_sha256 = ? WHERE filing_id = ?",
+                            "UPDATE filings_manifest SET manifest_sig_sha256 = %s WHERE filing_id = %s",
                             (sig_sha, filing_id),
                         )
 

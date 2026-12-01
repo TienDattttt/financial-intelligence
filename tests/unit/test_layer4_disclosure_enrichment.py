@@ -37,7 +37,7 @@ from finintel.pipeline.state_store import StateStore
 
 
 def _seed_fhsc_archive(tmp_path: Path) -> RawArchive:
-    state = StateStore(tmp_path / "metadata" / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     archive = RawArchive(tmp_path / "raw", state)
     fetched_at = datetime(2026, 11, 18, 7, 0, 0, tzinfo=UTC)
 
@@ -699,7 +699,7 @@ def test_merge_disclosure_records_audit_tier_pit_guard_and_none_safety() -> None
 def test_enrich_manifest_guards_none_audit_status_rev2_tickers_and_calendar_recalc(
     tmp_path: Path,
 ) -> None:
-    state = StateStore(tmp_path / "metadata" / "state.sqlite")
+    state = StateStore(data_root=tmp_path)
     archive = RawArchive(tmp_path / "raw", state)
     t1 = datetime(2026, 11, 18, 7, 0, 0, tzinfo=UTC)
     t2 = datetime(2026, 11, 18, 9, 0, 0, tzinfo=UTC)
@@ -899,7 +899,7 @@ def test_enrich_manifest_guards_none_audit_status_rev2_tickers_and_calendar_reca
     with archive.state.connection() as conn:
         fpt_q4_r2_after = dict(
             conn.execute(
-                "SELECT * FROM filings_manifest WHERE filing_id = ?",
+                "SELECT * FROM filings_manifest WHERE filing_id = %s",
                 (fpt_q4_r2["filing_id"],),
             ).fetchone()
         )
@@ -910,7 +910,7 @@ def test_enrich_manifest_guards_none_audit_status_rev2_tickers_and_calendar_reca
     # deterministic recomputation even when fetched_at is identical to prior run.
     with archive.state.connection() as conn:
         conn.execute(
-            "UPDATE filings_manifest SET is_filed_late = 1 WHERE filing_id = ?",
+            "UPDATE filings_manifest SET is_filed_late = TRUE WHERE filing_id = %s",
             (fpt_ann["filing_id"],),
         )
     recalc_summary = enrich_fhsc_manifest_disclosures(
@@ -925,7 +925,7 @@ def test_enrich_manifest_guards_none_audit_status_rev2_tickers_and_calendar_reca
     with archive.state.connection() as conn:
         fpt_ann_after = dict(
             conn.execute(
-                "SELECT * FROM filings_manifest WHERE filing_id = ?",
+                "SELECT * FROM filings_manifest WHERE filing_id = %s",
                 (fpt_ann["filing_id"],),
             ).fetchone()
         )

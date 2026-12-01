@@ -512,7 +512,7 @@ def test_export_api_endpoints_headers_404_and_row_cap(tmp_path: Path) -> None:
     from finintel.storage.snapshot_publisher import SnapshotPublisher
 
     tables = _build_synthetic_v2_tables()
-    store = StateStore(tmp_path / "metadata" / "state.sqlite")
+    store = StateStore(data_root=tmp_path)
     store.initialize()
     store.start_run("run-export-01", "CLI_MANUAL", {}, None)
     publisher = SnapshotPublisher(
@@ -522,7 +522,37 @@ def test_export_api_endpoints_headers_404_and_row_cap(tmp_path: Path) -> None:
 
     app = create_app(data_root=tmp_path)
     openpyxl = _load_openpyxl()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="https://testserver") as client:
+        # Anonymous requests are strictly rejected with HTTP 401
+        assert client.get("/api/v3/exports/companies/FPT.xlsx").status_code == 401
+        assert (
+            client.get(
+                "/api/v3/exports/screener.xlsx?statement_scope=CONSOLIDATED"
+            ).status_code
+            == 401
+        )
+
+        # Register & log in against live PostgreSQL finintel_app_test
+        reg = client.post(
+            "/api/v3/auth/register",
+            json={
+                "email": "export_user@finintel.vn",
+                "password": "StrongPassword!2026",
+                "display_name": "Export User",
+                "accepted_consent_version": "2026.01",
+                "accept_account_core": True,
+            },
+        )
+        assert reg.status_code == 201, reg.text
+        login_res = client.post(
+            "/api/v3/auth/login",
+            json={
+                "email": "export_user@finintel.vn",
+                "password": "StrongPassword!2026",
+            },
+        )
+        assert login_res.status_code == 200, login_res.text
+
         resp = client.get("/api/v3/exports/companies/FPT.xlsx")
         assert resp.status_code == 200
         assert (

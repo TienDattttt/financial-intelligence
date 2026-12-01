@@ -65,6 +65,9 @@ class PrivateDossierPreviewResponse(BaseModel):
     retention_expires_at: datetime
     processing_mode: Literal["LOCAL_SERVER_ONLY"] = "LOCAL_SERVER_ONLY"
     created_at: datetime
+    audit_status: str = "UNAUDITED_PRIVATE"
+    audit_opinion: str = "UNKNOWN"
+    period_type: Literal["ANNUAL", "QUARTER"] = "ANNUAL"
 
 
 class PrivateDossierSummaryItem(BaseModel):
@@ -158,6 +161,8 @@ class PrivateMlAccountingOnlyResult(BaseModel):
 
     ml_mode: Literal["ACCOUNTING_ONLY_MODE"] = "ACCOUNTING_ONLY_MODE"
     calibrated_distress_prob: float | None = None
+    is_calibrated: bool = False
+    heuristic_distress_score: float | None = None
     risk_tier: str | None = None
     model_version: str
     accounting_feature_coverage: float

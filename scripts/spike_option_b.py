@@ -12,23 +12,23 @@ Verified Sources:
 - DuckDB Extensions Overview: https://duckdb.org/docs/stable/extensions/overview
 - DuckDB Python API Overview: https://duckdb.org/docs/stable/clients/python/overview
 - DuckDB Concurrency Guide: https://duckdb.org/docs/stable/connect/concurrency
-- filelock ReadWriteLock Docs: https://py-filelock.readthedocs.io/ and
-  https://github.com/tox-dev/filelock
+- PostgreSQL Advisory Locks:
+  https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS
 - Internal Windows WDAC Precedent: docs/00_ENGINEERING_STANDARDS_AND_SPIKE.md
 
-Runtime API Verification (Python 3.11.9, duckdb==1.4.2, filelock==4.2.10):
+Runtime API Verification (Python 3.11.9, duckdb==1.4.2, psycopg 3):
 - ``duckdb.connect(":memory:", read_only=True)`` raises ``duckdb.CatalogException``
   on ``duckdb==1.4.2`` (confirming ``:memory:`` + ``ATTACH ... (READ_ONLY)`` is required).
-- ``duckdb_extensions()`` reports ``ducklake`` (format ``0.3``, build ``77f2512``)
-  and ``sqlite_scanner`` (SQL alias ``sqlite``, build ``0c93d61``).
+- ``duckdb_extensions()`` reports ``ducklake`` and ``postgres_scanner`` (SQL alias ``postgres``).
+- The DuckLake catalog is PostgreSQL-only. Experiment 1 needs a DEDICATED scratch catalog
+  database in ``FININTEL_SPIKE_DUCKLAKE_PG_DSN``, because it drops tables and expires snapshots.
+  Run with ``PYTHONPATH=src`` so worker subprocesses can import ``finintel``.
 - On ``duckdb==1.4.2`` / DuckLake ``0.3``, ``ALTER TABLE ... SET SORTED BY (...)``
-  raises ``duckdb.BinderException: Unsupported ALTER TABLE type in DuckLake`` and
-  default ``CALL ducklake_cleanup_old_files('catalog')`` raises a ``VARCHAR`` vs
-  ``TIMESTAMP WITH TIME ZONE`` binder error on SQLite catalogs; explicit
+  raises ``duckdb.BinderException: Unsupported ALTER TABLE type in DuckLake``; explicit
   ``ducklake_expire_snapshots(..., versions => [...])`` followed by
   ``ducklake_cleanup_old_files(..., cleanup_all => true)`` succeeds with 0 errors.
-- ``filelock.ReadWriteLock(lock_file, timeout=-1, *, blocking=True, is_singleton=True)``
-  exposes ``read_lock(timeout=...)``, ``write_lock(timeout=...)``, and ``close()``.
+- Reader/writer exclusion uses ``PostgresStateStore.advisory_lock(name, timeout=..., shared=...)``
+  (``pg_try_advisory_lock_shared`` / ``pg_try_advisory_lock``) on ``FININTEL_STATE_PG_DSN``.
 """
 
 from __future__ import annotations
@@ -36,9 +36,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -50,8 +50,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import duckdb
-import filelock
 import polars as pl
+
+from finintel.pipeline.state_store import PipelineLockTimeoutError, PostgresStateStore
+from finintel.storage.ducklake_store import ensure_ducklake_attached
+
+SPIKE_DSN_ENV = "FININTEL_SPIKE_DUCKLAKE_PG_DSN"
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_REPORT_PATH = ROOT / "docs/evidence/option_b_spike_report.json"
@@ -139,29 +143,26 @@ def _classify_extension_error(message: str) -> tuple[DuckLakeStatus, bool, bool]
     return "ERROR", False, False
 
 
-def _configure_sqlite_catalog(catalog_path: Path) -> str:
-    conn = sqlite3.connect(str(catalog_path))
-    try:
-        row = conn.execute("PRAGMA journal_mode=WAL;").fetchone()
-        conn.execute("PRAGMA busy_timeout=5000;")
-        return str(row[0]) if row else "unknown"
-    finally:
-        conn.close()
-
-
 def _attach_ducklake(
     con: duckdb.DuckDBPyConnection,
-    catalog_path: Path,
+    dsn_env: str,
     data_path: Path,
     *,
     read_only: bool = False,
 ) -> None:
-    cat_sql = catalog_path.as_posix().replace("'", "''")
-    data_sql = data_path.as_posix().replace("'", "''")
-    opts = (
-        f"DATA_PATH '{data_sql}', READ_ONLY" if read_only else f"DATA_PATH '{data_sql}'"
+    ensure_ducklake_attached(
+        con,
+        data_path=data_path,
+        catalog_alias="finintel_lake",
+        postgres_dsn_env=dsn_env,
+        read_only=read_only,
+        override_data_path=True,
     )
-    con.execute(f"ATTACH 'ducklake:sqlite:{cat_sql}' AS finintel_lake ({opts});")
+
+
+def _reset_spike_tables(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute("DROP TABLE IF EXISTS finintel_lake.t_facts;")
+    con.execute("DROP TABLE IF EXISTS finintel_lake.t_ratios;")
 
 
 def _explain_text(con: duckdb.DuckDBPyConnection, query: str) -> str:
@@ -189,7 +190,7 @@ def _to_utc(value: Any) -> datetime:
 
 
 def _worker_ducklake_reader(
-    catalog_path: Path,
+    dsn_env: str,
     data_path: Path,
     start_flag: Path,
     ready_flag: Path,
@@ -205,8 +206,7 @@ def _worker_ducklake_reader(
 
     con = duckdb.connect(":memory:")
     try:
-        con.execute("LOAD ducklake; LOAD sqlite;")
-        _attach_ducklake(con, catalog_path, data_path, read_only=True)
+        _attach_ducklake(con, dsn_env, data_path, read_only=True)
         ready_flag.write_text("ready", encoding="utf-8")
         deadline = time.monotonic() + 20.0
         while not start_flag.exists():
@@ -277,9 +277,9 @@ def _worker_ducklake_reader(
 
 
 def _worker_ducklake_writer(
-    catalog_path: Path,
+    dsn_env: str,
     data_path: Path,
-    lock_path: Path,
+    lock_name: str,
     start_flag: Path,
     ready_flag: Path,
 ) -> int:
@@ -290,8 +290,7 @@ def _worker_ducklake_writer(
 
     con = duckdb.connect(":memory:")
     try:
-        con.execute("LOAD ducklake; LOAD sqlite;")
-        _attach_ducklake(con, catalog_path, data_path, read_only=False)
+        _attach_ducklake(con, dsn_env, data_path, read_only=False)
         ready_flag.write_text("ready", encoding="utf-8")
         deadline = time.monotonic() + 20.0
         while not start_flag.exists():
@@ -300,8 +299,8 @@ def _worker_ducklake_writer(
                 break
             time.sleep(0.02)
 
-        writer_lock = filelock.FileLock(str(lock_path), timeout=30)
-        with writer_lock:
+        lock_store = PostgresStateStore(data_root=data_path.parent)
+        with lock_store.advisory_lock(lock_name, timeout=30.0):
             for batch in range(3):
                 try:
                     con.execute("BEGIN TRANSACTION;")
@@ -371,59 +370,56 @@ def _worker_ducklake_writer(
 
 def _worker_rwlock(
     mode: Literal["reader", "writer"],
-    lock_path: Path,
+    lock_name: str,
     ready_dir: Path,
     release_flag: Path,
     worker_id: str,
 ) -> int:
-    lock = filelock.ReadWriteLock(lock_path, is_singleton=False)
-    try:
-        if mode == "reader":
-            with lock.read_lock(timeout=10.0):
-                (ready_dir / f"ready_{worker_id}").write_text("ok", encoding="utf-8")
-                deadline = time.monotonic() + 20.0
-                while not release_flag.exists():
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("Timed out waiting for release_flag")
-                    time.sleep(0.05)
-            print(
-                json.dumps({"worker": worker_id, "mode": "reader", "status": "ok"}),
-                flush=True,
-            )
-            return 0
-
-        timed_out_immediately = False
-        try:
-            with lock.write_lock(timeout=0.0):
-                timed_out_immediately = False
-        except filelock.Timeout:
-            timed_out_immediately = True
-
-        (ready_dir / "writer_probed").write_text("ok", encoding="utf-8")
-        t0 = time.monotonic()
-        with lock.write_lock(timeout=10.0):
-            acquired_after_s = round(time.monotonic() - t0, 4)
-
+    store = PostgresStateStore(data_root=ready_dir.parent)
+    if mode == "reader":
+        with store.advisory_lock(lock_name, timeout=10.0, shared=True):
+            (ready_dir / f"ready_{worker_id}").write_text("ok", encoding="utf-8")
+            deadline = time.monotonic() + 20.0
+            while not release_flag.exists():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Timed out waiting for release_flag")
+                time.sleep(0.05)
         print(
-            json.dumps(
-                {
-                    "worker": worker_id,
-                    "mode": "writer",
-                    "timed_out_immediately": timed_out_immediately,
-                    "acquired_after_s": acquired_after_s,
-                    "status": "ok" if timed_out_immediately else "fail",
-                }
-            ),
+            json.dumps({"worker": worker_id, "mode": "reader", "status": "ok"}),
             flush=True,
         )
-        return 0 if timed_out_immediately else 1
-    finally:
-        lock.close()
+        return 0
+
+    timed_out_immediately = False
+    try:
+        with store.advisory_lock(lock_name, timeout=0.0):
+            timed_out_immediately = False
+    except PipelineLockTimeoutError:
+        timed_out_immediately = True
+
+    (ready_dir / "writer_probed").write_text("ok", encoding="utf-8")
+    t0 = time.monotonic()
+    with store.advisory_lock(lock_name, timeout=10.0):
+        acquired_after_s = round(time.monotonic() - t0, 4)
+
+    print(
+        json.dumps(
+            {
+                "worker": worker_id,
+                "mode": "writer",
+                "timed_out_immediately": timed_out_immediately,
+                "acquired_after_s": acquired_after_s,
+                "status": "ok" if timed_out_immediately else "fail",
+            }
+        ),
+        flush=True,
+    )
+    return 0 if timed_out_immediately else 1
 
 
-def _run_ducklake_multiprocess(catalog_path: Path, data_path: Path, root: Path) -> Json:
+def _run_ducklake_multiprocess(dsn_env: str, data_path: Path, root: Path) -> Json:
     script_path = Path(__file__).resolve()
-    lock_path = root / "ducklake_writer.lock"
+    lock_name = f"spike_ducklake_writer_{root.name}"
     start_flag = root / "mp_start.flag"
     r_ready = root / "mp_reader.ready"
     w_ready = root / "mp_writer.ready"
@@ -434,8 +430,8 @@ def _run_ducklake_multiprocess(catalog_path: Path, data_path: Path, root: Path) 
             str(script_path),
             "--worker",
             "ducklake-reader",
-            "--catalog",
-            str(catalog_path),
+            "--catalog-dsn-env",
+            dsn_env,
             "--data-path",
             str(data_path),
             "--start-flag",
@@ -455,12 +451,12 @@ def _run_ducklake_multiprocess(catalog_path: Path, data_path: Path, root: Path) 
             str(script_path),
             "--worker",
             "ducklake-writer",
-            "--catalog",
-            str(catalog_path),
+            "--catalog-dsn-env",
+            dsn_env,
             "--data-path",
             str(data_path),
-            "--lock-path",
-            str(lock_path),
+            "--lock-name",
+            lock_name,
             "--start-flag",
             str(start_flag),
             "--ready-flag",
@@ -528,7 +524,7 @@ def _run_ducklake_multiprocess(catalog_path: Path, data_path: Path, root: Path) 
 
 
 def run_experiment_1_ducklake() -> Json:
-    """Experiment 1: DuckLake + SQLite catalog on Windows (WDAC, pushdown, expiry, MP)."""
+    """Experiment 1: DuckLake + PostgreSQL catalog on Windows (WDAC, pushdown, expiry, MP)."""
     memory_ro_exc = "unexpectedly_succeeded"
     try:
         bad_con = duckdb.connect(":memory:", read_only=True)
@@ -539,12 +535,16 @@ def run_experiment_1_ducklake() -> Json:
     extension_hashes: dict[str, Json] = {}
     probe_con = duckdb.connect(":memory:")
     try:
-        for ext in ("ducklake", "sqlite"):
+        if not os.environ.get(SPIKE_DSN_ENV, "").strip():
+            raise RuntimeError(
+                f"{SPIKE_DSN_ENV} must point to a dedicated scratch DuckLake catalog database."
+            )
+        for ext in ("ducklake", "postgres"):
             probe_con.execute(f"INSTALL {ext}; LOAD {ext};")
         ext_rows = probe_con.execute(
             "SELECT extension_name, loaded, installed, install_path, extension_version "
             "FROM duckdb_extensions() "
-            "WHERE extension_name IN ('ducklake', 'sqlite', 'sqlite_scanner') "
+            "WHERE extension_name IN ('ducklake', 'postgres', 'postgres_scanner') "
             "ORDER BY extension_name"
         ).fetchall()
         for ext_name, loaded, installed, install_path, ext_version in ext_rows:
@@ -584,16 +584,14 @@ def run_experiment_1_ducklake() -> Json:
 
     with tempfile.TemporaryDirectory(prefix="finintel_b0_ducklake_") as tmp_str:
         root = Path(tmp_str)
-        catalog_path = root / "catalog.sqlite"
         data_path = root / "lake"
         data_path.mkdir()
-        wal_mode = _configure_sqlite_catalog(catalog_path)
 
         con = duckdb.connect(":memory:")
         ro_con: duckdb.DuckDBPyConnection | None = None
         try:
-            con.execute("LOAD ducklake; LOAD sqlite;")
-            _attach_ducklake(con, catalog_path, data_path, read_only=False)
+            _attach_ducklake(con, SPIKE_DSN_ENV, data_path, read_only=False)
+            _reset_spike_tables(con)
 
             options_rows = con.execute(
                 "SELECT * FROM ducklake_options('finintel_lake')"
@@ -684,8 +682,7 @@ def run_experiment_1_ducklake() -> Json:
 
             # 2) READ_ONLY attach + EXPLAIN before compaction + Arrow->Polars zero-copy check
             ro_con = duckdb.connect(":memory:")
-            ro_con.execute("LOAD ducklake; LOAD sqlite;")
-            _attach_ducklake(ro_con, catalog_path, data_path, read_only=True)
+            _attach_ducklake(ro_con, SPIKE_DSN_ENV, data_path, read_only=True)
 
             pushdown_query = (
                 "SELECT * FROM finintel_lake.t_facts WHERE issuer_id = 'FPT'"
@@ -743,7 +740,7 @@ def run_experiment_1_ducklake() -> Json:
                 f"CALL ducklake_expire_snapshots('finintel_lake', versions => [{versions_sql}]);"
             )
 
-            # Probe default cleanup_old_files vs cleanup_all => true on SQLite catalog
+            # Probe default cleanup_old_files vs cleanup_all => true on PostgreSQL catalog
             cleanup_default_obs = "ok"
             try:
                 con.execute("CALL ducklake_cleanup_old_files('finintel_lake');")
@@ -782,14 +779,12 @@ def run_experiment_1_ducklake() -> Json:
         # 5) Multi-process Windows concurrency test on a clean DuckLake catalog
         mp_root = root / "mp"
         mp_root.mkdir()
-        mp_catalog = mp_root / "catalog.sqlite"
         mp_lake = mp_root / "lake"
         mp_lake.mkdir()
-        _configure_sqlite_catalog(mp_catalog)
         init_con = duckdb.connect(":memory:")
         try:
-            init_con.execute("LOAD ducklake; LOAD sqlite;")
-            _attach_ducklake(init_con, mp_catalog, mp_lake, read_only=False)
+            _attach_ducklake(init_con, SPIKE_DSN_ENV, mp_lake, read_only=False)
+            _reset_spike_tables(init_con)
             init_con.execute("BEGIN TRANSACTION;")
             init_con.execute(
                 "CREATE TABLE finintel_lake.t_facts ("
@@ -811,7 +806,7 @@ def run_experiment_1_ducklake() -> Json:
         finally:
             init_con.close()
 
-        mp_result = _run_ducklake_multiprocess(mp_catalog, mp_lake, mp_root)
+        mp_result = _run_ducklake_multiprocess(SPIKE_DSN_ENV, mp_lake, mp_root)
 
     post_compaction_pushdown_verified = pushdown_before_ok and pushdown_after_ok
     mp_errors = int(mp_result["total_errors"])
@@ -834,7 +829,7 @@ def run_experiment_1_ducklake() -> Json:
         "ducklake_details": {
             "is_wdac_block": False,
             "network_error": False,
-            "sqlite_journal_mode": wal_mode,
+            "catalog_driver": "postgres",
             "ducklake_format_version": format_version,
             "memory_read_only_exception": memory_ro_exc,
             "atomic_multi_table_snapshot_verified": atomic_multi_table_verified,
@@ -847,7 +842,7 @@ def run_experiment_1_ducklake() -> Json:
             "expire_versions_expired": versions_to_expire,
             "expire_versions_remaining": remaining_ids,
             "remaining_snapshots_readable": remaining_readable,
-            "cleanup_default_sqlite_observation": cleanup_default_obs,
+            "cleanup_default_observation": cleanup_default_obs,
             "cleanup_all_deleted_count": len(deleted_rows),
             "zero_copy_arrow_polars_verified": zero_copy_polars_ok,
             "polars_row_count": pl_df.height,
@@ -856,20 +851,20 @@ def run_experiment_1_ducklake() -> Json:
                 "Extensions load cleanly on Windows without WDAC block. "
                 "Offline CI runs without cached ~/.duckdb/extensions/ should either cache "
                 "the verified extension binaries (SHA-256 recorded in extension_hashes) "
-                "or run unit tests against the parquet+ReadWriteLock backend."
+                "or run unit tests against the parquet backend with PostgreSQL advisory locks."
             ),
         },
     }
 
 
 def run_experiment_2_rwlock() -> Json:
-    """Experiment 2: filelock==4.2.10 ReadWriteLock multi-process concurrency on Windows."""
+    """Experiment 2: PostgreSQL advisory shared/exclusive lock concurrency across processes."""
     script_path = Path(__file__).resolve()
     errors: list[str] = []
 
     with tempfile.TemporaryDirectory(prefix="finintel_b0_rwlock_") as tmp_str:
         root = Path(tmp_str)
-        lock_path = root / "finintel_test.rwlock.db"
+        lock_name = f"spike_rwlock_{root.name}"
         ready_dir = root / "ready"
         ready_dir.mkdir()
         release_flag = root / "release.flag"
@@ -881,8 +876,8 @@ def run_experiment_2_rwlock() -> Json:
                     str(script_path),
                     "--worker",
                     "rwlock-reader",
-                    "--lock-path",
-                    str(lock_path),
+                    "--lock-name",
+                    lock_name,
                     "--ready-dir",
                     str(ready_dir),
                     "--release-flag",
@@ -920,8 +915,8 @@ def run_experiment_2_rwlock() -> Json:
                         str(script_path),
                         "--worker",
                         "rwlock-writer",
-                        "--lock-path",
-                        str(lock_path),
+                        "--lock-name",
+                        lock_name,
                         "--ready-dir",
                         str(ready_dir),
                         "--release-flag",
@@ -1096,9 +1091,9 @@ def main(argv: list[str] | None = None) -> int:
             "rwlock-writer",
         ),
     )
-    parser.add_argument("--catalog", type=Path)
+    parser.add_argument("--catalog-dsn-env", type=str)
     parser.add_argument("--data-path", type=Path)
-    parser.add_argument("--lock-path", type=Path)
+    parser.add_argument("--lock-name", type=str)
     parser.add_argument("--start-flag", type=Path)
     parser.add_argument("--ready-flag", type=Path)
     parser.add_argument("--ready-dir", type=Path)
@@ -1109,14 +1104,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.worker == "ducklake-reader":
         if (
-            args.catalog is None
+            args.catalog_dsn_env is None
             or args.data_path is None
             or args.start_flag is None
             or args.ready_flag is None
         ):
             raise ValueError("Missing required worker arguments for ducklake-reader")
         return _worker_ducklake_reader(
-            args.catalog,
+            args.catalog_dsn_env,
             args.data_path,
             args.start_flag,
             args.ready_flag,
@@ -1124,23 +1119,23 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.worker == "ducklake-writer":
         if (
-            args.catalog is None
+            args.catalog_dsn_env is None
             or args.data_path is None
-            or args.lock_path is None
+            or args.lock_name is None
             or args.start_flag is None
             or args.ready_flag is None
         ):
             raise ValueError("Missing required worker arguments for ducklake-writer")
         return _worker_ducklake_writer(
-            args.catalog,
+            args.catalog_dsn_env,
             args.data_path,
-            args.lock_path,
+            args.lock_name,
             args.start_flag,
             args.ready_flag,
         )
     if args.worker in ("rwlock-reader", "rwlock-writer"):
         if (
-            args.lock_path is None
+            args.lock_name is None
             or args.ready_dir is None
             or args.release_flag is None
         ):
@@ -1149,7 +1144,7 @@ def main(argv: list[str] | None = None) -> int:
             "reader" if args.worker == "rwlock-reader" else "writer"
         )
         return _worker_rwlock(
-            mode, args.lock_path, args.ready_dir, args.release_flag, args.worker_id
+            mode, args.lock_name, args.ready_dir, args.release_flag, args.worker_id
         )
 
     exp1 = run_experiment_1_ducklake()
@@ -1163,7 +1158,7 @@ def main(argv: list[str] | None = None) -> int:
         "duckdb_version": duckdb.__version__,
         "polars_version": pl.__version__,
         "pyarrow_version": version("pyarrow"),
-        "filelock_version": version("filelock"),
+        "psycopg_version": version("psycopg"),
         "os_platform": platform.platform(),
         "ducklake_status": exp1["ducklake_status"],
         "extension_hashes": exp1["extension_hashes"],

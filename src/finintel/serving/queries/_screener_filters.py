@@ -207,6 +207,7 @@ class ScreenerExtraFilters:
 
     cluster_id: int | None = None
     anomaly_flag: bool | None = None
+    as_of: date | None = None
     min_roe_parent: float | None = None
     max_roe_parent: float | None = None
     min_roa: float | None = None
@@ -234,12 +235,15 @@ class ScreenerExtraFilters:
         return (
             self.cluster_id,
             self.anomaly_flag,
+            self.as_of,
             *(getattr(self, min_attr) for _, min_attr, _, _ in _RANGE_COLUMN_MAP),
             *(getattr(self, max_attr) for _, _, max_attr, _ in _RANGE_COLUMN_MAP),
         )
 
     def to_cache_dict(self) -> dict[str, object]:
         out: dict[str, object] = {}
+        if self.as_of is not None:
+            out["as_of"] = self.as_of.isoformat()
         if self.cluster_id is not None:
             out["cluster_id"] = self.cluster_id
         if self.anomaly_flag is not None:
@@ -271,6 +275,8 @@ def extract_extended_filters(
 
 def validate_extended_filters(ext: ScreenerExtraFilters) -> None:
     """Validate cluster_id, anomaly_flag, and all numeric range bounds."""
+    if ext.as_of is not None and not isinstance(ext.as_of, date):
+        raise ValueError("as_of must be a date.")
     if ext.cluster_id is not None and (
         isinstance(ext.cluster_id, bool)
         or not isinstance(ext.cluster_id, int)
@@ -288,6 +294,51 @@ def validate_extended_filters(ext: ScreenerExtraFilters) -> None:
                 or not math.isfinite(float(val))
             ):
                 raise ValueError(f"{attr} must be a finite numeric value.")
+
+
+def resolve_pit_screener_period_date(
+    pinned: ParquetRepository,
+    *,
+    period_end_date: date | None,
+    statement_scope: str,
+    period_type: str,
+    snap_key: tuple[object, ...] | None,
+    connection: duckdb.DuckDBPyConnection | None,
+    as_of: date | None = None,
+) -> date | None:
+    from finintel.serving.queries._helpers import (
+        compute_broad_annual_coverage,
+        resolve_latest_ratio_period,
+    )
+
+    if period_end_date is not None:
+        return period_end_date
+    if as_of is not None:
+        columns = pinned.get_table_columns(RATIOS_TABLE, connection=connection)
+        if columns is None or "available_at" not in columns:
+            return None
+        periods = pinned.read_table(
+            RATIOS_TABLE,
+            columns=["issuer_id", "period_end_date", "available_at"],
+            filters={"statement_scope": statement_scope, "period_type": period_type},
+            connection=connection,
+        )
+        known = periods.filter(
+            (pl.col("available_at") <= as_of) & (pl.col("period_end_date") <= as_of)
+        )
+        if period_type == "ANNUAL":
+            broad_dates, _ = compute_broad_annual_coverage(known)
+            return broad_dates[0] if broad_dates else None
+        latest = known["period_end_date"].max()
+        return latest if isinstance(latest, date) else None
+    resolved_date, _ = resolve_latest_ratio_period(
+        pinned,
+        statement_scope=statement_scope,
+        period_type=period_type,
+        snap_key=snap_key,
+        connection=connection,
+    )
+    return resolved_date
 
 
 def _find_market_prices_parquet(pinned: ParquetRepository) -> Path | None:
@@ -311,9 +362,11 @@ def _compute_pit_valuation_fallback(
     period_type: str,
     period_end_date: date,
     connection: duckdb.DuckDBPyConnection | None,
+    as_of: date | None = None,
 ) -> pl.DataFrame:
     """Compute latest PIT valuation per issuer via Analytics when ``pit_valuation_mart`` is absent."""
     prices_path = _find_market_prices_parquet(pinned)
+    cutoff = as_of or period_end_date
     if prices_path is None:
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
 
@@ -329,6 +382,7 @@ def _compute_pit_valuation_fallback(
         statement_scope,
         period_type,
         period_end_date,
+        cutoff,
         prices_stamp,
     )
     if snap_key is not None:
@@ -340,9 +394,8 @@ def _compute_pit_valuation_fallback(
     try:
         latest_prices = (
             pl.scan_parquet(prices_path)
+            .filter(pl.col("trade_date") <= cutoff)
             .sort(["issuer_id", "trade_date"])
-            .group_by("issuer_id")
-            .last()
             .collect()
         )
     except Exception:
@@ -368,9 +421,12 @@ def _compute_pit_valuation_fallback(
             "period_end_date",
             "parent_equity",
             "estimated_shares_outstanding",
+            "shares_source",
             "eps_ttm_estimated",
             "published_at",
             "effective_available_at",
+            "available_at",
+            "net_income_parent_ttm",
         )
         if c in ratio_cols
     ]
@@ -390,34 +446,18 @@ def _compute_pit_valuation_fallback(
     if periods.is_empty():
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
 
-    # Ensure disclosure date column and net_income_parent_ttm are present for analytics engine.
-    extra_exprs: list[pl.Expr] = []
-    if (
-        "published_at" not in periods.columns
-        and "effective_available_at" not in periods.columns
+    if not {"available_at", "published_at", "effective_available_at"}.intersection(
+        periods.columns
     ):
-        extra_exprs.append(
-            pl.col("period_end_date").cast(pl.Date).alias("published_at")
-        )
-    if (
-        "eps_ttm_estimated" in periods.columns
-        and "estimated_shares_outstanding" in periods.columns
-    ):
-        extra_exprs.append(
-            pl.when(
-                pl.col("eps_ttm_estimated").is_not_null()
-                & pl.col("estimated_shares_outstanding").is_not_null()
-                & (pl.col("estimated_shares_outstanding") > 0.0)
-            )
-            .then(
-                pl.col("eps_ttm_estimated").cast(pl.Float64)
-                * pl.col("estimated_shares_outstanding").cast(pl.Float64)
-            )
-            .cast(pl.Float64)
-            .alias("net_income_parent_ttm")
-        )
-    if extra_exprs:
-        periods = periods.with_columns(extra_exprs)
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+    dates = [
+        pl.col(name).cast(pl.Date)
+        for name in ("available_at", "effective_available_at", "published_at")
+        if name in periods.columns
+    ]
+    periods = periods.filter(pl.coalesce(*dates) <= cutoff)
+    if periods.is_empty():
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
 
     try:
         val_series = compute_pit_valuation_series(
@@ -458,6 +498,7 @@ def read_pit_valuation_slice(
     period_end_date: date,
     issuer_ids: list[str] | None,
     connection: duckdb.DuckDBPyConnection | None,
+    as_of: date | None = None,
 ) -> pl.DataFrame:
     """Read PIT valuation columns for one period slice, falling back to EOD prices if mart is absent."""
     if not avail_mart_cols:
@@ -467,6 +508,7 @@ def read_pit_valuation_slice(
             period_type=period_type,
             period_end_date=period_end_date,
             connection=connection,
+            as_of=as_of,
         )
         if issuer_ids and not fallback.is_empty():
             return fallback.filter(pl.col("issuer_id").is_in(issuer_ids))
@@ -481,15 +523,26 @@ def read_pit_valuation_slice(
     }
     if issuer_ids:
         flt["issuer_id"] = issuer_ids
+    read_cols = (
+        list(dict.fromkeys([*cols, "effective_trade_date"]))
+        if "effective_trade_date" in avail_mart_cols
+        else cols
+    )
     mart = pinned.read_table(
         PIT_VALUATION_MART_TABLE,
-        columns=cols,
+        columns=read_cols,
         filters=flt,
         connection=connection,
     )
     if mart.is_empty():
         return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
-    return mart.unique(subset=["issuer_id"], keep="last")
+    if "effective_trade_date" not in mart.columns:
+        return pl.DataFrame(schema=PIT_VALUATION_EMPTY_SCHEMA)
+    return (
+        mart.filter(pl.col("effective_trade_date") <= (as_of or period_end_date))
+        .select(cols)
+        .unique(subset=["issuer_id"], keep="last")
+    )
 
 
 def apply_extended_screener_filters(

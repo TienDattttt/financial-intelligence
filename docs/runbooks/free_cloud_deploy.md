@@ -10,10 +10,10 @@ The Compose deployment runs Caddy, the API, Dagster, PostgreSQL and Valkey on on
 4. Validate configuration and start the stack.
 
    ```sh
-   docker compose -f docker-compose.free.yml config --quiet
-   docker compose -f docker-compose.free.yml up -d --build
-   docker compose -f docker-compose.free.yml ps -a
-   docker compose -f docker-compose.free.yml logs app-migrate
+   docker compose config --quiet
+   docker compose up -d --build
+   docker compose ps -a
+   docker compose logs app-migrate
    curl --fail --silent --show-error https://api.example.com/health/ready
    ```
 

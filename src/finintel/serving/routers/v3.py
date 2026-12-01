@@ -16,7 +16,6 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from finintel.serving._api_helpers import (
-    RagAvailabilityMiddleware,
     StressBulkheadMiddleware,
 )
 from finintel.serving.dependencies import (
@@ -30,7 +29,7 @@ from finintel.serving.observability import attach_observability
 def configure_app_middlewares(
     api: FastAPI, *, cors_origins: Sequence[str] | None = None
 ) -> None:
-    """Attach security, bulkhead, RAG availability, observability, and CORS middlewares."""
+    """Attach security, bulkhead, observability, and CORS middlewares."""
     allow_cors_credentials = resolve_cors_allow_credentials()
     allowed_origins = resolve_cors_origins(
         cors_origins, allow_credentials=allow_cors_credentials
@@ -38,7 +37,6 @@ def configure_app_middlewares(
 
     api.add_middleware(SecurityHeadersMiddleware)
     api.add_middleware(StressBulkheadMiddleware)
-    api.add_middleware(RagAvailabilityMiddleware)
     attach_observability(api)
 
     # Deny-by-default CORS: only attach CORSMiddleware when explicit origins are configured.
@@ -53,6 +51,7 @@ def configure_app_middlewares(
                 "Content-Type",
                 "X-Request-ID",
                 "X-Requested-With",
+                "X-Pin-Snapshot-ID",
             ],
             expose_headers=[
                 "ETag",

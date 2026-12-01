@@ -97,7 +97,7 @@ class QualityGate1Handler:
         self.quality_settings = quality_settings
 
     def __call__(self, context: StepContext) -> StepOutcome:
-        curated = self.state.path.parent.parent / "curated"
+        curated = self.state.data_root / "curated"
         facts_path = _resolve_facts_path(
             self.state, self.config_dir, self.analytics_settings, curated, context
         )
@@ -132,7 +132,7 @@ class QualityGate2Handler:
         self.analytics_settings = analytics_settings
 
     def __call__(self, context: StepContext) -> StepOutcome:
-        curated = self.state.path.parent.parent / "curated"
+        curated = self.state.data_root / "curated"
         quality_dir = curated / "quality" / context.run_id
         clean_facts = quality_dir / CLEAN_FACTS_TABLE
         if not clean_facts.is_file():
