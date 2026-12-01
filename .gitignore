@@ -1,18 +1,19 @@
 /.venv/
 /data/
-/report/
 .env
 __pycache__/
+*.py[cod]
+.cache/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+/.superpowers/
+*.log
 *.sqlite*
+*.db
 
-# Ignored on ui-develop branch (backend agent config & specs)
-/AGENT.md
+# Local agent config & non-production docs
 /.agents/
 /docs/*
 !/docs/runbooks/
 !/docs/compliance/
-/reference-lab/
-

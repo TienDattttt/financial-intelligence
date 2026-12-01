@@ -1,6 +1,0 @@
-Actual training rows/positives/positive issuers: 1086 69 16
-{'f22': 18, 'f16': 12, 'f12': 11, 'f3': 9, 'f21': 8, 'f19': 7, 'f20': 5, 'f6': 1, 'f9': 1}
-(1, -1, 0, 0, -1, 1, 0, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, -1, -1, 0, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-Traceback (most recent call last):
-  File "<stdin>", line 8, in <module>
-AttributeError: 'CrossSectionalPreprocessor' object has no attribute 'feature_names_out'
