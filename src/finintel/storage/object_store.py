@@ -37,8 +37,6 @@ DuckDBSecretType = Literal["auto", "r2", "s3"]
 DEFAULT_S3_ACCESS_KEY_ENV = "FININTEL_S3_ACCESS_KEY_ID"
 DEFAULT_S3_SECRET_KEY_ENV = "FININTEL_S3_SECRET_ACCESS_KEY"
 DEFAULT_S3_SESSION_TOKEN_ENV = "FININTEL_S3_SESSION_TOKEN"
-# Name KiWorks injects for the auto-renewed binding token (S3_SESSION_TOKEN).
-FALLBACK_S3_SESSION_TOKEN_ENV = "S3_SESSION_TOKEN"
 DEFAULT_OBJECT_PREFIX = "finintel/lakehouse"
 
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
@@ -271,17 +269,14 @@ class ObjectStoreConfig:
         return key_id, secret_key
 
     def resolve_session_token(self) -> str | None:
-        """Read the S3 session token from env when present (never logged).
+        """Read the optional S3 session token from env when present (never logged).
 
-        Primary name is ``FININTEL_S3_SESSION_TOKEN``; falls back to the
-        KiWorks binding name ``S3_SESSION_TOKEN``, which KiWorks auto-renews.
-        Returns ``None`` when neither is set (valid for static credentials).
-        Read at call time so a renewed token is picked up on every process
-        start / secret creation; never cached or written to a file.
+        Reads ``self.session_token_env`` (default ``FININTEL_S3_SESSION_TOKEN``)
+        at call time so temporary/STS tokens are picked up on every process
+        start or secret creation; never cached or written to a file. Returns
+        ``None`` when unset (valid for static credentials).
         """
         token = os.environ.get(self.session_token_env, "").strip()
-        if not token:
-            token = os.environ.get(FALLBACK_S3_SESSION_TOKEN_ENV, "").strip()
         return token or None
 
     def redacted_summary(self) -> dict[str, object]:
@@ -438,7 +433,7 @@ class ObjectStoreConfig:
         # previously only ensure_ducklake_attached (local path) and
         # open_rw_connection resolved the env var, so every read-only remote attach
         # (lifespan, startup reconcile, snapshot pin) silently ignored it and the
-        # boot guard failed with a DATA_PATH mismatch. (KiWorks env 67, 2026-12-02.)
+        # boot guard failed with a DATA_PATH mismatch.
         from finintel.storage.ducklake_store import _resolve_override_data_path
 
         effective_override = _resolve_override_data_path(override_data_path)

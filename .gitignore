@@ -2,7 +2,6 @@
 /data/
 .env
 .env.vps
-.kiworks.env
 /vps_seed_backup/
 __pycache__/
 *.py[cod]

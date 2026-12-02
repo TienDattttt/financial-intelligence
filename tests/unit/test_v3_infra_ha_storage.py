@@ -88,7 +88,6 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
     monkeypatch.setenv("FININTEL_S3_ACCESS_KEY_ID", secret_key_id)
     monkeypatch.setenv("FININTEL_S3_SECRET_ACCESS_KEY", secret_key_val)
     monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
-    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     r2_cfg = ObjectStoreConfig(
         backend="r2",
@@ -122,8 +121,7 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
     assert "SESSION_TOKEN" not in s3_sql
     assert "SESSION_TOKEN" not in r2_sql
 
-    # Session token (primary FININTEL_ name, then S3_ binding fallback) is
-    # included in both secret types when present.
+    # Optional STS/temporary session token is included in both secret types when set.
     monkeypatch.setenv("FININTEL_S3_SESSION_TOKEN", session_token_val)
     s3_sql_tok = r2_cfg.build_duckdb_secret_sql(secret_name="_finintel_r2_s3")
     r2_sql_tok = r2_cfg.build_duckdb_secret_sql(
@@ -132,11 +130,6 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
     assert f"SESSION_TOKEN '{session_token_val}'" in s3_sql_tok
     assert f"SESSION_TOKEN '{session_token_val}'" in r2_sql_tok
     monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
-    monkeypatch.setenv("S3_SESSION_TOKEN", session_token_val)
-    assert f"SESSION_TOKEN '{session_token_val}'" in r2_cfg.build_duckdb_secret_sql(
-        secret_name="_finintel_r2_s3"
-    )
-    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     assert "CREATE OR REPLACE SECRET _finintel_r2_native" in r2_sql
     assert "TYPE R2" in r2_sql
@@ -207,7 +200,6 @@ def test_v3_07_object_store_from_env_and_mapping_and_s3_backend(
     monkeypatch.setenv("FININTEL_S3_ACCESS_KEY_ID", "AWS_KEY_ID_SECRET")
     monkeypatch.setenv("FININTEL_S3_SECRET_ACCESS_KEY", "AWS_SECRET_KEY_VALUE")
     monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
-    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     s3_cfg = ObjectStoreConfig.from_env()
     assert s3_cfg.backend == "s3"
