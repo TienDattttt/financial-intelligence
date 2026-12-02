@@ -7,6 +7,7 @@ import { BookOpen, FileText, X } from "lucide-react";
 import { RiskBadge } from "@/components/financial/RiskBadge";
 import { ErrorState } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
+import { useOverlayState } from "@/components/providers/overlay-context";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { useMetaDictionary, useRatioLineage } from "@/hooks/use-finintel-queries";
@@ -137,7 +138,9 @@ function ComponentList({
 }
 
 export function SourceDrawer() {
-  const { sourceTarget, closeSourceDrawer, snapshotId, cacheSnapshotKey } = useAppState();
+  const overlay = useOverlayState();
+  const { sourceTarget: fallbackSourceTarget, closeSourceDrawer, snapshotId, cacheSnapshotKey } = useAppState();
+  const sourceTarget = overlay ? overlay.sourceTarget : fallbackSourceTarget;
   const effectiveCacheKey = cacheSnapshotKey ?? snapshotId;
   const lineageQuery = useRatioLineage(sourceTarget, effectiveCacheKey);
   const dictQuery = useMetaDictionary(effectiveCacheKey);

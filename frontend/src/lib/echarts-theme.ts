@@ -6,6 +6,24 @@ export type ThemePreference = "light" | "dark" | "system";
 
 export const THEME_STORAGE_KEY = "finintel:theme:v1";
 
+const chartViFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getChartViFormatter(
+  decimals: number,
+  trimTrailingZeros: boolean,
+): Intl.NumberFormat {
+  const key = `${decimals}|${trimTrailingZeros ? 1 : 0}`;
+  let formatter = chartViFormatterCache.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("vi-VN", {
+      minimumFractionDigits: trimTrailingZeros ? 0 : decimals,
+      maximumFractionDigits: decimals,
+    });
+    chartViFormatterCache.set(key, formatter);
+  }
+  return formatter;
+}
+
 /**
  * Shared Vietnamese locale number formatter for ECharts axes & tooltips
  * (e.g., 1234.5 -> "1.234,5"). Avoids mixing "." and "," decimal separators.
@@ -16,11 +34,7 @@ export function formatChartNumber(
   options?: { trimTrailingZeros?: boolean },
 ): string {
   if (!Number.isFinite(value)) return "-";
-  const formatted = new Intl.NumberFormat("vi-VN", {
-    minimumFractionDigits: options?.trimTrailingZeros ? 0 : decimals,
-    maximumFractionDigits: decimals,
-  }).format(value);
-  return formatted;
+  return getChartViFormatter(decimals, Boolean(options?.trimTrailingZeros)).format(value);
 }
 
 export function formatChartPercent(
@@ -167,10 +181,23 @@ function readCssToken(
   return val || fallback;
 }
 
+const cachedClientPalettes = new Map<ResolvedTheme, ChartPalette>();
+let activeDocThemeObserver: MutationObserver | null = null;
+
+function invalidatePaletteCache(): void {
+  cachedClientPalettes.clear();
+}
+
 export function getChartPalette(theme: ResolvedTheme): ChartPalette {
   const base = theme === "dark" ? DARK_CHART_PALETTE : LIGHT_CHART_PALETTE;
   if (typeof window === "undefined" || typeof document === "undefined") {
     return base;
+  }
+
+  // Only read from cache when the singleton MutationObserver is actively tracking DOM token updates.
+  if (activeDocThemeObserver) {
+    const cached = cachedClientPalettes.get(theme);
+    if (cached) return cached;
   }
 
   const styles = window.getComputedStyle(document.documentElement);
@@ -188,7 +215,7 @@ export function getChartPalette(theme: ResolvedTheme): ChartPalette {
   const riskMid = readCssToken(styles, "--risk-mid", base.riskMid);
   const riskHigh = readCssToken(styles, "--risk-high", base.riskHigh);
 
-  return {
+  const resolved: ChartPalette = {
     ...base,
     surface,
     surfaceMuted,
@@ -217,6 +244,11 @@ export function getChartPalette(theme: ResolvedTheme): ChartPalette {
     },
     series: [company, riskLow, riskMid, riskHigh, base.series[4]],
   };
+
+  if (activeDocThemeObserver) {
+    cachedClientPalettes.set(theme, resolved);
+  }
+  return resolved;
 }
 
 export function resolveThemePreference(
@@ -307,6 +339,7 @@ export function applyChartThemeDefaults(
 
   const tooltip = opt.tooltip as Record<string, unknown> | undefined;
   const tooltipTextStyle = (tooltip?.textStyle as Record<string, unknown> | undefined) ?? {};
+  const tooltipAxisPointer = (tooltip?.axisPointer as Record<string, unknown> | undefined) ?? undefined;
 
   const legend = opt.legend as Record<string, unknown> | undefined;
   const legendTextStyle = (legend?.textStyle as Record<string, unknown> | undefined) ?? {};
@@ -326,14 +359,24 @@ export function applyChartThemeDefaults(
     ...(tooltip
       ? {
           tooltip: {
+            confine: true,
+            transitionDuration: 0,
             backgroundColor: palette.tooltipBg,
             borderColor: palette.tooltipBorder,
             borderWidth: 1,
             extraCssText:
               theme === "dark"
-                ? "box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50);"
-                : "box-shadow: 0 4px 16px rgba(15, 23, 42, 0.10);",
+                ? "box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50); border-radius: 6px;"
+                : "box-shadow: 0 4px 16px rgba(15, 23, 42, 0.10); border-radius: 6px;",
             ...tooltip,
+            ...(tooltipAxisPointer
+              ? {
+                  axisPointer: {
+                    animation: false,
+                    ...tooltipAxisPointer,
+                  },
+                }
+              : {}),
             textStyle: {
               color: palette.tooltipText,
               fontFamily: palette.fontFamily,
@@ -361,44 +404,107 @@ export function applyChartThemeDefaults(
   };
 }
 
-export function usePrefersReducedMotion(): boolean {
-  // Always start with false to match SSR and prevent hydration mismatches;
-  // synchronize immediately after hydration inside useEffect.
-  const [reduced, setReduced] = React.useState<boolean>(false);
+// --- Singleton external stores (1 MutationObserver + 1 matchMedia shared across all charts) ---
+const docThemeListeners = new Set<() => void>();
+let docThemeVersion = 0;
 
-  React.useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReduced(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, []);
-
-  return reduced;
+function readDocumentThemeNow(): ResolvedTheme {
+  if (typeof document === "undefined") return "light";
+  return document.documentElement.classList.contains("dark") ? "dark" : "light";
 }
 
-export function useResolvedDocumentTheme(): ResolvedTheme {
-  // Always start with "light" on first render to match SSR and prevent hydration mismatches;
-  // synchronize immediately after hydration inside useEffect.
-  const [theme, setTheme] = React.useState<ResolvedTheme>("light");
+function subscribeDocumentTheme(listener: () => void): () => void {
+  docThemeListeners.add(listener);
+  if (
+    typeof document !== "undefined" &&
+    typeof MutationObserver !== "undefined" &&
+    !activeDocThemeObserver
+  ) {
+    activeDocThemeObserver = new MutationObserver(() => {
+      invalidatePaletteCache();
+      docThemeVersion += 1;
+      for (const fn of docThemeListeners) fn();
+    });
+    activeDocThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme", "style"],
+    });
+  }
+  return () => {
+    docThemeListeners.delete(listener);
+    if (docThemeListeners.size === 0 && activeDocThemeObserver) {
+      activeDocThemeObserver.disconnect();
+      activeDocThemeObserver = null;
+      invalidatePaletteCache();
+    }
+  };
+}
 
-  React.useEffect(() => {
-    if (typeof document === "undefined") return;
-    const root = document.documentElement;
-    const sync = () => {
-      setTheme(root.classList.contains("dark") ? "dark" : "light");
+function getDocumentThemeVersionSnapshot(): number {
+  return docThemeVersion;
+}
+
+function getDocumentThemeVersionServerSnapshot(): number {
+  return 0;
+}
+
+const reducedMotionListeners = new Set<() => void>();
+let activeReducedMotionMq: MediaQueryList | null = null;
+let activeReducedMotionHandler: (() => void) | null = null;
+
+function subscribeReducedMotion(listener: () => void): () => void {
+  reducedMotionListeners.add(listener);
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    !activeReducedMotionMq
+  ) {
+    activeReducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    activeReducedMotionHandler = () => {
+      for (const fn of reducedMotionListeners) fn();
     };
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(root, { attributes: true, attributeFilter: ["class", "data-theme"] });
-    return () => observer.disconnect();
-  }, []);
+    activeReducedMotionMq.addEventListener("change", activeReducedMotionHandler);
+  }
+  return () => {
+    reducedMotionListeners.delete(listener);
+    if (
+      reducedMotionListeners.size === 0 &&
+      activeReducedMotionMq &&
+      activeReducedMotionHandler
+    ) {
+      activeReducedMotionMq.removeEventListener("change", activeReducedMotionHandler);
+      activeReducedMotionMq = null;
+      activeReducedMotionHandler = null;
+    }
+  };
+}
 
-  return theme;
+function readReducedMotionNow(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 const subscribeNoop = () => () => {};
+
+export function usePrefersReducedMotion(): boolean {
+  // Server & initial hydration pass return false to prevent hydration mismatches.
+  return React.useSyncExternalStore(
+    subscribeReducedMotion,
+    readReducedMotionNow,
+    () => false,
+  );
+}
+
+export function useResolvedDocumentTheme(): ResolvedTheme {
+  // Server & initial hydration pass return "light" to prevent hydration mismatches.
+  return React.useSyncExternalStore(
+    subscribeDocumentTheme,
+    readDocumentThemeNow,
+    () => "light",
+  );
+}
 
 export function useChartTheme(): {
   theme: ResolvedTheme;
@@ -407,6 +513,11 @@ export function useChartTheme(): {
 } {
   const theme = useResolvedDocumentTheme();
   const reducedMotion = usePrefersReducedMotion();
+  const tokenVersion = React.useSyncExternalStore(
+    subscribeDocumentTheme,
+    getDocumentThemeVersionSnapshot,
+    getDocumentThemeVersionServerSnapshot,
+  );
   // useSyncExternalStore returns false on SSR and during the React hydration
   // pass, then true on the client — preventing inline-style hydration
   // mismatches from getComputedStyle() in dark mode or hex-case differences.
@@ -416,9 +527,9 @@ export function useChartTheme(): {
     () => false,
   );
 
-  const palette = React.useMemo(
-    () => (hydrated ? getChartPalette(theme) : LIGHT_CHART_PALETTE),
-    [hydrated, theme],
-  );
+  const palette = React.useMemo(() => {
+    void tokenVersion;
+    return hydrated ? getChartPalette(theme) : LIGHT_CHART_PALETTE;
+  }, [hydrated, theme, tokenVersion]);
   return { theme, palette, reducedMotion };
 }
