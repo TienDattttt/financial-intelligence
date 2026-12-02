@@ -91,7 +91,8 @@ vi.mock("@/hooks/use-finintel-queries", async (importOriginal) => {
   };
 });
 
-vi.mock("echarts", () => ({
+vi.mock("echarts/core", () => ({
+  use: vi.fn(),
   init: (el: HTMLElement) => {
     const marker = document.createElement("div");
     marker.setAttribute("data-echarts-mock", "true");

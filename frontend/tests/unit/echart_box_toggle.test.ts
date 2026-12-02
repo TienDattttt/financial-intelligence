@@ -6,8 +6,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 const initCalls: HTMLElement[] = [];
 const disposeCalls: HTMLElement[] = [];
 
-vi.mock("echarts", () => {
+vi.mock("echarts/core", () => {
   return {
+    use: vi.fn(),
     init: (el: HTMLElement) => {
       initCalls.push(el);
       // Simulate real ECharts DOM mutation inside container element

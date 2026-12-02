@@ -7,6 +7,7 @@ import { BookOpen, FileText, X } from "lucide-react";
 import { RiskBadge } from "@/components/financial/RiskBadge";
 import { ErrorState } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
+import { useOverlayState } from "@/components/providers/overlay-context";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { useMetaDictionary, useRatioLineage } from "@/hooks/use-finintel-queries";
@@ -137,7 +138,9 @@ function ComponentList({
 }
 
 export function SourceDrawer() {
-  const { sourceTarget, closeSourceDrawer, snapshotId, cacheSnapshotKey } = useAppState();
+  const overlay = useOverlayState();
+  const { sourceTarget: fallbackSourceTarget, closeSourceDrawer, snapshotId, cacheSnapshotKey } = useAppState();
+  const sourceTarget = overlay ? overlay.sourceTarget : fallbackSourceTarget;
   const effectiveCacheKey = cacheSnapshotKey ?? snapshotId;
   const lineageQuery = useRatioLineage(sourceTarget, effectiveCacheKey);
   const dictQuery = useMetaDictionary(effectiveCacheKey);
@@ -161,11 +164,11 @@ export function SourceDrawer() {
       }}
     >
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/35 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none dark:bg-black/55" />
+        <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/35 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none dark:bg-black/55" />
         <Dialog.Popup
           aria-modal="true"
           aria-label="Nguồn dữ liệu chỉ số"
-          className="fixed inset-y-0 right-0 z-50 flex h-full w-full max-w-[440px] flex-col border-l border-border-strong bg-surface text-ink shadow-popover transition-transform duration-150 ease-[cubic-bezier(0.2,0,0,1)] focus:outline-none data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full motion-reduce:transition-none"
+          className="fixed inset-y-0 right-0 z-50 flex h-full w-full max-w-[440px] flex-col border-l border-border-strong bg-surface text-ink shadow-popover transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none data-[starting-style]:translate-x-full data-[ending-style]:translate-x-full motion-reduce:transition-none"
         >
           {sourceTarget ? (
             <>

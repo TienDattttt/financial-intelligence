@@ -1,7 +1,8 @@
 "use client";
 
 import * as React from "react";
-import * as echarts from "echarts";
+import type { EChartsOption as RawEChartsOption } from "echarts";
+import { echarts, type ECharts } from "@/lib/echarts-core";
 import { BarChart3, Download, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +10,7 @@ import { applyChartThemeDefaults, getChartPalette, useChartTheme } from "@/lib/e
 import { buildCsvContent } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-export type EChartsOption = echarts.EChartsOption;
+export type EChartsOption = RawEChartsOption;
 
 export interface ChartClickPayload {
   name?: string;
@@ -47,23 +48,7 @@ function extractCellText(node: React.ReactNode): string {
   return "";
 }
 
-export function EChartBox({
-  title,
-  subtitle,
-  sourceCaption = "Nguồn: BCTC đã công bố · FinIntel tính toán",
-  option,
-  height = 300,
-  tableHeaders,
-  tableRows,
-  csvRows,
-  headerRight,
-  onChartClick,
-  emptyMessage = "Chưa có dữ liệu biểu đồ cho lát cắt này.",
-  isEmpty = false,
-  enableExportPng = true,
-  enableTableToggle = true,
-  className,
-}: {
+export interface EChartBoxProps {
   title: string;
   subtitle?: string;
   sourceCaption?: string;
@@ -79,10 +64,28 @@ export function EChartBox({
   enableExportPng?: boolean;
   enableTableToggle?: boolean;
   className?: string;
-}) {
+}
+
+function EChartBoxInner({
+  title,
+  subtitle,
+  sourceCaption = "Nguồn: BCTC đã công bố · FinIntel tính toán",
+  option,
+  height = 300,
+  tableHeaders,
+  tableRows,
+  csvRows,
+  headerRight,
+  onChartClick,
+  emptyMessage = "Chưa có dữ liệu biểu đồ cho lát cắt này.",
+  isEmpty = false,
+  enableExportPng = true,
+  enableTableToggle = true,
+  className,
+}: EChartBoxProps) {
   const [showTable, setShowTable] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
-  const chartRef = React.useRef<echarts.ECharts | null>(null);
+  const chartRef = React.useRef<ECharts | null>(null);
   const onClickRef = React.useRef(onChartClick);
   const { theme, reducedMotion } = useChartTheme();
 
@@ -142,12 +145,22 @@ export function EChartBox({
     };
     zr.on("click", handleZrClick);
 
+    let resizeFrameId: number | null = null;
     const observer = new ResizeObserver(() => {
-      instance.resize();
+      if (resizeFrameId !== null) return;
+      resizeFrameId = window.requestAnimationFrame(() => {
+        resizeFrameId = null;
+        if (chartRef.current === instance) {
+          instance.resize();
+        }
+      });
     });
     observer.observe(el);
 
     return () => {
+      if (resizeFrameId !== null) {
+        window.cancelAnimationFrame(resizeFrameId);
+      }
       observer.disconnect();
       zr.off("click", handleZrClick);
       instance.off("click", handleClick);
@@ -322,7 +335,7 @@ export function EChartBox({
           <div
             key="chart"
             ref={containerRef}
-            className="w-full"
+            className="w-full [contain:layout_style]"
             style={{ height }}
             role="img"
             aria-label={title}
@@ -336,3 +349,5 @@ export function EChartBox({
     </Card>
   );
 }
+
+export const EChartBox = React.memo(EChartBoxInner);
