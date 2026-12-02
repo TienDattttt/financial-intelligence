@@ -1,0 +1,227 @@
+# FinIntel Split-Architecture Backend Stack for Singapore VPS (OCI ARM64 / GCP x86_64 / Ubuntu)
+#
+# Designed for:
+#   - Frontend Next.js 16 hosted on Vercel Singapore (`sin1`) via frontend/vercel.json
+#   - Backend API + PostgreSQL 16 + Valkey 8 + Caddy 2 HTTPS + Automated Backups on 1 VPS
+#   - Local SSD `/app/data` (lakehouse 167 MB + market_prices 448 MB + regulatory_ledger 320 MB)
+#     delivering < 50 ms L1/L2 API latencies with zero R2 WAN stalls.
+#
+# Launch:
+#   docker compose -f docker-compose.vps-api.yml --env-file .env.vps up -d --build
+#
+# Optional Dagster ETL profile:
+#   docker compose -f docker-compose.vps-api.yml --env-file .env.vps --profile etl up -d --build
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: finintel-postgres
+    restart: unless-stopped
+    mem_limit: ${FININTEL_PG_MEM_LIMIT:-1536m}
+    environment:
+      POSTGRES_USER: ${FININTEL_PG_USER:-finintel}
+      POSTGRES_PASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
+      POSTGRES_DB: postgres
+    volumes:
+      - finintel_pg_data:/var/lib/postgresql/data
+      - ./config/postgres-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${FININTEL_PG_USER:-finintel} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app-migrate:
+    image: postgres:16-alpine
+    container_name: finintel-app-migrate
+    mem_limit: 64m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${FININTEL_PG_USER:-finintel}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
+    volumes:
+      - ./config/migrations:/app/migrations:ro
+    entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
+    networks:
+      - internal_net
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: finintel-valkey
+    restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - valkey-server
+      - --maxmemory
+      - 192mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: finintel-api
+    restart: unless-stopped
+    mem_limit: ${FININTEL_API_MEM_LIMIT:-2048m}
+    depends_on:
+      app-migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    environment:
+      FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_STORAGE_BACKEND: ${FININTEL_STORAGE_BACKEND:-ducklake}
+      FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
+      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/finintel_app
+      FININTEL_VALKEY_URL: redis://valkey:6379/0
+      FININTEL_VALKEY_TTL_SECONDS: ${FININTEL_VALKEY_TTL_SECONDS:-3600}
+      FININTEL_STARTUP_PREWARM: ${FININTEL_STARTUP_PREWARM:-1}
+      FININTEL_PREWARM_TICKERS: ${FININTEL_PREWARM_TICKERS:-FPT,HPG,VNM,MWG,GAS}
+      FININTEL_PUBLIC_EDGE_CACHE_SECONDS: ${FININTEL_PUBLIC_EDGE_CACHE_SECONDS:-3600}
+      FININTEL_REMOTE_LOCAL_CACHE: ${FININTEL_REMOTE_LOCAL_CACHE:-1}
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:?FININTEL_APP_PUBLIC_URL (Vercel URL) is required}
+      FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:?FININTEL_CORS_ORIGINS (Vercel origin) is required}
+      FININTEL_CORS_ALLOW_CREDENTIALS: ${FININTEL_CORS_ALLOW_CREDENTIALS:-1}
+      FININTEL_TRUSTED_PROXIES: ${FININTEL_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
+      FININTEL_SERVER_ENGINE: granian
+      FININTEL_WORKERS: ${FININTEL_WORKERS:-2}
+      FININTEL_DUCKDB_THREADS: ${FININTEL_DUCKDB_THREADS:-2}
+      FININTEL_DUCKDB_MEMORY_LIMIT: ${FININTEL_DUCKDB_MEMORY_LIMIT:-1GB}
+      FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
+      FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}
+      FININTEL_OBJECT_STORE_PREFIX: ${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}
+      FININTEL_R2_ENDPOINT_URL: ${FININTEL_R2_ENDPOINT_URL:-}
+      FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
+      FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}
+      FININTEL_S3_SECRET_ACCESS_KEY: ${FININTEL_S3_SECRET_ACCESS_KEY:-}
+      FININTEL_DUCKLAKE_OVERRIDE_DATA_PATH: ${FININTEL_DUCKLAKE_OVERRIDE_DATA_PATH:-0}
+      FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
+      PROMETHEUS_MULTIPROC_DIR: /tmp/finintel_prom_multiproc
+    volumes:
+      - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data:ro
+    networks:
+      - internal_net
+      - egress_net
+    command:
+      - sh
+      - -c
+      - mkdir -p /tmp/finintel_prom_multiproc && exec uv run --no-sync granian --interface asgi --host 0.0.0.0 --port 8000 --workers "${FININTEL_WORKERS:-2}" finintel.serving.api:app
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "uv",
+          "run",
+          "--no-sync",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: finintel-caddy
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${FININTEL_HTTP_PORT:-80}:80"
+      - "${FININTEL_HTTPS_PORT:-443}:443"
+      - "${FININTEL_HTTPS_PORT:-443}:443/udp"
+    environment:
+      FININTEL_API_DOMAIN: ${FININTEL_API_DOMAIN:-:80}
+    volumes:
+      - ./config/gateway/Caddyfile.api:/etc/caddy/Caddyfile:ro
+      - finintel_caddy_data:/data
+      - finintel_caddy_config:/config
+    networks:
+      - edge_net
+      - internal_net
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2020/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backup:
+    image: postgres:16-alpine
+    container_name: finintel-backup
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: ${FININTEL_PG_USER:-finintel}
+      PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
+      BACKUP_INTERVAL_SECONDS: ${FININTEL_BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${FININTEL_BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - finintel_backup_data:/backups
+    networks:
+      - internal_net
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /backups
+        while true; do
+          stamp="$$(date -u +%Y%m%dT%H%M%SZ)"
+          dir="/backups/$$stamp"
+          mkdir -p "$$dir"
+          for db in ducklake_catalog dagster_state finintel_app; do
+            pg_dump --format=custom --no-owner --no-privileges --file="$$dir/$$db.dump" "$$db"
+          done
+          (cd "$$dir" && sha256sum *.dump > SHA256SUMS)
+          find /backups -mindepth 1 -maxdepth 1 -type d -mtime +"$$BACKUP_RETENTION_DAYS" -exec rm -rf {} +
+          sleep "$$BACKUP_INTERVAL_SECONDS"
+        done
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h postgres -U ${FININTEL_PG_USER:-finintel} -d postgres"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+networks:
+  edge_net:
+    driver: bridge
+  egress_net:
+    driver: bridge
+  internal_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  finintel_pg_data:
+  finintel_caddy_data:
+  finintel_caddy_config:
+  finintel_backup_data:

@@ -1,0 +1,64 @@
+# FinIntel Split-Architecture API-Only Caddy 2 Gateway (VPS Singapore + Vercel Frontend)
+# - Set FININTEL_API_DOMAIN to your API hostname (e.g. api.finintel.vn) for automatic HTTPS
+# - Defaults to :80 when testing over IP or behind an upstream TLS terminator
+# - Blocks public access to /metrics and /internal/* with HTTP 403
+# - Enforces 20MB request body limit on /api/v3/private-credit/* and 2MB elsewhere
+
+http://127.0.0.1:2020 {
+	respond /healthz "ok" 200
+}
+
+{$FININTEL_API_DOMAIN::80} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	@blocked_internal {
+		path /metrics /internal/*
+	}
+	handle @blocked_internal {
+		respond 403
+	}
+
+	@private_credit {
+		path /api/v3/private-credit/*
+	}
+	handle @private_credit {
+		header Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		request_body {
+			max_size 20MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	@public_api {
+		path /api/* /health/*
+	}
+	handle @public_api {
+		header Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy api:8000 {
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle / {
+		header Content-Type "application/json"
+		respond `{"service":"finintel-api","status":"ok"}` 200
+	}
+
+	handle {
+		respond 404
+	}
+}

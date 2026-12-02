@@ -1,0 +1,190 @@
+name: CD Deploy (Singapore VPS Backend + Vercel Frontend)
+
+# Trigger manually after CI passes on main, or pass rollback_ref to revert safely.
+# Required GitHub Secrets for VPS target:
+#   FININTEL_VPS_HOST, FININTEL_VPS_USER, FININTEL_VPS_SSH_KEY
+# Optional GitHub Variables for VPS target:
+#   FININTEL_VPS_PORT (default 22), FININTEL_VPS_DIR (default ~/financial-intelligence),
+#   FININTEL_API_PUBLIC_URL (e.g. https://api.finintel.vn)
+# Required GitHub Secrets for Vercel target:
+#   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID
+# Optional GitHub Variables for Vercel target:
+#   FININTEL_WEB_PUBLIC_URL (e.g. https://finintel.vercel.app)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Deployment target (both, vps, vercel)"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - vps
+          - vercel
+      git_ref:
+        description: "Git ref or commit SHA to deploy/rollback on VPS (default: main)"
+        required: false
+        default: "main"
+        type: string
+      max_p95_ms:
+        description: "Post-deploy warm p95 latency gate in milliseconds"
+        required: false
+        default: "500"
+        type: string
+      require_market_overlay:
+        description: "Fail deploy if /market-overlay returns empty price_series"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-vps-vercel-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-vps:
+    name: Deploy Backend Stack to Singapore VPS
+    if: ${{ inputs.target == 'both' || inputs.target == 'vps' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate VPS secrets
+        env:
+          VPS_HOST: ${{ secrets.FININTEL_VPS_HOST }}
+          VPS_USER: ${{ secrets.FININTEL_VPS_USER }}
+          VPS_KEY: ${{ secrets.FININTEL_VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_KEY" ]; then
+            echo "ERROR: Set FININTEL_VPS_HOST, FININTEL_VPS_USER, and FININTEL_VPS_SSH_KEY in GitHub Secrets." >&2
+            exit 1
+          fi
+
+      - name: Deploy over SSH and run internal latency gate
+        env:
+          VPS_HOST: ${{ secrets.FININTEL_VPS_HOST }}
+          VPS_PORT: ${{ vars.FININTEL_VPS_PORT || '22' }}
+          VPS_USER: ${{ secrets.FININTEL_VPS_USER }}
+          VPS_KEY: ${{ secrets.FININTEL_VPS_SSH_KEY }}
+          VPS_DIR: ${{ vars.FININTEL_VPS_DIR || '~/financial-intelligence' }}
+          TARGET_REF: ${{ inputs.git_ref }}
+          MAX_P95_MS: ${{ inputs.max_p95_ms }}
+          REQUIRE_OVERLAY: ${{ inputs.require_market_overlay }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_KEY" > "$HOME/.ssh/finintel_vps"
+          chmod 600 "$HOME/.ssh/finintel_vps"
+          ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null
+
+          OVERLAY_FLAG=""
+          if [ "$REQUIRE_OVERLAY" = "true" ]; then
+            OVERLAY_FLAG="--require-market-overlay"
+          fi
+
+          ssh -i "$HOME/.ssh/finintel_vps" -p "$VPS_PORT" -o StrictHostKeyChecking=yes \
+            "${VPS_USER}@${VPS_HOST}" \
+            bash -s -- "$VPS_DIR" "$TARGET_REF" "$MAX_P95_MS" "$OVERLAY_FLAG" <<'REMOTE'
+          set -euo pipefail
+          VPS_DIR="$1"
+          TARGET_REF="$2"
+          MAX_P95_MS="$3"
+          OVERLAY_FLAG="$4"
+
+          eval "cd $VPS_DIR"
+          git fetch --all --prune
+          git checkout "$TARGET_REF"
+          if git symbolic-ref -q HEAD >/dev/null; then
+            git pull --ff-only origin "$TARGET_REF"
+          fi
+          chmod +x scripts/deploy_vps.sh
+          if [ -n "$OVERLAY_FLAG" ]; then
+            ./scripts/deploy_vps.sh --skip-pull --max-p95-ms "$MAX_P95_MS" "$OVERLAY_FLAG"
+          else
+            ./scripts/deploy_vps.sh --skip-pull --max-p95-ms "$MAX_P95_MS"
+          fi
+          REMOTE
+
+      - name: External public API latency smoke check
+        if: ${{ vars.FININTEL_API_PUBLIC_URL != '' }}
+        env:
+          API_PUBLIC_URL: ${{ vars.FININTEL_API_PUBLIC_URL }}
+          MAX_P95_MS: ${{ inputs.max_p95_ms }}
+          REQUIRE_OVERLAY: ${{ inputs.require_market_overlay }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet httpx==0.28.1
+          OVERLAY_FLAG=""
+          if [ "$REQUIRE_OVERLAY" = "true" ]; then
+            OVERLAY_FLAG="--require-market-overlay"
+          fi
+          python3 scripts/prewarm_demo.py \
+            --base-url "$API_PUBLIC_URL" \
+            --max-p95-ms "$MAX_P95_MS" \
+            --require-cache \
+            $OVERLAY_FLAG
+
+  deploy-vercel:
+    name: Deploy Frontend Next.js to Vercel Singapore (sin1)
+    needs: [deploy-vps]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Allow running standalone when target == 'vercel' (deploy-vps skipped).
+    if: ${{ always() && (inputs.target == 'vercel' || (inputs.target == 'both' && needs.deploy-vps.result == 'success')) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Validate Vercel secrets
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "ERROR: Set VERCEL_TOKEN, VERCEL_ORG_ID, and VERCEL_PROJECT_ID in GitHub Secrets." >&2
+            exit 1
+          fi
+
+      - name: Pull, build, and deploy production frontend to Vercel (sin1)
+        working-directory: frontend
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel build --prod --token="$VERCEL_TOKEN"
+          npx --yes vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"
+
+      - name: Verify live Vercel proxy end-to-end
+        if: ${{ vars.FININTEL_WEB_PUBLIC_URL != '' }}
+        env:
+          WEB_PUBLIC_URL: ${{ vars.FININTEL_WEB_PUBLIC_URL }}
+          MAX_P95_MS: ${{ inputs.max_p95_ms }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet httpx==0.28.1
+          python3 scripts/prewarm_demo.py \
+            --base-url "$WEB_PUBLIC_URL" \
+            --tickers "FPT,HPG" \
+            --max-p95-ms "$(( MAX_P95_MS + 400 ))"
