@@ -16,6 +16,7 @@ export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
+  onOptionHover,
   ariaLabel,
   size = "sm",
   variant = "pill",
@@ -27,6 +28,7 @@ export function SegmentedControl<T extends string>({
   options: readonly SegmentedOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  onOptionHover?: (value: T) => void;
   ariaLabel: string;
   size?: "xs" | "sm" | "md";
   variant?: "pill" | "underline";
@@ -159,6 +161,12 @@ export function SegmentedControl<T extends string>({
                 tabIndex={tabIdx}
                 onClick={() => {
                   if (!opt.disabled) onChange(opt.value);
+                }}
+                onMouseEnter={() => {
+                  if (!opt.disabled) onOptionHover?.(opt.value);
+                }}
+                onFocus={() => {
+                  if (!opt.disabled) onOptionHover?.(opt.value);
                 }}
                 onKeyDown={(ev) => handleKeyDown(ev, idx)}
                 className={cn(

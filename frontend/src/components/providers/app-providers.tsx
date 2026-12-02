@@ -338,6 +338,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           queries: {
             retry: shouldRetryFinintelQuery,
             staleTime: 60_000,
+            gcTime: 1000 * 60 * 30,
             refetchOnWindowFocus: false,
           },
         },

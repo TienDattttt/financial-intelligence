@@ -31,6 +31,7 @@ import { useAppState } from "@/components/providers/app-providers";
 import { Select } from "@/components/ui/primitives";
 import { useAuthSession, useServerWatchlists } from "@/hooks/use-auth-workspace";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
+import { useFinintelPrefetch } from "@/hooks/use-prefetch";
 import type { DataFreshnessItem } from "@/lib/api-client";
 import {
   PERIOD_TYPE_LABELS,
@@ -151,6 +152,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     getLastViewedTickerServerSnapshot,
   );
   const issuersQuery = useAllIssuers(cacheSnapshotKey ?? snapshotId);
+  const { prefetchNavRoute } = useFinintelPrefetch();
 
   const currentRouteTicker = React.useMemo(() => {
     if (!pathname.startsWith("/companies/")) return null;
@@ -579,6 +581,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.id}
                     href={item.href}
                     aria-current={active ? "page" : undefined}
+                    onMouseEnter={() => prefetchNavRoute(item.href)}
+                    onFocus={() => prefetchNavRoute(item.href)}
                     className={cn(
                       "relative inline-flex h-full shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                       active

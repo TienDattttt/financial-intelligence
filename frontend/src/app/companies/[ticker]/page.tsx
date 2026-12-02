@@ -40,6 +40,7 @@ import {
   useCompanyStatements,
   useMetaDictionary,
 } from "@/hooks/use-finintel-queries";
+import { useFinintelPrefetch } from "@/hooks/use-prefetch";
 import { formatCreditTrio } from "@/lib/domain-labels";
 import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPeriodLabel } from "@/lib/format";
@@ -158,11 +159,21 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   const bondSignalsQuery = useCompanyBondSignals(ticker, statementScope, querySnapshotKey);
 
   const loadedTicker = profileQuery.data?.ticker;
+  const { prefetchCompanyTab } = useFinintelPrefetch();
   React.useEffect(() => {
     if (loadedTicker) {
       setLastViewedTicker(loadedTicker);
     }
   }, [loadedTicker]);
+
+  React.useEffect(() => {
+    if (!loadedTicker || activeTab !== "overview") return;
+    const timer = window.setTimeout(() => {
+      prefetchCompanyTab(loadedTicker, "statements");
+      prefetchCompanyTab(loadedTicker, "ratios", metricParam);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, loadedTicker, metricParam, prefetchCompanyTab]);
 
   const tabPanelRef = React.useRef<HTMLDivElement | null>(null);
   const prevTabRef = React.useRef<CompanyTab>(activeTab);
@@ -624,6 +635,7 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
         onToggleWatchlist={() => watchlist.toggleTicker(profile.ticker)}
         activeTab={activeTab}
         onChangeTab={(tab) => setTabAndParams(tab)}
+        onPrefetchTab={(tab) => prefetchCompanyTab(profile.ticker, tab, metricParam)}
       />
 
       {watchlist.error ? (

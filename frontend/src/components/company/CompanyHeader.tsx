@@ -55,6 +55,7 @@ export function CompanyHeader({
   onToggleWatchlist,
   activeTab,
   onChangeTab,
+  onPrefetchTab,
 }: {
   ticker: string;
   companyName: string;
@@ -73,6 +74,7 @@ export function CompanyHeader({
   onToggleWatchlist: () => void;
   activeTab: CompanyTab;
   onChangeTab: (tab: CompanyTab) => void;
+  onPrefetchTab?: (tab: CompanyTab) => void;
 }) {
   const metaLine = [
     sectorLevel2 ?? "Chưa phân loại",
@@ -158,6 +160,7 @@ export function CompanyHeader({
           variant="underline"
           value={activeTab}
           onChange={onChangeTab}
+          onOptionHover={onPrefetchTab}
           idPrefix="company"
           controlsPanelId={(t) => `company-panel-${t}`}
           className="border-b-0"
