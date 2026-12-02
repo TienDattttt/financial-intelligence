@@ -36,6 +36,9 @@ DuckDBSecretType = Literal["auto", "r2", "s3"]
 
 DEFAULT_S3_ACCESS_KEY_ENV = "FININTEL_S3_ACCESS_KEY_ID"
 DEFAULT_S3_SECRET_KEY_ENV = "FININTEL_S3_SECRET_ACCESS_KEY"
+DEFAULT_S3_SESSION_TOKEN_ENV = "FININTEL_S3_SESSION_TOKEN"
+# Name KiWorks injects for the auto-renewed binding token (S3_SESSION_TOKEN).
+FALLBACK_S3_SESSION_TOKEN_ENV = "S3_SESSION_TOKEN"
 DEFAULT_OBJECT_PREFIX = "finintel/lakehouse"
 
 _BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
@@ -119,7 +122,10 @@ class ObjectStoreConfig:
     use_ssl: bool = True
     access_key_id_env: str = DEFAULT_S3_ACCESS_KEY_ENV
     secret_access_key_env: str = DEFAULT_S3_SECRET_KEY_ENV
-    url_style: ObjectStoreUrlStyle = "path"
+    session_token_env: str = DEFAULT_S3_SESSION_TOKEN_ENV
+    # R2 only accepts virtual-hosted-style requests, so vhost is the default.
+    # "path" remains available as an explicit opt-in for other S3 endpoints.
+    url_style: ObjectStoreUrlStyle = "vhost"
 
     def __post_init__(self) -> None:
         if self.backend not in ("local", "r2", "s3"):
@@ -150,6 +156,14 @@ class ObjectStoreConfig:
         object.__setattr__(
             self, "secret_access_key_env", self.secret_access_key_env.strip()
         )
+        if (
+            not isinstance(self.session_token_env, str)
+            or _ENV_NAME_RE.fullmatch(self.session_token_env.strip()) is None
+        ):
+            raise ValueError(
+                "object_store.session_token_env must be a valid env var name."
+            )
+        object.__setattr__(self, "session_token_env", self.session_token_env.strip())
 
         if (
             not isinstance(self.region, str)
@@ -200,6 +214,7 @@ class ObjectStoreConfig:
             f"use_ssl={self.use_ssl!r}, "
             f"access_key_id_env={self.access_key_id_env!r}, "
             f"secret_access_key_env={self.secret_access_key_env!r}, "
+            f"session_token_env={self.session_token_env!r}, "
             f"url_style={self.url_style!r}, "
             "credentials='***REDACTED***')"
         )
@@ -255,6 +270,20 @@ class ObjectStoreConfig:
             )
         return key_id, secret_key
 
+    def resolve_session_token(self) -> str | None:
+        """Read the S3 session token from env when present (never logged).
+
+        Primary name is ``FININTEL_S3_SESSION_TOKEN``; falls back to the
+        KiWorks binding name ``S3_SESSION_TOKEN``, which KiWorks auto-renews.
+        Returns ``None`` when neither is set (valid for static credentials).
+        Read at call time so a renewed token is picked up on every process
+        start / secret creation; never cached or written to a file.
+        """
+        token = os.environ.get(self.session_token_env, "").strip()
+        if not token:
+            token = os.environ.get(FALLBACK_S3_SESSION_TOKEN_ENV, "").strip()
+        return token or None
+
     def redacted_summary(self) -> dict[str, object]:
         """Return a log-safe dictionary representation with all credentials redacted."""
         return {
@@ -267,6 +296,8 @@ class ObjectStoreConfig:
             "url_style": self.url_style,
             "access_key_id_env": self.access_key_id_env,
             "secret_access_key_env": self.secret_access_key_env,
+            "session_token_env": self.session_token_env,
+            "session_token_configured": self.resolve_session_token() is not None,
             "credentials_configured": bool(
                 os.environ.get(self.access_key_id_env, "").strip()
                 and os.environ.get(self.secret_access_key_env, "").strip()
@@ -293,6 +324,8 @@ class ObjectStoreConfig:
         key_id, secret_key = self.resolve_credentials()
         esc_key_id = _escape_sql_literal(key_id)
         esc_secret = _escape_sql_literal(secret_key)
+        session_token = self.resolve_session_token()
+        esc_token = _escape_sql_literal(session_token) if session_token else None
 
         if secret_type == "r2":
             if self.backend != "r2":
@@ -309,6 +342,8 @@ class ObjectStoreConfig:
                 f"ACCOUNT_ID '{_escape_sql_literal(account_id)}'",
                 f"SCOPE 'r2://{_escape_sql_literal(self.bucket)}'",
             ]
+            if esc_token is not None:
+                fields.append(f"SESSION_TOKEN '{esc_token}'")
             return f"CREATE OR REPLACE SECRET {safe_name} ({', '.join(fields)});"
 
         fields = [
@@ -320,6 +355,8 @@ class ObjectStoreConfig:
             f"USE_SSL {'true' if self.use_ssl else 'false'}",
             f"SCOPE 's3://{_escape_sql_literal(self.bucket)}'",
         ]
+        if esc_token is not None:
+            fields.append(f"SESSION_TOKEN '{esc_token}'")
         if self.endpoint_url is not None:
             parsed = urlparse(self.endpoint_url)
             fields.append(f"ENDPOINT '{_escape_sql_literal(parsed.netloc)}'")
@@ -395,6 +432,16 @@ class ObjectStoreConfig:
             raise ContractViolationError(
                 f"Only 'postgres' DuckLake catalog_driver is supported, got {catalog_driver!r}."
             )
+        # The catalog was published with DATA_PATH /app/data/lakehouse/data, but a
+        # remote deployment reads from s3://bucket/prefix, so the ATTACH must carry
+        # OVERRIDE_DATA_PATH. Honor FININTEL_DUCKLAKE_OVERRIDE_DATA_PATH here too:
+        # previously only ensure_ducklake_attached (local path) and
+        # open_rw_connection resolved the env var, so every read-only remote attach
+        # (lifespan, startup reconcile, snapshot pin) silently ignored it and the
+        # boot guard failed with a DATA_PATH mismatch. (KiWorks env 67, 2026-12-02.)
+        from finintel.storage.ducklake_store import _resolve_override_data_path
+
+        effective_override = _resolve_override_data_path(override_data_path)
         safe_alias = _validate_identifier(catalog_alias, label="catalog_alias")
         existing = connection.execute(
             "SELECT database_name FROM duckdb_databases() WHERE database_name = ?",
@@ -411,7 +458,7 @@ class ObjectStoreConfig:
             postgres_dsn_env=postgres_dsn_env,
             catalog_alias=safe_alias,
             read_only=read_only,
-            override_data_path=override_data_path,
+            override_data_path=effective_override,
         )
         try:
             for stmt in stmts:
@@ -475,7 +522,7 @@ class ObjectStoreConfig:
         use_ssl = raw.get("use_ssl", True)
         if type(use_ssl) is not bool:
             raise ValueError("object_store.use_ssl must be a boolean.")
-        raw_url_style = raw.get("url_style", "path")
+        raw_url_style = raw.get("url_style", "vhost")
         if raw_url_style not in ("path", "vhost"):
             raise ValueError("object_store.url_style must be 'path' or 'vhost'.")
         url_style: ObjectStoreUrlStyle = "vhost" if raw_url_style == "vhost" else "path"
@@ -519,6 +566,12 @@ class ObjectStoreConfig:
             default=True,
             name="FININTEL_S3_USE_SSL",
         )
+        raw_url_style = os.environ.get("FININTEL_S3_URL_STYLE", "vhost").strip().lower()
+        if raw_url_style not in ("path", "vhost"):
+            raise ValueError(
+                f"FININTEL_S3_URL_STYLE must be 'path' or 'vhost', got {raw_url_style!r}."
+            )
+        url_style: ObjectStoreUrlStyle = "vhost" if raw_url_style == "vhost" else "path"
         return cls(
             backend=backend,
             bucket=bucket,
@@ -526,4 +579,5 @@ class ObjectStoreConfig:
             endpoint_url=endpoint_url,
             region=region,
             use_ssl=use_ssl,
+            url_style=url_style,
         )

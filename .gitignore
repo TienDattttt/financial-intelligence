@@ -1,6 +1,7 @@
 /.venv/
 /data/
 .env
+.kiworks.env
 __pycache__/
 *.py[cod]
 .cache/
