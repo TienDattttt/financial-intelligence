@@ -49,6 +49,7 @@ from finintel.storage.ducklake_store import (
     validate_sql_identifier,
 )
 from finintel.storage.manifest_export import build_pit_facts_sql
+from finintel.storage._remote_cache import mirror_remote_ducklake_files
 from finintel.storage.object_store import ObjectStoreConfig
 from finintel.storage.schemas import MODEL_CARD_META_TABLE
 from finintel.storage.snapshot_publisher import (
@@ -1545,6 +1546,14 @@ class ParquetRepository:
                 parquet_files = (
                     tuple(str(row[0]) for row in file_rows) if direct_ok else ()
                 )
+                if not parquet_files and file_rows:
+                    parquet_files = mirror_remote_ducklake_files(
+                        work_con,
+                        file_rows,
+                        snapshot_id=binding.snapshot_id,
+                        ducklake_version=ver,
+                        filename=filename,
+                    )
 
                 if parquet_files:
                     param: object = (

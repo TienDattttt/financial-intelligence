@@ -32,6 +32,7 @@ from finintel.serving.queries._cache import (
     SectorRiskSummaryDict,
     SnapshotOverview,
     _available_table_columns,
+    _can_use_query_result_cache,
     _evict_stale_l1b_caches_locked,
     _pad_schema_columns,
     _QueryServiceBase,
@@ -39,6 +40,12 @@ from finintel.serving.queries._cache import (
     _select_existing_columns,
     _sql_count_quality_statuses,
     _sql_count_rows,
+)
+from finintel.serving.queries._extra_caches import (
+    _FILINGS_CACHE,
+    _SECTOR_RISK_SUMMARY_CACHE,
+    l1b_get_copy,
+    l1b_put_copy,
 )
 from finintel.serving.queries._guards import (
     build_market_change_period_pairs,
@@ -180,6 +187,20 @@ class OverviewQueryMixin(_QueryServiceBase):
 
         clean_ticker = ticker.strip().upper()
         with self.repository.snapshot_session(connection=connection) as pinned:
+            snap_key = (
+                pinned._snapshot_cache_key()
+                if _can_use_query_result_cache(pinned)
+                else None
+            )
+            sub_key = (
+                clean_ticker,
+                statement_scope,
+                limit,
+                period_type,
+                period_end_on_or_before,
+            )
+            if (hit := l1b_get_copy(_FILINGS_CACHE, snap_key, sub_key)) is not None:
+                return hit
             issuer_row = _resolve_issuer_row(
                 pinned,
                 clean_ticker,
@@ -398,7 +419,7 @@ class OverviewQueryMixin(_QueryServiceBase):
                 ).alias("source_provider"),
             )
             items = cast(list[dict[str, object]], out_df.to_dicts())
-        return issuer_id, items
+            return l1b_put_copy(_FILINGS_CACHE, snap_key, sub_key, (issuer_id, items))
 
     @staticmethod
     def _compute_market_changes_from_pinned(
@@ -726,6 +747,16 @@ class OverviewQueryMixin(_QueryServiceBase):
             raise ValueError(f"Unsupported period_type: {period_type!r}")
 
         with self.repository.snapshot_session(connection=connection) as pinned:
+            snap_key = (
+                pinned._snapshot_cache_key()
+                if _can_use_query_result_cache(pinned)
+                else None
+            )
+            sub_key = (statement_scope, period_type, period_end_date)
+            if (
+                hit := l1b_get_copy(_SECTOR_RISK_SUMMARY_CACHE, snap_key, sub_key)
+            ) is not None:
+                return hit
             avail_ratio_cols = _available_table_columns(
                 pinned, RATIOS_TABLE, connection=connection
             )
@@ -903,7 +934,7 @@ class OverviewQueryMixin(_QueryServiceBase):
                 if c["deteriorated"]
             ][:10]
 
-            return {
+            summary_out: SectorRiskSummaryDict = {
                 "period_end_date": resolved_date,
                 "total_issuers": joined.height,
                 "safe_zone_count": sum(s["safe_zone_count"] for s in sectors_out),
@@ -920,6 +951,9 @@ class OverviewQueryMixin(_QueryServiceBase):
                 "sectors": sectors_out,
                 "top_deteriorating": deteriorating,
             }
+            return l1b_put_copy(
+                _SECTOR_RISK_SUMMARY_CACHE, snap_key, sub_key, summary_out
+            )
 
     def get_market_changes(
         self,

@@ -15,6 +15,7 @@ import csv
 import io
 import logging
 import math
+import os
 import threading
 from collections.abc import Mapping
 from datetime import date
@@ -37,7 +38,30 @@ from finintel.serving.queries import RATIO_LINEAGE_CATALOG
 logger = logging.getLogger("finintel.serving.api")
 
 STRESS_CACHE_CONTROL_HEADER = "private, no-store"
+DEFAULT_PUBLIC_CACHE_CONTROL_HEADER = "private, max-age=0, must-revalidate"
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+def resolve_public_cache_control() -> str:
+    """Resolve ``Cache-Control`` for immutable public analytical routes.
+
+    Defaults to ``private, max-age=0, must-revalidate`` to preserve RFC 9110
+    revalidation semantics in local/CI environments. Set
+    ``FININTEL_PUBLIC_EDGE_CACHE_SECONDS`` (e.g. ``3600``) in cloud deployments
+    behind Cloudflare or Vercel Edge CDN to enable edge caching.
+    """
+    raw = os.getenv("FININTEL_PUBLIC_EDGE_CACHE_SECONDS", "").strip()
+    if raw:
+        try:
+            s_maxage = int(raw)
+        except ValueError:
+            s_maxage = 0
+        if s_maxage > 0:
+            swr = min(s_maxage * 24, 86400)
+            return (
+                f"public, max-age=60, s-maxage={s_maxage}, stale-while-revalidate={swr}"
+            )
+    return DEFAULT_PUBLIC_CACHE_CONTROL_HEADER
 
 
 def _finite_frame(df: pl.DataFrame) -> pl.DataFrame:

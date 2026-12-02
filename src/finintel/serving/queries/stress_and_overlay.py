@@ -41,10 +41,17 @@ from finintel.serving.queries._cache import (
     STATEMENT_SCOPES,
     SectorOptionDict,
     _available_table_columns,
+    _can_use_query_result_cache,
     _evict_stale_l1b_caches_locked,
     _QueryServiceBase,
     _resolve_issuer_row,
     _select_existing_columns,
+)
+from finintel.serving.queries._extra_caches import (
+    _META_PERIODS_CACHE,
+    build_sector_options_from_issuers,
+    l1b_get_copy,
+    l1b_put_copy,
 )
 from finintel.serving.queries._guards import normalize_company_display_name_expr
 from finintel.serving.queries._helpers import (
@@ -238,6 +245,13 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
             scope: {ptype: [] for ptype in PERIOD_TYPES} for scope in STATEMENT_SCOPES
         }
         with self.repository.snapshot_session(connection=connection) as pinned:
+            snap_key = (
+                pinned._snapshot_cache_key()
+                if _can_use_query_result_cache(pinned)
+                else None
+            )
+            if (hit := l1b_get_copy(_META_PERIODS_CACHE, snap_key, ())) is not None:
+                return hit
             meta = pinned.get_snapshot_metadata(connection=connection)
             raw_pub = meta.get("published_at")
             published_at = str(raw_pub) if isinstance(raw_pub, str) else None
@@ -324,42 +338,13 @@ class StressAndOverlayQueryMixin(_QueryServiceBase):
                     columns=["icb_code_level2", "icb_name_level2"],
                     connection=connection,
                 ).filter(pl.col("icb_code_level2").is_not_null())
-                if not iss_df.is_empty():
-                    grouped = (
-                        iss_df.group_by("icb_code_level2")
-                        .agg(
-                            pl.col("icb_name_level2")
-                            .drop_nulls()
-                            .first()
-                            .alias("icb_name_level2"),
-                            pl.len().cast(pl.Int64).alias("issuer_count"),
-                        )
-                        .with_columns(
-                            pl.col("icb_code_level2").cast(pl.String),
-                            pl.when(
-                                pl.col("icb_name_level2").is_not_null()
-                                & (pl.col("icb_name_level2").cast(pl.String) != "")
-                            )
-                            .then(pl.col("icb_name_level2").cast(pl.String))
-                            .otherwise(pl.col("icb_code_level2").cast(pl.String))
-                            .alias("icb_name_level2"),
-                        )
-                        .sort(["icb_name_level2", "icb_code_level2"])
-                    )
-                    sectors = [
-                        {
-                            "icb_code_level2": str(code),
-                            "icb_name_level2": str(name),
-                            "issuer_count": int(cnt),
-                        }
-                        for code, name, cnt in zip(
-                            grouped.get_column("icb_code_level2").to_list(),
-                            grouped.get_column("icb_name_level2").to_list(),
-                            grouped.get_column("issuer_count").to_list(),
-                            strict=True,
-                        )
-                    ]
-        return published_at, available_periods, sectors
+                sectors = build_sector_options_from_issuers(iss_df)
+            return l1b_put_copy(
+                _META_PERIODS_CACHE,
+                snap_key,
+                (),
+                (published_at, available_periods, sectors),
+            )
 
     @staticmethod
     def _build_overlay_financial_periods(
