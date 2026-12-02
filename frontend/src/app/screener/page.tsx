@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   flexRender,
   getCoreRowModel,
-  type Row,
   useReactTable,
 } from "@tanstack/react-table";
 import {
@@ -26,6 +25,7 @@ import { useAppState } from "@/components/providers/app-providers";
 import { ScreenerFilterDrawer } from "@/components/screener/ScreenerFilterDrawer";
 import { ScreenerV3FilterChips } from "@/components/screener/ScreenerFinancialFilters";
 import { ScreenerSavedBar } from "@/components/screener/ScreenerSavedBar";
+import { ScreenerTableRow } from "@/components/screener/ScreenerTableRow";
 import {
   buildScreenerColumns,
   type ScreenerColumnMeta,
@@ -77,7 +77,6 @@ import { WorkspaceWatchlistStatus } from "@/components/watchlist/WorkspaceWatchl
 import { cn } from "@/lib/utils";
 import type {
   ExchangeCode,
-  ScreenerItem,
   ScreenerQueryParams,
   ScreenerSortField,
 } from "@/types/api";
@@ -85,54 +84,6 @@ import type {
 const PAGE_SIZE = 50;
 const RISK_TIER_ORDER = new Map<ScreenerRiskTier, number>(
   VALID_RISK_TIERS.map((tier, idx) => [tier, idx]),
-);
-
-const ScreenerTableRow = React.memo(
-  function ScreenerTableRow({
-    row,
-    density,
-  }: {
-    row: Row<ScreenerItem>;
-    density: "compact" | "comfortable";
-    isSelected: boolean;
-    disableCompare: boolean;
-    isWatched: boolean;
-    watchlistBusy: boolean;
-    visibleColumnKey: string;
-  }) {
-    return (
-      <tr className="border-b border-border/60 transition-colors duration-150 hover:bg-surface-muted/40">
-        {row.getVisibleCells().map((cell, idx) => {
-          const meta = cell.column.columnDef.meta as
-            | ScreenerColumnMeta
-            | undefined;
-          const align = meta?.align ?? (idx <= 1 ? "left" : "right");
-          return (
-            <td
-              key={cell.id}
-              className={cn(
-                "px-1.5 first:pl-2.5 last:pr-2.5",
-                density === "compact" ? "py-1.5 whitespace-nowrap" : "py-2.5",
-                idx === 0 &&
-                  "text-left md:sticky md:left-0 md:z-20 md:border-r md:border-border-strong md:bg-surface md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]",
-                idx !== 0 && (align === "left" ? "text-left" : "text-right"),
-              )}
-            >
-              {flexRender(cell.column.columnDef.cell, cell.getContext())}
-            </td>
-          );
-        })}
-      </tr>
-    );
-  },
-  (prev, next) =>
-    prev.row.original === next.row.original &&
-    prev.density === next.density &&
-    prev.isSelected === next.isSelected &&
-    prev.disableCompare === next.disableCompare &&
-    prev.isWatched === next.isWatched &&
-    prev.watchlistBusy === next.watchlistBusy &&
-    prev.visibleColumnKey === next.visibleColumnKey,
 );
 
 function ScreenerContent() {
