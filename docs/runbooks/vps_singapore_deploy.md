@@ -11,15 +11,16 @@ Kiến trúc này giải quyết triệt để độ trễ 23–52 giây khi chu
 
 | Lựa chọn | Chi phí & Điều kiện | Cấu hình tại Singapore | Phù hợp nhất khi |
 |---|---|---|---|
-| **Cách A (Khuyên dùng #1 — Miễn phí vĩnh viễn)** | **Oracle Cloud (OCI) Always Free** — \$0 vĩnh viễn (cần thẻ Visa/MasterCard debit VN để xác minh 0đ, không trừ tiền) | **2 OCPU ARM Ampere, 12 GB RAM, 200 GB SSD**, 10 TB egress/tháng | Muốn chạy 24/7 dài hạn, dư RAM chạy cả Postgres + Valkey + API + Dagster. *Mẹo tránh lỗi "Out of Capacity" ở Singapore:* nâng cấp tài khoản lên PAYG (vẫn miễn phí 100% nếu chỉ tạo đúng trong hạn mức Always Free). |
-| **Cách B (Dễ tạo nhất cho 3 tháng bảo vệ ĐATN)** | **Google Cloud Free Trial** — tặng **\$300 trong 90 ngày**, tự động dừng không trừ tiền sau khi hết hạn (cần thẻ debit VN xác minh) | VM `e2-medium` (**2 vCPU, 4 GB RAM, 30 GB SSD**) tại `asia-southeast1` (Singapore) — tốn ~\$30/tháng trong quỹ \$300 | Tạo VM trong 2 phút, cực ổn định cho giai đoạn làm & bảo vệ ĐATN, không lo kẹt slot ARM. |
-| **Cách C (Dự phòng 0 thẻ ngân hàng)** | **ClawCloud Run** (\$5/tháng miễn phí bằng GitHub > 180 ngày, node Singapore) hoặc giữ **KiWorks Cloud** Backend + **Upstash Redis Singapore Free** | Container Docker + Remote R2 (đã có bản vá `_remote_cache.py` tự tải 150 MB về `/tmp` lúc boot → bật lại L1 RAM Cache) | Không có thẻ Visa/MasterCard để mở OCI/GCP. Lưu ý: nếu chạy container ephemeral không có ổ đĩa gắn ngoài thì cần đặt `FININTEL_VALKEY_URL` trỏ sang Upstash Singapore Free. |
+| **Cách A (Đã kiểm chứng Production — Đang chạy)** | **AWS Lightsail Singapore (`ap-southeast-1a`)** — gói `\$12/tháng` (được trừ vào Free Credits tài khoản AWS mới) | **2 vCPU, 2 GB RAM (+ 3 GB swap), 60 GB SSD**, 3 TB transfer, Static IP miễn phí khi gắn máy | Triển khai nhanh trong 5 phút, độ trễ từ VN ~67–92 ms, chạy trọn Postgres + Valkey + API + Caddy HTTPS + dữ liệu SSD cục bộ ổn định 24/7. |
+| **Cách B (Miễn phí dài hạn)** | **Oracle Cloud (OCI) Always Free** — \$0 vĩnh viễn (cần thẻ Visa/MasterCard debit VN để xác minh 0đ, không trừ tiền) | **2 OCPU ARM Ampere, 12 GB RAM, 200 GB SSD**, 10 TB egress/tháng | Muốn chạy 24/7 dài hạn, dư RAM chạy cả Postgres + Valkey + API + Dagster. *Mẹo tránh lỗi "Out of Capacity" ở Singapore:* nâng cấp tài khoản lên PAYG (vẫn miễn phí 100% nếu chỉ tạo đúng trong hạn mức Always Free). |
+| **Cách C (Thay thế 90 ngày)** | **Google Cloud Free Trial** — tặng **\$300 trong 90 ngày**, tự động dừng không trừ tiền sau khi hết hạn | VM `e2-medium` (**2 vCPU, 4 GB RAM, 30 GB SSD**) tại `asia-southeast1` (Singapore) — tốn ~\$30/tháng trong quỹ \$300 | Dự phòng nếu muốn dùng quỹ Free Trial 90 ngày tại Singapore. |
 
 ---
 
-## Phần 2 — Tạo & cấu hình mạng VPS Singapore (áp dụng cho cả OCI và GCP)
+## Phần 2 — Tạo & cấu hình mạng VPS Singapore (AWS Lightsail / OCI / GCP)
 
 1. Tạo máy ảo **Ubuntu 24.04 LTS** (hoặc 22.04 LTS) tại region **Singapore**:
+   - **AWS Lightsail:** Region `Singapore (ap-southeast-1)`, OS Only `Ubuntu 24.04 LTS`, gói `2 GB RAM / 2 vCPUs / 60 GB SSD`, gắn 1 **Static IP**, vào tab **Networking → IPv4 Firewall** mở thêm TCP `80`, TCP `443`, UDP `443` (bên cạnh TCP `22`). Tạo thêm 3 GiB `/swapfile` (`vm.swappiness=20`) để tránh OOM khi build Docker.
    - **OCI:** Shape `VM.Standard.A1.Flex` (`2 OCPU`, `12 GB RAM`, `50 GB` boot volume). Vào **VCN → Security Lists → Ingress Rules** mở TCP `80`, TCP `443`, UDP `443` từ `0.0.0.0/0`. Trên Ubuntu của OCI, mở thêm iptables nếu có:
      ```bash
      sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
@@ -35,7 +36,7 @@ Kiến trúc này giải quyết triệt để độ trễ 23–52 giây khi chu
 ## Phần 3 — Đồng bộ dữ liệu thật (685 DN + Giá EOD + Pháp lý) từ máy local lên VPS
 
 > [!IMPORTANT]
-> Bước này đảm bảo cả **39 tỷ số + ML/SHAP** lẫn **biểu đồ Giá & Định giá PIT (`market-overlay`)** đều có dữ liệu đầy đủ 100% trên VPS (khắc phục hoàn toàn lỗi `price_series: []` trên KiWorks).
+> Bước này đảm bảo cả **39 tỷ số + ML/SHAP** lẫn **biểu đồ Giá & Định giá PIT (`market-overlay`)** đều có dữ liệu đầy đủ 100% trên ổ SSD cục bộ của VPS (không bị rỗng `price_series: []` như container ephemeral).
 
 1. **Xuất 3 database PostgreSQL đang chạy từ cụm Docker local (Windows PowerShell):**
    ```powershell
@@ -134,7 +135,7 @@ Chạy 1 lệnh duy nhất từ laptop trước giờ demo để chắc chắn 1
 
 ```powershell
 uv run --no-sync python scripts/prewarm_demo.py `
-  --base-url https://<TEN-DU-AN>.vercel.app `
+  --base-url https://api.<VPS_IP>.nip.io `
   --tickers FPT,HPG,VNM,MWG,GAS,VCB,MSN `
   --max-p95-ms 400 `
   --require-cache `
