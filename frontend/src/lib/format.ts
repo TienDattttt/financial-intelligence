@@ -18,11 +18,18 @@ function isFiniteNum(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+const viFormatterCache = new Map<number, Intl.NumberFormat>();
+
 function makeViFormatter(decimals: number): Intl.NumberFormat {
-  return new Intl.NumberFormat("vi-VN", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
+  let formatter = viFormatterCache.get(decimals);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("vi-VN", {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    viFormatterCache.set(decimals, formatter);
+  }
+  return formatter;
 }
 
 function normalizeZero(value: number, decimals: number): number {

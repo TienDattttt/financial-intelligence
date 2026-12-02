@@ -18,12 +18,12 @@ import { RiskBadge } from "@/components/financial/RiskBadge";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
 import {
-  formatSignedBillionsDelta,
   StressComparisonDeltaCard,
   StressComparisonSummaryCard,
 } from "@/components/stress-test/StressComparisonSection";
 import { StressControlsDrawer } from "@/components/stress-test/StressControlsDrawer";
 import { StressIssuerDetailTable } from "@/components/stress-test/StressIssuerDetailTable";
+import { StressSummaryKpiStrip } from "@/components/stress-test/StressSummaryKpiStrip";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
@@ -37,7 +37,6 @@ import {
   formatMultiple,
   formatNumber,
   formatPercent,
-  formatPercentPoints,
   formatVndBillions,
   normalizeSearchText,
 } from "@/lib/format";
@@ -133,19 +132,23 @@ function StressTestContent() {
   const canRunSimulation =
     scope === "MARKET" || (activeTickers !== null && activeTickers.length > 0);
 
-  // Sync URL query string whenever scenario parameters, scope, or selected tickers change
+  // Debounce URL query string sync so dragging shock sliders stays at 60fps
+  // without invoking App Router navigation on every pointer tick.
   React.useEffect(() => {
-    const nextParams = serializeStressUrlParams({
-      scope,
-      companyTicker,
-      watchlistTickers: sharedWatchlistTickers ?? [],
-      shocks,
-    });
-    const nextQs = nextParams.toString();
-    const currentQs = searchParams.toString();
-    if (nextQs !== currentQs) {
-      router.replace(`${pathname}?${nextQs}`, { scroll: false });
-    }
+    const timer = window.setTimeout(() => {
+      const nextParams = serializeStressUrlParams({
+        scope,
+        companyTicker,
+        watchlistTickers: sharedWatchlistTickers ?? [],
+        shocks,
+      });
+      const nextQs = nextParams.toString();
+      const currentQs = searchParams.toString();
+      if (nextQs !== currentQs) {
+        router.replace(`${pathname}?${nextQs}`, { scroll: false });
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [
     companyTicker,
     sharedWatchlistTickers,
@@ -797,105 +800,12 @@ function StressTestContent() {
               ) : null}
 
               {/* Top KPI Strip */}
-              {scope === "WATCHLIST" && portfolioMetrics ? (
-                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-                  <div className="p-3.5">
-                    <p className="flex items-center gap-1 text-xs font-medium text-ink-muted">
-                      <span>Tổng nợ chịu rủi ro danh mục (ICR &lt; 1)</span>
-                      <InfoTooltip label="Giải thích chỉ số ICR" text={ICR_TOOLTIP_TEXT} />
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-risk-high">
-                      {formatVndBillions(portfolioMetrics.stressedDebtAtRiskVnd, {
-                        decimals: 1,
-                        zeroAsZero: true,
-                      })}{" "}
-                      tỷ đồng
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Tỷ trọng: {formatPercent(portfolioMetrics.stressedDebtAtRiskPct)} (cơ sở{" "}
-                      {formatPercent(portfolioMetrics.baselineDebtAtRiskPct)} ·{" "}
-                      {formatPercentPoints(portfolioMetrics.deltaDebtAtRiskPct, 1)})
-                    </p>
-                  </div>
-                  <div className="p-3.5">
-                    <p className="text-xs font-medium text-ink-muted">
-                      DN mới khó khăn trong danh mục
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatNumber(portfolioMetrics.newlyDistressedCount, 0)}
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Đã đánh giá {formatNumber(portfolioMetrics.evaluatedCount, 0)} /{" "}
-                      {formatNumber(portfolioMetrics.requestedCount, 0)} mã
-                      {portfolioMetrics.missingCount > 0
-                        ? ` (${portfolioMetrics.missingCount} mã thiếu DL kỳ này)`
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="p-3.5">
-                    <p className="text-xs font-medium text-ink-muted">
-                      Tổng dư nợ vay danh mục (tỷ đồng)
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatVndBillions(portfolioMetrics.totalDebtVnd, {
-                        decimals: 0,
-                      })}{" "}
-                      tỷ
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Tăng thêm nợ rủi ro:{" "}
-                      {formatSignedBillionsDelta(portfolioMetrics.deltaDebtAtRiskVnd)}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-                  <div className="p-3.5">
-                    <p className="flex items-center gap-1 text-xs font-medium text-ink-muted">
-                      <span>Tỷ trọng nợ rủi ro (ICR &lt; 1)</span>
-                      <InfoTooltip label="Giải thích chỉ số ICR" text={ICR_TOOLTIP_TEXT} />
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-risk-high">
-                      {formatPercent(activeResult.stressed_debt_at_risk_pct)}
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Cơ sở: {formatPercent(activeResult.baseline_debt_at_risk_pct)} · Thay đổi{" "}
-                      {formatPercentPoints(
-                        activeResult.stressed_debt_at_risk_pct -
-                          activeResult.baseline_debt_at_risk_pct,
-                        1,
-                      )}
-                    </p>
-                  </div>
-                  <div className="p-3.5">
-                    <p className="text-xs font-medium text-ink-muted">
-                      DN mới gặp khó khăn trả lãi
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatNumber(activeResult.newly_distressed_count, 0)}
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Trên tổng {formatNumber(activeResult.total_issuers_evaluated, 0)} DN được đánh giá
-                    </p>
-                  </div>
-                  <div className="p-3.5">
-                    <p className="text-xs font-medium text-ink-muted">
-                      Tổng dư nợ vay đánh giá (tỷ đồng)
-                    </p>
-                    <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatVndBillions(activeResult.total_debt_sum, { decimals: 0 })} tỷ
-                    </p>
-                    <p className="num mt-1 text-[11px] text-ink-muted">
-                      Nợ rủi ro sau sốc:{" "}
-                      {formatVndBillions(
-                        activeResult.total_debt_sum * activeResult.stressed_debt_at_risk_pct,
-                        { decimals: 0, zeroAsZero: true },
-                      )}{" "}
-                      tỷ đồng
-                    </p>
-                  </div>
-                </div>
-              )}
+              <StressSummaryKpiStrip
+                scope={scope}
+                activeResult={activeResult}
+                portfolioMetrics={portfolioMetrics}
+                icrTooltipText={ICR_TOOLTIP_TEXT}
+              />
 
               {/* Dedicated 1-Company Breakdown Card */}
               {scope === "COMPANY" && singleCompanyRow ? (

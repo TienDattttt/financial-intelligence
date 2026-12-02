@@ -1,5 +1,6 @@
 "use client";
 
+import { Tooltip } from "@base-ui/react/tooltip";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import React, {
   createContext,
@@ -11,6 +12,11 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
+import {
+  OverlayStateContext,
+  type OverlayStateValue,
+  type SourceLookupTarget,
+} from "@/components/providers/overlay-context";
 import {
   shouldRetryFinintelQuery,
   useHealth,
@@ -27,15 +33,9 @@ import {
   type ResolvedTheme,
   type ThemePreference,
 } from "@/lib/echarts-theme";
-import type { PeriodType, PeriodView, RatioName, StatementScope } from "@/types/api";
+import type { PeriodType, PeriodView, StatementScope } from "@/types/api";
 
-export interface SourceLookupTarget {
-  ticker: string;
-  ratioName: RatioName;
-  statementScope: StatementScope;
-  periodType: PeriodType;
-  periodEndDate?: string | null;
-}
+export type { SourceLookupTarget };
 
 export interface AppContextValue {
   statementScope: StatementScope;
@@ -270,6 +270,14 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
 
   const periodView: PeriodView = periodType === "ANNUAL" ? "Annual" : "TTM";
 
+  const overlayValue = useMemo<OverlayStateValue>(
+    () => ({
+      sourceTarget,
+      commandOpen,
+    }),
+    [commandOpen, sourceTarget],
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
       statementScope: effectiveStatementScope,
@@ -287,10 +295,10 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       freshness: metaPeriods.data?.freshness ?? null,
       availableDates,
       sectorsLevel2: metaPeriods.data?.sectors_level2 ?? [],
-      sourceTarget,
+      sourceTarget: null,
       openSourceDrawer,
       closeSourceDrawer,
-      commandOpen,
+      commandOpen: false,
       setCommandOpen,
       themePreference,
       resolvedTheme,
@@ -300,7 +308,6 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       availableDates,
       cacheSnapshotKey,
       closeSourceDrawer,
-      commandOpen,
       effectivePeriodEndDate,
       effectiveStatementScope,
       hasSeparateData,
@@ -314,12 +321,17 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       setStatementScope,
       setThemePreference,
       snapshotId,
-      sourceTarget,
       themePreference,
     ],
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={value}>
+      <OverlayStateContext.Provider value={overlayValue}>
+        {children}
+      </OverlayStateContext.Provider>
+    </AppContext.Provider>
+  );
 }
 
 export function useAppState(): AppContextValue {
@@ -347,7 +359,9 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <AppStateInner>{children}</AppStateInner>
+      <Tooltip.Provider delay={150} closeDelay={0}>
+        <AppStateInner>{children}</AppStateInner>
+      </Tooltip.Provider>
     </QueryClientProvider>
   );
 }

@@ -222,12 +222,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Navigation Drawer (@base-ui/react Dialog with focus trap & Escape) */}
       <Dialog.Root open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/40 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 dark:bg-black/60 lg:hidden" />
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/40 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none dark:bg-black/60 lg:hidden" />
           <Dialog.Viewport className="fixed inset-0 z-50 flex lg:hidden">
             <Dialog.Popup
               aria-modal="true"
               aria-label="Menu điều hướng FinIntel"
-              className="flex h-full w-64 max-w-[85vw] flex-col border-r border-border bg-surface text-ink shadow-popover outline-none"
+              className="flex h-full w-64 max-w-[85vw] flex-col border-r border-border bg-surface text-ink shadow-popover outline-none transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:-translate-x-full data-[ending-style]:-translate-x-full motion-reduce:transition-none"
             >
               <Dialog.Title className="sr-only">Menu điều hướng FinIntel</Dialog.Title>
               <div className="flex h-[52px] items-center justify-between border-b border-border px-3">
@@ -280,12 +280,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Period/Scope/Freshness Sheet (< md) */}
       <Dialog.Root open={mobileControlsOpen} onOpenChange={setMobileControlsOpen}>
         <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/40 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 dark:bg-black/60 md:hidden" />
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-ink/40 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none dark:bg-black/60 md:hidden" />
           <Dialog.Viewport className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4 md:hidden">
             <Dialog.Popup
               aria-modal="true"
               aria-label="Thiết lập kỳ dữ liệu và phạm vi báo cáo"
-              className="w-full max-w-md rounded-t-xl border border-border-strong bg-surface p-4 text-ink shadow-popover outline-none sm:rounded-xl"
+              className="w-full max-w-md rounded-t-xl border border-border-strong bg-surface p-4 text-ink shadow-popover outline-none transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] data-[starting-style]:translate-y-4 data-[starting-style]:opacity-0 data-[ending-style]:translate-y-4 data-[ending-style]:opacity-0 motion-reduce:transition-none sm:rounded-xl"
             >
               <div className="flex items-center justify-between gap-2 border-b border-border pb-2.5">
                 <Dialog.Title className="text-sm font-semibold text-ink">

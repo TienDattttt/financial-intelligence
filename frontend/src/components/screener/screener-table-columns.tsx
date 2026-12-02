@@ -27,6 +27,16 @@ export interface ScreenerColumnMeta {
   align?: "left" | "right";
 }
 
+export interface ScreenerTableMeta {
+  selectedTickerSet: ReadonlySet<string>;
+  maxCompareReached: boolean;
+  onToggleTickerCompare: (ticker: string) => void;
+  watchlistSet: ReadonlySet<string>;
+  onToggleWatchlist: (ticker: string) => void;
+  watchlistBusy: boolean;
+  watchlistName: string;
+}
+
 function SortableHeader({
   label,
   field,
@@ -77,12 +87,12 @@ export function buildScreenerColumns({
   sortBy: ScreenerSortField;
   sortDir: SortDirection;
   onSort: (field: ScreenerSortField) => void;
-  selectedTickers: readonly string[];
-  onToggleTickerCompare: (ticker: string) => void;
-  watchlistSet: ReadonlySet<string>;
-  onToggleWatchlist: (ticker: string) => void;
-  watchlistBusy: boolean;
-  watchlistName: string;
+  selectedTickers?: readonly string[];
+  onToggleTickerCompare?: (ticker: string) => void;
+  watchlistSet?: ReadonlySet<string>;
+  onToggleWatchlist?: (ticker: string) => void;
+  watchlistBusy?: boolean;
+  watchlistName?: string;
   visibleColumnSet: ReadonlySet<ScreenerOptionalColumnId>;
 }): ColumnDef<ScreenerItem>[] {
   const optionalCols: Record<ScreenerOptionalColumnId, ColumnDef<ScreenerItem>> = {
@@ -695,24 +705,37 @@ export function buildScreenerColumns({
           align="left"
         />
       ),
-      cell: ({ row }) => {
+      cell: ({ row, table }) => {
         const item = row.original;
-        const checked = selectedTickers.includes(item.ticker);
-        const watched = watchlistSet.has(item.ticker);
+        const meta = table.options.meta as ScreenerTableMeta | undefined;
+        const checked = meta
+          ? meta.selectedTickerSet.has(item.ticker)
+          : Boolean(selectedTickers?.includes(item.ticker));
+        const maxCompareReached = meta
+          ? meta.maxCompareReached
+          : (selectedTickers?.length ?? 0) >= 5;
+        const watched = meta
+          ? meta.watchlistSet.has(item.ticker)
+          : Boolean(watchlistSet?.has(item.ticker));
+        const isBusy = meta ? meta.watchlistBusy : Boolean(watchlistBusy);
+        const wlName = meta ? meta.watchlistName : (watchlistName ?? "");
+        const handleToggleCompare =
+          meta?.onToggleTickerCompare ?? onToggleTickerCompare;
+        const handleToggleWl = meta?.onToggleWatchlist ?? onToggleWatchlist;
         return (
           <div className="flex items-center gap-1">
             <span className="relative inline-flex size-6 shrink-0 items-center justify-center">
               <input
                 type="checkbox"
                 checked={checked}
-                disabled={!checked && selectedTickers.length >= 5}
-                onChange={() => onToggleTickerCompare(item.ticker)}
+                disabled={!checked && maxCompareReached}
+                onChange={() => handleToggleCompare?.(item.ticker)}
                 aria-label={`Chọn ${item.ticker} để so sánh`}
                 className="peer absolute inset-0 size-6 cursor-pointer opacity-0 disabled:cursor-not-allowed"
               />
               <span
                 aria-hidden="true"
-                className="pointer-events-none inline-flex size-4 items-center justify-center rounded border border-border-strong bg-surface text-[10px] font-bold leading-none peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-45"
+                className="pointer-events-none inline-flex size-4 items-center justify-center rounded border border-border-strong bg-surface text-[10px] font-bold leading-none transition-colors duration-150 peer-checked:border-primary peer-checked:bg-primary peer-checked:text-primary-foreground peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-45"
               >
                 {checked ? "✓" : null}
               </span>
@@ -724,12 +747,12 @@ export function buildScreenerColumns({
                   ? `Bỏ theo dõi ${item.ticker}`
                   : `Theo dõi ${item.ticker}`
               }
-              onClick={() => onToggleWatchlist(item.ticker)}
-              disabled={watchlistBusy}
-              title={watchlistName}
+              onClick={() => handleToggleWl?.(item.ticker)}
+              disabled={isBusy}
+              title={wlName}
               aria-pressed={watched}
               className={cn(
-                "inline-flex size-6 shrink-0 items-center justify-center rounded hover:bg-surface-muted",
+                "inline-flex size-6 shrink-0 items-center justify-center rounded transition-colors duration-150 hover:bg-surface-muted",
                 watched ? "text-accent-ink" : "text-ink-subtle",
               )}
             >

@@ -25,9 +25,11 @@ import { useAppState } from "@/components/providers/app-providers";
 import { ScreenerFilterDrawer } from "@/components/screener/ScreenerFilterDrawer";
 import { ScreenerV3FilterChips } from "@/components/screener/ScreenerFinancialFilters";
 import { ScreenerSavedBar } from "@/components/screener/ScreenerSavedBar";
+import { ScreenerTableRow } from "@/components/screener/ScreenerTableRow";
 import {
   buildScreenerColumns,
   type ScreenerColumnMeta,
+  type ScreenerTableMeta,
 } from "@/components/screener/screener-table-columns";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -307,9 +309,22 @@ function ScreenerContent() {
     });
   }, []);
 
-  const items = screenerQuery.data?.items ?? [];
+  const items = React.useMemo(
+    () => screenerQuery.data?.items ?? [],
+    [screenerQuery.data?.items],
+  );
   const total = screenerQuery.data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  const selectedTickerSet = React.useMemo(
+    () => new Set(selectedTickers),
+    [selectedTickers],
+  );
+  const maxCompareReached = selectedTickers.length >= 5;
+  const visibleColumnKey = React.useMemo(
+    () => visibleColumns.join(","),
+    [visibleColumns],
+  );
 
   const allColumns = React.useMemo(
     () =>
@@ -318,23 +333,26 @@ function ScreenerContent() {
         sortBy,
         sortDir,
         onSort: handleSort,
-        selectedTickers,
-        onToggleTickerCompare: toggleTickerCompare,
-        watchlistSet,
-        onToggleWatchlist,
-        watchlistBusy,
-        watchlistName,
         visibleColumnSet,
       }),
-    [
-      density,
-      handleSort,
+    [density, handleSort, sortBy, sortDir, visibleColumnSet],
+  );
+
+  const tableMeta = React.useMemo<ScreenerTableMeta>(
+    () => ({
+      selectedTickerSet,
+      maxCompareReached,
+      onToggleTickerCompare: toggleTickerCompare,
+      watchlistSet,
       onToggleWatchlist,
-      selectedTickers,
-      sortBy,
-      sortDir,
+      watchlistBusy,
+      watchlistName,
+    }),
+    [
+      maxCompareReached,
+      onToggleWatchlist,
+      selectedTickerSet,
       toggleTickerCompare,
-      visibleColumnSet,
       watchlistBusy,
       watchlistName,
       watchlistSet,
@@ -344,6 +362,8 @@ function ScreenerContent() {
   const table = useReactTable({
     data: items,
     columns: allColumns,
+    meta: tableMeta,
+    getRowId: (row) => row.issuer_id,
     getCoreRowModel: getCoreRowModel(),
     manualSorting: true,
     manualPagination: true,
@@ -1056,42 +1076,22 @@ function ScreenerContent() {
                         ))}
                       </thead>
                       <tbody>
-                        {table.getRowModel().rows.map((row) => (
-                          <tr
-                            key={row.id}
-                            className="border-b border-border/60 hover:bg-surface-muted/40"
-                          >
-                            {row.getVisibleCells().map((cell, idx) => {
-                              const meta = cell.column.columnDef.meta as
-                                | ScreenerColumnMeta
-                                | undefined;
-                              const align =
-                                meta?.align ?? (idx <= 1 ? "left" : "right");
-                              return (
-                                <td
-                                  key={cell.id}
-                                  className={cn(
-                                    "px-1.5 first:pl-2.5 last:pr-2.5",
-                                    density === "compact"
-                                      ? "py-1.5 whitespace-nowrap"
-                                      : "py-2.5",
-                                    idx === 0 &&
-                                      "text-left md:sticky md:left-0 md:z-20 md:border-r md:border-border-strong md:bg-surface md:shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] dark:md:shadow-[2px_0_8px_-2px_rgba(0,0,0,0.45)]",
-                                    idx !== 0 &&
-                                      (align === "left"
-                                        ? "text-left"
-                                        : "text-right"),
-                                  )}
-                                >
-                                  {flexRender(
-                                    cell.column.columnDef.cell,
-                                    cell.getContext(),
-                                  )}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
+                        {table.getRowModel().rows.map((row) => {
+                          const ticker = row.original.ticker;
+                          const isSelected = selectedTickerSet.has(ticker);
+                          return (
+                            <ScreenerTableRow
+                              key={row.id}
+                              row={row}
+                              density={density}
+                              isSelected={isSelected}
+                              disableCompare={!isSelected && maxCompareReached}
+                              isWatched={watchlistSet.has(ticker)}
+                              watchlistBusy={watchlistBusy}
+                              visibleColumnKey={visibleColumnKey}
+                            />
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

@@ -66,7 +66,7 @@ function TreeNodeButton({
       onClick={() => onSelect(ratioName, periodEndDate)}
       aria-label={`Truy nguồn ${title}: ${valueText}`}
       className={cn(
-        "group flex w-full flex-col justify-between rounded-md border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700",
+        "interactive-card group flex w-full flex-col justify-between rounded-md border text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700",
         compact ? "px-3 py-2" : "px-3.5 py-2.5",
         TONE_CLASSES[tone],
       )}

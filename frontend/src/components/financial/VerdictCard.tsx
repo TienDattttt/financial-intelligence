@@ -43,7 +43,7 @@ export function VerdictCard({
   return (
     <div
       className={cn(
-        "flex flex-col justify-between bg-surface p-3.5 text-foreground",
+        "flex flex-col justify-between bg-surface p-3.5 text-foreground transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-surface-hover/25",
         !flat && "rounded-lg border border-border",
       )}
     >

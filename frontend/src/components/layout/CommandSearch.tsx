@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { useAppState } from "@/components/providers/app-providers";
+import { useOverlayState } from "@/components/providers/overlay-context";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
 import { normalizeSearchText } from "@/lib/format";
 import {
@@ -277,7 +278,7 @@ function CommandSearchDialog({
             initialFocus={inputRef}
             aria-modal="true"
             aria-label="Tìm kiếm doanh nghiệp và điều hướng nhanh"
-            className="w-full max-w-xl overflow-hidden rounded-lg border border-border-strong bg-surface text-ink shadow-popover transition-all duration-150 ease-[cubic-bezier(0.2,0,0,1)] focus:outline-none data-[starting-style]:-translate-y-1 data-[starting-style]:opacity-0 data-[ending-style]:-translate-y-1 data-[ending-style]:opacity-0 motion-reduce:transition-none"
+            className="w-full max-w-xl overflow-hidden rounded-lg border border-border-strong bg-surface text-ink shadow-popover transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus:outline-none data-[starting-style]:-translate-y-1.5 data-[starting-style]:scale-[0.99] data-[starting-style]:opacity-0 data-[ending-style]:-translate-y-1 data-[ending-style]:opacity-0 motion-reduce:transition-none"
           >
             <Dialog.Title className="sr-only">Tìm kiếm doanh nghiệp</Dialog.Title>
             <Dialog.Description className="sr-only">
@@ -412,7 +413,9 @@ function CommandSearchDialog({
 
 export function CommandSearch() {
   const router = useRouter();
-  const { commandOpen, setCommandOpen, snapshotId, cacheSnapshotKey } = useAppState();
+  const overlay = useOverlayState();
+  const { commandOpen: fallbackCommandOpen, setCommandOpen, snapshotId, cacheSnapshotKey } = useAppState();
+  const commandOpen = overlay ? overlay.commandOpen : fallbackCommandOpen;
   const { data: issuers = [], isLoading } = useAllIssuers(cacheSnapshotKey ?? snapshotId);
 
   React.useEffect(() => {
