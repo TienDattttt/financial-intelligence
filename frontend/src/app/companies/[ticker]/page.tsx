@@ -666,11 +666,12 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
       />
 
       <div
+        key={activeTab}
         ref={tabPanelRef}
         id={`company-panel-${activeTab}`}
         role="tabpanel"
         aria-labelledby={`company-tab-${activeTab}`}
-        className="scroll-mt-[152px] md:scroll-mt-[172px]"
+        className="animate-enter-fade scroll-mt-[152px] md:scroll-mt-[172px]"
       >
       {activeTab === "overview" ? (
         <OverviewTab

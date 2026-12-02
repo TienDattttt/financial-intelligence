@@ -66,8 +66,8 @@
   --shadow-xs: var(--shadow-xs-token);
   --shadow-popover: var(--shadow-popover-token);
 
-  --default-transition-duration: 150ms;
-  --default-transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: 180ms;
+  --default-transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :root {
@@ -229,6 +229,113 @@
   font-variant-numeric: tabular-nums lining-nums;
 }
 
+/* Institutional motion curves & GPU-composited utilities (transform/opacity only) */
+:root {
+  --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
+  --shimmer-sheen: rgba(255, 255, 255, 0.55);
+}
+
+.dark {
+  --shimmer-sheen: rgba(148, 163, 184, 0.14);
+}
+
+@keyframes finintel-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes finintel-enter-fade {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes finintel-flash-up {
+  0% {
+    background-color: var(--risk-low-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes finintel-flash-down {
+  0% {
+    background-color: var(--risk-high-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--surface-muted);
+}
+
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--shimmer-sheen) 50%,
+    transparent 100%
+  );
+  animation: finintel-shimmer 1.5s var(--ease-out-expo) infinite;
+}
+
+.animate-enter-fade {
+  animation: finintel-enter-fade 260ms var(--ease-out-expo) both;
+}
+
+.enter-delay-1 {
+  animation-delay: 45ms;
+}
+
+.enter-delay-2 {
+  animation-delay: 90ms;
+}
+
+.interactive-card {
+  transition:
+    transform 180ms var(--ease-out-expo),
+    background-color 180ms var(--ease-out-expo),
+    border-color 180ms var(--ease-out-expo),
+    box-shadow 180ms var(--ease-out-expo);
+}
+
+.interactive-card:hover {
+  transform: translateY(-1.5px);
+  box-shadow: var(--shadow-xs-token);
+}
+
+.interactive-card:active {
+  transform: translateY(0);
+}
+
+.flash-up {
+  border-radius: 4px;
+  animation: finintel-flash-up 650ms var(--ease-out-expo) 1;
+}
+
+.flash-down {
+  border-radius: 4px;
+  animation: finintel-flash-down 650ms var(--ease-out-expo) 1;
+}
+
 .scrollbar-none {
   scrollbar-width: none;
   -ms-overflow-style: none;
@@ -266,6 +373,15 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
+  }
+
+  .skeleton-shimmer::after {
+    display: none;
+  }
+
+  .interactive-card:hover,
+  .interactive-card:active {
+    transform: none;
   }
 }
 

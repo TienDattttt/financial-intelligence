@@ -640,9 +640,9 @@ export function PitValuationStrip({
       >
         {[0, 1, 2, 3].map((idx) => (
           <div key={idx} className="bg-surface p-3.5">
-            <div className="h-3 w-28 animate-pulse rounded-md bg-surface-muted" />
-            <div className="mt-2 h-7 w-24 animate-pulse rounded-md bg-surface-muted" />
-            <div className="mt-2 h-3 w-full animate-pulse rounded-md bg-surface-muted" />
+            <div className="h-3 w-28 rounded-md skeleton-shimmer" />
+            <div className="mt-2 h-7 w-24 rounded-md skeleton-shimmer" />
+            <div className="mt-2 h-3 w-full rounded-md skeleton-shimmer" />
           </div>
         ))}
       </section>
