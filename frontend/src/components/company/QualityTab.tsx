@@ -156,7 +156,7 @@ export function QualityTab({
                   {filings.map((f) => (
                     <tr
                       key={`${f.filing_id}-${f.statement_type ?? ""}`}
-                      className="border-b border-border/60 hover:bg-surface-hover/40"
+                      className="border-b border-border/60 transition-colors duration-150 hover:bg-surface-hover/40 [content-visibility:auto] [contain-intrinsic-size:auto_34px]"
                     >
                       <td className="px-3 py-2 font-medium text-ink">
                         {f.period_end_date ? formatDateVi(f.period_end_date) : "—"}

@@ -133,19 +133,23 @@ function StressTestContent() {
   const canRunSimulation =
     scope === "MARKET" || (activeTickers !== null && activeTickers.length > 0);
 
-  // Sync URL query string whenever scenario parameters, scope, or selected tickers change
+  // Debounce URL query string sync so dragging shock sliders stays at 60fps
+  // without invoking App Router navigation on every pointer tick.
   React.useEffect(() => {
-    const nextParams = serializeStressUrlParams({
-      scope,
-      companyTicker,
-      watchlistTickers: sharedWatchlistTickers ?? [],
-      shocks,
-    });
-    const nextQs = nextParams.toString();
-    const currentQs = searchParams.toString();
-    if (nextQs !== currentQs) {
-      router.replace(`${pathname}?${nextQs}`, { scroll: false });
-    }
+    const timer = window.setTimeout(() => {
+      const nextParams = serializeStressUrlParams({
+        scope,
+        companyTicker,
+        watchlistTickers: sharedWatchlistTickers ?? [],
+        shocks,
+      });
+      const nextQs = nextParams.toString();
+      const currentQs = searchParams.toString();
+      if (nextQs !== currentQs) {
+        router.replace(`${pathname}?${nextQs}`, { scroll: false });
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [
     companyTicker,
     sharedWatchlistTickers,

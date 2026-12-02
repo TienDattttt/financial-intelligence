@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import type { SeriesOption } from "echarts";
-import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
+import { type EChartsOption } from "@/components/charts/EChartBox";
+import { LightweightPriceCanvas } from "@/components/charts/LightweightPriceCanvas";
 import { RiskBadge } from "@/components/financial/RiskBadge";
 import { ErrorState } from "@/components/layout/StateBlocks";
 import { Card, CardContent } from "@/components/ui/card";
@@ -17,7 +18,7 @@ import {
   getRiskTierMeta,
   getValuationFlagMeta,
 } from "@/lib/domain-labels";
-import { type ChartPalette, useChartTheme } from "@/lib/echarts-theme";
+import { type ChartPalette } from "@/lib/echarts-theme";
 import {
   formatDateVi,
   formatMultiple,
@@ -752,23 +753,8 @@ export function PriceRiskOverlayChart({
   errorMessage?: string;
   onRetry?: () => void;
 }) {
-  const { palette } = useChartTheme();
   const [range, setRange] = React.useState<PriceOverlayRange>("ALL");
-  const [isNarrow, setIsNarrow] = React.useState(false);
 
-  React.useEffect(() => {
-    if (typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia("(max-width: 519px)");
-    const sync = () => setIsNarrow(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
-
-  const option = React.useMemo(
-    () => buildPriceOverlayOption(overlay, palette, range, isNarrow),
-    [overlay, palette, range, isNarrow],
-  );
   const warningSummary = React.useMemo(
     () => extractWarningDrawdownSummary(overlay),
     [overlay],
@@ -779,8 +765,8 @@ export function PriceRiskOverlayChart({
     return (
       <Card>
         <CardContent className="space-y-3 p-4">
-          <div className="h-4 w-72 animate-pulse rounded bg-surface-muted" />
-          <div className="h-[320px] w-full animate-pulse rounded bg-surface-muted" />
+          <div className="h-4 w-72 rounded bg-surface-muted skeleton-shimmer" />
+          <div className="h-[360px] w-full rounded bg-surface-muted skeleton-shimmer" />
         </CardContent>
       </Card>
     );
@@ -802,13 +788,13 @@ export function PriceRiskOverlayChart({
 
   return (
     <div className="space-y-3">
-      <EChartBox
+      <LightweightPriceCanvas
         title={chartTitle}
         subtitle={PRICE_OVERLAY_CHART_SUBTITLE}
         sourceCaption="Nguồn: Dữ liệu giá giao dịch cuối ngày (EOD), BCTC công bố & Sổ sự kiện pháp lý · FinIntel"
-        option={option}
-        height={360}
-        isEmpty={!hasSeries}
+        overlay={overlay}
+        range={range}
+        height={380}
         emptyMessage={`Chưa có dữ liệu giá giao dịch lịch sử (EOD) cho mã ${ticker} trong lát cắt hiện tại (thường gặp ở cổ phiếu UPCOM hoặc mã hạn chế dữ liệu thị trường). Hệ thống vẫn giữ nguyên đầy đủ BCTC, bộ tỷ số tài chính chuẩn hóa và 10 cờ đỏ VAS.`}
         tableHeaders={[
           "Ngày GD",
@@ -839,8 +825,8 @@ export function PriceRiskOverlayChart({
                       onClick={() => setRange(item.id)}
                       className={
                         active
-                          ? "rounded-sm bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground shadow-xs"
-                          : "rounded-sm px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
+                          ? "rounded-sm bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground shadow-xs transition-colors duration-150"
+                          : "rounded-sm px-2 py-0.5 text-[11px] font-medium text-ink-muted transition-colors duration-150 hover:text-ink"
                       }
                     >
                       {item.label}

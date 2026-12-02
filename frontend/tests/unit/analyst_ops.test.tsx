@@ -36,7 +36,8 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-vi.mock("echarts", () => ({
+vi.mock("echarts/core", () => ({
+  use: vi.fn(),
   init: () => ({
     setOption: vi.fn(),
     resize: vi.fn(),
