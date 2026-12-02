@@ -446,13 +446,19 @@ def _evict_stale_l1b_caches_locked(snap_key: tuple[object, ...] | None) -> None:
         ]
         for stale_key in stale_keys:
             cache.pop(stale_key, None)
+    from finintel.serving.queries._extra_caches import evict_extra_l1b_caches_locked
+
+    evict_extra_l1b_caches_locked(target_root, target_snap)
 
 
 def clear_query_caches() -> None:
     """Clear all L1B query result caches and tracked active snapshot tokens."""
+    from finintel.serving.queries._extra_caches import clear_extra_query_caches_locked
+
     with _QUERY_CACHE_LOCK:
         for cache in _ALL_L1B_CACHES:
             cache.clear()
+        clear_extra_query_caches_locked()
         _ACTIVE_L1B_SNAPSHOT_BY_ROOT.clear()
 
 

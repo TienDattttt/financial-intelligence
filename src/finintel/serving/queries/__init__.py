@@ -99,6 +99,11 @@ from finintel.serving.queries._cache import (
     percent_to_decimal,
     resolve_data_root,
 )
+from finintel.serving.queries._extra_caches import (
+    _STATEMENTS_CACHE,
+    l1b_get_copy,
+    l1b_put_copy,
+)
 from finintel.serving.queries._guards import (
     apply_d8_ratio_guards,
     guard_benchmark_frame_d8,
@@ -760,6 +765,21 @@ class DashboardQueryService(
         ]
 
         with self.repository.snapshot_session(connection=connection) as pinned:
+            snap_key = (
+                pinned._snapshot_cache_key()
+                if _can_use_query_result_cache(pinned)
+                else None
+            )
+            sub_key = (
+                clean_ticker,
+                statement_type,
+                statement_scope,
+                period_type,
+                periods_limit,
+                period_end_on_or_before,
+            )
+            if (hit := l1b_get_copy(_STATEMENTS_CACHE, snap_key, sub_key)) is not None:
+                return hit
             issuer_row = _resolve_issuer_row(
                 pinned,
                 clean_ticker,
@@ -846,7 +866,9 @@ class DashboardQueryService(
             periods_out, rows_out = build_statement_periods_and_rows(
                 valid_facts, period_type=period_type, catalog=catalog
             )
-        return issuer_id, periods_out, rows_out
+            return l1b_put_copy(
+                _STATEMENTS_CACHE, snap_key, sub_key, (issuer_id, periods_out, rows_out)
+            )
 
     def get_model_card(
         self, *, connection: duckdb.DuckDBPyConnection | None = None

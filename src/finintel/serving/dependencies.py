@@ -242,6 +242,11 @@ def _evict_l1b_for_active_snapshot(active_snapshot_id: str) -> int:
             for key in stale_keys:
                 cache.pop(key, None)
                 evicted += 1
+        from finintel.serving.queries._extra_caches import (
+            evict_extra_l1b_for_active_snapshot_locked,
+        )
+
+        evicted += evict_extra_l1b_for_active_snapshot_locked(active_snapshot_id)
         stale_roots = [
             root
             for root, tok in _ACTIVE_L1B_SNAPSHOT_BY_ROOT.items()
@@ -482,6 +487,8 @@ def build_lifespan(
 
         duckdb_conn = duckdb.connect(":memory:")
         snapshot_sync: SnapshotPointerSync | None = None
+        prewarm_stop = threading.Event()
+        prewarm_thread: threading.Thread | None = None
         try:
             duckdb_conn.execute(f"SET threads = {threads};")
             duckdb_conn.execute(f"SET memory_limit = '{memory_limit}';")
@@ -540,9 +547,20 @@ def build_lifespan(
             app.state.stress_max_concurrency = int(stress_max_concurrency)
             app.state.stress_semaphore_timeout = float(stress_semaphore_timeout)
             snapshot_sync.start_background_poller()
+            if active_sid_init is not None:
+                from finintel.serving.prewarm import start_startup_prewarm_thread
+
+                prewarm_thread = start_startup_prewarm_thread(
+                    app.state.query_service,
+                    duckdb_conn,
+                    stop_event=prewarm_stop,
+                )
             yield
         finally:
             mark_current_process_dead(getattr(app.state, "_prometheus_live_gauges", ()))
+            prewarm_stop.set()
+            if prewarm_thread is not None and prewarm_thread.is_alive():
+                prewarm_thread.join(timeout=2.0)
             if snapshot_sync is not None:
                 snapshot_sync.stop_background_poller()
             response_cache.close()

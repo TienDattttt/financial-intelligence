@@ -51,6 +51,7 @@ from finintel.serving._api_helpers import (
     _frame_to_records,
     build_meta_dictionary_kwargs,
     build_screener_cache_params,
+    resolve_public_cache_control,
 )
 from finintel.serving._api_helpers import (
     _sanitize_csv_cell as _sanitize_csv_cell,
@@ -189,14 +190,14 @@ def _conditional_not_modified(
             status_code=304,
             headers={
                 "ETag": quoted_etag,
-                "Cache-Control": CACHE_CONTROL_HEADER,
+                "Cache-Control": resolve_public_cache_control(),
             },
         )
     return None
 
 
 def _apply_cache_headers(response: Response, snapshot_id: str | None) -> None:
-    response.headers["Cache-Control"] = CACHE_CONTROL_HEADER
+    response.headers["Cache-Control"] = resolve_public_cache_control()
     if snapshot_id is not None:
         response.headers["ETag"] = _format_etag(snapshot_id)
 
@@ -221,10 +222,13 @@ def _cached_json_response(
     route: str,
     params: Mapping[str, Any] | None = None,
     *,
-    cache_control: str = CACHE_CONTROL_HEADER,
+    cache_control: str | None = None,
 ) -> tuple[str | None, Response | None]:
     if not cache.enabled or snap_id is None:
         return None, None
+    eff_cc = (
+        cache_control if cache_control is not None else resolve_public_cache_control()
+    )
     composite_snap = build_composite_cache_token(snap_id, _REQUEST_DATA_ROOT.get())
     key = build_snapshot_cache_key(composite_snap or snap_id, route, params)
     raw = cache.get_bytes(key)
@@ -234,7 +238,7 @@ def _cached_json_response(
         content=raw,
         media_type="application/json",
         headers={
-            "Cache-Control": cache_control,
+            "Cache-Control": eff_cc,
             "ETag": _format_etag(snap_id),
             "X-Cache": "HIT",
         },
@@ -251,16 +255,19 @@ def _store_cached_model(
     model: _ModelT,
     *,
     snap_id: str | None = None,
-    cache_control: str = CACHE_CONTROL_HEADER,
+    cache_control: str | None = None,
 ) -> _ModelT | Response:
     if cache_key is None or not cache.enabled:
         return model
+    eff_cc = (
+        cache_control if cache_control is not None else resolve_public_cache_control()
+    )
     try:
         # Single-pass Rust Pydantic JSON serialization avoids double serialization.
         raw = cast(Any, model).model_dump_json().encode("utf-8")
         cache.set_bytes(cache_key, raw)
         headers = {
-            "Cache-Control": cache_control,
+            "Cache-Control": eff_cc,
             "X-Cache": "MISS",
         }
         if snap_id is not None:
@@ -1083,7 +1090,7 @@ def create_app(
         csv_bytes = _dataframe_to_safe_csv_bytes(full_df)
         headers: dict[str, str] = {
             "Content-Disposition": 'attachment; filename="finintel-screener.csv"',
-            "Cache-Control": CACHE_CONTROL_HEADER,
+            "Cache-Control": resolve_public_cache_control(),
         }
         if snap_id is not None:
             headers["ETag"] = _format_etag(snap_id)

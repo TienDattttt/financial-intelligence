@@ -35,6 +35,11 @@ from finintel.serving.queries._cache import (
     _resolve_issuer_row,
     _select_existing_columns,
 )
+from finintel.serving.queries._extra_caches import (
+    _BENCHMARKS_SUMMARY_CACHE,
+    l1b_get_copy,
+    l1b_put_copy,
+)
 from finintel.serving.queries._guards import (
     apply_d8_ratio_guards,
     guard_ratio_by_denominator,
@@ -461,6 +466,22 @@ class CompanyQueryMixin(_QueryServiceBase):
 
         clean_ticker = ticker.strip().upper()
         with self.repository.snapshot_session(connection=connection) as pinned:
+            snap_key = (
+                pinned._snapshot_cache_key()
+                if _can_use_query_result_cache(pinned)
+                else None
+            )
+            sub_key = (
+                clean_ticker,
+                statement_scope,
+                period_type,
+                period_end_date,
+                selected_metrics,
+            )
+            if (
+                hit := l1b_get_copy(_BENCHMARKS_SUMMARY_CACHE, snap_key, sub_key)
+            ) is not None:
+                return hit
             issuer_row = _resolve_issuer_row(
                 pinned,
                 clean_ticker,
@@ -653,7 +674,12 @@ class CompanyQueryMixin(_QueryServiceBase):
                         "sparkline": sparkline,
                     }
                 )
-        return issuer_id, resolved_date, items
+            return l1b_put_copy(
+                _BENCHMARKS_SUMMARY_CACHE,
+                snap_key,
+                sub_key,
+                (issuer_id, resolved_date, items),
+            )
 
     def get_ratio_lineage(
         self,
