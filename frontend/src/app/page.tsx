@@ -3,11 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, Plus, ShieldAlert } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Plus, Search, ShieldAlert } from "lucide-react";
 import { SectorTreemapChart } from "@/components/charts/SectorTreemapChart";
 import { RiskBadge, RiskTierBadge } from "@/components/financial/RiskBadge";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
+import { AnimatedNumber } from "@/components/ui/animated-number";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
@@ -16,6 +17,7 @@ import {
   useMarketChanges,
   useSectorRiskSummary,
 } from "@/hooks/use-finintel-queries";
+import { useFinintelPrefetch } from "@/hooks/use-prefetch";
 import {
   ALTMAN_ZONE_META,
   formatCreditTrio,
@@ -44,8 +46,10 @@ export default function MarketOverviewPage() {
     availableDates,
     snapshotId,
     cacheSnapshotKey,
+    setCommandOpen,
   } = useAppState();
   const effectiveCacheKey = cacheSnapshotKey ?? snapshotId;
+  const { prefetchNavRoute } = useFinintelPrefetch();
 
   const watchlistWorkspace = useWatchlistWorkspace();
   const watchlist = watchlistWorkspace.tickers;
@@ -167,7 +171,10 @@ export default function MarketOverviewPage() {
     return [
       {
         title: "Doanh nghiệp được đánh giá",
-        value: formatNumber(total, 0),
+        numericValue: total,
+        sharePct: total > 0 ? (data.safe_zone_count / total) * 100 : 0,
+        barColorClass: "bg-accent-ink/70",
+        higherIsWorse: false,
         sub:
           unclassifiedCount > 0
             ? `${data.safe_zone_count} An toàn · ${data.grey_zone_count} Vùng xám · ${unclassifiedCount} Chưa xếp vùng (N/A)`
@@ -178,7 +185,10 @@ export default function MarketOverviewPage() {
       },
       {
         title: "Vùng nguy cơ kiệt quệ (Z″ < 1,10)",
-        value: formatNumber(data.distress_zone_count, 0),
+        numericValue: data.distress_zone_count,
+        sharePct: distressShare * 100,
+        barColorClass: "bg-risk-high",
+        higherIsWorse: true,
         sub: `${formatPercent(distressShare)} số DN trong lát cắt`,
         delta: formatCountDelta(
           data.distress_zone_count,
@@ -192,7 +202,10 @@ export default function MarketOverviewPage() {
       },
       {
         title: "Nghi vấn điều chỉnh LN (M-Score)",
-        value: formatNumber(data.beneish_flagged_count, 0),
+        numericValue: data.beneish_flagged_count,
+        sharePct: beneishShare * 100,
+        barColorClass: "bg-risk-mid",
+        higherIsWorse: true,
         sub: `${formatPercent(beneishShare)} vượt ngưỡng Beneish > −1,78`,
         delta: formatCountDelta(
           data.beneish_flagged_count,
@@ -206,7 +219,10 @@ export default function MarketOverviewPage() {
       },
       {
         title: "Cảnh báo ≥ 2 cờ đỏ kế toán",
-        value: formatNumber(data.high_red_flag_count, 0),
+        numericValue: data.high_red_flag_count,
+        sharePct: redFlagShare * 100,
+        barColorClass: "bg-risk-high",
+        higherIsWorse: true,
         sub: `${formatPercent(redFlagShare)} DN có nhiều tín hiệu bất thường`,
         delta: formatCountDelta(
           data.high_red_flag_count,
@@ -271,21 +287,66 @@ export default function MarketOverviewPage() {
         </div>
       </div>
 
+      <div className="animate-enter-fade flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 shadow-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-ink-muted">
+            Mở nhanh hồ sơ doanh nghiệp:
+          </span>
+          {suggestedTickers.map((ticker) => {
+            const href = `/companies/${encodeURIComponent(ticker)}`;
+            return (
+              <Link
+                key={ticker}
+                href={href}
+                onMouseEnter={() => prefetchNavRoute(href)}
+                onFocus={() => prefetchNavRoute(href)}
+                className="interactive-card inline-flex h-6 items-center gap-1 rounded-sm border border-border bg-canvas px-2 font-mono text-xs font-semibold text-accent-ink hover:border-accent-ink/50 hover:bg-accent-soft/60"
+              >
+                <span>{ticker}</span>
+                <ArrowUpRight className="size-3 opacity-60" aria-hidden="true" />
+              </Link>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          onClick={() => setCommandOpen(true)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border-strong bg-canvas px-2.5 text-xs text-ink-muted transition-colors duration-[180ms] hover:border-accent-ink/50 hover:text-ink"
+        >
+          <Search className="size-3.5" aria-hidden="true" />
+          <span>Tra cứu mã hoặc tên DN</span>
+          <kbd className="hidden rounded-sm border border-border bg-surface px-1 py-0.5 font-mono text-[10px] text-ink-subtle sm:inline">
+            Ctrl+K
+          </kbd>
+        </button>
+      </div>
+
       <section
         aria-label="Chỉ số tổng hợp rủi ro"
-        className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-2 lg:grid-cols-4"
+        className="animate-enter-fade enter-delay-1 grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border bg-border shadow-xs sm:grid-cols-2 lg:grid-cols-4"
       >
         {kpiCards.map((kpi) => (
           <Link
             key={kpi.title}
             href={kpi.href}
-            className="group flex flex-col justify-between bg-surface p-4 transition-colors duration-150 hover:bg-surface-hover/50"
+            className="group relative flex flex-col justify-between bg-surface p-4 transition-colors duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-surface-hover/55"
           >
-            <p className="text-xs font-medium text-ink-muted group-hover:text-accent-ink">
-              {kpi.title}
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <p className="text-xs font-medium text-ink-muted transition-colors duration-[180ms] group-hover:text-accent-ink">
+                {kpi.title}
+              </p>
+              <ArrowUpRight
+                className="size-3.5 shrink-0 text-ink-subtle opacity-0 transition-[opacity,transform] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent-ink group-hover:opacity-100"
+                aria-hidden="true"
+              />
+            </div>
             <p className={`num mt-1.5 text-[26px] font-semibold leading-8 ${kpi.toneClass}`}>
-              {kpi.value}
+              <AnimatedNumber
+                value={kpi.numericValue}
+                decimals={0}
+                flashOnChange
+                higherIsWorse={kpi.higherIsWorse}
+              />
             </p>
             <div className="mt-1.5 space-y-0.5">
               <p className="num text-[11px] text-ink-muted">{kpi.sub}</p>
@@ -295,16 +356,29 @@ export default function MarketOverviewPage() {
                 </p>
               ) : null}
             </div>
+            <div
+              aria-hidden="true"
+              className="mt-3 h-1 w-full overflow-hidden rounded-full bg-surface-muted"
+            >
+              <div
+                className={`h-full rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] origin-left ${kpi.barColorClass}`}
+                style={{
+                  transform: `scaleX(${Math.max(0.02, Math.min(1, kpi.sharePct / 100))})`,
+                }}
+              />
+            </div>
           </Link>
         ))}
       </section>
 
-      <SectorTreemapChart
-        sectors={data.sectors}
-        onSelectSector={(code) =>
-          router.push(`/screener?icb_code_level2=${encodeURIComponent(code)}`)
-        }
-      />
+      <div className="animate-enter-fade enter-delay-2">
+        <SectorTreemapChart
+          sectors={data.sectors}
+          onSelectSector={(code) =>
+            router.push(`/screener?icb_code_level2=${encodeURIComponent(code)}`)
+          }
+        />
+      </div>
 
       <section className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <Card className="lg:col-span-8">
@@ -520,9 +594,9 @@ export default function MarketOverviewPage() {
                       </div>
                       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-muted">
                         <div
-                          className={`h-full rounded-full ${b.barClass}`}
+                          className={`h-full w-full origin-left rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${b.barClass}`}
                           style={{
-                            width: `${Math.min(100, Math.max(b.count > 0 ? 2 : 0, b.pct))}%`,
+                            transform: `scaleX(${Math.min(1, Math.max(b.count > 0 ? 0.02 : 0, b.pct / 100))})`,
                           }}
                         />
                       </div>

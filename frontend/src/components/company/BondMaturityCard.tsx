@@ -68,8 +68,8 @@ export function BondMaturityCard({
       <CardContent className="space-y-3 p-3.5 text-xs">
         {isLoading ? (
           <div className="space-y-2" aria-label="Đang tải tín hiệu trái phiếu">
-            <div className="h-4 w-2/3 animate-pulse rounded bg-surface-muted" />
-            <div className="h-12 w-full animate-pulse rounded bg-surface-muted" />
+            <div className="h-4 w-2/3 rounded skeleton-shimmer" />
+            <div className="h-12 w-full rounded skeleton-shimmer" />
           </div>
         ) : isError ? (
           <ErrorState

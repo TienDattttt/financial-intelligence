@@ -24,6 +24,7 @@ import {
 } from "@/components/stress-test/StressComparisonSection";
 import { StressControlsDrawer } from "@/components/stress-test/StressControlsDrawer";
 import { StressIssuerDetailTable } from "@/components/stress-test/StressIssuerDetailTable";
+import { AnimatedNumber } from "@/components/ui/animated-number";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
@@ -802,18 +803,20 @@ function StressTestContent() {
 
               {/* Top KPI Strip */}
               {scope === "WATCHLIST" && portfolioMetrics ? (
-                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface shadow-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                   <div className="p-3.5">
                     <p className="flex items-center gap-1 text-xs font-medium text-ink-muted">
                       <span>Tổng nợ chịu rủi ro danh mục (ICR &lt; 1)</span>
                       <InfoTooltip label="Giải thích chỉ số ICR" text={ICR_TOOLTIP_TEXT} />
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-risk-high">
-                      {formatVndBillions(portfolioMetrics.stressedDebtAtRiskVnd, {
-                        decimals: 1,
-                        zeroAsZero: true,
-                      })}{" "}
-                      tỷ đồng
+                      <AnimatedNumber
+                        value={portfolioMetrics.stressedDebtAtRiskVnd / 1_000_000_000}
+                        decimals={1}
+                        suffix=" tỷ đồng"
+                        flashOnChange
+                        higherIsWorse
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Tỷ trọng: {formatPercent(portfolioMetrics.stressedDebtAtRiskPct)} (cơ sở{" "}
@@ -826,7 +829,12 @@ function StressTestContent() {
                       DN mới khó khăn trong danh mục
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatNumber(portfolioMetrics.newlyDistressedCount, 0)}
+                      <AnimatedNumber
+                        value={portfolioMetrics.newlyDistressedCount}
+                        decimals={0}
+                        flashOnChange
+                        higherIsWorse
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Đã đánh giá {formatNumber(portfolioMetrics.evaluatedCount, 0)} /{" "}
@@ -841,10 +849,11 @@ function StressTestContent() {
                       Tổng dư nợ vay danh mục (tỷ đồng)
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatVndBillions(portfolioMetrics.totalDebtVnd, {
-                        decimals: 0,
-                      })}{" "}
-                      tỷ
+                      <AnimatedNumber
+                        value={portfolioMetrics.totalDebtVnd / 1_000_000_000}
+                        decimals={0}
+                        suffix=" tỷ"
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Tăng thêm nợ rủi ro:{" "}
@@ -853,14 +862,20 @@ function StressTestContent() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+                <div className="grid grid-cols-1 divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface shadow-xs sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                   <div className="p-3.5">
                     <p className="flex items-center gap-1 text-xs font-medium text-ink-muted">
                       <span>Tỷ trọng nợ rủi ro (ICR &lt; 1)</span>
                       <InfoTooltip label="Giải thích chỉ số ICR" text={ICR_TOOLTIP_TEXT} />
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-risk-high">
-                      {formatPercent(activeResult.stressed_debt_at_risk_pct)}
+                      <AnimatedNumber
+                        value={activeResult.stressed_debt_at_risk_pct * 100}
+                        decimals={1}
+                        suffix="%"
+                        flashOnChange
+                        higherIsWorse
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Cơ sở: {formatPercent(activeResult.baseline_debt_at_risk_pct)} · Thay đổi{" "}
@@ -876,7 +891,12 @@ function StressTestContent() {
                       DN mới gặp khó khăn trả lãi
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatNumber(activeResult.newly_distressed_count, 0)}
+                      <AnimatedNumber
+                        value={activeResult.newly_distressed_count}
+                        decimals={0}
+                        flashOnChange
+                        higherIsWorse
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Trên tổng {formatNumber(activeResult.total_issuers_evaluated, 0)} DN được đánh giá
@@ -887,7 +907,11 @@ function StressTestContent() {
                       Tổng dư nợ vay đánh giá (tỷ đồng)
                     </p>
                     <p className="num mt-1 text-2xl font-semibold text-ink">
-                      {formatVndBillions(activeResult.total_debt_sum, { decimals: 0 })} tỷ
+                      <AnimatedNumber
+                        value={activeResult.total_debt_sum / 1_000_000_000}
+                        decimals={0}
+                        suffix=" tỷ"
+                      />
                     </p>
                     <p className="num mt-1 text-[11px] text-ink-muted">
                       Nợ rủi ro sau sốc:{" "}
