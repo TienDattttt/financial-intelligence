@@ -84,8 +84,11 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
 ) -> None:
     secret_key_id = "R2_ACCESS_KEY_DO_NOT_LEAK_9911"
     secret_key_val = "R2_SECRET_KEY_DO_NOT_LEAK_7733"
+    session_token_val = "R2_SESSION_TOKEN_DO_NOT_LEAK_5544"
     monkeypatch.setenv("FININTEL_S3_ACCESS_KEY_ID", secret_key_id)
     monkeypatch.setenv("FININTEL_S3_SECRET_ACCESS_KEY", secret_key_val)
+    monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
+    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     r2_cfg = ObjectStoreConfig(
         backend="r2",
@@ -110,11 +113,30 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
     assert "TYPE S3" in s3_sql
     assert "REGION 'auto'" in s3_sql
     assert "ENDPOINT 'acct998877.r2.cloudflarestorage.com'" in s3_sql
-    assert "URL_STYLE 'path'" in s3_sql
+    assert "URL_STYLE 'vhost'" in s3_sql
     assert "USE_SSL true" in s3_sql
     assert "SCOPE 's3://finintel-prod'" in s3_sql
     assert f"KEY_ID '{secret_key_id}'" in s3_sql
     assert f"SECRET '{secret_key_val}'" in s3_sql
+    # No session token configured -> no SESSION_TOKEN field in either secret.
+    assert "SESSION_TOKEN" not in s3_sql
+    assert "SESSION_TOKEN" not in r2_sql
+
+    # Session token (primary FININTEL_ name, then S3_ binding fallback) is
+    # included in both secret types when present.
+    monkeypatch.setenv("FININTEL_S3_SESSION_TOKEN", session_token_val)
+    s3_sql_tok = r2_cfg.build_duckdb_secret_sql(secret_name="_finintel_r2_s3")
+    r2_sql_tok = r2_cfg.build_duckdb_secret_sql(
+        secret_name="_finintel_r2_native", secret_type="r2"
+    )
+    assert f"SESSION_TOKEN '{session_token_val}'" in s3_sql_tok
+    assert f"SESSION_TOKEN '{session_token_val}'" in r2_sql_tok
+    monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
+    monkeypatch.setenv("S3_SESSION_TOKEN", session_token_val)
+    assert f"SESSION_TOKEN '{session_token_val}'" in r2_cfg.build_duckdb_secret_sql(
+        secret_name="_finintel_r2_s3"
+    )
+    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     assert "CREATE OR REPLACE SECRET _finintel_r2_native" in r2_sql
     assert "TYPE R2" in r2_sql
@@ -126,8 +148,10 @@ def test_v3_07_object_store_r2_and_s3_duckdb_secret_and_redaction(
     rendered = f"{repr(r2_cfg)} {str(r2_cfg)} {r2_cfg.redacted_summary()}"
     assert secret_key_id not in rendered
     assert secret_key_val not in rendered
+    assert session_token_val not in rendered
     assert secret_key_id not in caplog.text
     assert secret_key_val not in caplog.text
+    assert session_token_val not in caplog.text
 
     # Missing credentials fail closed without leaking env var values.
     monkeypatch.delenv("FININTEL_S3_SECRET_ACCESS_KEY", raising=False)
@@ -182,11 +206,16 @@ def test_v3_07_object_store_from_env_and_mapping_and_s3_backend(
     monkeypatch.setenv("FININTEL_S3_REGION", "ap-southeast-1")
     monkeypatch.setenv("FININTEL_S3_ACCESS_KEY_ID", "AWS_KEY_ID_SECRET")
     monkeypatch.setenv("FININTEL_S3_SECRET_ACCESS_KEY", "AWS_SECRET_KEY_VALUE")
+    monkeypatch.delenv("FININTEL_S3_SESSION_TOKEN", raising=False)
+    monkeypatch.delenv("S3_SESSION_TOKEN", raising=False)
 
     s3_cfg = ObjectStoreConfig.from_env()
     assert s3_cfg.backend == "s3"
     assert s3_cfg.endpoint_url is None
     assert s3_cfg.region == "ap-southeast-1"
+    # Remote backends default to vhost URL style (R2 rejects path style).
+    assert s3_cfg.url_style == "vhost"
+    assert s3_cfg.resolve_session_token() is None
     assert s3_cfg.s3_key("snapshots/snap_1/issuers.parquet") == (
         "prod/v3/snapshots/snap_1/issuers.parquet"
     )
