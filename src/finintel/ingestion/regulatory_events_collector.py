@@ -103,6 +103,16 @@ _DATE_DM_SHORT_RE = re.compile(
 # backtracking (ReDoS). Never use an unbounded ``.*`` / ``\S+`` here.
 _SUBJECT_OPT = r"(?:(?:cổ\s+phiếu|chứng\s+khoán)(?:\s+của)?(?:\s+[^,.;:()]{1,60})?\s+)?"
 
+# Remediation plan / roadmap / report on fixing a controlled state:
+# commentary about the state, not a new state decision. (F4: this pattern
+# yields to a genuine Port-1 entry verb — an entry-led announcement that
+# merely mentions the plan is an EVENT, not plan commentary.)
+_REMEDIATION_PLAN_EXCLUDE_RE = re.compile(
+    r"(?:kế\s+hoạch|lộ\s+trình|báo\s+cáo|giải\s+trình|biện\s+pháp)"
+    r"\s+khắc\s+phục",
+    flags=re.IGNORECASE,
+)
+
 # Strictly excluded false-positive patterns (commentary, explanations, bonds, governance)
 _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"trái\s+phiếu", flags=re.IGNORECASE),
@@ -121,11 +131,7 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # Remediation plan / roadmap / report on fixing a controlled state:
     # commentary about the state, not a new state decision.
-    re.compile(
-        r"(?:kế\s+hoạch|lộ\s+trình|báo\s+cáo|giải\s+trình|biện\s+pháp)"
-        r"\s+khắc\s+phục",
-        flags=re.IGNORECASE,
-    ),
+    _REMEDIATION_PLAN_EXCLUDE_RE,
     re.compile(
         r"báo\s+cáo\s+(?:biện\s+pháp|tình\s+hình|tiến\s+độ)?\s*khắc\s+phục",
         flags=re.IGNORECASE,
@@ -250,24 +256,44 @@ _TECH_HALT_RE = re.compile(
     r"(?:cổ\s+tức|chốt\s+quyền|ngày\s+đăng\s+ký\s+cuối\s+cùng|đại\s+hội\s+(?:đồng\s+)?cổ\s+đông|vụ\s+án|xét\s+xử|tòa\s+án|thi\s+hành\s+án)",
     flags=re.IGNORECASE,
 )
+# One shared entry-verb fragment (F1): "đưa <subject> vào" / "chuyển <subject>
+# (từ ...) sang". Reused by both entry patterns and the continuation gate so
+# the gate cannot drift from the entry patterns again.
+_ENTRY_VERB = (
+    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
+    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
+)
+
+# Bare-"bị" TR entry form (F1): "cổ phiếu <name> bị [đưa vào] [diện] hạn chế
+# giao dịch". The name slot is tempered so it cannot swallow a removal /
+# transfer verb phrase ("ra khỏi diện", "từ diện", ...) — otherwise a removal
+# headline ("đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch") would match
+# this entry form and, via the gate, defeat the RESOLUTION check (F2).
+# Shared by the entry pattern and the gate so they cannot drift (F1(d)).
+_BARE_BI_TR = (
+    r"cổ\s+phiếu\s+"
+    r"(?:(?!ra\s+khỏi|thoát\b|gỡ\b|dỡ\b|từ\b|diện\b|hiện\b|chuyển\b|đưa\b|vào\b|sang\b)[^,.;:()]){1,40}"
+    r"\s+bị\s+(?:đưa\s+vào\s+)?(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
+)
+
 # Entry patterns use explicit action verbs only. The old bare ``|bị`` branch is
 # gone: a lone "bị ..." never proves an onset (it also matched removals).
 _TRADING_RESTRICTION_RE = re.compile(
-    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
-    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
-    r"\s*(?:diện\s+)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
-    r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
-    r"|cổ\s+phiếu\s+[^,.;:()]{1,40}\s+bị\s+(?:đưa\s+vào\s+)?(?:diện\s+)?"
-    r"hạn\s+chế\s+giao\s+dịch"
-    r"|hạn\s+chế\s+giao\s+dịch\s+(?:từ|kể\s+từ)"
-    r"|(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)\s*(?:diện\s+)?(?:bị\s+)?"
-    r"hạn\s+chế\s+giao\s+dịch",
+    _ENTRY_VERB
+    + r"\s*(?:diện\s+)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    + r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
+    + r"|"
+    + _BARE_BI_TR
+    # F5 (brief correction, ratified R5): the "từ|kể từ" form allows an
+    # intervening subject — bare "cổ phiếu" or "cổ phiếu <name>".
+    + r"|hạn\s+chế\s+giao\s+dịch\s+(?:cổ\s+phiếu(?:\s+[^,.;:()]{1,40})?\s+)?"
+    + r"(?:từ|kể\s+từ)"
+    + r"|(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)\s*(?:diện\s+)?(?:bị\s+)?"
+    + r"hạn\s+chế\s+giao\s+dịch",
     flags=re.IGNORECASE,
 )
 _CONTROL_RE = re.compile(
-    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
-    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
-    r"\s*(?:(?:diện|điện)\s+)?(?:cảnh\s+báo\s+và\s+)?(?:bị\s+)?"
+    _ENTRY_VERB + r"\s*(?:(?:diện|điện)\s+)?(?:cảnh\s+báo\s+và\s+)?(?:bị\s+)?"
     r"kiểm\s+soát(?:\s+đặc\s+biệt)?"
     r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
     r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
@@ -286,11 +312,18 @@ _CONTINUATION_RE = re.compile(
     r"\s+bị\s+kiểm\s+soát",
     flags=re.IGNORECASE,
 )
+# The continuation gate must mirror the entry patterns exactly (F1): a Port-1
+# state word is REQUIRED after "vào"/"sang" (so "đưa vào diện cảnh báo" does
+# not fire it), the state word itself ("diện"/"điện"/"hiện") is optional (AGM
+# bare form), and the "rơi vào" / bare-"bị" entry forms are included.
 _NEW_ENTRY_VERB_RE = re.compile(
-    r"đưa\s+" + _SUBJECT_OPT + r"vào"
-    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang"
-    r"\s+(?:diện|điện|hiện)\s+(?:bị\s+)?(?:hạn\s+chế\s+giao\s+dịch|kiểm\s+soát)"
-    r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
+    _ENTRY_VERB
+    + r"\s+(?:(?:diện|điện|hiện)\s+)?(?:bị\s+)?(?:hạn\s+chế\s+giao\s+dịch|kiểm\s+soát)"
+    + r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
+    + r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
+    + r"|"
+    + _BARE_BI_TR
+    + r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
     flags=re.IGNORECASE,
 )
 _AUDIT_DISCLAIMER_RE = re.compile(
@@ -878,8 +911,19 @@ def classify_regulatory_headline(
     norm = _normalize_text(headline)
     if not norm:
         return None
+    # Genuine Port-1 entry verb, computed once and reused by the
+    # remediation-plan exclusion (F4), the resolution loop (F2), and the
+    # continuation gate below.
+    has_port1_entry = _NEW_ENTRY_VERB_RE.search(norm) is not None
     for pat in _EXCLUDE_PATTERNS:
         if pat.search(norm) is not None:
+            # F4: the remediation-plan exclusion yields to a genuine entry
+            # verb (entry-verb presence, not position): an entry-led
+            # announcement that merely mentions the plan (IDJ/LDP/QTC) is
+            # an EVENT, not plan commentary. Only this pattern is
+            # entry-aware; the other exclusions are untouched.
+            if pat is _REMEDIATION_PLAN_EXCLUDE_RE and has_port1_entry:
+                continue
             return None
 
     combined = f"{norm} {_normalize_text(body_text)}".strip()
@@ -893,9 +937,22 @@ def classify_regulatory_headline(
     exchange_hint = extract_exchange_from_text(combined)
     effective_from = _extract_effective_date(combined, event_date)
 
-    # Check explicit state resolution decisions before entry patterns
+    # A "duy trì" / "giữ nguyên" headline is a CONTINUATION only when no
+    # new-entry action verb appears in the same headline: composite headlines
+    # (ECI/CVN/DDG) announce a heavier state and are entries. (F3: computed
+    # here so the SUSPENSION return can carry it too.)
+    is_continuation = _CONTINUATION_RE.search(norm) is not None and not has_port1_entry
+
+    # Check explicit state resolution decisions before entry patterns,
+    # but a composite headline that also announces an entry into a
+    # different Port-1 state is an EVENT, not a pure RESOLUTION (F2):
+    # entry wins, and the ledger closes the old interval on the next
+    # resolution. Known single-return limitation (not covered): a headline
+    # that is a resolution of one state AND a pure continuation of another
+    # (e.g. "ra khỏi diện kiểm soát và duy trì diện hạn chế giao dịch")
+    # still returns the RESOLUTION.
     for resolved_type, res_pat in _RESOLUTION_PATTERNS:
-        if res_pat.search(norm) is not None:
+        if res_pat.search(norm) is not None and not has_port1_entry:
             return ClassifiedHeadline(
                 kind="RESOLUTION",
                 event_type=resolved_type,
@@ -922,6 +979,12 @@ def classify_regulatory_headline(
     if (
         _SUSPENSION_RE.search(norm) is not None
         and _TECH_HALT_RE.search(norm) is None
+        # F2 (completion): a headline announcing a Port-1 entry is not a
+        # fresh suspension either — without this the AGF composite
+        # ("ra khỏi diện tạm ngừng ... và chuyển sang diện kiểm soát đặc biệt")
+        # would be intercepted here as EVENT/SUSPENSION before the CONTROL
+        # entry check below can decide it. The entry branch decides.
+        and not has_port1_entry
         and (
             is_official
             or "cổ phiếu" in norm.lower()
@@ -937,15 +1000,8 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=is_continuation,
         )
-
-    # A "duy trì" / "giữ nguyên" headline is a CONTINUATION only when no
-    # new-entry action verb appears in the same headline: composite headlines
-    # (ECI/CVN/DDG) announce a heavier state and are entries.
-    is_continuation = (
-        _CONTINUATION_RE.search(norm) is not None
-        and _NEW_ENTRY_VERB_RE.search(norm) is None
-    )
 
     if _TRADING_RESTRICTION_RE.search(norm) is not None:
         return ClassifiedHeadline(

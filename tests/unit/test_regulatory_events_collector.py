@@ -919,6 +919,13 @@ def test_silent_drop_recovery_upcom_tr_and_dien_bi_kiem_soat_and_dien_typo() -> 
         "TRADING_RESTRICTION",
         is_continuation=False,
     )
+    # F5 (Fix Round 1, brief correction): TR entry "hạn chế giao dịch ..."
+    # allows an intervening subject before "từ|kể từ".
+    _t11_assert_event(
+        "Hạn chế giao dịch cổ phiếu từ ngày 01/04/2024",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
 
 
 def test_continuation_duy_tri_separated_from_composite_new_entry() -> None:
@@ -954,6 +961,106 @@ def test_continuation_duy_tri_separated_from_composite_new_entry() -> None:
         "DDG: Quyết định chuyển cổ phiếu từ diện cảnh báo sang diện hạn chế giao dịch",
         "TRADING_RESTRICTION",
         is_continuation=False,
+    )
+    # F1 (Fix Round 1): the continuation gate must recognise the bare-form
+    # entry verbs — "chuyển ... sang <state>" with no "diện" word, the
+    # "rơi vào" CONTROL form, and the bare-"bị" TR form — so genuine
+    # entries combined with "duy trì <old state>" are not misflagged.
+    _t11_assert_event(
+        "Chuyển cổ phiếu sang kiểm soát và duy trì diện cảnh báo",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Chuyển cổ phiếu sang hạn chế giao dịch và duy trì diện cảnh báo",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Cổ phiếu XYZ bị hạn chế giao dịch và duy trì diện cảnh báo",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Cổ phiếu rơi vào diện kiểm soát và duy trì diện cảnh báo",
+        "CONTROL",
+        is_continuation=False,
+    )
+
+
+def test_resolution_does_not_swallow_entry_into_different_port1_state() -> None:
+    """F2 (Fix Round 1): a composite that removes one state AND enters a
+    different Port-1 state is an EVENT for the new state, not a pure RESOLUTION."""
+    _t11_assert_event(
+        "Đưa cổ phiếu ra khỏi diện tạm ngừng giao dịch và chuyển sang diện kiểm soát đặc biệt",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch và đưa vào diện kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Đưa cổ phiếu ra khỏi diện bị kiểm soát và chuyển sang diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    # Guards: a transfer into WARNING (not a Port-1 state) stays a RESOLUTION.
+    _t11_assert_resolution(
+        "HNM: Đưa cổ phiếu ra khỏi diện tạm ngừng giao dịch chuyển sang diện bị cảnh báo",
+        "SUSPENSION",
+    )
+    _t11_assert_resolution(
+        "Đưa cổ phiếu ra khỏi diện kiểm soát và đưa vào diện cảnh báo",
+        "CONTROL",
+    )
+
+
+def test_suspension_continuation_duy_tri_flagged_not_fresh_onset() -> None:
+    """F3 (Fix Round 1): 'duy trì' SUSPENSION headlines carry is_continuation=True."""
+    _t11_assert_event(
+        "Quyết định về việc duy trì diện đình chỉ giao dịch",
+        "SUSPENSION",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "Quyết định duy trì đình chỉ giao dịch, duy trì kiểm soát và Thông báo tình trạng chứng khoán",
+        "SUSPENSION",
+        is_continuation=True,
+    )
+    # Guard: a pure suspension entry without "duy trì" is a fresh onset.
+    _t11_assert_event(
+        "Quyết định đình chỉ giao dịch cổ phiếu XYZ",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+
+
+def test_remediation_plan_exclusion_yields_to_entry_verb() -> None:
+    """F4 (Fix Round 1): entry-led announcements that merely mention the
+    remediation plan are EVENTs; only plan-led notices stay excluded."""
+    _t11_assert_event(
+        "CBTT về việc đưa cổ phiếu IDJ vào diện bị kiểm soát theo QĐ của Sở giao dịch "
+        "chứng khoán Hà Nội và biện pháp khắc phục",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Công bố thông tin về biện pháp và lộ trình khắc phục tình trạng cổ phiếu LDP "
+        "duy trì diện bị cảnh báo và đưa vào diện bị kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "CBTT biện pháp và lộ trình khắc phục tình trạng chứng khoán chuyển sang diện bị kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    # Guard: a plan-led notice with no entry verb stays excluded.
+    assert (
+        _t11_classify("SDG: Kế hoạch khắc phục tình trạng chứng khoán bị kiểm soát")
+        is None
     )
 
 
