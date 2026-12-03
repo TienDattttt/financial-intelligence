@@ -3713,6 +3713,390 @@ def test_b07_asset_size_pct_excludes_self_on_same_availability_date() -> None:
     assert pct_dup == [50.0, 100.0, 50.0, 50.0]
 
 
+def test_b06_three_way_test_fold_features_isolated_from_future_years() -> None:
+    """T2.6 fix loop F1: B-06 also applies to the 3-way legacy branch of build_pit_ml_splits.
+
+    Same fixture shape as test_b06_... but through build_pit_ml_splits with
+    validation_start set: test features must be materialized at
+    min(as_of, test_end + 120d) = 2022-05-01, so the 2025 ICB snapshot stays out
+    of the FY2021 test rows, while labels are still scored at as_of
+    (distress_target=1, label_available_at = a_t + 365d). On FIX_BASE this test
+    FAILS: the 3-way branch materializes test at as_of, so icb_code_level2 is
+    ['8600' x 4] on all FY2021 rows (adjudicator probe P1a).
+    """
+    from finintel.ml.supervised.temporal_split import build_pit_ml_splits
+    from tests.unit.test_layer4_analytics import facts
+
+    def _mk_q(iid: str) -> pl.DataFrame:
+        rows = []
+        for q in (1, 2, 3, 4):
+            p_avail = date(2021, q * 3, 28) + timedelta(days=25)
+            rows.append(
+                facts(
+                    {
+                        (2021, q): {
+                            "BS_TOTAL_ASSETS": 100.0,
+                            "BS_TOTAL_EQUITY": 50.0,
+                            "BS_MINORITY_INTEREST": 0.0,
+                            "BS_TOTAL_LIABILITIES": 50.0,
+                            "BS_CURRENT_ASSETS": 40.0,
+                            "BS_CURRENT_LIABILITIES": 20.0,
+                            "BS_CASH_AND_EQUIVALENTS": 10.0,
+                            "BS_SHORT_TERM_BORROWINGS": 10.0,
+                            "BS_LONG_TERM_BORROWINGS": 10.0,
+                            "BS_RETAINED_EARNINGS": 10.0,
+                            "BS_INVENTORIES": 10.0,
+                            "BS_TRADE_RECEIVABLES_ST": 10.0,
+                            "BS_TRADE_PAYABLES_ST": 10.0,
+                            "BS_TANGIBLE_FIXED_ASSETS": 30.0,
+                            "IS_NET_REVENUE": 100.0,
+                            "IS_COST_OF_GOODS_SOLD": 80.0,
+                            "IS_GROSS_PROFIT": 20.0,
+                            "IS_OPERATING_PROFIT": 10.0,
+                            "IS_PROFIT_BEFORE_TAX": 10.0,
+                            "IS_INTEREST_EXPENSE": 1.0,
+                            "IS_CURRENT_INCOME_TAX": 1.0,
+                            "IS_DEFERRED_INCOME_TAX": 0.0,
+                            "IS_NET_INCOME": 8.0,
+                            "IS_NET_INCOME_PARENT": 8.0,
+                            "IS_SELLING_EXPENSES": 5.0,
+                            "IS_ADMINISTRATIVE_EXPENSES": 5.0,
+                            "CF_OPERATING_CASH_FLOW": 10.0,
+                            "CF_CAPITAL_EXPENDITURE": -2.0,
+                            "CF_DEPRECIATION_AMORTIZATION": 2.0,
+                        }
+                    },
+                    issuer_id=iid,
+                ).with_columns(
+                    pl.lit("EXACT_FILING").alias("published_at_basis"),
+                    pl.lit(p_avail).alias("published_at"),
+                    pl.lit(p_avail).alias("effective_available_at"),
+                )
+            )
+        return pl.concat(rows)
+
+    issuers_df = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "ticker": ["B06"],
+            "accounting_regime": ["CORPORATE"],
+            "industry_snapshot_date": [date(2025, 6, 30)],
+            "icb_code_level2": ["8600"],
+            "icb_code_level3": ["8601"],
+        }
+    )
+    reg_events = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "event_date": [date(2022, 3, 1)],
+            "effective_from": [date(2022, 3, 1)],
+            "resolution_date": [date(2022, 12, 1)],
+            "event_type": ["CONTROL"],
+            "event_stage": ["FIRST_ENTRY"],
+        }
+    )
+
+    splits = build_pit_ml_splits(
+        _mk_q("B06"),
+        issuers_df,
+        validation_start=date(2020, 1, 1),
+        test_start=date(2021, 1, 1),
+        test_end=date(2022, 1, 1),
+        as_of=date(2026, 11, 26),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=reg_events,
+    )
+    test = splits["test"].sort(["fiscal_quarter"])
+    # (a) All FY2021 quarters are kept.
+    assert test.height == 4
+    assert test["fiscal_quarter"].to_list() == [1, 2, 3, 4]
+    # (b) The 2025 ICB snapshot must NOT leak into 2021 features.
+    assert test["icb_code_level2"].to_list() == [None, None, None, None]
+    assert test["icb_code_level3"].to_list() == [None, None, None, None]
+    # (c) 12-month future labels are still scored at as_of.
+    assert test["distress_target"].to_list() == [1, 1, 1, 1]
+    assert test["label_available_at"].to_list() == [
+        date(2022, 4, 22),
+        date(2022, 7, 23),
+        date(2022, 10, 23),
+        date(2023, 1, 22),
+    ]
+
+
+def test_b06_three_way_without_test_end_keeps_as_of_materialization() -> None:
+    """T2.6 fix loop F1 (C2 pin): 3-way + test_end=None + historical as_of still
+    materializes test at as_of -- documented live behavior, NOT a defect.
+
+    Without test_end there is no fold boundary to cut at, and the production
+    retrain path (validation_start set, as_of = today, test_end=None) depends on
+    it. Callers wanting PIT isolation in the 3-way path must pass test_end (then
+    F1 applies the cutoff). This test pins the live behavior so a future change
+    cannot silently break retrain.
+    """
+    from finintel.ml.supervised.temporal_split import build_pit_ml_splits
+    from tests.unit.test_layer4_analytics import facts
+
+    def _mk_q(iid: str) -> pl.DataFrame:
+        rows = []
+        for q in (1, 2, 3, 4):
+            p_avail = date(2021, q * 3, 28) + timedelta(days=25)
+            rows.append(
+                facts(
+                    {
+                        (2021, q): {
+                            "BS_TOTAL_ASSETS": 100.0,
+                            "BS_TOTAL_EQUITY": 50.0,
+                            "BS_MINORITY_INTEREST": 0.0,
+                            "BS_TOTAL_LIABILITIES": 50.0,
+                            "BS_CURRENT_ASSETS": 40.0,
+                            "BS_CURRENT_LIABILITIES": 20.0,
+                            "BS_CASH_AND_EQUIVALENTS": 10.0,
+                            "BS_SHORT_TERM_BORROWINGS": 10.0,
+                            "BS_LONG_TERM_BORROWINGS": 10.0,
+                            "BS_RETAINED_EARNINGS": 10.0,
+                            "BS_INVENTORIES": 10.0,
+                            "BS_TRADE_RECEIVABLES_ST": 10.0,
+                            "BS_TRADE_PAYABLES_ST": 10.0,
+                            "BS_TANGIBLE_FIXED_ASSETS": 30.0,
+                            "IS_NET_REVENUE": 100.0,
+                            "IS_COST_OF_GOODS_SOLD": 80.0,
+                            "IS_GROSS_PROFIT": 20.0,
+                            "IS_OPERATING_PROFIT": 10.0,
+                            "IS_PROFIT_BEFORE_TAX": 10.0,
+                            "IS_INTEREST_EXPENSE": 1.0,
+                            "IS_CURRENT_INCOME_TAX": 1.0,
+                            "IS_DEFERRED_INCOME_TAX": 0.0,
+                            "IS_NET_INCOME": 8.0,
+                            "IS_NET_INCOME_PARENT": 8.0,
+                            "IS_SELLING_EXPENSES": 5.0,
+                            "IS_ADMINISTRATIVE_EXPENSES": 5.0,
+                            "CF_OPERATING_CASH_FLOW": 10.0,
+                            "CF_CAPITAL_EXPENDITURE": -2.0,
+                            "CF_DEPRECIATION_AMORTIZATION": 2.0,
+                        }
+                    },
+                    issuer_id=iid,
+                ).with_columns(
+                    pl.lit("EXACT_FILING").alias("published_at_basis"),
+                    pl.lit(p_avail).alias("published_at"),
+                    pl.lit(p_avail).alias("effective_available_at"),
+                )
+            )
+        return pl.concat(rows)
+
+    issuers_df = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "ticker": ["B06"],
+            "accounting_regime": ["CORPORATE"],
+            "industry_snapshot_date": [date(2025, 6, 30)],
+            "icb_code_level2": ["8600"],
+            "icb_code_level3": ["8601"],
+        }
+    )
+    reg_events = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "event_date": [date(2022, 3, 1)],
+            "effective_from": [date(2022, 3, 1)],
+            "resolution_date": [date(2022, 12, 1)],
+            "event_type": ["CONTROL"],
+            "event_stage": ["FIRST_ENTRY"],
+        }
+    )
+
+    splits = build_pit_ml_splits(
+        _mk_q("B06"),
+        issuers_df,
+        validation_start=date(2020, 1, 1),
+        test_start=date(2021, 1, 1),
+        test_end=None,
+        as_of=date(2026, 11, 26),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=reg_events,
+    )
+    test = splits["test"].sort(["fiscal_quarter"])
+    assert test.height == 4
+    assert test["icb_code_level2"].to_list() == ["8600"] * 4
+    assert test["icb_code_level3"].to_list() == ["8601"] * 4
+
+
+def test_b07_icb3_minimum_size_boundary_eight_falls_back_nine_uses_icb3() -> None:
+    """T2.6 fix loop F2: the ICB3 >= 8 threshold counts LEAVE-ONE-OUT peers only.
+
+    An ICB3 cohort of exactly 8 members incl. self (LOO 7) MUST fall back to the
+    ICB2 pool; exactly 9 (LOO 8) MUST use the ICB3 pool. Pool values are chosen
+    so the ICB3 z and the fallback z differ observably (asserted below). On
+    pre-T2.6 BASE the 8-member case FAILS (the threshold counted self: 8 >= 8
+    used ICB3), and under the >= 8 -> >= 7 mutation it FAILS too (LOO 7 >= 7
+    uses ICB3).
+    """
+    from finintel.ml.supervised.temporal_split import attach_pit_sector_z_features
+
+    def _expected_loo_z(value: float, pool: list[float]) -> float:
+        loo = list(pool)
+        loo.remove(value)
+        arr = np.asarray(sorted(loo), dtype=np.float64)
+        q25, med, q75 = np.quantile(arr, [0.25, 0.50, 0.75], method="linear")
+        scale = max(float(q75 - q25) * 0.7413011, 1e-6)
+        return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
+
+    def _mk_frame(specs: list[tuple[str, str, str, float]]) -> pl.DataFrame:
+        # specs: (issuer_id, icb2, icb3, value); one cohort, one availability date.
+        return pl.DataFrame(
+            {
+                "issuer_id": [s[0] for s in specs],
+                "accounting_regime": ["CORPORATE"] * len(specs),
+                "statement_scope": ["CONSOLIDATED"] * len(specs),
+                "period_type": ["QUARTER"] * len(specs),
+                "period_end_date": [date(2021, 12, 31)] * len(specs),
+                "fiscal_year": [2021] * len(specs),
+                "fiscal_quarter": [4] * len(specs),
+                "_period_available_at": [date(2022, 1, 25)] * len(specs),
+                "cash_conversion_cycle": [s[3] for s in specs],
+                "asset_turnover": [s[3] for s in specs],
+                "debt_to_equity": [s[3] for s in specs],
+                "ebit_margin": [s[3] for s in specs],
+                "icb_code_level2": [s[1] for s in specs],
+                "icb_code_level3": [s[2] for s in specs],
+            }
+        )
+
+    # Exactly 8 in ICB3 "111" (LOO 7 < 8): probe 5.0 must use the ICB2 pool
+    # [1..8, 101..109] minus self, NOT the ICB3 pool [1..8] minus self.
+    frame8 = _mk_frame(
+        [(f"A{i}", "11", "111", float(i)) for i in range(1, 9)]
+        + [(f"B{i}", "11", "222", float(100 + i)) for i in range(1, 10)]
+    )
+    out8 = attach_pit_sector_z_features(frame8, mode="PIT_ICB")
+    probe8 = out8.filter(pl.col("issuer_id") == "A5").row(0, named=True)
+    icb2_pool = [float(i) for i in range(1, 9)] + [float(100 + i) for i in range(1, 10)]
+    icb3_pool = [float(i) for i in range(1, 9)]
+    expected_fallback = _expected_loo_z(5.0, icb2_pool)
+    expected_icb3 = _expected_loo_z(5.0, icb3_pool)
+    assert abs(expected_fallback - expected_icb3) > 0.5  # pools differ observably
+    assert probe8["sector_z_cash_conversion_cycle"] == pytest.approx(expected_fallback)
+
+    # Exactly 9 in ICB3 "111" (LOO 8 >= 8): probe 5.0 must use the ICB3 pool.
+    frame9 = _mk_frame(
+        [(f"A{i}", "11", "111", float(i)) for i in range(1, 10)]
+        + [(f"B{i}", "11", "222", float(100 + i)) for i in range(1, 10)]
+    )
+    out9 = attach_pit_sector_z_features(frame9, mode="PIT_ICB")
+    probe9 = out9.filter(pl.col("issuer_id") == "A5").row(0, named=True)
+    icb3_pool9 = [float(i) for i in range(1, 10)]
+    assert probe9["sector_z_cash_conversion_cycle"] == pytest.approx(
+        _expected_loo_z(5.0, icb3_pool9)
+    )
+
+
+def test_b07_icb2_minimum_size_boundary_five_falls_back_six_uses_icb2() -> None:
+    """T2.6 fix loop F2: the ICB2 >= 5 threshold counts LEAVE-ONE-OUT peers only.
+
+    An ICB2 cohort of exactly 5 members incl. self (LOO 4) MUST fall back to the
+    all-pool; exactly 6 (LOO 5) MUST use the ICB2 pool. The ICB3 cohorts stay
+    below 8 members in both cases so ICB3 is never selected. On pre-T2.6 BASE the
+    5-member case FAILS (the threshold counted self: 5 >= 5 used ICB2), and under
+    the >= 5 -> >= 4 mutation it FAILS too (LOO 4 >= 4 uses ICB2).
+    """
+    from finintel.ml.supervised.temporal_split import attach_pit_sector_z_features
+
+    def _expected_loo_z(value: float, pool: list[float]) -> float:
+        loo = list(pool)
+        loo.remove(value)
+        arr = np.asarray(sorted(loo), dtype=np.float64)
+        q25, med, q75 = np.quantile(arr, [0.25, 0.50, 0.75], method="linear")
+        scale = max(float(q75 - q25) * 0.7413011, 1e-6)
+        return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
+
+    def _mk_frame(specs: list[tuple[str, str, str, float]]) -> pl.DataFrame:
+        # specs: (issuer_id, icb2, icb3, value); one cohort, one availability date.
+        return pl.DataFrame(
+            {
+                "issuer_id": [s[0] for s in specs],
+                "accounting_regime": ["CORPORATE"] * len(specs),
+                "statement_scope": ["CONSOLIDATED"] * len(specs),
+                "period_type": ["QUARTER"] * len(specs),
+                "period_end_date": [date(2021, 12, 31)] * len(specs),
+                "fiscal_year": [2021] * len(specs),
+                "fiscal_quarter": [4] * len(specs),
+                "_period_available_at": [date(2022, 1, 25)] * len(specs),
+                "cash_conversion_cycle": [s[3] for s in specs],
+                "asset_turnover": [s[3] for s in specs],
+                "debt_to_equity": [s[3] for s in specs],
+                "ebit_margin": [s[3] for s in specs],
+                "icb_code_level2": [s[1] for s in specs],
+                "icb_code_level3": [s[2] for s in specs],
+            }
+        )
+
+    # Exactly 5 in ICB2 "33" (LOO 4 < 5): probe 3.0 must use the all-pool
+    # [1..5, 101..105] minus self, NOT the ICB2 pool [1..5] minus self.
+    frame5 = _mk_frame(
+        [(f"A{i}", "33", "333", float(i)) for i in range(1, 6)]
+        + [(f"B{i}", "44", "444", float(100 + i)) for i in range(1, 6)]
+    )
+    out5 = attach_pit_sector_z_features(frame5, mode="PIT_ICB")
+    probe5 = out5.filter(pl.col("issuer_id") == "A3").row(0, named=True)
+    all_pool = [float(i) for i in range(1, 6)] + [float(100 + i) for i in range(1, 6)]
+    icb2_pool = [float(i) for i in range(1, 6)]
+    expected_fallback = _expected_loo_z(3.0, all_pool)
+    expected_icb2 = _expected_loo_z(3.0, icb2_pool)
+    assert abs(expected_fallback - expected_icb2) > 0.5  # pools differ observably
+    assert probe5["sector_z_cash_conversion_cycle"] == pytest.approx(expected_fallback)
+
+    # Exactly 6 in ICB2 "33" (LOO 5 >= 5): probe 3.0 must use the ICB2 pool.
+    frame6 = _mk_frame(
+        [(f"A{i}", "33", "333", float(i)) for i in range(1, 7)]
+        + [(f"B{i}", "44", "444", float(100 + i)) for i in range(1, 7)]
+    )
+    out6 = attach_pit_sector_z_features(frame6, mode="PIT_ICB")
+    probe6 = out6.filter(pl.col("issuer_id") == "A3").row(0, named=True)
+    icb2_pool6 = [float(i) for i in range(1, 7)]
+    assert probe6["sector_z_cash_conversion_cycle"] == pytest.approx(
+        _expected_loo_z(3.0, icb2_pool6)
+    )
+
+
+def test_quantiles_after_removal_rejects_less_than_two_element_pool() -> None:
+    """T2.6 fix loop F4: _quantiles_after_removal fails closed on a < 2-element pool.
+
+    With fewer than 2 elements the shortened array is empty and quantiles are
+    undefined; the old code raised a bare IndexError. The guard raises ValueError
+    with a clear message. A 2-element pool still works (the single remaining
+    element is returned for all three quantiles).
+    """
+    from finintel.ml.supervised.temporal_split import _quantiles_after_removal
+
+    with pytest.raises(ValueError):
+        _quantiles_after_removal(np.array([5.0]), 0)
+    with pytest.raises(ValueError):
+        _quantiles_after_removal(np.array([5.0]), 1)
+    with pytest.raises(ValueError):
+        _quantiles_after_removal(np.array([], dtype=np.float64), 0)
+    assert _quantiles_after_removal(np.array([1.0, 2.0]), 0) == (2.0, 2.0, 2.0)
+    assert _quantiles_after_removal(np.array([1.0, 2.0]), 1) == (1.0, 1.0, 1.0)
+
+
+def test_leave_one_out_z_raises_when_value_not_in_pool() -> None:
+    """T2.6 fix loop F5: _compute_leave_one_out_z fails closed when the value is
+    not in the pool, instead of silently returning the full-pool (self-included) z.
+
+    The branch is unreachable from all 3 call sites (the row always contributed
+    its value), but if it were ever reached the old fallback returned B-07's exact
+    failure mode. Reachable behavior is unchanged: a lone value returns None and
+    a normal leave-one-out z is still computed.
+    """
+    from finintel.ml.supervised.temporal_split import _compute_leave_one_out_z
+
+    with pytest.raises(ContractViolationError):
+        _compute_leave_one_out_z(99.0, np.array([1.0, 2.0, 3.0]))
+    assert _compute_leave_one_out_z(5.0, np.array([5.0])) is None
+    assert _compute_leave_one_out_z(5.0, np.array([1.0, 5.0, 9.0])) == pytest.approx(
+        0.0
+    )
+
+
 def test_mode_b_continuation_marks_already_distressed_without_creating_positive_onset() -> (
     None
 ):
