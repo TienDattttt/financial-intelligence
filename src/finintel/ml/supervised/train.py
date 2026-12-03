@@ -313,7 +313,9 @@ class TrainingResult:
     logit_platt_slope: float = 1.0
     logit_platt_intercept: float = 0.0
     risk_tier_cutoffs: tuple[float, float, float, float] = DEFAULT_RISK_TIER_CUTOFFS
-    temporal_validation_windows: dict[str, list[str]] = field(default_factory=dict)
+    temporal_validation_windows: dict[str, list[str] | int] = field(
+        default_factory=dict
+    )
     tt99_mrm_gate: dict[str, Any] = field(default_factory=dict)
 
 
@@ -642,6 +644,71 @@ def _build_inner_oof_folds(
     raise InsufficientModelData(
         "Insufficient purged temporal history; shuffled/grouped CV is forbidden."
     )
+
+
+def _has_observed_feature_medians(
+    frame: pl.DataFrame, features: tuple[str, ...]
+) -> bool:
+    """Return True only when every feature has at least one finite observed value.
+
+    Mirrors the ``CrossSectionalPreprocessor.fit`` requirement that every feature
+    median is observed (``unsupervised.py`` raises ``InsufficientModelData`` when
+    any median is ``None``). A frame whose training rows are all null for even
+    one feature can never be fitted, so it is not a valid stopping fold.
+    """
+    if frame.is_empty():
+        return False
+    for name in features:
+        if name not in frame.columns:
+            return False
+        if frame.filter(pl.col(name).is_finite()).height == 0:
+            return False
+    return True
+
+
+def _select_valid_stopping_folds(
+    train: pl.DataFrame,
+    y_train: NDArray[np.int8],
+    inner_folds: list[tuple[NDArray[np.intp], NDArray[np.intp]]],
+    *,
+    features: tuple[str, ...],
+    max_stopping_folds: int = 1,
+    validation: pl.DataFrame | None = None,
+) -> list[tuple[NDArray[np.intp], NDArray[np.intp]]]:
+    """Select the earliest preprocessor-valid purged temporal stopping folds.
+
+    Walks ``inner_folds`` in chronological order and keeps at most
+    ``max_stopping_folds`` folds satisfying all three conditions: (1) the
+    validation block holds both classes, (2) the training block has at least
+    one finite observed value per feature (so ``CrossSectionalPreprocessor.fit``
+    can learn medians), and (3) when ``validation is None``, at least one later
+    fold still has ``period_end_date`` at or after the stopping fold's label
+    maturity, so a calibration window survives. Never falls back to random,
+    shuffled, or grouped CV: folds that fail any condition are skipped, and an
+    empty result stays fail-closed at the caller.
+    """
+    selected: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
+    for fold_idx, (tr_idx, va_idx) in enumerate(inner_folds):
+        if len(selected) >= max_stopping_folds:
+            break
+        if np.unique(y_train[va_idx]).size != 2:
+            continue
+        if not _has_observed_feature_medians(train[tr_idx.tolist()], features):
+            continue
+        if validation is None:
+            stop_label_cutoff = train[va_idx.tolist()]["label_available_at"].max()
+            if not isinstance(stop_label_cutoff, date):
+                continue
+            has_later_calibration_fold = any(
+                train[later_va.tolist()]["period_end_date"].max()
+                >= stop_label_cutoff
+                and np.unique(y_train[later_va]).size >= 1
+                for _, later_va in inner_folds[fold_idx + 1 :]
+            )
+            if not has_later_calibration_fold:
+                continue
+        selected.append((tr_idx, va_idx))
+    return selected
 
 
 def _optimal_f2_threshold(y: NDArray[np.int8], score: NDArray[np.float64]) -> float:
@@ -1011,9 +1078,9 @@ def train_distress_model(
         raise InsufficientModelData(
             "Separate temporal early-stopping and calibration windows are required."
         )
-    stopping_folds = [
-        (tr, va) for tr, va in inner_folds if np.unique(y_train[va]).size == 2
-    ][:1]
+    stopping_folds = _select_valid_stopping_folds(
+        train, y_train, inner_folds, features=features, validation=validation
+    )
     if not stopping_folds:
         raise InsufficientModelData(
             "No temporal early-stopping window with both classes."
@@ -1045,6 +1112,8 @@ def train_distress_model(
             "Calibration must follow maturity of early-stopping labels."
         )
     temporal_windows = {
+        "early_stop_fold_count": len(stopping_valid_folds),
+        "calibration_fold_count": len(valid_inner_folds),
         "early_stopping_labels_available_at": [str(stop_label_cutoff)],
         "early_stopping": sorted(
             {
