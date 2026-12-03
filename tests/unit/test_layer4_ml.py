@@ -165,6 +165,56 @@ def test_classical_scores_exclude_noncorporate_regimes() -> None:
     assert add_classical_scores(calculate_ratios(periods)).is_empty()
 
 
+def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_expense() -> (
+    None
+):
+    """Eliminates non-monotone cliff (153.71 -> 4.85) on interest_coverage (#2 booster feature)."""
+    from finintel.ml.unsupervised import CrossSectionalPreprocessor
+
+    train = pl.DataFrame(
+        {
+            "interest_coverage": [
+                1.0,
+                2.0,
+                3.0,
+                4.0,
+                5.0,
+                200.0,
+                None,
+                None,
+                None,
+                None,
+            ],
+            "interest_coverage_flag": ["VALID"] * 6
+            + [
+                "NO_INTEREST_EXPENSE",
+                "TINY_DENOMINATOR",
+                "TINY_DENOMINATOR",
+                "TINY_DENOMINATOR",
+            ],
+            "ebit_ttm": [1.0] * 8 + [-1.0, None],
+            "roa": [0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.2],
+            "icb_code_level2": ["A", "A", "A", "B", "B", "B", "A", "A", "A", "A"],
+            "accounting_regime": ["CORPORATE"] * 10,
+        }
+    )
+    processor = CrossSectionalPreprocessor(("interest_coverage", "roa")).fit(train)
+    raw = processor.impute(train)
+    # p95 of [1, 2, 3, 4, 5, 200] is 151.25, so the favorable cap (30.0) binds.
+    no_interest = raw["interest_coverage"][6]
+    tiny_profitable = raw["interest_coverage"][7]
+    assert tiny_profitable == no_interest
+    assert no_interest == pytest.approx(30.0)
+    assert raw["interest_coverage_missing"][6] == 0.0
+    assert raw["interest_coverage_missing"][7] == 0.0
+    # Loss-making (ebit_ttm <= 0) and null-ebit TINY_DENOMINATOR rows must NOT
+    # receive the favorable cap: they stay missing and impute to a median below it.
+    assert raw["interest_coverage"][8] < 30.0
+    assert raw["interest_coverage_missing"][8] == 1.0
+    assert raw["interest_coverage"][9] < 30.0
+    assert raw["interest_coverage_missing"][9] == 1.0
+
+
 def test_preprocessor_uses_only_training_statistics() -> None:
     from finintel.ml.unsupervised import CrossSectionalPreprocessor
 
