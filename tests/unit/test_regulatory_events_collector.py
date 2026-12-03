@@ -1086,3 +1086,60 @@ def test_exclusions_block_ceo_personal_ban_remediation_plan_and_fulltime_restore
         "CONTROL",
         is_continuation=True,
     )
+
+
+def test_orphan_duy_tri_becomes_continuation_and_does_not_create_first_entry() -> None:
+    """T1.2: an orphan 'duy trì' notice is a left-censored CONTINUATION, not a FIRST_ENTRY onset."""
+    sha = "c" * 64
+    cands = [
+        RawHeadlineCandidate(
+            issuer_id="ABC",
+            ticker="ABC",
+            event_date=date(2022, 5, 1),
+            raw_headline="ABC: Duy trì diện hạn chế giao dịch",
+            source_provider="vietcap_iq",
+            source_url="https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=ABC",
+            payload_sha256=sha,
+        ),
+        RawHeadlineCandidate(
+            issuer_id="ABC",
+            ticker="ABC",
+            event_date=date(2022, 8, 1),
+            raw_headline="ABC: Quyết định đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch",
+            source_provider="vietcap_iq",
+            source_url="https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=ABC",
+            payload_sha256=sha,
+        ),
+    ]
+    df = build_regulatory_events_table(cands, exchange_by_issuer={"ABC": "HOSE"})
+    assert df.height == 1
+    row = df.row(0, named=True)
+    assert row["event_stage"] == "CONTINUATION"
+    assert row["event_type"] == "TRADING_RESTRICTION"
+    assert row["resolution_date"] == date(2022, 8, 1)
+
+
+def test_dedup_daily_prefers_entry_over_continuation_same_day() -> None:
+    """T1.2 Step 3: same-day dedup keeps the genuine entry, never the continuation restatement."""
+    sha = "d" * 64
+
+    def _cand(headline: str) -> RawHeadlineCandidate:
+        return RawHeadlineCandidate(
+            issuer_id="ABC",
+            ticker="ABC",
+            event_date=date(2022, 5, 1),
+            raw_headline=headline,
+            source_provider="vietcap_iq",
+            source_url="https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=ABC",
+            payload_sha256=sha,
+        )
+
+    entry = _cand("ABC: Quyết định đưa cổ phiếu vào diện hạn chế giao dịch")
+    continuation = _cand("ABC: Duy trì diện hạn chế giao dịch")
+    # Both orders: the entry must win so the onset is not silently lost.
+    for cands in ([continuation, entry], [entry, continuation]):
+        df = build_regulatory_events_table(cands, exchange_by_issuer={"ABC": "HOSE"})
+        assert df.height == 1
+        row = df.row(0, named=True)
+        assert row["event_stage"] == "FIRST_ENTRY"
+        assert row["event_type"] == "TRADING_RESTRICTION"

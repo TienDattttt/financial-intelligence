@@ -1206,7 +1206,16 @@ def build_regulatory_events_table(
                 dedup_daily[dkey] = (cand, cls)
             else:
                 _, prev_cls = existing
-                if cls.is_official_decision and not prev_cls.is_official_decision:
+                if prev_cls.is_continuation and not cls.is_continuation:
+                    # A genuine entry on the same day is the onset: a
+                    # continuation restatement must not displace it, or the
+                    # onset would be silently lost (T1.2).
+                    dedup_daily[dkey] = (cand, cls)
+                elif (
+                    cls.is_continuation == prev_cls.is_continuation
+                    and cls.is_official_decision
+                    and not prev_cls.is_official_decision
+                ):
                     dedup_daily[dkey] = (cand, cls)
 
         ordered = sorted(
@@ -1255,12 +1264,15 @@ def build_regulatory_events_table(
                 ]
                 continue
 
-            # Determine FIRST_ENTRY vs ESCALATION before closing prior states on FORCED_DELISTING
+            # Determine FIRST_ENTRY vs ESCALATION vs CONTINUATION before closing
+            # prior states on FORCED_DELISTING. An orphan continuation
+            # ("duy trì" / "giữ nguyên" with no open state) is left-censored:
+            # it opens an active interval but creates NO onset label (T1.2).
             stage = (
                 "ESCALATION"
                 if _has_active_distress(cand.event_date, same_day_counts=True)
                 or _has_active_distress(cls.effective_from, same_day_counts=True)
-                else "FIRST_ENTRY"
+                else ("CONTINUATION" if cls.is_continuation else "FIRST_ENTRY")
             )
 
             # If FORCED_DELISTING occurs, close prior listing-board CONTROL/TRADING_RESTRICTION/SUSPENSION
