@@ -211,6 +211,8 @@ ML_SCORES_SCHEMA = pl.Schema(
         "distress_risk_score": pl.Float64,
         "calibrated_distress_prob": pl.Float64,
         "pd_display_suppressed": pl.Boolean,
+        # PIT active regulatory distress at filing availability date a_t (_period_available_at);
+        # matches Mode B already_distressed_at_t 1:1 (GATE-ML-2 / H-05 / Ruling R10).
         "active_regulatory_distress": pl.Boolean,
         "risk_tier": pl.String,
         "risk_market_percentile": pl.Float64,

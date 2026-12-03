@@ -5290,8 +5290,137 @@ def test_select_champion_model_all_branches_and_fail_closed() -> None:
             _wf_report(delta_pr=0.04, ci_pr=[0.01, 0.07]),
             min_practical_delta=bool_delta,
         )
+    np_bool_delta: Any = np.bool_(True)
+    with pytest.raises(ContractViolationError):
+        select_champion_model(
+            _wf_report(delta_pr=0.04, ci_pr=[0.01, 0.07]),
+            min_practical_delta=np_bool_delta,
+        )
     with pytest.raises(ContractViolationError):
         select_champion_model(_wf_report(delta_pr=0.03, ci_pr=[0.05, 0.01]))
+
+    # 6. F4 + F5: NumPy Real / ndarray inputs, p_value [0,1] validation, and exact boundary mutants
+    np_win = select_champion_model(
+        {
+            "paired_oos_comparisons": {
+                "XGBoost_vs_Logit": {
+                    "delta_point": {
+                        "pr_auc": np.float32(0.035),
+                        "roc_auc": np.float32(0.012),
+                    },
+                    "delta_ci95": {
+                        "pr_auc": np.array([0.010, 0.060], dtype=np.float32),
+                    },
+                    "p_value_two_sided": {"pr_auc": np.float32(0.01)},
+                }
+            },
+            "pooled_oos_cluster_bootstrap": {
+                "XGBoost": {"point": {"f2_score": np.float32(0.40)}},
+                "Baseline_2_Logit": {"point": {"f2_score": np.float32(0.32)}},
+            },
+        },
+        min_practical_delta=np.float32(0.01),
+    )
+    assert np_win["status"] == "XGB_WINS"
+    assert np_win["selected_model"] == "XGBoost"
+    assert np_win["delta_pr_auc_point"] == pytest.approx(0.035, abs=1e-6)
+    assert np_win["delta_pr_auc_ci95"] == pytest.approx([0.010, 0.060], abs=1e-6)
+
+    # Boolean ndarray CI fails closed to INSUFFICIENT_EVIDENCE (never coerced to [0.0, 1.0])
+    np_bool_ci = select_champion_model(
+        {
+            "paired_oos_comparisons": {
+                "XGBoost_vs_Logit": {
+                    "delta_point": {"pr_auc": 0.04},
+                    "delta_ci95": {"pr_auc": np.array([False, True])},
+                    "p_value_two_sided": {"pr_auc": 0.02},
+                }
+            }
+        }
+    )
+    assert np_bool_ci["status"] == "INSUFFICIENT_EVIDENCE"
+
+    # Out-of-range p_value_two_sided raises ContractViolationError
+    for bad_p in (-0.01, 1.0001):
+        with pytest.raises(ContractViolationError, match="p_value_two_sided"):
+            select_champion_model(
+                _wf_report(delta_pr=0.04, ci_pr=[0.01, 0.07], p_pr=bad_p)
+            )
+
+    # Exact CI zero-boundary mutants: lo == 0.0 and hi == 0.0 MUST be STATISTICAL_TIE
+    lo_zero = select_champion_model(
+        _wf_report(delta_pr=0.025, ci_pr=[0.0, 0.050], delta_roc=0.01, xgb_f2=0.35, logit_f2=0.30)
+    )
+    assert lo_zero["status"] == "STATISTICAL_TIE"
+    hi_zero = select_champion_model(
+        _wf_report(delta_pr=-0.025, ci_pr=[-0.050, 0.0], delta_roc=-0.01, xgb_f2=0.30, logit_f2=0.35)
+    )
+    assert hi_zero["status"] == "STATISTICAL_TIE"
+
+    # Exact practical-threshold equality mutants: delta == +/-min_practical_delta MUST win
+    eq_xgb = select_champion_model(
+        _wf_report(delta_pr=0.01, ci_pr=[0.002, 0.020])
+    )
+    assert eq_xgb["status"] == "XGB_WINS"
+    eq_logit = select_champion_model(
+        _wf_report(delta_pr=-0.01, ci_pr=[-0.020, -0.002])
+    )
+    assert eq_logit["status"] == "LOGIT_WINS"
+
+    # Negative CI strictly < 0 but |delta| < min_practical_delta -> STATISTICAL_TIE
+    neg_below_prac = select_champion_model(
+        _wf_report(delta_pr=-0.005, ci_pr=[-0.009, -0.001], delta_roc=-0.01, xgb_f2=0.30, logit_f2=0.35)
+    )
+    assert neg_below_prac["status"] == "STATISTICAL_TIE"
+    assert "practical" in neg_below_prac["rationale"].lower()
+
+    # min_practical_delta == 0.0 accepted, and delta_pr == 0.0 NEVER declares a winner
+    zero_min_win = select_champion_model(
+        _wf_report(delta_pr=0.002, ci_pr=[0.001, 0.004]),
+        min_practical_delta=0.0,
+    )
+    assert zero_min_win["status"] == "XGB_WINS"
+    zero_delta_tie = select_champion_model(
+        _wf_report(delta_pr=0.0, ci_pr=[0.001, 0.004]),
+        min_practical_delta=0.0,
+    )
+    assert zero_delta_tie["status"] == "STATISTICAL_TIE"
+    zero_delta_neg_ci = select_champion_model(
+        _wf_report(delta_pr=0.0, ci_pr=[-0.004, -0.001]),
+        min_practical_delta=0.0,
+    )
+    assert zero_delta_neg_ci["status"] == "STATISTICAL_TIE"
+
+    # Tie-break branch distinction & edge mutants
+    assert "Secondary tie-break selects XGBoost" in tie_xgb["rationale"]
+    assert "mixed or unavailable" not in tie_xgb["rationale"]
+    assert "mixed or unavailable" in tie_mixed["rationale"]
+
+    tie_roc_neg_f2_none = select_champion_model(
+        _wf_report(
+            delta_pr=-0.002,
+            ci_pr=[-0.02, 0.02],
+            delta_roc=-0.01,
+            xgb_f2=None,
+            logit_f2=0.30,
+        )
+    )
+    assert tie_roc_neg_f2_none["status"] == "STATISTICAL_TIE"
+    assert tie_roc_neg_f2_none["selected_model"] == "XGBoost"
+    assert "mixed or unavailable" in tie_roc_neg_f2_none["rationale"]
+
+    tie_roc_zero_f2_neg = select_champion_model(
+        _wf_report(
+            delta_pr=-0.002,
+            ci_pr=[-0.02, 0.02],
+            delta_roc=0.0,
+            xgb_f2=0.25,
+            logit_f2=0.35,
+        )
+    )
+    assert tie_roc_zero_f2_neg["status"] == "STATISTICAL_TIE"
+    assert tie_roc_zero_f2_neg["selected_model"] == "XGBoost"
+    assert "mixed or unavailable" in tie_roc_zero_f2_neg["rationale"]
 
 
 def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> None:
@@ -5459,6 +5588,84 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
     assert out_custom["active_regulatory_distress"].to_list() == out[
         "active_regulatory_distress"
     ].to_list()
+
+    # F5 edge/boundary mutants: empty regulatory_events, null issuer_id,
+    # event_date == as_of, resolution_date == as_of, and 1 resolved + 1 active at same a_t
+    empty_reg_out = attach_active_regulatory_distress(
+        frame, reg_events.head(0), as_of=as_of
+    )
+    assert empty_reg_out["active_regulatory_distress"].to_list() == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        None,  # r5 has null availability -> still None
+        False,
+        False,
+        False,
+        False,
+    ]
+
+    boundary_events = pl.DataFrame(
+        [
+            # Event announced on exact as_of boundary
+            {
+                "issuer_id": "BND_EV",
+                "event_date": as_of,
+                "effective_from": as_of,
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            # Event resolved on exact as_of boundary
+            {
+                "issuer_id": "BND_RES",
+                "event_date": date(2024, 1, 1),
+                "effective_from": date(2024, 1, 1),
+                "resolution_date": as_of,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            # Multi-event issuer: 1 resolved before a_t + 1 active at a_t -> MUST be True
+            {
+                "issuer_id": "MULTI",
+                "event_date": date(2023, 1, 1),
+                "effective_from": date(2023, 1, 1),
+                "resolution_date": date(2023, 6, 1),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            {
+                "issuer_id": "MULTI",
+                "event_date": date(2024, 1, 1),
+                "effective_from": date(2024, 1, 1),
+                "resolution_date": None,
+                "event_type": "TRADING_RESTRICTION",
+                "event_stage": "CONTINUATION",
+            },
+        ],
+        schema=events_schema,
+    )
+    boundary_frame = pl.DataFrame(
+        [
+            {"issuer_id": None, "_period_available_at": as_of},
+            {"issuer_id": "BND_EV", "_period_available_at": as_of},
+            {"issuer_id": "BND_RES", "_period_available_at": as_of},
+            {"issuer_id": "MULTI", "_period_available_at": date(2024, 6, 1)},
+        ],
+        schema={"issuer_id": pl.String, "_period_available_at": pl.Date},
+    )
+    boundary_out = attach_active_regulatory_distress(
+        boundary_frame, boundary_events, as_of=as_of
+    )
+    assert boundary_out.height == 4
+    assert boundary_out["active_regulatory_distress"].to_list() == [
+        None,
+        True,
+        False,
+        True,
+    ]
 
     # DRY parity with build_distress_targets(..., mode="REGULATORY_DISTRESS")
     panel = pl.DataFrame(

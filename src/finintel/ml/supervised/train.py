@@ -19,6 +19,7 @@ Verified Sources:
 from __future__ import annotations
 
 import math
+import numbers
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -2186,22 +2187,35 @@ def cluster_bootstrap_metrics(
 
 _PAIRED_DELTA_METRIC_KEYS: tuple[str, ...] = ("pr_auc", "roc_auc", "brier_score")
 PAIRED_DELTA_PRACTICAL_MIN: float = 0.01
+_EXPLAINABILITY_ADVANTAGE_LABEL: str = "XGBoost_exact_TreeSHAP_vs_Logit_linear"
 
 
 def _finite_float_or_none(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, (bool, np.bool_)):
         return None
-    if isinstance(value, (int, float)):
+    if isinstance(value, numbers.Real):
         fval = float(value)
         return fval if math.isfinite(fval) else None
     return None
 
 
 def _extract_ci95_pair(raw: object) -> tuple[float, float] | None:
-    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 2:
+    if isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or raw.shape[0] != 2:
+            return None
+        lo_raw: object = raw[0]
+        hi_raw: object = raw[1]
+    elif (
+        isinstance(raw, (str, bytes))
+        or not isinstance(raw, Sequence)
+        or len(raw) != 2
+    ):
         return None
-    lo = _finite_float_or_none(raw[0])
-    hi = _finite_float_or_none(raw[1])
+    else:
+        lo_raw = raw[0]
+        hi_raw = raw[1]
+    lo = _finite_float_or_none(lo_raw)
+    hi = _finite_float_or_none(hi_raw)
     if lo is None or hi is None:
         return None
     if lo > hi:
@@ -2224,6 +2238,114 @@ def _extract_pooled_f2(
     return _finite_float_or_none(point.get("f2_score"))
 
 
+def _build_selection_decision(
+    *,
+    status: str,
+    selected_model: str,
+    baseline_challenger: str,
+    min_practical_delta: float,
+    delta_pr_auc_point: float | None,
+    delta_pr_auc_ci95: list[float] | None,
+    p_value_two_sided: float | None,
+    tie_break_metrics: dict[str, Any],
+    rationale: str,
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "selected_model": selected_model,
+        "baseline_challenger": baseline_challenger,
+        "min_practical_delta": min_practical_delta,
+        "delta_pr_auc_point": delta_pr_auc_point,
+        "delta_pr_auc_ci95": delta_pr_auc_ci95,
+        "p_value_two_sided": p_value_two_sided,
+        "tie_break_metrics": tie_break_metrics,
+        "rationale": rationale,
+    }
+
+
+def _resolve_statistical_tie(
+    *,
+    delta_pr: float,
+    lo: float,
+    hi: float,
+    practical_min: float,
+    challenger: str,
+    delta_point_map: Mapping[str, Any],
+    pooled: Mapping[str, Any],
+) -> tuple[str, dict[str, Any], str]:
+    ci_includes_zero = lo <= 0.0 <= hi
+    below_practical = abs(delta_pr) < practical_min
+    tie_reasons: list[str] = []
+    if ci_includes_zero:
+        tie_reasons.append(f"95% CI [{lo:+.4f}, {hi:+.4f}] includes 0.0")
+    if below_practical:
+        tie_reasons.append(
+            f"|delta_pr_auc|={abs(delta_pr):.4f} is below practical threshold {practical_min:.4f}"
+        )
+    if not tie_reasons:
+        tie_reasons.append(
+            f"delta={delta_pr:+.4f} and 95% CI [{lo:+.4f}, {hi:+.4f}] do not satisfy "
+            f"a directional win beyond practical threshold {practical_min:.4f}"
+        )
+    tie_reason_text = "; ".join(tie_reasons)
+
+    delta_roc = _finite_float_or_none(delta_point_map.get("roc_auc"))
+    xgb_f2 = _extract_pooled_f2(pooled, "XGBoost")
+    logit_f2 = _extract_pooled_f2(pooled, challenger)
+    delta_f2 = (
+        float(xgb_f2 - logit_f2)
+        if xgb_f2 is not None and logit_f2 is not None
+        else None
+    )
+    tie_break_metrics: dict[str, Any] = {
+        "delta_roc_auc_point": delta_roc,
+        "xgb_f2": xgb_f2,
+        "logit_f2": logit_f2,
+        "delta_f2": delta_f2,
+        "explainability_advantage": _EXPLAINABILITY_ADVANTAGE_LABEL,
+    }
+
+    if (
+        delta_roc is not None
+        and delta_roc > 0.0
+        and (delta_f2 is None or delta_f2 >= 0.0)
+    ):
+        selected_model = "XGBoost"
+        tie_detail = (
+            f"Secondary tie-break selects XGBoost (delta_roc_auc={delta_roc:+.4f} > 0"
+            + (
+                f", delta_f2={delta_f2:+.4f} >= 0"
+                if delta_f2 is not None
+                else ", F2 unavailable"
+            )
+            + ", exact TreeSHAP explainability advantage)."
+        )
+    elif (
+        delta_roc is not None
+        and delta_roc < 0.0
+        and delta_f2 is not None
+        and delta_f2 < 0.0
+    ):
+        selected_model = challenger
+        tie_detail = (
+            f"Secondary tie-break selects {challenger} "
+            f"(delta_roc_auc={delta_roc:+.4f} < 0 and delta_f2={delta_f2:+.4f} < 0); "
+            "requires Human Partner Ask-First approval per Spec V1 §7 before switching production."
+        )
+    else:
+        selected_model = "XGBoost"
+        tie_detail = (
+            "Secondary tie-break metrics are mixed or unavailable; retaining incumbent "
+            "XGBoost pending Human Partner Ask-First approval per Spec V1 §7, citing "
+            f"exact TreeSHAP explainability ({_EXPLAINABILITY_ADVANTAGE_LABEL})."
+        )
+
+    rationale = (
+        f"Statistical tie on pooled OOS PR-AUC ({tie_reason_text}). {tie_detail}"
+    )
+    return selected_model, tie_break_metrics, rationale
+
+
 def select_champion_model(
     walk_forward_report: Mapping[str, Any],
     *,
@@ -2233,8 +2355,8 @@ def select_champion_model(
 
     Compares ``XGBoost`` against ``Baseline_2_Logit`` using
     ``walk_forward_report["paired_oos_comparisons"]["XGBoost_vs_Logit"]``:
-    1. ``XGB_WINS``: ``lo > 0.0`` and ``delta >= min_practical_delta``.
-    2. ``LOGIT_WINS``: ``hi < 0.0`` and ``delta <= -min_practical_delta``.
+    1. ``XGB_WINS``: ``lo > 0.0``, ``delta > 0.0``, and ``delta >= min_practical_delta``.
+    2. ``LOGIT_WINS``: ``hi < 0.0``, ``delta < 0.0``, and ``delta <= -min_practical_delta``.
     3. ``STATISTICAL_TIE``: CI includes ``0.0`` or ``|delta| < min_practical_delta``;
        breaks ties deterministically via secondary ROC-AUC, pooled F2, and exact
        TreeSHAP explainability (retaining incumbent ``XGBoost`` pending Human Partner
@@ -2247,8 +2369,8 @@ def select_champion_model(
             "select_champion_model requires walk_forward_report to be a mapping."
         )
     if (
-        isinstance(min_practical_delta, bool)
-        or not isinstance(min_practical_delta, (int, float))
+        isinstance(min_practical_delta, (bool, np.bool_))
+        or not isinstance(min_practical_delta, numbers.Real)
         or not math.isfinite(float(min_practical_delta))
         or float(min_practical_delta) < 0.0
     ):
@@ -2297,139 +2419,84 @@ def select_champion_model(
                 missing_parts.append("finite delta_point['pr_auc']")
             if ci_pr is None:
                 missing_parts.append("finite delta_ci95['pr_auc']")
-        return {
-            "status": "INSUFFICIENT_EVIDENCE",
-            "selected_model": "XGBoost",
-            "baseline_challenger": challenger,
-            "min_practical_delta": practical_min,
-            "delta_pr_auc_point": None,
-            "delta_pr_auc_ci95": None,
-            "p_value_two_sided": None,
-            "tie_break_metrics": {},
-            "rationale": (
+        return _build_selection_decision(
+            status="INSUFFICIENT_EVIDENCE",
+            selected_model="XGBoost",
+            baseline_challenger=challenger,
+            min_practical_delta=practical_min,
+            delta_pr_auc_point=None,
+            delta_pr_auc_ci95=None,
+            p_value_two_sided=None,
+            tie_break_metrics={},
+            rationale=(
                 "Paired issuer-clustered bootstrap comparison unavailable "
                 f"(missing {', '.join(missing_parts)}); retaining incumbent "
                 "'XGBoost' as fail-closed fallback pending sufficient OOS evidence."
             ),
-        }
+        )
 
     lo, hi = ci_pr
     p_val = _finite_float_or_none(p_value_map.get("pr_auc"))
+    if p_val is not None and not (0.0 <= p_val <= 1.0):
+        raise ContractViolationError(
+            f"Paired delta p_value_two_sided must lie in [0.0, 1.0], got {p_val}."
+        )
 
-    if lo > 0.0 and delta_pr >= practical_min:
-        return {
-            "status": "XGB_WINS",
-            "selected_model": "XGBoost",
-            "baseline_challenger": challenger,
-            "min_practical_delta": practical_min,
-            "delta_pr_auc_point": delta_pr,
-            "delta_pr_auc_ci95": [lo, hi],
-            "p_value_two_sided": p_val,
-            "tie_break_metrics": {},
-            "rationale": (
+    if lo > 0.0 and delta_pr > 0.0 and delta_pr >= practical_min:
+        return _build_selection_decision(
+            status="XGB_WINS",
+            selected_model="XGBoost",
+            baseline_challenger=challenger,
+            min_practical_delta=practical_min,
+            delta_pr_auc_point=delta_pr,
+            delta_pr_auc_ci95=[lo, hi],
+            p_value_two_sided=p_val,
+            tie_break_metrics={},
+            rationale=(
                 f"XGBoost outperforms {challenger} on pooled OOS PR-AUC "
                 f"(delta={delta_pr:+.4f}, 95% CI=[{lo:+.4f}, {hi:+.4f}] strictly > 0.0 "
                 f"and >= practical threshold {practical_min:.4f})."
             ),
-        }
+        )
 
-    if hi < 0.0 and delta_pr <= -practical_min:
-        return {
-            "status": "LOGIT_WINS",
-            "selected_model": challenger,
-            "baseline_challenger": challenger,
-            "min_practical_delta": practical_min,
-            "delta_pr_auc_point": delta_pr,
-            "delta_pr_auc_ci95": [lo, hi],
-            "p_value_two_sided": p_val,
-            "tie_break_metrics": {},
-            "rationale": (
+    if hi < 0.0 and delta_pr < 0.0 and delta_pr <= -practical_min:
+        return _build_selection_decision(
+            status="LOGIT_WINS",
+            selected_model=challenger,
+            baseline_challenger=challenger,
+            min_practical_delta=practical_min,
+            delta_pr_auc_point=delta_pr,
+            delta_pr_auc_ci95=[lo, hi],
+            p_value_two_sided=p_val,
+            tie_break_metrics={},
+            rationale=(
                 f"{challenger} outperforms XGBoost on pooled OOS PR-AUC "
                 f"(delta={delta_pr:+.4f}, 95% CI=[{lo:+.4f}, {hi:+.4f}] strictly < 0.0 "
                 f"and <= -{practical_min:.4f}); requires Human Partner Ask-First approval "
                 "per Spec V1 §7 before switching production serving model."
             ),
-        }
-
-    # STATISTICAL_TIE: CI includes 0.0 and/or |delta_pr| < practical_min
-    ci_includes_zero = lo <= 0.0 <= hi
-    below_practical = abs(delta_pr) < practical_min
-    tie_reasons: list[str] = []
-    if ci_includes_zero:
-        tie_reasons.append(f"95% CI [{lo:+.4f}, {hi:+.4f}] includes 0.0")
-    if below_practical:
-        tie_reasons.append(
-            f"|delta_pr_auc|={abs(delta_pr):.4f} is below practical threshold {practical_min:.4f}"
         )
-    if not tie_reasons:
-        tie_reasons.append(
-            f"delta={delta_pr:+.4f} and 95% CI [{lo:+.4f}, {hi:+.4f}] do not satisfy "
-            f"a directional win beyond practical threshold {practical_min:.4f}"
-        )
-    tie_reason_text = "; ".join(tie_reasons)
 
-    delta_roc = _finite_float_or_none(delta_point_map.get("roc_auc"))
-    xgb_f2 = _extract_pooled_f2(pooled, "XGBoost")
-    logit_f2 = _extract_pooled_f2(pooled, challenger)
-    delta_f2 = (
-        float(xgb_f2 - logit_f2)
-        if xgb_f2 is not None and logit_f2 is not None
-        else None
+    selected_model, tie_break_metrics, rationale = _resolve_statistical_tie(
+        delta_pr=delta_pr,
+        lo=lo,
+        hi=hi,
+        practical_min=practical_min,
+        challenger=challenger,
+        delta_point_map=delta_point_map,
+        pooled=pooled,
     )
-    tie_break_metrics: dict[str, Any] = {
-        "delta_roc_auc_point": delta_roc,
-        "xgb_f2": xgb_f2,
-        "logit_f2": logit_f2,
-        "delta_f2": delta_f2,
-        "explainability_advantage": "XGBoost_exact_TreeSHAP_vs_Logit_linear",
-    }
-
-    if (
-        delta_roc is not None
-        and delta_roc > 0.0
-        and (delta_f2 is None or delta_f2 >= 0.0)
-    ):
-        selected_model = "XGBoost"
-        tie_detail = (
-            f"Secondary tie-break selects XGBoost (delta_roc_auc={delta_roc:+.4f} > 0"
-            + (
-                f", delta_f2={delta_f2:+.4f} >= 0"
-                if delta_f2 is not None
-                else ", F2 unavailable"
-            )
-            + ", exact TreeSHAP explainability advantage)."
-        )
-    elif (
-        delta_roc is not None
-        and delta_roc < 0.0
-        and delta_f2 is not None
-        and delta_f2 < 0.0
-    ):
-        selected_model = challenger
-        tie_detail = (
-            f"Secondary tie-break selects {challenger} "
-            f"(delta_roc_auc={delta_roc:+.4f} < 0 and delta_f2={delta_f2:+.4f} < 0); "
-            "requires Human Partner Ask-First approval per Spec V1 §7 before switching production."
-        )
-    else:
-        selected_model = "XGBoost"
-        tie_detail = (
-            "Secondary tie-break metrics are mixed or unavailable; retaining incumbent "
-            "XGBoost pending Human Partner Ask-First approval per Spec V1 §7, citing "
-            "exact TreeSHAP explainability (XGBoost_exact_TreeSHAP_vs_Logit_linear)."
-        )
-
-    return {
-        "status": "STATISTICAL_TIE",
-        "selected_model": selected_model,
-        "baseline_challenger": challenger,
-        "min_practical_delta": practical_min,
-        "delta_pr_auc_point": delta_pr,
-        "delta_pr_auc_ci95": [lo, hi],
-        "p_value_two_sided": p_val,
-        "tie_break_metrics": tie_break_metrics,
-        "rationale": f"Statistical tie on pooled OOS PR-AUC ({tie_reason_text}). {tie_detail}",
-    }
+    return _build_selection_decision(
+        status="STATISTICAL_TIE",
+        selected_model=selected_model,
+        baseline_challenger=challenger,
+        min_practical_delta=practical_min,
+        delta_pr_auc_point=delta_pr,
+        delta_pr_auc_ci95=[lo, hi],
+        p_value_two_sided=p_val,
+        tie_break_metrics=tie_break_metrics,
+        rationale=rationale,
+    )
 
 
 def paired_cluster_bootstrap_delta(

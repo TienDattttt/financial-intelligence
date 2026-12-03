@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 import re
 from datetime import date
 from typing import Any, Literal
@@ -285,14 +286,24 @@ class ModelSelectionDecisionItem(BaseModel):
     tie_break_metrics: dict[str, Any] = Field(default_factory=dict)
     rationale: str
 
-    @field_validator("delta_pr_auc_ci95")
+    @field_validator("delta_pr_auc_ci95", mode="before")
     @classmethod
-    def _validate_delta_ci95(cls, value: list[float] | None) -> list[float] | None:
+    def _validate_delta_ci95(cls, value: object) -> list[float] | None:
         if value is None:
             return None
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise ValueError("delta_pr_auc_ci95 must be a two-element list or tuple.")
         if len(value) != 2:
             raise ValueError("delta_pr_auc_ci95 must contain exactly two bounds.")
-        lo, hi = float(value[0]), float(value[1])
+        lo_raw, hi_raw = value[0], value[1]
+        if (
+            isinstance(lo_raw, bool)
+            or isinstance(hi_raw, bool)
+            or not isinstance(lo_raw, numbers.Real)
+            or not isinstance(hi_raw, numbers.Real)
+        ):
+            raise ValueError("delta_pr_auc_ci95 bounds must be finite non-bool numbers.")
+        lo, hi = float(lo_raw), float(hi_raw)
         if not (math.isfinite(lo) and math.isfinite(hi)):
             raise ValueError("delta_pr_auc_ci95 bounds must be finite.")
         if lo > hi:

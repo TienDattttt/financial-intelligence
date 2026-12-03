@@ -486,6 +486,28 @@ def _resolve_ml_config(
         else None
     )
 
+    if effective_mode == "disabled":
+        return MLTransformConfig(
+            enabled=False,
+            mode="disabled",
+            model_artifact_dir=artifact_dir,
+            model_run_id=model_run_id,
+            target_mode=effective_target_mode,
+        )
+
+    regulatory_events_df: pl.DataFrame | None = None
+    if config.regulatory_events_path is not None:
+        reg_path = _resolve_confined_regulatory_events_path(
+            config.regulatory_events_path, paths
+        )
+        try:
+            raw_reg = pl.read_parquet(reg_path)
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "PublishMartsConfig.regulatory_events_path must point to a readable Parquet file."
+            ) from exc
+        regulatory_events_df = validate_regulatory_events(raw_reg)
+
     if effective_mode != "retrain":
         return MLTransformConfig(
             enabled=False,
@@ -493,6 +515,7 @@ def _resolve_ml_config(
             model_artifact_dir=artifact_dir,
             model_run_id=model_run_id,
             target_mode=effective_target_mode,
+            regulatory_events=regulatory_events_df,
         )
     val_start: date | None = None
     test_start: date | None = None
@@ -510,19 +533,6 @@ def _resolve_ml_config(
             raise ContractViolationError(
                 "PublishMartsConfig.ml_test_start must be YYYY-MM-DD."
             ) from exc
-
-    regulatory_events_df: pl.DataFrame | None = None
-    if config.regulatory_events_path is not None:
-        reg_path = _resolve_confined_regulatory_events_path(
-            config.regulatory_events_path, paths
-        )
-        try:
-            raw_reg = pl.read_parquet(reg_path)
-        except (OSError, pl.exceptions.PolarsError) as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.regulatory_events_path must point to a readable Parquet file."
-            ) from exc
-        regulatory_events_df = validate_regulatory_events(raw_reg)
 
     if effective_target_mode == "REGULATORY_DISTRESS" and regulatory_events_df is None:
         raise ContractViolationError(
