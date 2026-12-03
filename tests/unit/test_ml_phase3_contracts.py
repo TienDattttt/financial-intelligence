@@ -316,7 +316,10 @@ def _make_temporal_training_frame_with_early_null_block(
                     value = base + (pos_delta if distressed else 0.0) + jitter
                     row[name] = value
             rows.append(row)
-    return pl.DataFrame(rows)
+    # Infer the schema from every row: a long leading all-null block (e.g. a
+    # feature observed only on the final period) must not make Polars infer a
+    # Null dtype from the first 100 rows and then reject the first float.
+    return pl.DataFrame(rows, infer_schema_length=len(rows))
 
 
 def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallback() -> None:
@@ -344,14 +347,48 @@ def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallbac
     assert result.temporal_validation_windows["calibration_fold_count"] >= 1
 
 
-def test_stopping_fold_raises_when_all_blocks_missing_feature() -> None:
-    """Fail-closed: no stopping fold exists when every block lacks one feature."""
+def test_preprocessor_raises_when_feature_missing_from_full_train() -> None:
+    """Guard: full-train preprocessor fit raises when a feature is missing everywhere.
+
+    This test guards ``CrossSectionalPreprocessor.fit`` on the full frame, NOT
+    the stopping-fold selector: ``roa`` is ``None`` on every row, so ``fit``
+    raises before stopping-fold selection is ever reached. It passes on both
+    sides of the T0.1 fix and must not be mistaken for a selector test.
+    """
     train = _make_temporal_training_frame_with_early_null_block(
         early_null_features=("roa",),
         n_early_dates=12,
         n_valid_dates=0,
     )
     with pytest.raises(InsufficientModelData):
+        train_distress_model(
+            train,
+            validation=None,
+            features=SECTOR_ADJUSTED_FEATURES,
+            min_unique_positive_issuers=2,
+        )
+
+
+def test_stopping_fold_raises_when_no_valid_stopping_fold_exists() -> None:
+    """Fail-closed: selector's empty-selection raise is exercised, not the fit raise.
+
+    ``roa`` is observed ONLY on the final period's rows (2023-12-31), so the
+    full-train preprocessor fit succeeds (medians exist), but no inner fold's
+    training block ever contains the final period -- ``tr`` blocks only hold
+    rows strictly before each ``va`` block -- so every fold fails condition
+    (2) and ``_select_valid_stopping_folds`` returns ``[]``. The caller must
+    then raise exactly ``"No temporal early-stopping window with both
+    classes."`` (``train.py:1086``), discriminated from the old
+    ``"No valid purged temporal early-stopping window."`` message.
+    """
+    train = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=("roa",),
+        n_early_dates=23,
+        n_valid_dates=1,
+    )
+    with pytest.raises(
+        InsufficientModelData, match="No temporal early-stopping window"
+    ):
         train_distress_model(
             train,
             validation=None,
