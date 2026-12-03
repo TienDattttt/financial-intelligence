@@ -2499,6 +2499,194 @@ def test_p1_2_walk_forward_uses_per_fold_pit_cutoffs_without_lookahead(
     assert rel["is_monotone_non_decreasing"] is True
 
 
+def test_t1_5_walk_forward_wiring_reports_per_event_type_recall_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T1.5 Fix 1 (B-I1): the WF wiring must report per-event-type recall values.
+
+    Same stubbed-WF harness as P1-2, but with a NON-None regulatory_events
+    ledger: the 2021 test fold holds two positive onsets (A2 CONTROL,
+    A3 SUSPENSION, both attributed inside the 365-day window). The per-year
+    value must equal a direct evaluate_per_event_type_recall call on the
+    same fold (same trained, same prepared test fold, same ledger), with the
+    per-type values pinned — not just key presence (R4 precedent). Deleting
+    the wiring at train.py:2104-2108 (or dropping regulatory_events to None)
+    makes this test FAIL.
+    """
+    from finintel.ml.supervised import train as train_mod
+    from finintel.ml.supervised.train import (
+        _prepare_eval_fold,
+        evaluate_per_event_type_recall,
+    )
+
+    def _mk_df(
+        issuer_ids: list[str], targets: list[int], probs: list[float]
+    ) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": issuer_ids,
+                "accounting_regime": ["CORPORATE"] * len(issuer_ids),
+                "statement_scope": ["CONSOLIDATED"] * len(issuer_ids),
+                "taxonomy_version": ["VAS_TT200_2014"] * len(issuer_ids),
+                "altman_z_double_prime": [2.0] * len(issuer_ids),
+                "_period_available_at": [date(2021, 1, 1)] * len(issuer_ids),
+                "distress_target": targets,
+                "_stub_p": probs,
+            }
+        )
+
+    fake_splits = {
+        2021: {
+            "train": _mk_df(["TR1"], [0], [0.01]),
+            "test": _mk_df(["A1", "A2", "A3"], [0, 1, 1], [0.01, 0.90, 0.10]),
+        },
+    }
+    ledger = pl.DataFrame(
+        {
+            "issuer_id": ["A2", "A3"],
+            "event_date": [date(2021, 6, 1), date(2021, 3, 1)],
+            "event_type": ["CONTROL", "SUSPENSION"],
+            "event_stage": ["FIRST_ENTRY", "FIRST_ENTRY"],
+        },
+        schema={
+            "issuer_id": pl.String,
+            "event_date": pl.Date,
+            "event_type": pl.String,
+            "event_stage": pl.String,
+        },
+    )
+
+    monkeypatch.setattr(
+        train_mod,
+        "build_expanding_walk_forward_splits",
+        lambda *a, **kw: fake_splits,
+    )
+
+    class _FakeTrained:
+        def __init__(self, cutoffs: tuple[float, float, float, float]) -> None:
+            self.risk_tier_cutoffs = cutoffs
+            self.train_prevalence = 0.05
+            self.oof_strategy = "PURGED_TEMPORAL_OOF"
+            self.best_n_estimators = 20
+            self.scale_pos_weight = 1.0
+            self.min_child_weight = 2.0
+            self.platt_slope = 1.0
+            self.platt_intercept = 0.0
+            self.f2_thresholds = {
+                "Baseline_1_AltmanZ": 0.5,
+                "Baseline_2_Logit": 0.5,
+                "XGBoost": 0.5,
+            }
+
+    monkeypatch.setattr(
+        train_mod,
+        "train_distress_model",
+        lambda tr_df, *a, **kw: _FakeTrained((0.01, 0.02, 0.05, 0.10)),
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "evaluate_distress_models",
+        lambda *a, **kw: {
+            "common_sample_count": 3,
+            "positive_count": 2,
+            "unique_positive_issuers": 2,
+            "models": {
+                m: {
+                    "roc_auc": 0.8,
+                    "pr_auc": 0.5,
+                    "brier_score": 0.1,
+                    "brier_skill_score": 0.1,
+                    "recall_at_top_5_percent": 0.5,
+                    "recall_at_top_10_percent": 0.5,
+                }
+                for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+            },
+        },
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "filter_true_unseen_issuers",
+        lambda df, **kw: df,
+    )
+
+    def _fake_score_three(
+        _trained: object, df: pl.DataFrame, *, target: str
+    ) -> tuple[
+        np.ndarray[tuple[int, ...], np.dtype[np.int8]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.bool_]],
+    ]:
+        y = df[target].to_numpy().astype(np.int8)
+        p = df["_stub_p"].to_numpy().astype(np.float64)
+        mask = np.ones(len(y), dtype=bool)
+        return y, p, p, p, mask
+
+    monkeypatch.setattr(train_mod, "_score_three_models", _fake_score_three)
+
+    wf = train_mod.run_expanding_walk_forward_evaluation(
+        pl.DataFrame(),
+        pl.DataFrame(),
+        as_of=date(2022, 1, 1),
+        test_years=(2021,),
+        n_bootstrap=10,
+        regulatory_events=ledger,
+    )
+    wired = wf["per_year"]["2021"]["per_event_type_recall"]
+    assert wired is not None
+
+    # Same fold, same trained, same ledger — the wired value must equal the
+    # direct helper call exactly (all three models share the stub prob, so
+    # A2 at p=0.90 is a hit for every model, A3 at p=0.10 a miss).
+    trained = _FakeTrained((0.01, 0.02, 0.05, 0.10))
+    te_prepared = _prepare_eval_fold(
+        fake_splits[2021]["test"], target="distress_target"
+    )
+    direct = evaluate_per_event_type_recall(trained, te_prepared, ledger)
+    assert wired == direct
+
+    assert wired["total_positive_count"] == 2
+    assert wired["common_positive_count"] == 2
+    assert wired["attributed_positive_count"] == 2
+    assert wired["unattributed_positive_count"] == 0
+    control = wired["per_event_type"]["CONTROL"]
+    assert control["support"] == 1
+    assert control["hits"] == {
+        "Baseline_1_AltmanZ": 1,
+        "Baseline_2_Logit": 1,
+        "XGBoost": 1,
+    }
+    assert control["recall"] == {
+        "Baseline_1_AltmanZ": pytest.approx(1.0),
+        "Baseline_2_Logit": pytest.approx(1.0),
+        "XGBoost": pytest.approx(1.0),
+    }
+    suspension = wired["per_event_type"]["SUSPENSION"]
+    assert suspension["support"] == 1
+    assert suspension["hits"] == {
+        "Baseline_1_AltmanZ": 0,
+        "Baseline_2_Logit": 0,
+        "XGBoost": 0,
+    }
+    assert suspension["recall"] == {
+        "Baseline_1_AltmanZ": pytest.approx(0.0),
+        "Baseline_2_Logit": pytest.approx(0.0),
+        "XGBoost": pytest.approx(0.0),
+    }
+    for event_type in (
+        "TRADING_RESTRICTION",
+        "FORCED_DELISTING",
+        "ADVERSE_OR_DISCLAIMER_AUDIT",
+    ):
+        assert wired["per_event_type"][event_type]["support"] == 0
+        assert wired["per_event_type"][event_type]["recall"] == {
+            "Baseline_1_AltmanZ": None,
+            "Baseline_2_Logit": None,
+            "XGBoost": None,
+        }
+
+
 def test_p1_3_statutory_delay_sensitivity_37d_and_overdue_count() -> None:
     """P1-3: STATUTORY_LAG + 37d shifts availability on STATUTORY_LAG rows and flags unverified deadlines."""
     from finintel.analytics.intermediates import prepare_periods
@@ -3038,3 +3226,115 @@ def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
         }
         for entry in empty["per_event_type"].values()
     )
+
+
+def _t1_5_train_real_fold() -> tuple[Any, Any, Any]:
+    """Shared T1.5 fixture: train on the real 30-issuer panel's pre-2025 fold.
+
+    Returns ``(trained, test_fold, regulatory_ledger)`` — the same fixture as
+    test_evaluate_per_event_type_recall_breaks_down_positive_hits (one
+    positive onset: TTF 2025-Q3, a CONTROL FIRST_ENTRY).
+    """
+    from tests.real_financial import SOURCE, real_ml_panel
+
+    from finintel.ml.supervised.temporal_split import purged_two_way_split
+    from finintel.ml.supervised.train import BASE_FEATURES, train_distress_model
+
+    panel = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
+    two_way = purged_two_way_split(
+        panel,
+        test_start=date(2025, 1, 1),
+        test_end=date(2026, 1, 1),
+        require_exact_filing=True,
+    )
+    trained = train_distress_model(
+        two_way["train"],
+        validation=None,
+        features=BASE_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    regulatory = pl.read_parquet(SOURCE / "regulatory_ledger/regulatory_events.parquet")
+    return trained, two_way["test"], regulatory
+
+
+def test_t1_5_unattributed_positive_when_ledger_misses_first_entry() -> None:
+    """T1.5 Fix 3a (B-M2): a positive with no FIRST_ENTRY event is unattributed.
+
+    The ledger with every TTF FIRST_ENTRY event removed leaves the single
+    2025 positive (TTF 2025-Q3) with nothing to attribute to: attributed 0,
+    unattributed 1, CONTROL support 0 — never silently assigned.
+    """
+    from finintel.ml.supervised.train import evaluate_per_event_type_recall
+
+    trained, test_fold, regulatory = _t1_5_train_real_fold()
+    ledger_without_ttf = regulatory.filter(
+        ~((pl.col("issuer_id") == "TTF") & (pl.col("event_stage") == "FIRST_ENTRY"))
+    )
+    result = evaluate_per_event_type_recall(trained, test_fold, ledger_without_ttf)
+
+    assert result["total_positive_count"] == 1
+    assert result["common_positive_count"] == 1
+    assert result["attributed_positive_count"] == 0
+    assert result["unattributed_positive_count"] == 1
+    assert result["per_event_type"]["CONTROL"]["support"] == 0
+    assert all(
+        entry["support"] == 0
+        and entry["recall"]
+        == {
+            "Baseline_1_AltmanZ": None,
+            "Baseline_2_Logit": None,
+            "XGBoost": None,
+        }
+        for entry in result["per_event_type"].values()
+    )
+
+
+def test_t1_5_unsupported_first_entry_type_raises_contract_violation() -> None:
+    """T1.5 Fix 3b (B-M2): an out-of-vocabulary FIRST_ENTRY type fails closed.
+
+    Rewriting TTF's FIRST_ENTRY event type to RESOLUTION (outside the five
+    Port 1 types) must raise ContractViolationError — never silently fold the
+    positive into another type's support.
+    """
+    from finintel.ml.supervised.train import evaluate_per_event_type_recall
+
+    trained, test_fold, regulatory = _t1_5_train_real_fold()
+    ledger_bad_type = regulatory.with_columns(
+        pl.when(
+            (pl.col("issuer_id") == "TTF") & (pl.col("event_stage") == "FIRST_ENTRY")
+        )
+        .then(pl.lit("RESOLUTION"))
+        .otherwise(pl.col("event_type"))
+        .alias("event_type")
+    )
+    with pytest.raises(ContractViolationError, match="unsupported"):
+        evaluate_per_event_type_recall(trained, test_fold, ledger_bad_type)
+
+
+def test_t1_5_row_idx_collision_in_test_fold_does_not_break_helper() -> None:
+    """T1.5 Fix 4 (B-M3): a test fold already carrying _row_idx must not fail.
+
+    ``_row_idx`` is used as a staging column elsewhere in-repo, so a future
+    caller can hand this helper a frame that already carries it. Before the
+    fix, ``with_row_index("_row_idx")`` raised DuplicateError; after the
+    fix (namespaced staging column) the helper returns the normal pinned
+    result for the TTF 2025-Q3 CONTROL onset.
+    """
+    from finintel.ml.supervised.train import evaluate_per_event_type_recall
+
+    trained, test_fold, regulatory = _t1_5_train_real_fold()
+    staged = test_fold.with_columns(pl.lit(999).alias("_row_idx"))
+    result = evaluate_per_event_type_recall(trained, staged, regulatory)
+
+    assert result["total_positive_count"] == 1
+    assert result["common_positive_count"] == 1
+    assert result["attributed_positive_count"] == 1
+    assert result["unattributed_positive_count"] == 0
+    control = result["per_event_type"]["CONTROL"]
+    assert control["support"] == 1
+    assert control["hits"]["Baseline_1_AltmanZ"] == 1
+    assert control["hits"]["Baseline_2_Logit"] == 1
+    assert control["hits"]["XGBoost"] == 0

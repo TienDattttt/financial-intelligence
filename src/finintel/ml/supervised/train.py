@@ -1564,6 +1564,10 @@ def evaluate_per_event_type_recall(
     of those positives the model caught at its OOF-frozen F2 threshold (the
     same operating point ``evaluate_distress_models`` uses).
 
+    Tie-break: on a same-date tie between two FIRST_ENTRY events for the
+    same issuer, the alphabetically-first ``event_type`` wins (the sort key
+    is ``_t15_row_idx``, ``event_date``, ``event_type``).
+
     Recall is computed on the common sample only (rows where all three
     models produced finite scores), matching ``evaluate_distress_models``.
     Positives with no FIRST_ENTRY event inside the window (e.g. a fold
@@ -1626,7 +1630,7 @@ def evaluate_per_event_type_recall(
     prepared = _prepare_eval_fold(test_df, target="distress_target")
     if prepared.is_empty():
         return empty_result
-    indexed = prepared.with_row_index("_row_idx")
+    indexed = prepared.with_row_index("_t15_row_idx")
     y, alt_prob, log_prob, xgb_prob, common = _score_three_models(
         trained, indexed, target="distress_target"
     )
@@ -1661,9 +1665,9 @@ def evaluate_per_event_type_recall(
                 <= pl.col("_period_available_at") + pl.duration(days=365)
             )
         )
-        .sort(["_row_idx", "event_date", "event_type"])
-        .unique(subset=["_row_idx"], keep="first", maintain_order=True)
-        .filter(pl.col("_row_idx").is_in(sorted(common_idx)))
+        .sort(["_t15_row_idx", "event_date", "event_type"])
+        .unique(subset=["_t15_row_idx"], keep="first", maintain_order=True)
+        .filter(pl.col("_t15_row_idx").is_in(sorted(common_idx)))
     )
     attributed_positive = int(attributed.height)
     for row in attributed.iter_rows(named=True):
@@ -1678,7 +1682,7 @@ def evaluate_per_event_type_recall(
             )
         entry = per_type[event_type]
         entry["support"] += 1
-        position = int(row["_row_idx"])
+        position = int(row["_t15_row_idx"])
         for model in _EVAL_MODEL_NAMES:
             if probs[model][position] >= thresholds[model]:
                 entry["hits"][model] += 1
