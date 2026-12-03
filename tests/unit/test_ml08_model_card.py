@@ -26,6 +26,7 @@ from finintel.storage.repository import ParquetRepository
 from finintel.storage.schemas import (
     BENCHMARKS_TABLE,
     EXTENSION_PORT_TABLES,
+    ML_SCORES_SCHEMA,
     ML_SCORES_TABLE,
     MODEL_CARD_META_SCHEMA,
     MODEL_CARD_META_TABLE,
@@ -411,3 +412,28 @@ def test_build_ml_artifacts_direct_emits_model_card_and_meta() -> None:
     assert artifacts.model_card["run_id"] == "direct_ml08_run"
     assert artifacts.model_card["feature_count"] == 23
     assert artifacts.model_card_meta.height == 1
+
+
+def test_ml08_scores_schema_includes_run_id() -> None:
+    """T0.2: ML_SCORES_SCHEMA carries run_id and build_ml_artifacts stamps it on every scored row."""
+    assert "run_id" in ML_SCORES_SCHEMA.names()
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    artifacts = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=date(2026, 8, 15),
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        run_id="t02_run_id_001",
+        walk_forward_n_bootstrap=60,
+    )
+    scores = artifacts.scores_table
+    assert "run_id" in scores.columns
+    assert scores["run_id"].null_count() == 0
+    assert scores["run_id"].unique().to_list() == ["t02_run_id_001"]
