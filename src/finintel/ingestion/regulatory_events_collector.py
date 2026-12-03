@@ -147,6 +147,15 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"nguy\s+cơ\s+(?:bị\s+)?(?:kiểm\s+soát|hủy\s+niêm\s+yết|huỷ\s+niêm\s+yết|đình\s+chỉ)",
         flags=re.IGNORECASE,
     ),
+    # T1.1 Fix Round 2 F5: "nguy cơ rơi vào diện kiểm soát" is a risk
+    # warning, not an onset — the existing "nguy cơ" pattern above does
+    # not cover the "rơi vào" form, so PNC (2018-02-07) slipped through
+    # as a false-positive CONTROL entry. Genuine "rơi vào" entries
+    # (no "nguy cơ") are unaffected.
+    re.compile(
+        r"nguy\s+cơ\s+rơi\s+vào\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát",
+        flags=re.IGNORECASE,
+    ),
     re.compile(
         r"có\s+khả\s+năng\s+(?:bị\s+)?(?:hủy\s+niêm\s+yết|huỷ\s+niêm\s+yết|kiểm\s+soát|đình\s+chỉ)",
         flags=re.IGNORECASE,
@@ -184,8 +193,16 @@ _RESOLUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"(?:đưa\s+" + _SUBJECT_OPT + r"ra\s+khỏi|thoát\s+(?:khỏi\s+)?"
             r"|(?:gỡ|dỡ)(?:\s+bỏ)?)\s*(?:diện\s+)?(?:bị\s+)?kiểm\s+soát"
+            # T1.1 Fix Round 2 F7: bare "ra khỏi (diện|điện) (bị )?kiểm
+            # soát" (10 headlines) is a CONTROL resolution. The TR
+            # pattern has had this bare alternative since T1.1; CONTROL
+            # lacked it — a pattern asymmetry, not a new rule. The
+            # "\s*" covers the FID "ra khỏidiện" missing-space typo.
+            r"|ra\s+khỏi\s*(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
             r"|chuyển\s+" + _SUBJECT_OPT + r"từ\s+(?:diện|điện)\s+(?:bị\s+)?"
-            r"kiểm\s+soát\s+sang\s+(?:diện|điện)\s+cảnh\s+báo"
+            # T1.1 Fix Round 2 F3: CONTROL→WARNING transfers may carry
+            # "bị" before "cảnh báo" (VHL, 11 headlines).
+            r"kiểm\s+soát\s+sang\s+(?:diện|điện)\s+(?:bị\s+)?cảnh\s+báo"
             r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?kiểm\s+soát",
             flags=re.IGNORECASE,
         ),
@@ -281,7 +298,10 @@ _BARE_BI_TR = (
 _TRADING_RESTRICTION_RE = re.compile(
     _ENTRY_VERB
     + r"\s*(?:diện\s+)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
-    + r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F4: the abbreviated "TB" notification (DCH/DLD/
+    # DUS, 2021-07-26). Word-bound so "tb" cannot match inside another
+    # word (e.g. a "CTB" ticker).
+    + r"|(?:thông\s+báo|\btb\b)(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
     + r"|"
     + _BARE_BI_TR
     # F5 (brief correction, ratified R5): the "từ|kể từ" form allows an
@@ -289,7 +309,28 @@ _TRADING_RESTRICTION_RE = re.compile(
     + r"|hạn\s+chế\s+giao\s+dịch\s+(?:cổ\s+phiếu(?:\s+[^,.;:()]{1,40})?\s+)?"
     + r"(?:từ|kể\s+từ)"
     + r"|(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)\s*(?:diện\s+)?(?:bị\s+)?"
-    + r"hạn\s+chế\s+giao\s+dịch",
+    + r"hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F1: "bổ sung/thay đổi lý do hạn chế giao dịch"
+    # (208 UPCoM restatements). The "thông báo" prefix is optional and
+    # takes the "về việc" / "v/v" forms. The "(?:lý|lí)" covers the
+    # exchange's diacritic typo "lí do" (×2 in the post-fix audit).
+    # is_continuation=True comes from the matching bare form in
+    # _CONTINUATION_RE.
+    + r"|(?:thông\s+báo(?:\s+về\s+việc|\s+v/v)?\s+)?"
+    + r"(?:bổ\s+sung|thay\s+đổi)\s+(?:lý|lí)\s+do\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F6A-TR: dual listing "duy trì diện cảnh báo,
+    # hạn chế giao dịch" (6) — the TR state wins the single return
+    # because the TR check precedes CONTROL. (diện|điện) is optional:
+    # the same listing without "diện" carries the same meaning.
+    + r"|duy\s+trì\s+(?:(?:diện|điện)\s+)?(?:bị\s+)?cảnh\s+báo\s*,\s*"
+    + r"hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F6B: bare restriction status lines (14) — only
+    # when headline-anchored (optional "TICKER: " prefix), so
+    # remediation commentary and mid-headline mentions cannot match.
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch\s+trên\s+"
+    + r"(?:hệ\s+thống\s+giao\s+dịch|htgd)\s+upcom"
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?chứng\s+khoán\s+bị\s+hạn\s+chế\s+giao\s+dịch\s*$"
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?bị\s+hạn\s+chế\s+giao\s+dịch\s*$",
     flags=re.IGNORECASE,
 )
 _CONTROL_RE = re.compile(
@@ -298,18 +339,58 @@ _CONTROL_RE = re.compile(
     r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
     r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
     r"|dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
+    # T1.1 Fix Round 2 F2b: the (diện|điện) word is optional — bare
+    # "duy trì kiểm soát" (no diện, no date tail) is the same
+    # continuation. The "kiểm soát nội bộ / kiểm soát viên" exclusions
+    # run first, so this cannot match those.
     r"|(?:duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên))"
-    r"\s*(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát",
+    r"\s*(?:(?:diện|điện)\s+)?(?:bị\s+)?kiểm\s+soát"
+    # T1.1 Fix Round 2 F2a: bare CONTROL continuations "kiểm soát từ
+    # <dot-date>" (42). The date tail is what makes the form safe to
+    # match bare: an entry always carries a decision verb ("đưa vào",
+    # "chuyển sang", "rơi vào"), never a bare date tail. The
+    # lookbehinds keep out the resolution ("hết ...", "trạng ..."),
+    # board-appointment ("Ban ...") and onset ("vào diện/điện ...")
+    # forms. Single "\s" in the lookbehinds is exact because norm
+    # collapses whitespace (Python lookbehinds must be fixed-width).
+    r"|(?:hạn\s+chế\s+gd\s*,\s*)?"
+    r"(?:duy\s+trì\s+cảnh\s+báo\s*,\s*)?"
+    r"(?:cổ\s+phiếu\s+)?(?:duy\s+trì\s+|bị\s+)?"
+    r"(?<!hết\s)(?<!trạng\s)(?<!ban\s)(?<!vào\sdiện\s)(?<!vào\sđiện\s)"
+    r"kiểm\s+soát(?:\s*,\s*duy\s+trì\s+cảnh\s+báo)?\s+từ\s+\d{1,2}\.\d{1,2}\.\d{4}"
+    # T1.1 Fix Round 2 F6A-CONTROL: dual listing "duy trì diện cảnh
+    # báo, kiểm soát" (19, diện optional) — a CONTROL continuation.
+    # The TR check runs first, so the TR dual listing cannot flip here.
+    r"|duy\s+trì\s+(?:(?:diện|điện)\s+)?(?:bị\s+)?cảnh\s+báo\s*,\s*kiểm\s+soát",
     flags=re.IGNORECASE,
 )
 # A headline is a CONTINUATION ("duy trì" / "giữ nguyên" / full-time restore
 # under CONTROL) only when it matches this pattern AND no new-entry action
 # verb is present in the same headline (composite headlines such as ECI/CVN
 # announce a heavier state and are entries, not continuations).
+# T1.1 Fix Round 2: the bare status-listing forms below are also
+# continuations — they maintain an already-open state without a "duy trì" /
+# "giữ nguyên" word and without a "diện" word. Each form is anchored or
+# date-tailed so it cannot match an entry:
+# - F1: "(bổ sung|thay đổi) lý do hạn chế giao dịch" (reason restatement);
+# - F2a: "kiểm soát từ <dot-date>" (bare CONTROL status listing);
+# - F6B: bare TR status lines (headline-start anchored).
+# The audit script imports this pattern for its pure-duy_tri zero-target
+# counter, so the bare forms are covered by that check too.
 _CONTINUATION_RE = re.compile(
     r"(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)"
     r"|giao\s+dịch\s+toàn\s+thời\s+gian\s+trở\s+lại\s+dưới\s+dạng\s+chứng\s+khoán"
-    r"\s+bị\s+kiểm\s+soát",
+    r"\s+bị\s+kiểm\s+soát"
+    r"|(?:bổ\s+sung|thay\s+đổi)\s+(?:lý|lí)\s+do\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    r"|(?:hạn\s+chế\s+gd\s*,\s*)?"
+    r"(?:duy\s+trì\s+cảnh\s+báo\s*,\s*)?"
+    r"(?:cổ\s+phiếu\s+)?(?:duy\s+trì\s+|bị\s+)?"
+    r"(?<!hết\s)(?<!trạng\s)(?<!ban\s)(?<!vào\sdiện\s)(?<!vào\sđiện\s)"
+    r"kiểm\s+soát(?:\s*,\s*duy\s+trì\s+cảnh\s+báo)?\s+từ\s+\d{1,2}\.\d{1,2}\.\d{4}"
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch\s+trên\s+"
+    r"(?:hệ\s+thống\s+giao\s+dịch|htgd)\s+upcom"
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?chứng\s+khoán\s+bị\s+hạn\s+chế\s+giao\s+dịch\s*$"
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?bị\s+hạn\s+chế\s+giao\s+dịch\s*$",
     flags=re.IGNORECASE,
 )
 # The continuation gate must mirror the entry patterns exactly (F1): a Port-1
@@ -323,7 +404,9 @@ _NEW_ENTRY_VERB_RE = re.compile(
     + r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
     + r"|"
     + _BARE_BI_TR
-    + r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
+    # T1.1 Fix Round 2 F4: keep the gate in sync with the TR entry
+    # pattern — the abbreviated "TB" notification is an entry verb too.
+    + r"|(?:thông\s+báo|\btb\b)(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
     flags=re.IGNORECASE,
 )
 _AUDIT_DISCLAIMER_RE = re.compile(
@@ -379,7 +462,8 @@ class ClassifiedHeadline:
     exchange_hint: str | None
     is_official_decision: bool
     # True only when the headline maintains an already-open distress state
-    # ("duy trì" / "giữ nguyên" / full-time restore under CONTROL) with no
+    # ("duy trì" / "giữ nguyên" / full-time restore under CONTROL / the
+    # bare status-listing forms added in T1.1 Fix Round 2) with no
     # new-entry action verb in the same headline. T1.2 maps this to
     # event_stage "CONTINUATION" (left-censored, no onset label).
     is_continuation: bool = False
