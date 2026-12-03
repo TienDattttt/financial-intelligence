@@ -504,9 +504,21 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
             # T2.2: explicit insolvency binaries, disentangled from the
             # direct-CF missing-depreciation artefact. This second
             # with_columns runs after net_debt_to_ebitda_flag exists.
-            pl.when((c(EQUITY) <= 0) | (c("parent_equity") <= 0))
+            # T2.2 fix loop round 1 (F1): only a FINITE measurement <= 0
+            # asserts negative equity. A non-finite input is unknown, never
+            # evidence — without the is_finite() gate, -inf satisfied
+            # `<= 0` and NaN/+inf fell through to false-healthy 0.0.
+            pl.when(
+                (c(EQUITY).is_finite() & (c(EQUITY) <= 0))
+                | (c("parent_equity").is_finite() & (c("parent_equity") <= 0))
+            )
             .then(pl.lit(1.0))
             .when(c(EQUITY).is_null() & c("parent_equity").is_null())
+            .then(pl.lit(None, dtype=pl.Float64))
+            # A non-finite input is unknown, never false-healthy — Polars
+            # evaluates NaN <= 0 as False, so without this branch NaN/+inf
+            # equity fell through to 0.0.
+            .when(~c(EQUITY).is_finite() | ~c("parent_equity").is_finite())
             .then(pl.lit(None, dtype=pl.Float64))
             .otherwise(pl.lit(0.0))
             .alias("is_negative_equity"),
@@ -521,7 +533,10 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
                 )
             )
             .then(pl.lit(None, dtype=pl.Float64))
-            .when(c("ebitda_ttm") > 0)
+            # T2.2 fix loop round 1 (F1): gate the healthy branch on finiteness
+            # — NaN/+inf ebitda_ttm must fall through to None (unknown),
+            # never 0.0 (Polars evaluates NaN > 0 as True).
+            .when(c("ebitda_ttm").is_finite() & (c("ebitda_ttm") > 0))
             .then(pl.lit(0.0))
             .otherwise(pl.lit(None, dtype=pl.Float64))
             .alias("is_non_positive_ebitda"),

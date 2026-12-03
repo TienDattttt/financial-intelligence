@@ -364,6 +364,14 @@ def test_negative_equity_and_non_positive_ebitda_flags_separate_from_direct_cf_m
     negative_parent = score({**current, "BS_MINORITY_INTEREST": 70})
     assert negative_parent["is_negative_equity"] == 1.0
 
+    # F2 (fix loop round 1): the zero-equity boundary is pinned — equity
+    # exactly 0.0 counts as negative-or-zero equity on either leg.
+    zero_total_equity = score({**current, "BS_TOTAL_EQUITY": 0})
+    assert zero_total_equity["is_negative_equity"] == 1.0
+    zero_parent_equity = score({**current, "BS_MINORITY_INTEREST": 60})
+    assert zero_parent_equity["is_negative_equity"] == 1.0
+    assert zero_parent_equity["parent_equity"] == 0.0
+
     non_positive_ebitda = score({**current, "IS_PROFIT_BEFORE_TAX": -50})
     assert non_positive_ebitda["is_non_positive_ebitda"] == 1.0
     assert non_positive_ebitda["is_negative_equity"] == 0.0
@@ -389,6 +397,70 @@ def test_negative_equity_and_non_positive_ebitda_flags_separate_from_direct_cf_m
     no_cash = score(no_cash_current, base=no_cash_base)
     assert no_cash["is_non_positive_ebitda"] is None
     assert no_cash["is_negative_equity"] == 0.0
+
+    # F1 (fix loop round 1): non-finite inputs are unknown, never
+    # false-healthy. facts() refuses non-finite values upstream, so the
+    # values are injected directly into the periods frame — the same
+    # technique the T2.2 debate used for its probes.
+    injection_frame = prepare_periods(
+        facts({(2023, None): baseline, (2024, None): baseline, (2025, None): current}),
+        issuer(),
+        as_of=date(2026, 6, 1),
+        include_ml_inputs=True,
+    )
+    non_finite_cases = [
+        ("BS_TOTAL_EQUITY", float("nan"), "is_negative_equity"),
+        ("BS_TOTAL_EQUITY", float("inf"), "is_negative_equity"),
+        ("BS_TOTAL_EQUITY", float("-inf"), "is_negative_equity"),
+        ("parent_equity", float("nan"), "is_negative_equity"),
+        ("ebitda_ttm", float("nan"), "is_non_positive_ebitda"),
+        ("ebitda_ttm", float("inf"), "is_non_positive_ebitda"),
+    ]
+    for column, value, flag in non_finite_cases:
+        injected = calculate_ratios(
+            injection_frame.with_columns(pl.lit(value).alias(column))
+        ).row(-1, named=True)
+        assert injected[flag] is None, (column, value, flag)
+    # The other chain is untouched by a non-finite input on its own chain.
+    nan_equity = calculate_ratios(
+        injection_frame.with_columns(pl.lit(float("nan")).alias("BS_TOTAL_EQUITY"))
+    ).row(-1, named=True)
+    assert nan_equity["is_non_positive_ebitda"] == 0.0
+    nan_ebitda = calculate_ratios(
+        injection_frame.with_columns(pl.lit(float("nan")).alias("ebitda_ttm"))
+    ).row(-1, named=True)
+    assert nan_ebitda["is_negative_equity"] == 0.0
+    assert nan_ebitda["net_debt_to_ebitda_flag"] == "NUMERIC_OVERFLOW"
+
+    # F3 (fix loop round 1): the otherwise -> None default and the third
+    # branch's `>` operator. The unlisted-flag + ebitda_ttm == 0.0 state is
+    # pinned by injecting the _mixed_ provenance marker into the
+    # zero-EBITDA pipeline row: the pipeline route (comparable=False on
+    # the source facts) cannot express this state — the TTM value is
+    # disallowed when mixed, so ebitda_ttm comes out None, not 0.0
+    # (verified by probe; see fix1 report §6). The injected marker is
+    # exactly the input the flag chain reads, and the production chain
+    # (not a copy) is what runs here.
+    zero_ebitda_periods = prepare_periods(
+        facts(
+            {
+                (2023, None): baseline,
+                (2024, None): baseline,
+                (2025, None): {**current, "IS_PROFIT_BEFORE_TAX": -3},
+            }
+        ),
+        issuer(),
+        as_of=date(2026, 6, 1),
+        include_ml_inputs=True,
+    )
+    mixed_row = calculate_ratios(
+        zero_ebitda_periods.with_columns(
+            pl.lit(True).alias("_mixed_IS_PROFIT_BEFORE_TAX")
+        )
+    ).row(-1, named=True)
+    assert mixed_row["ebitda_ttm"] == 0.0
+    assert mixed_row["net_debt_to_ebitda_flag"] == "MIXED_TAXONOMY"
+    assert mixed_row["is_non_positive_ebitda"] is None
 
     # Both flags are Float64.
     frame = calculate_ratios(
