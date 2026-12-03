@@ -3426,6 +3426,293 @@ def test_p2_10_pit_cross_sectional_peer_filtering_blocks_late_filer_leakage() ->
     )
 
 
+def test_b06_historical_test_fold_features_isolated_from_future_years_while_keeping_test_rows() -> (
+    None
+):
+    """T2.6 B-06: test features are materialized at test_feature_cutoff = min(as_of, test_end + 120d).
+
+    WF-2021 consistency: test_end=2022-01-01 -> cutoff = min(2026-11-26, 2022-05-01) = 2022-05-01.
+    The issuer's ICB snapshot (2025-06-30) postdates the cutoff, so icb_code_level2/3 must be
+    None on every FY2021 test row (no 2025 ICB leak), while all 4 FY2021 quarters are kept and
+    their 12-month future labels are still scored at as_of (distress_target=1, label_available_at
+    = a_t + 365d). On BASE this test FAILS: features are materialized at as_of, so the 2025 ICB
+    leaks into the 2021 rows.
+    """
+    from finintel.ml.supervised.temporal_split import build_pit_two_way_split
+    from tests.unit.test_layer4_analytics import facts
+
+    def _mk_q(iid: str) -> pl.DataFrame:
+        rows = []
+        for q in (1, 2, 3, 4):
+            p_avail = date(2021, q * 3, 28) + timedelta(days=25)
+            rows.append(
+                facts(
+                    {
+                        (2021, q): {
+                            "BS_TOTAL_ASSETS": 100.0,
+                            "BS_TOTAL_EQUITY": 50.0,
+                            "BS_MINORITY_INTEREST": 0.0,
+                            "BS_TOTAL_LIABILITIES": 50.0,
+                            "BS_CURRENT_ASSETS": 40.0,
+                            "BS_CURRENT_LIABILITIES": 20.0,
+                            "BS_CASH_AND_EQUIVALENTS": 10.0,
+                            "BS_SHORT_TERM_BORROWINGS": 10.0,
+                            "BS_LONG_TERM_BORROWINGS": 10.0,
+                            "BS_RETAINED_EARNINGS": 10.0,
+                            "BS_INVENTORIES": 10.0,
+                            "BS_TRADE_RECEIVABLES_ST": 10.0,
+                            "BS_TRADE_PAYABLES_ST": 10.0,
+                            "BS_TANGIBLE_FIXED_ASSETS": 30.0,
+                            "IS_NET_REVENUE": 100.0,
+                            "IS_COST_OF_GOODS_SOLD": 80.0,
+                            "IS_GROSS_PROFIT": 20.0,
+                            "IS_OPERATING_PROFIT": 10.0,
+                            "IS_PROFIT_BEFORE_TAX": 10.0,
+                            "IS_INTEREST_EXPENSE": 1.0,
+                            "IS_CURRENT_INCOME_TAX": 1.0,
+                            "IS_DEFERRED_INCOME_TAX": 0.0,
+                            "IS_NET_INCOME": 8.0,
+                            "IS_NET_INCOME_PARENT": 8.0,
+                            "IS_SELLING_EXPENSES": 5.0,
+                            "IS_ADMINISTRATIVE_EXPENSES": 5.0,
+                            "CF_OPERATING_CASH_FLOW": 10.0,
+                            "CF_CAPITAL_EXPENDITURE": -2.0,
+                            "CF_DEPRECIATION_AMORTIZATION": 2.0,
+                        }
+                    },
+                    issuer_id=iid,
+                ).with_columns(
+                    pl.lit("EXACT_FILING").alias("published_at_basis"),
+                    pl.lit(p_avail).alias("published_at"),
+                    pl.lit(p_avail).alias("effective_available_at"),
+                )
+            )
+        return pl.concat(rows)
+
+    issuers_df = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "ticker": ["B06"],
+            "accounting_regime": ["CORPORATE"],
+            "industry_snapshot_date": [date(2025, 6, 30)],
+            "icb_code_level2": ["8600"],
+            "icb_code_level3": ["8601"],
+        }
+    )
+    reg_events = pl.DataFrame(
+        {
+            "issuer_id": ["B06"],
+            "event_date": [date(2022, 3, 1)],
+            "effective_from": [date(2022, 3, 1)],
+            "resolution_date": [date(2022, 12, 1)],
+            "event_type": ["CONTROL"],
+            "event_stage": ["FIRST_ENTRY"],
+        }
+    )
+
+    splits = build_pit_two_way_split(
+        _mk_q("B06"),
+        issuers_df,
+        test_start=date(2021, 1, 1),
+        test_end=date(2022, 1, 1),
+        as_of=date(2026, 11, 26),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=reg_events,
+    )
+    test = splits["test"].sort(["fiscal_quarter"])
+    # (a) All FY2021 quarters are kept.
+    assert test.height == 4
+    assert test["fiscal_quarter"].to_list() == [1, 2, 3, 4]
+    # (b) The 2025 ICB snapshot must NOT leak into 2021 features.
+    assert test["icb_code_level2"].to_list() == [None, None, None, None]
+    assert test["icb_code_level3"].to_list() == [None, None, None, None]
+    # (c) 12-month future labels are still scored at as_of.
+    assert test["distress_target"].to_list() == [1, 1, 1, 1]
+    assert test["label_available_at"].to_list() == [
+        date(2022, 4, 22),
+        date(2022, 7, 23),
+        date(2022, 10, 23),
+        date(2023, 1, 22),
+    ]
+
+
+def test_b07_sector_z_excludes_self_on_same_availability_date() -> None:
+    """T2.6 B-07 site 1: a row's own value must not be in its same-day peer pool.
+
+    LONE files earliest (2022-01-10) so its peer pool is empty -> sector_z_* is None (not 0.0).
+    A (10.0) and B (100.0) file the same day (2022-01-25): each one's LOO pool is the other
+    issuer plus LONE. A: pool [0.0, 100.0] -> median 50, IQR 50 -> z = (10-50)/(50*0.7413011).
+    B: pool [0.0, 10.0] -> median 5, IQR 5 -> z = (100-5)/(5*0.7413011) = 25.6 -> clipped to 5.0.
+    Changing A's value 10 -> 20 must not move B's z (still 5.0). On BASE this test FAILS: the
+    same-day rows are pooled before z is computed, so LONE gets 0.0 and A/B contaminate each other.
+    """
+    from finintel.ml.supervised.temporal_split import attach_pit_sector_z_features
+
+    def _mk_frame(a_value: float) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": ["LONE", "A", "B"],
+                "accounting_regime": ["CORPORATE"] * 3,
+                "statement_scope": ["CONSOLIDATED"] * 3,
+                "period_type": ["QUARTER"] * 3,
+                "period_end_date": [date(2021, 12, 31)] * 3,
+                "fiscal_year": [2021] * 3,
+                "fiscal_quarter": [4] * 3,
+                "_period_available_at": [
+                    date(2022, 1, 10),
+                    date(2022, 1, 25),
+                    date(2022, 1, 25),
+                ],
+                "cash_conversion_cycle": [0.0, a_value, 100.0],
+                "asset_turnover": [0.0, a_value, 100.0],
+                "debt_to_equity": [0.0, a_value, 100.0],
+                "ebit_margin": [0.0, a_value, 100.0],
+            }
+        )
+
+    z_cols = (
+        "sector_z_cash_conversion_cycle",
+        "sector_z_asset_turnover",
+        "sector_z_debt_to_equity",
+        "sector_z_ebit_margin",
+    )
+    out = attach_pit_sector_z_features(_mk_frame(10.0))
+    lone = out.filter(pl.col("issuer_id") == "LONE").row(0, named=True)
+    row_a = out.filter(pl.col("issuer_id") == "A").row(0, named=True)
+    row_b = out.filter(pl.col("issuer_id") == "B").row(0, named=True)
+    for z_col in z_cols:
+        assert lone[z_col] is None
+        assert row_a[z_col] == pytest.approx((10.0 - 50.0) / (50.0 * 0.7413011))
+        assert row_b[z_col] == 5.0
+
+    out_moved = attach_pit_sector_z_features(_mk_frame(20.0))
+    row_a_moved = out_moved.filter(pl.col("issuer_id") == "A").row(0, named=True)
+    row_b_moved = out_moved.filter(pl.col("issuer_id") == "B").row(0, named=True)
+    for z_col in z_cols:
+        assert row_a_moved[z_col] == pytest.approx((20.0 - 50.0) / (50.0 * 0.7413011))
+        assert row_b_moved[z_col] == 5.0
+
+    # Part 2 (regression guard for the B-07 rewrite): an ICB3 code whose rows appear on D1,
+    # then NOT on D2, then again on D3 must keep its D1 prior peers. The D3 row (code 111,
+    # value 5.0) has ICB3 pool [1..9] + its own 5.0; leave-one-out median 5 -> z = 0.0.
+    # (An implementation that rebuilds the prior pool from only the current date group loses
+    # the D1 peers and falls back to the all-pool z of about -0.68.)
+    icb_specs = (
+        [
+            ("111", v, date(2022, 1, 10))
+            for v in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)
+        ]
+        + [
+            ("222", v, date(2022, 1, 15))
+            for v in (101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0, 109.0)
+        ]
+        + [("111", 5.0, date(2022, 1, 20))]
+    )
+    frame_icb = pl.DataFrame(
+        {
+            "issuer_id": [f"I{i:02d}" for i in range(len(icb_specs))],
+            "accounting_regime": ["CORPORATE"] * len(icb_specs),
+            "statement_scope": ["CONSOLIDATED"] * len(icb_specs),
+            "period_type": ["QUARTER"] * len(icb_specs),
+            "period_end_date": [date(2021, 12, 31)] * len(icb_specs),
+            "fiscal_year": [2021] * len(icb_specs),
+            "fiscal_quarter": [4] * len(icb_specs),
+            "_period_available_at": [spec[2] for spec in icb_specs],
+            "cash_conversion_cycle": [spec[1] for spec in icb_specs],
+            "asset_turnover": [spec[1] for spec in icb_specs],
+            "debt_to_equity": [spec[1] for spec in icb_specs],
+            "ebit_margin": [spec[1] for spec in icb_specs],
+            "icb_code_level2": [spec[0][:2] for spec in icb_specs],
+            "icb_code_level3": [spec[0] for spec in icb_specs],
+        }
+    )
+    out_icb = attach_pit_sector_z_features(frame_icb, mode="PIT_ICB")
+    late_row = out_icb.filter(pl.col("issuer_id") == "I18").row(0, named=True)
+    for z_col in z_cols:
+        assert late_row[z_col] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_b07_asset_size_pct_excludes_self_on_same_availability_date() -> None:
+    """T2.6 B-07 site 2: a row's own issuer must not be in its same-day peer pool.
+
+    Part 1 (brief construction): LONE files earliest -> 50.0; A (10.0) and B (100.0) file the
+    same day -> 0.0 / 100.0; changing A 10 -> 20 leaves B at 100.0. NOTE: for distinct issuers
+    the percentile value is algebraically invariant to self-inclusion (the buggy
+    100*(avg_rank-1)/(count-1) over the pool-including-self equals the leave-one-out
+    fraction-below over peers, ties included), so Part 1 alone passes on BASE too -- it pins
+    the specified values, not the mechanism.
+    Part 2 (discriminating case): issuer X has TWO rows on the same date (40.0, 60.0) with
+    priors P1=10.0, P2=90.0. Leave-one-ISSUER-out gives both X rows 50.0 (peers [10.0, 90.0]);
+    the BASE code gives 33.33 / 66.67 because X's sibling row stays in the pool. This part
+    makes the test FAIL on BASE (RED) and PASS after the fix.
+    """
+    from finintel.analytics.intermediates import (
+        _compute_pit_cross_sectional_asset_size_pct,
+    )
+
+    asset_group = [
+        "accounting_regime",
+        "statement_scope",
+        "period_type",
+        "period_end_date",
+        "fiscal_year",
+        "fiscal_quarter",
+    ]
+
+    def _mk_frame(
+        issuers: list[str], assets: list[float], avails: list[date]
+    ) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": issuers,
+                "accounting_regime": ["CORPORATE"] * len(issuers),
+                "statement_scope": ["CONSOLIDATED"] * len(issuers),
+                "period_type": ["QUARTER"] * len(issuers),
+                "period_end_date": [date(2021, 12, 31)] * len(issuers),
+                "fiscal_year": [2021] * len(issuers),
+                "fiscal_quarter": [4] * len(issuers),
+                "_period_available_at": avails,
+                "BS_TOTAL_ASSETS": assets,
+            }
+        )
+
+    # Part 1: brief construction.
+    frame = _mk_frame(
+        ["LONE", "A", "B"],
+        [50.0, 10.0, 100.0],
+        [date(2022, 1, 10), date(2022, 1, 25), date(2022, 1, 25)],
+    )
+    pct = _compute_pit_cross_sectional_asset_size_pct(
+        frame, pl.col("BS_TOTAL_ASSETS").cast(pl.Float64), asset_group
+    ).to_list()
+    assert pct == [50.0, 0.0, 100.0]
+    frame_moved = _mk_frame(
+        ["LONE", "A", "B"],
+        [50.0, 20.0, 100.0],
+        [date(2022, 1, 10), date(2022, 1, 25), date(2022, 1, 25)],
+    )
+    pct_moved = _compute_pit_cross_sectional_asset_size_pct(
+        frame_moved, pl.col("BS_TOTAL_ASSETS").cast(pl.Float64), asset_group
+    ).to_list()
+    assert pct_moved == [50.0, 0.0, 100.0]
+
+    # Part 2: duplicate-issuer discriminator (one issuer, two rows, same date).
+    frame_dup = _mk_frame(
+        ["P1", "P2", "X", "X"],
+        [10.0, 90.0, 40.0, 60.0],
+        [
+            date(2022, 1, 10),
+            date(2022, 1, 11),
+            date(2022, 1, 25),
+            date(2022, 1, 25),
+        ],
+    )
+    pct_dup = _compute_pit_cross_sectional_asset_size_pct(
+        frame_dup, pl.col("BS_TOTAL_ASSETS").cast(pl.Float64), asset_group
+    ).to_list()
+    assert pct_dup == [50.0, 100.0, 50.0, 50.0]
+
+
 def test_mode_b_continuation_marks_already_distressed_without_creating_positive_onset() -> (
     None
 ):

@@ -26,7 +26,7 @@ Verified Sources:
     https://congbao.chinhphu.vn/van-ban/thong-tu-so-202-2014-tt-btc-6558.htm
 """
 
-from bisect import bisect_left, bisect_right, insort
+from bisect import bisect_left, bisect_right
 import calendar
 import math
 from datetime import date, timedelta
@@ -963,15 +963,30 @@ def _compute_pit_cross_sectional_asset_size_pct(
     valid_asset: pl.Expr,
     asset_group: list[str],
 ) -> pl.Series:
-    """Compute cross-sectional asset size percentile strictly over peers with ``_period_available_at <= row._period_available_at`` (P2-10)."""
+    """Compute cross-sectional asset size percentile strictly over peers with ``_period_available_at <= row._period_available_at`` (P2-10).
+
+    B-07: the peer pool is leave-one-ISSUER-out -- for a row, peers are prior rows plus same-day
+    rows of OTHER issuers only, so a row's own (or sibling-row) value never enters its own
+    percentile. Empty peer pool -> 50.0. Percentile is the fraction-below formula
+    ``100 * (avg_rank - 1) / m`` with ``avg_rank = 1 + 0.5 * (lo + hi)`` over the ``m`` peers
+    (ties averaged); for distinct issuers this equals the pre-B-07 formula exactly, so existing
+    values are unchanged. Pools are kept per asset-group partition (one quarter's cohort), so
+    the per-row work is O(group) with small same-day groups -- never an O(N^2) scan.
+    """
     if frame.is_empty():
         return pl.Series("cross_sectional_asset_size_pct", [], dtype=pl.Float64)
 
+    has_issuer = "issuer_id" in frame.columns
     staged = frame.with_row_index("_row_idx").select(
         "_row_idx",
         *asset_group,
         "_period_available_at",
         valid_asset.alias("_valid_asset"),
+        (
+            pl.col("issuer_id").cast(pl.String)
+            if has_issuer
+            else pl.col("_row_idx").cast(pl.String)
+        ).alias("_peer_id"),
     )
     out: list[float | None] = [None] * frame.height
     grouped = staged.filter(
@@ -983,26 +998,36 @@ def _compute_pit_cross_sectional_asset_size_pct(
         dates_col = sub_sorted["_period_available_at"].to_list()
         vals_col = sub_sorted["_valid_asset"].to_list()
         idxs_col = sub_sorted["_row_idx"].to_list()
-        sorted_peers: list[float] = []
+        peer_col = sub_sorted["_peer_id"].to_list()
+        prior_sorted: list[float] = []
         n = len(dates_col)
         pos = 0
         while pos < n:
             cur_date = dates_col[pos]
             end = pos
             while end < n and dates_col[end] == cur_date:
-                insort(sorted_peers, float(vals_col[end]))
                 end += 1
-            count = len(sorted_peers)
             for k in range(pos, end):
                 r_idx = int(idxs_col[k])
-                if count == 1:
+                v = float(vals_col[k])
+                # Leave-one-ISSUER-out peers: prior values + same-day values of OTHER issuers.
+                peers = prior_sorted + [
+                    float(vals_col[j])
+                    for j in range(pos, end)
+                    if peer_col[j] != peer_col[k]
+                ]
+                m = len(peers)
+                if m == 0:
                     out[r_idx] = 50.0
                 else:
-                    v = float(vals_col[k])
-                    lo = bisect_left(sorted_peers, v)
-                    hi = bisect_right(sorted_peers, v)
-                    avg_rank = 1.0 + 0.5 * (lo + hi - 1)
-                    out[r_idx] = 100.0 * (avg_rank - 1.0) / (count - 1.0)
+                    peers_sorted = sorted(peers)
+                    lo = bisect_left(peers_sorted, v)
+                    hi = bisect_right(peers_sorted, v)
+                    avg_rank = 1.0 + 0.5 * (lo + hi)
+                    out[r_idx] = 100.0 * (avg_rank - 1.0) / m
+            prior_sorted = sorted(
+                prior_sorted + [float(vals_col[j]) for j in range(pos, end)]
+            )
             pos = end
     return pl.Series("cross_sectional_asset_size_pct", out, dtype=pl.Float64)
 
