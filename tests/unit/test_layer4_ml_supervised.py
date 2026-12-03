@@ -1745,6 +1745,87 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
         )
 
 
+def test_cluster_bootstrap_metrics_supports_per_observation_f2_threshold_vector_and_emits_ci() -> (
+    None
+):
+    """T0.3 (B-03): per-observation f2 thresholds + ci95["f2_score"].
+
+    Two groups with different frozen OOF thresholds (year 1: 0.05, year 2: 0.20);
+    every score lies in [0.06, 0.35] (< 0.50), mirroring real FinIntel XGBoost
+    (max_p = 0.4228) where the 0.5 default yields pooled F2 = 0.0.
+    """
+    from sklearn.metrics import fbeta_score
+
+    from finintel.ml.supervised.train import _metrics, cluster_bootstrap_metrics
+
+    rng = np.random.default_rng(7)
+    n_per_group = 40
+    score = np.concatenate(
+        [rng.uniform(0.06, 0.35, size=n_per_group) for _ in range(2)]
+    )
+    y = np.array([0, 1] * n_per_group, dtype=np.int8)  # 40 pos / 40 neg, balanced
+    thr_vec = np.concatenate([np.full(n_per_group, 0.05), np.full(n_per_group, 0.20)])
+    issuers = np.array([f"I{i // 4}" for i in range(2 * n_per_group)])  # 20 clusters
+
+    result = cluster_bootstrap_metrics(
+        y, score, issuers, f2_threshold=thr_vec, n_bootstrap=200, seed=42
+    )
+    expected_f2 = float(fbeta_score(y, score >= thr_vec, beta=2, zero_division=0))
+    assert expected_f2 > 0.0  # fixture guard: must actually discriminate
+    assert result["point"]["f2_score"] == pytest.approx(expected_f2)
+    assert result["point"]["f2_score"] > 0.0
+    ci = result["ci95"]["f2_score"]
+    assert ci is not None
+    lo, hi = ci
+    assert np.isfinite(lo) and np.isfinite(hi)
+    assert 0.0 <= lo <= hi <= 1.0
+    assert result["n_bootstrap_valid"] > 0
+
+    # NaN scores: the threshold vector stays aligned to the ORIGINAL rows
+    # (thr_vec[finite]), not to the post-mask rows.
+    score_nan = score.copy()
+    score_nan[0] = np.nan
+    score_nan[50] = np.nan
+    finite = np.isfinite(score_nan)
+    result_nan = cluster_bootstrap_metrics(
+        y, score_nan, issuers, f2_threshold=thr_vec, n_bootstrap=200, seed=42
+    )
+    expected_nan = float(
+        fbeta_score(
+            y[finite], score_nan[finite] >= thr_vec[finite], beta=2, zero_division=0
+        )
+    )
+    assert result_nan["point"]["f2_score"] == pytest.approx(expected_nan)
+    # Same alignment contract at the _metrics level.
+    assert _metrics(y, score, f2_threshold=thr_vec)["f2_score"] == pytest.approx(
+        expected_f2
+    )
+    assert _metrics(y, score_nan, f2_threshold=thr_vec)["f2_score"] == pytest.approx(
+        expected_nan
+    )
+
+
+def test_cluster_bootstrap_metrics_rejects_mismatched_f2_threshold_length() -> None:
+    """T0.3 (B-03): a threshold vector whose length does not match y is a contract violation."""
+    from finintel.ml.supervised.train import _metrics, cluster_bootstrap_metrics
+
+    y = np.array([0, 0, 1, 1, 0, 1, 0, 1], dtype=np.int8)
+    score = np.array([0.10, 0.20, 0.30, 0.15, 0.25, 0.35, 0.12, 0.28])
+    issuers = np.array(["I0", "I1", "I2", "I3", "I4", "I5", "I6", "I7"])
+    bad_thr = np.full(7, 0.10)  # one short of len(y) == 8
+    with pytest.raises(ContractViolationError, match="f2_threshold"):
+        cluster_bootstrap_metrics(
+            y, score, issuers, f2_threshold=bad_thr, n_bootstrap=10, seed=42
+        )
+    with pytest.raises(ContractViolationError, match="f2_threshold"):
+        _metrics(y, score, f2_threshold=bad_thr)
+    # A scalar threshold still works (backward compatibility).
+    ok = cluster_bootstrap_metrics(
+        y, score, issuers, f2_threshold=0.10, n_bootstrap=10, seed=42
+    )
+    assert ok["point"]["f2_score"] is not None
+
+
 def test_ml07a_credit_risk_triad_ttc_tiers_pit_percentile_lift_and_reliability() -> (
     None
 ):

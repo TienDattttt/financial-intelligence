@@ -732,14 +732,38 @@ def _optimal_f2_threshold(y: NDArray[np.int8], score: NDArray[np.float64]) -> fl
     return float(thresholds[best_idx])
 
 
+def _resolve_per_row_array(
+    value: float | NDArray[np.floating[Any]],
+    finite: NDArray[np.bool_],
+    name: str,
+) -> float | NDArray[np.float64]:
+    """Resolve a scalar or per-observation array against the finite-score mask.
+
+    Scalars pass through unchanged. Arrays must match either the pre-mask
+    length (``finite.size``) — in which case only the finite rows are kept —
+    or the post-mask length (``finite.sum()``), in which case they are used
+    as-is. Any other length is a contract violation (fail-closed), never
+    silently broadcast.
+    """
+    if isinstance(value, np.ndarray):
+        arr = np.asarray(value, dtype=np.float64).reshape(-1)
+        if arr.size == finite.size:
+            return arr[finite]
+        if arr.size == int(finite.sum()):
+            return arr
+        raise ContractViolationError(f"Per-observation {name} length must match y.")
+    return float(value)
+
+
 def _metrics(
     y: NDArray[np.int8],
     score: NDArray[np.float64],
     *,
-    f2_threshold: float = 0.5,
+    f2_threshold: float | NDArray[np.floating[Any]] = 0.5,
     reference_prevalence: float | NDArray[np.floating[Any]] | None = None,
 ) -> dict[str, float | None]:
     finite = np.isfinite(score)
+    thr = _resolve_per_row_array(f2_threshold, finite, "f2_threshold")
     y = y[finite]
     score = score[finite]
     if y.size == 0 or np.unique(y).size < 2:
@@ -762,22 +786,16 @@ def _metrics(
     # NEVER y_test.mean() or future folds' prevalences.
     bss: float | None = None
     if reference_prevalence is not None:
-        if isinstance(reference_prevalence, np.ndarray):
-            ref_arr = np.asarray(reference_prevalence, dtype=np.float64).reshape(-1)
-            if ref_arr.size == finite.size:
-                ref_vec = ref_arr[finite]
-            elif ref_arr.size == y.size:
-                ref_vec = ref_arr
-            else:
-                raise ContractViolationError(
-                    "Per-observation reference_prevalence length must match y."
-                )
-            if np.all(np.isfinite(ref_vec)):
-                clim_brier = float(brier_score_loss(y, np.clip(ref_vec, 0.0, 1.0)))
+        ref_resolved = _resolve_per_row_array(
+            reference_prevalence, finite, "reference_prevalence"
+        )
+        if isinstance(ref_resolved, np.ndarray):
+            if np.all(np.isfinite(ref_resolved)):
+                clim_brier = float(brier_score_loss(y, np.clip(ref_resolved, 0.0, 1.0)))
                 if clim_brier > 1e-12:
                     bss = float(1.0 - brier / clim_brier)
-        elif np.isfinite(reference_prevalence):
-            p0 = float(np.clip(reference_prevalence, 0.0, 1.0))
+        elif np.isfinite(ref_resolved):
+            p0 = float(np.clip(ref_resolved, 0.0, 1.0))
             clim_brier = float(
                 brier_score_loss(y, np.full(len(y), p0, dtype=np.float64))
             )
@@ -788,9 +806,7 @@ def _metrics(
         "roc_auc": float(roc_auc_score(y, score)),
         "brier_score": brier,
         "brier_skill_score": bss,
-        "f2_score": float(
-            fbeta_score(y, score >= f2_threshold, beta=2, zero_division=0)
-        ),
+        "f2_score": float(fbeta_score(y, score >= thr, beta=2, zero_division=0)),
         "recall_at_top_5_percent": float(y[order[:cutoff_5]].sum() / total_pos),
         "recall_at_top_10_percent": float(y[order[:cutoff_10]].sum() / total_pos),
     }
@@ -1606,7 +1622,7 @@ def cluster_bootstrap_metrics(
     issuer_ids: NDArray[Any],
     *,
     reference_prevalence: float | NDArray[np.floating[Any]] | None = None,
-    f2_threshold: float = 0.5,
+    f2_threshold: float | NDArray[np.floating[Any]] = 0.5,
     n_bootstrap: int = 1000,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -1615,23 +1631,16 @@ def cluster_bootstrap_metrics(
     y_fin = np.asarray(y, dtype=np.int8)[finite]
     s_fin = np.asarray(score, dtype=np.float64)[finite]
     iss_fin = np.asarray(issuer_ids)[finite]
-    ref_is_array = isinstance(reference_prevalence, np.ndarray)
-    ref_fin: float | NDArray[np.float64] | None
-    if ref_is_array:
-        ref_arr = np.asarray(reference_prevalence, dtype=np.float64).reshape(-1)
-        if ref_arr.size != finite.size:
-            raise ContractViolationError(
-                "Per-observation reference_prevalence length must match y."
-            )
-        ref_fin = ref_arr[finite]
-    else:
-        ref_fin = (
-            float(reference_prevalence) if reference_prevalence is not None else None
-        )
+    ref_fin: float | NDArray[np.float64] | None = (
+        _resolve_per_row_array(reference_prevalence, finite, "reference_prevalence")
+        if reference_prevalence is not None
+        else None
+    )
+    thr_fin = _resolve_per_row_array(f2_threshold, finite, "f2_threshold")
     point = _metrics(
         y_fin,
         s_fin,
-        f2_threshold=f2_threshold,
+        f2_threshold=thr_fin,
         reference_prevalence=ref_fin,
     )
     metric_keys = (
@@ -1639,6 +1648,7 @@ def cluster_bootstrap_metrics(
         "pr_auc",
         "brier_score",
         "brier_skill_score",
+        "f2_score",
         "recall_at_top_5_percent",
         "recall_at_top_10_percent",
     )
@@ -1663,10 +1673,11 @@ def cluster_bootstrap_metrics(
         if np.unique(y_b).size < 2:
             continue
         ref_b = ref_fin[idx] if isinstance(ref_fin, np.ndarray) else ref_fin
+        thr_b = thr_fin[idx] if isinstance(thr_fin, np.ndarray) else thr_fin
         m_b = _metrics(
             y_b,
             s_fin[idx],
-            f2_threshold=f2_threshold,
+            f2_threshold=thr_b,
             reference_prevalence=ref_b,
         )
         valid_draws += 1
@@ -1755,10 +1766,16 @@ def run_expanding_walk_forward_evaluation(
     pooled_ref_prevs: list[NDArray[np.float64]] = []
     pooled_tiers: list[str | None] = []
     pooled_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
+    pooled_f2_thresholds: dict[str, list[NDArray[np.float64]]] = {
+        m: [] for m in model_names
+    }
     unseen_y: list[NDArray[np.int8]] = []
     unseen_iss: list[NDArray[Any]] = []
     unseen_ref_prevs: list[NDArray[np.float64]] = []
     unseen_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
+    unseen_f2_thresholds: dict[str, list[NDArray[np.float64]]] = {
+        m: [] for m in model_names
+    }
 
     for year in candidate_years:
         fold_pair = splits_by_year[year]
@@ -1833,6 +1850,13 @@ def run_expanding_walk_forward_evaluation(
                 pooled_scores["Baseline_1_AltmanZ"].append(alt_p[common])
                 pooled_scores["Baseline_2_Logit"].append(log_p[common])
                 pooled_scores["XGBoost"].append(xgb_p[common])
+                # Each pooled row keeps its own year's OOF-frozen F2 threshold
+                # (trained.f2_thresholds[m]) — 0% lookahead, never the 2025
+                # threshold or any other year's threshold.
+                for m in model_names:
+                    pooled_f2_thresholds[m].append(
+                        np.full(n_common, trained.f2_thresholds[m], dtype=np.float64)
+                    )
                 pooled_tiers.extend(assign_risk_tiers(xgb_p[common], fold_cutoffs))
 
         if not unseen_df.is_empty():
@@ -1851,6 +1875,10 @@ def run_expanding_walk_forward_evaluation(
                 unseen_scores["Baseline_1_AltmanZ"].append(alt_u[common_u])
                 unseen_scores["Baseline_2_Logit"].append(log_u[common_u])
                 unseen_scores["XGBoost"].append(xgb_u[common_u])
+                for m in model_names:
+                    unseen_f2_thresholds[m].append(
+                        np.full(n_common_u, trained.f2_thresholds[m], dtype=np.float64)
+                    )
 
         per_year[str(year)] = {
             "train_rows": int(tr_prepared.height),
@@ -1916,6 +1944,7 @@ def run_expanding_walk_forward_evaluation(
                 np.concatenate(pooled_scores[m]),
                 all_iss,
                 reference_prevalence=pooled_ref_vec,
+                f2_threshold=np.concatenate(pooled_f2_thresholds[m]),
                 n_bootstrap=n_bootstrap,
                 seed=seed,
             )
@@ -1931,6 +1960,7 @@ def run_expanding_walk_forward_evaluation(
                 np.concatenate(unseen_scores[m]),
                 all_uiss,
                 reference_prevalence=unseen_ref_vec,
+                f2_threshold=np.concatenate(unseen_f2_thresholds[m]),
                 n_bootstrap=n_bootstrap,
                 seed=seed,
             )
