@@ -54,11 +54,16 @@ from finintel.ml.supervised.temporal_split import (
     resolve_peer_standardization_mode,
 )
 from finintel.ml.supervised.train import (
+    BEAVER_INSOLVENCY_ABLATION_FEATURES,
+    DELTA_4Q_ABLATION_FEATURES,
+    IS_FILED_LATE_ABLATION_FEATURES,
     MERTON_ABLATION_FEATURES,
     MODEL_VERSION,
+    PARSIMONIOUS_VN_CORE_FEATURES,
     PLATT_MAX_SLOPE,
     PLATT_MIN_SLOPE,
     SECTOR_ADJUSTED_FEATURES,
+    SHUMWAY_MARKET_ABLATION_FEATURES,
     TrainingResult,
     _prepare_eval_fold,
     assign_risk_tiers,
@@ -66,6 +71,7 @@ from finintel.ml.supervised.train import (
     compute_taxonomy_drift_psi,
     evaluate_risk_tier_reliability,
     format_walk_forward_summary_table,
+    paired_cluster_bootstrap_delta_pr_auc,
     resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
@@ -2055,7 +2061,133 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             ]
         )
 
+    wf_t25 = summary.get("walk_forward_t25_ablations")
+    if isinstance(wf_t25, dict) and wf_t25:
+        lines.extend(
+            [
+                "",
+                "---",
+                "",
+                "## 9. T2.5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`2021 → 2025`)",
+                "",
+                "Each branch runs the identical strict `EXACT_FILING` expanding Walk-Forward on its feature list; the paired ΔPR-AUC (XGBoost) vs the base 23-feature run is an issuer-clustered bootstrap 95% CI on the pooled OOS rows both runs share. PLAN_03 gate: the CI excludes 0.",
+                "",
+                "| Branch | Features (n) | Pooled XGB PR-AUC [95% CI] | Paired ΔPR-AUC vs Base [95% CI] | Gate |",
+                "|---|---:|---:|---:|---|",
+            ]
+        )
+        for label, branch in wf_t25.items():
+            pooled = (branch.get("pooled_oos_cluster_bootstrap") or {}).get(
+                "XGBoost"
+            ) or {}
+            point = (pooled.get("point") or {}).get("pr_auc")
+            ci = (pooled.get("ci95") or {}).get("pr_auc")
+            paired = branch.get("paired_delta_pr_auc_vs_base_xgb") or {}
+            d_point = paired.get("point")
+            d_ci = paired.get("ci95")
+            gate = "—"
+            if isinstance(d_ci, list) and len(d_ci) == 2:
+                if d_ci[0] > 0:
+                    gate = "PASS (improves)"
+                elif d_ci[1] < 0:
+                    gate = "FAIL (hurts)"
+                else:
+                    gate = "INCONCLUSIVE (CI includes 0)"
+            if point is None or ci is None:
+                pr_str = "—"
+            else:
+                pr_str = f"{float(point):.4f} [{float(ci[0]):.4f}, {float(ci[1]):.4f}]"
+            if d_point is None or d_ci is None:
+                d_str = "—"
+            else:
+                d_str = (
+                    f"{float(d_point):+.4f} [{float(d_ci[0]):+.4f}, "
+                    f"{float(d_ci[1]):+.4f}]"
+                )
+            lines.append(
+                f"| `{label}` | {len(branch.get('features') or [])} | "
+                f"{pr_str} | {d_str} | {gate} |"
+            )
+
     return "\n".join(lines) + "\n"
+
+
+def _paired_delta_vs_base(
+    base_wf: Mapping[str, Any],
+    branch_wf: Mapping[str, Any],
+    *,
+    n_bootstrap: int,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired issuer-clustered bootstrap 95% CI on ΔPR-AUC (XGBoost, branch − base).
+
+    Aligns the two runs' pooled OOS XGBoost scores by (issuer_id,
+    period_end_date); rows present in only one run are dropped, so the CI
+    is computed on the shared rows only. Requires both runs to have been
+    computed with ``return_pooled_scores=True``; otherwise returns a
+    reason instead of a fabricated CI.
+    """
+    base_keys = base_wf.get("pooled_oos_row_keys")
+    branch_keys = branch_wf.get("pooled_oos_row_keys")
+    base_y = base_wf.get("pooled_oos_y")
+    base_scores = (base_wf.get("pooled_oos_scores") or {}).get("XGBoost")
+    branch_scores = (branch_wf.get("pooled_oos_scores") or {}).get("XGBoost")
+    if (
+        not base_keys
+        or not branch_keys
+        or base_y is None
+        or base_scores is None
+        or branch_scores is None
+    ):
+        return {
+            "point": None,
+            "ci95": None,
+            "n_bootstrap_valid": 0,
+            "n_clusters": 0,
+            "n_aligned_rows": 0,
+            "base": "walk_forward_exact",
+            "reason": "pooled scores unavailable (rerun with return_pooled_scores=True)",
+        }
+    base_by_key = {
+        tuple(k): (y_v, s_v)
+        for k, y_v, s_v in zip(base_keys, base_y, base_scores, strict=True)
+    }
+    y_aligned: list[int] = []
+    score_a: list[float] = []
+    score_b: list[float] = []
+    issuers_aligned: list[str] = []
+    for key, s_branch in zip(branch_keys, branch_scores, strict=True):
+        hit = base_by_key.get(tuple(key))
+        if hit is None:
+            continue
+        y_v, s_base = hit
+        y_aligned.append(int(y_v))
+        score_a.append(float(s_base))
+        score_b.append(float(s_branch))
+        issuers_aligned.append(str(key[0]))
+    if len(y_aligned) < 10 or len(set(y_aligned)) < 2:
+        return {
+            "point": None,
+            "ci95": None,
+            "n_bootstrap_valid": 0,
+            "n_clusters": 0,
+            "n_aligned_rows": len(y_aligned),
+            "base": "walk_forward_exact",
+            "reason": "too few aligned rows with both classes to pair",
+        }
+    result = paired_cluster_bootstrap_delta_pr_auc(
+        np.array(y_aligned, dtype=np.int8),
+        np.array(score_a, dtype=np.float64),
+        np.array(score_b, dtype=np.float64),
+        np.array(issuers_aligned),
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+    )
+    return {
+        **result,
+        "n_aligned_rows": len(y_aligned),
+        "base": "walk_forward_exact",
+    }
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -2161,6 +2293,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=42,
         precomputed_as_of_scored=scored_as_of,
         strict_years=True,
+        # T2.5: pooled OOS scores are the pairing input for the ablation
+        # branches' ΔPR-AUC vs this base run.
+        return_pooled_scores=True,
     )
 
     logger.info(
@@ -2251,7 +2386,64 @@ def main(argv: Sequence[str] | None = None) -> int:
         precomputed_as_of_scored=scored_with_merton,
         strict_years=True,
         market_prices=px_for_merton,
+        # T2.5: pooled OOS scores are the pairing input for this branch's
+        # ΔPR-AUC vs the base run (it is the Shumway market branch).
+        return_pooled_scores=True,
     )
+
+    # T2.5: pre-registered ablation branches (PLAN_03) + the CONTROL
+    # re-check is_filed_late branch. Each branch runs the identical strict
+    # EXACT_FILING expanding Walk-Forward (2021–2025) on its feature list
+    # and is stored in full in eval_summary_685.json — no more "comment
+    # says fail but there are no numbers". The Shumway market branch is
+    # the MERTON_ABLATION_FEATURES set, already evaluated above: its
+    # result is reused (shallow copy) instead of re-running the identical
+    # evaluation. Every branch then gets its paired ΔPR-AUC (XGBoost) vs
+    # the base 23-feature run; the PLAN_03 gate is that CI excluding 0.
+    logger.info(
+        "Running T2.5 ablation branches (Beaver / Delta-4Q / Parsimonious-VN-Core / is_filed_late) Walk-Forward 2021..2025..."
+    )
+    wf_t25_ablations: dict[str, dict[str, Any]] = {}
+    for branch_label, branch_features in (
+        ("beaver_insolvency", BEAVER_INSOLVENCY_ABLATION_FEATURES),
+        ("delta_4q", DELTA_4Q_ABLATION_FEATURES),
+        ("parsimonious_vn_core", PARSIMONIOUS_VN_CORE_FEATURES),
+        ("is_filed_late", IS_FILED_LATE_ABLATION_FEATURES),
+    ):
+        wf_t25_ablations[branch_label] = run_expanding_walk_forward_evaluation(
+            qg1.clean_facts,
+            issuers,
+            as_of=as_of,
+            test_years=WALK_FORWARD_YEARS,
+            features=branch_features,
+            require_exact_filing=True,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=reg_events,
+            min_unique_positive_issuers=3,
+            n_bootstrap=args.n_bootstrap,
+            seed=42,
+            precomputed_as_of_scored=scored_as_of,
+            strict_years=True,
+            return_pooled_scores=True,
+        )
+    wf_t25_ablations["shumway_market"] = dict(wf_merton)
+    for branch_label, branch_wf in wf_t25_ablations.items():
+        branch_wf["branch"] = branch_label
+        branch_wf["features"] = list(
+            SHUMWAY_MARKET_ABLATION_FEATURES
+            if branch_label == "shumway_market"
+            else {
+                "beaver_insolvency": BEAVER_INSOLVENCY_ABLATION_FEATURES,
+                "delta_4q": DELTA_4Q_ABLATION_FEATURES,
+                "parsimonious_vn_core": PARSIMONIOUS_VN_CORE_FEATURES,
+                "is_filed_late": IS_FILED_LATE_ABLATION_FEATURES,
+            }[branch_label]
+        )
+        branch_wf["paired_delta_pr_auc_vs_base_xgb"] = _paired_delta_vs_base(
+            wf_exact, branch_wf, n_bootstrap=args.n_bootstrap, seed=42
+        )
 
     # Production model inner OOF reliability & TT200 -> TT99 PSI across both H-01 arms
     prod_splits_ex = build_pit_ml_splits(
@@ -2395,6 +2587,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "walk_forward_expanded_delay37": wf_expanded_delay37,
         "walk_forward_mode_a": wf_mode_a,
         "walk_forward_merton_ablation": wf_merton,
+        # T2.5: full per-branch WF results + paired ΔPR-AUC vs the base run.
+        "walk_forward_t25_ablations": wf_t25_ablations,
         "production_oof_reliability": prod_oof_rel,
         "reliability_exact_2022_2025": rel_ex_2225,
         "psi_exact": psi_exact,

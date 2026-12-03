@@ -64,6 +64,10 @@ CORE_RATIOS = (
     "quick_ratio",
     "cash_ratio",
     "ocf_to_current_liabilities",
+    # T2.5 (Beaver 1966 #1): OCF / total debt. FINANCIAL_RATIOS_SCHEMA is
+    # generated from this tuple, so this one line also creates the
+    # ocf_to_total_debt_flag (String) column.
+    "ocf_to_total_debt",
     "liabilities_to_assets",
     "financial_debt_to_assets",
     "debt_to_equity",
