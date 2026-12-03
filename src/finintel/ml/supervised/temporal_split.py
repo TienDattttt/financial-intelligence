@@ -15,7 +15,7 @@ Verified Sources:
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
 import numpy as np
@@ -79,12 +79,81 @@ def resolve_peer_standardization_mode(
     return "PIT_REGIME_SYMMETRIC"
 
 
+def _quantiles_after_removal(
+    sorted_arr: np.ndarray, remove_pos: int
+) -> tuple[float, float, float]:
+    """Exact (q25, median, q75) of ``sorted_arr`` with the element at ``remove_pos`` dropped.
+
+    Reproduces ``np.quantile(..., method="linear")`` on the shortened array with O(1) index
+    arithmetic: the shortened array S' satisfies S'[j] = S[j] for j < remove_pos and S[j+1]
+    otherwise, so each linear-interpolation quantile reads at most two neighbours. This keeps
+    the per-row cost O(1) after the per-date-group sort (overall O(N log N)-ish), instead of
+    re-running np.quantile over the whole pool for every row.
+    """
+    m = sorted_arr.size - 1
+    if m == 1:
+        only = float(sorted_arr[0] if remove_pos == 1 else sorted_arr[1])
+        return only, only, only
+
+    def _at(j: int) -> float:
+        return float(sorted_arr[j] if j < remove_pos else sorted_arr[j + 1])
+
+    def _q(p: float) -> float:
+        pos = p * (m - 1)
+        i = int(pos)
+        frac = pos - i
+        if frac == 0.0:
+            return _at(i)
+        lo = _at(i)
+        return lo + frac * (_at(i + 1) - lo)
+
+    return _q(0.25), _q(0.50), _q(0.75)
+
+
+def _compute_leave_one_out_z(value: float, pool_sorted: np.ndarray) -> float | None:
+    """Robust z of ``value`` against ``pool_sorted`` excluding one occurrence of ``value`` (B-07).
+
+    ``pool_sorted`` is the sorted peer pool INCLUDING the row's own value; exactly one
+    occurrence is removed (the row's own contribution) before the median/IQR are computed,
+    so a same-day peer's z never depends on the row itself. Returns None when the
+    leave-one-out pool is empty (lone filer: no peers at all). Scale and clip match the
+    pre-B-07 formula: ``max((q75 - q25) * 0.7413011, 1e-6)``, clipped to [-5, 5].
+    """
+    if pool_sorted.size == 0:
+        return None
+    pos = int(np.searchsorted(pool_sorted, value, side="left"))
+    if pos < pool_sorted.size and pool_sorted[pos] == value:
+        remove_pos = pos
+    else:
+        # Value not in the pool (should not happen: the row contributed it); fall back
+        # to the full pool rather than dropping an unrelated element.
+        remove_pos = -1
+    loo_size = pool_sorted.size - 1 if remove_pos >= 0 else pool_sorted.size
+    if loo_size == 0:
+        return None
+    if remove_pos >= 0:
+        q25, med, q75 = _quantiles_after_removal(pool_sorted, remove_pos)
+    else:
+        q25, med, q75 = np.quantile(pool_sorted, [0.25, 0.50, 0.75], method="linear")
+    scale = max(float(q75 - q25) * 0.7413011, 1e-6)
+    return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
+
+
 def _compute_pit_sector_z_by_availability(
     base_frame: pl.DataFrame,
     *,
     mode: PeerStandardizationMode,
 ) -> pl.DataFrame:
-    """Compute ``sector_z_*`` using only peers with ``_period_available_at <= row._period_available_at`` (P2-10)."""
+    """Compute ``sector_z_*`` using only peers with ``_period_available_at <= row._period_available_at`` (P2-10).
+
+    B-07: within one availability date the peer pool is leave-one-out -- a row's own value is
+    removed from the pool before its z is computed, so same-day peers cannot contaminate each
+    other and a lone filer (empty pool) gets None instead of 0.0. Pools are kept per cohort
+    partition (regime/scope/period_type/period_end_date/fiscal_year/fiscal_quarter, ~685 issuers
+    per quarter) and sorted once per date group; each row's z then costs O(log P) searchsorted
+    plus O(1) index arithmetic in _compute_leave_one_out_z -- never an O(N^2) scan over the
+    full panel.
+    """
     cohort_cols = [
         col
         for col in (
@@ -130,12 +199,6 @@ def _compute_pit_sector_z_by_availability(
         else [valid_avail]
     )
 
-    def _z_from_pool(val: float, pool: list[float]) -> float:
-        arr = np.asarray(pool, dtype=np.float64)
-        q25, med, q75 = np.quantile(arr, [0.25, 0.50, 0.75], method="linear")
-        scale = max(float(q75 - q25) * 0.7413011, 1e-6)
-        return float(np.clip((val - float(med)) / scale, -5.0, 5.0))
-
     for sub in partitions:
         sub_sorted = sub.sort(["_period_available_at", "_row_idx"])
         dates_list = sub_sorted["_period_available_at"].to_list()
@@ -143,85 +206,83 @@ def _compute_pit_sector_z_by_availability(
         m_len = len(idxs_list)
         for raw_name, z_name in SECTOR_RAW_TO_Z.items():
             vals_for_metric = raw_cols[raw_name]
-            pool_all: list[float] = []
-            pool_icb2: dict[str, list[float]] = {}
-            pool_icb3: dict[str, list[float]] = {}
+            # Sorted prior pools (rows with an EARLIER availability date only).
+            prior_all = np.empty(0, dtype=np.float64)
+            prior_icb2: dict[str, np.ndarray] = {}
+            prior_icb3: dict[str, np.ndarray] = {}
             pos = 0
             while pos < m_len:
                 cur_d = dates_list[pos]
                 end = pos
                 while end < m_len and dates_list[end] == cur_d:
-                    r_idx = int(idxs_list[end])
-                    v = vals_for_metric[r_idx]
-                    if v is not None:
-                        pool_all.append(v)
-                        if mode == "PIT_ICB":
-                            c3 = icb3_col[r_idx]
-                            if isinstance(c3, str) and c3.strip():
-                                pool_icb3.setdefault(c3, []).append(v)
-                            c2 = icb2_col[r_idx]
-                            if isinstance(c2, str) and c2.strip():
-                                pool_icb2.setdefault(c2, []).append(v)
                     end += 1
-
-                if pool_all:
-                    all_arr = np.asarray(pool_all, dtype=np.float64)
-                    q25_all, med_all, q75_all = np.quantile(
-                        all_arr, [0.25, 0.50, 0.75], method="linear"
-                    )
-                    scale_all = max(float(q75_all - q25_all) * 0.7413011, 1e-6)
-                    med_all_f = float(med_all)
-                    icb_cache: dict[tuple[int, str], tuple[float, float]] = {}
-
-                    for k in range(pos, end):
-                        r_idx = int(idxs_list[k])
-                        v = vals_for_metric[r_idx]
-                        if v is None:
-                            continue
-                        if mode == "PIT_ICB":
-                            c3 = icb3_col[r_idx]
-                            if (
-                                isinstance(c3, str)
-                                and c3.strip()
-                                and len(pool_icb3.get(c3, ())) >= 8
-                            ):
-                                if (3, c3) not in icb_cache:
-                                    arr3 = np.asarray(pool_icb3[c3], dtype=np.float64)
-                                    p25, m3, p75 = np.quantile(
-                                        arr3, [0.25, 0.50, 0.75], method="linear"
-                                    )
-                                    icb_cache[(3, c3)] = (
-                                        float(m3),
-                                        max(float(p75 - p25) * 0.7413011, 1e-6),
-                                    )
-                                m_u, s_u = icb_cache[(3, c3)]
-                                z_arrays[z_name][r_idx] = float(
-                                    np.clip((v - m_u) / s_u, -5.0, 5.0)
-                                )
+                # Full pools for this date group = prior rows + today's rows.
+                # The row's own value is removed per row by _compute_leave_one_out_z.
+                day_vals = [
+                    vals_for_metric[int(idxs_list[k])]
+                    for k in range(pos, end)
+                    if vals_for_metric[int(idxs_list[k])] is not None
+                ]
+                full_all = np.sort(
+                    np.concatenate([prior_all, np.asarray(day_vals, dtype=np.float64)])
+                    if day_vals
+                    else prior_all
+                )
+                full_icb2: dict[str, np.ndarray] = {}
+                full_icb3: dict[str, np.ndarray] = {}
+                if mode == "PIT_ICB":
+                    for col, prior, full in (
+                        (icb2_col, prior_icb2, full_icb2),
+                        (icb3_col, prior_icb3, full_icb3),
+                    ):
+                        day_by_code: dict[str, list[float]] = {}
+                        for k in range(pos, end):
+                            r_idx = int(idxs_list[k])
+                            v = vals_for_metric[r_idx]
+                            if v is None:
                                 continue
+                            code = col[r_idx]
+                            if isinstance(code, str) and code.strip():
+                                day_by_code.setdefault(code, []).append(v)
+                        for code, vals in day_by_code.items():
+                            base = prior.get(code, np.empty(0, dtype=np.float64))
+                            full[code] = np.sort(
+                                np.concatenate(
+                                    [base, np.asarray(vals, dtype=np.float64)]
+                                )
+                            )
+                for k in range(pos, end):
+                    r_idx = int(idxs_list[k])
+                    v = vals_for_metric[r_idx]
+                    if v is None:
+                        continue
+                    z: float | None = None
+                    if mode == "PIT_ICB":
+                        c3 = icb3_col[r_idx]
+                        # Thresholds apply to the LEAVE-ONE-OUT pool (peers only):
+                        # the row itself does not count toward the >= 8 / >= 5 minimum.
+                        if (
+                            isinstance(c3, str)
+                            and c3.strip()
+                            and len(full_icb3.get(c3, ())) - 1 >= 8
+                        ):
+                            z = _compute_leave_one_out_z(v, full_icb3[c3])
+                        else:
                             c2 = icb2_col[r_idx]
                             if (
                                 isinstance(c2, str)
                                 and c2.strip()
-                                and len(pool_icb2.get(c2, ())) >= 5
+                                and len(full_icb2.get(c2, ())) - 1 >= 5
                             ):
-                                if (2, c2) not in icb_cache:
-                                    arr2 = np.asarray(pool_icb2[c2], dtype=np.float64)
-                                    p25, m2, p75 = np.quantile(
-                                        arr2, [0.25, 0.50, 0.75], method="linear"
-                                    )
-                                    icb_cache[(2, c2)] = (
-                                        float(m2),
-                                        max(float(p75 - p25) * 0.7413011, 1e-6),
-                                    )
-                                m_u, s_u = icb_cache[(2, c2)]
-                                z_arrays[z_name][r_idx] = float(
-                                    np.clip((v - m_u) / s_u, -5.0, 5.0)
-                                )
-                                continue
-                        z_arrays[z_name][r_idx] = float(
-                            np.clip((v - med_all_f) / scale_all, -5.0, 5.0)
-                        )
+                                z = _compute_leave_one_out_z(v, full_icb2[c2])
+                    if z is None:
+                        z = _compute_leave_one_out_z(v, full_all)
+                    z_arrays[z_name][r_idx] = z
+                prior_all = full_all
+                # NB: update, not replace -- codes with prior rows but no rows today
+                # must stay in the prior pool.
+                prior_icb2.update(full_icb2)
+                prior_icb3.update(full_icb3)
                 pos = end
 
     return base_frame.with_columns(
@@ -444,7 +505,15 @@ def build_pit_two_way_split(
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
 ) -> dict[str, pl.DataFrame]:
-    """Construct a 2-way PIT split (Train_OOF at ``test_start`` -> Test at ``as_of``) (B-02)."""
+    """Construct a 2-way PIT split (Train_OOF at ``test_start`` -> Test at ``as_of``) (B-02).
+
+    B-06: test FEATURES are materialized at ``test_feature_cutoff = min(as_of, test_end + 120d)``
+    when ``test_end`` is set (``as_of`` otherwise), so a historical fold never sees ICB snapshots,
+    restatements, or cross-provider records published after the fold's cutoff; test LABELS still
+    use ``as_of`` (12-month horizon kept). A precomputed as-of scored frame cannot be un-leaked,
+    so it is ignored for the test split when ``test_end`` is set and the test features are
+    re-materialized from facts at the cutoff instead.
+    """
     if test_start > as_of:
         raise ContractViolationError("Test start must not exceed the PIT as_of date.")
     if test_end is not None and test_start >= test_end:
@@ -452,8 +521,12 @@ def build_pit_two_way_split(
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
 
     def _materialize_at(
-        cutoff: date, *, precomputed_scored: pl.DataFrame | None = None
+        cutoff: date,
+        *,
+        label_as_of: date | None = None,
+        precomputed_scored: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
+        """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
         if precomputed_scored is not None:
             scored = precomputed_scored
         else:
@@ -479,12 +552,22 @@ def build_pit_two_way_split(
         return build_distress_targets(
             scoped,
             mode=resolved_target_mode,
-            as_of=cutoff,
+            as_of=label_as_of if label_as_of is not None else cutoff,
             regulatory_events=regulatory_events,
         )
 
     train_raw = _materialize_at(test_start)
-    test_raw = _materialize_at(as_of, precomputed_scored=precomputed_as_of_scored)
+    # B-06: +120d covers Q4 statement publication + audit under TT96 for all quarters
+    # < test_end, while blocking ICB/overwrite records from later years (e.g. 2025-2026).
+    # WF 2021: test_end=2022-01-01 -> min(as_of, 2022-05-01).
+    test_feature_cutoff = (
+        min(as_of, test_end + timedelta(days=120)) if test_end is not None else as_of
+    )
+    test_raw = _materialize_at(
+        test_feature_cutoff,
+        label_as_of=as_of,
+        precomputed_scored=(precomputed_as_of_scored if test_end is None else None),
+    )
 
     pre_train = purged_two_way_split(
         train_raw,
