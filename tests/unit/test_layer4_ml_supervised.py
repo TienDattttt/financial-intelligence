@@ -165,6 +165,23 @@ def test_monotone_constraints_cover_exact_model_feature_sets() -> None:
         _constraints(("unmapped_feature",))
 
 
+def test_accruals_to_assets_is_unconstrained_monotone() -> None:
+    from finintel.ml.supervised.train import (
+        BASE_FEATURES,
+        SECTOR_ADJUSTED_FEATURES,
+        _constraints,
+    )
+
+    # T2.3: the empirical correlation of accruals_to_assets with distress is
+    # negative on both train (-0.091) and test (-0.050) — distressed VN firms
+    # book provisions/losses so NI << CFO (deeply negative accruals). A +1
+    # monotone constraint is inverted; unconstrained (0) is correct.
+    assert _constraints(("accruals_to_assets",)) == (0,)
+    # The move is a reclassification only: the feature count must not change.
+    assert len(BASE_FEATURES) == 23
+    assert len(SECTOR_ADJUSTED_FEATURES) == 23
+
+
 def test_fitted_model_respects_interest_and_roa_monotonicity() -> None:
     from finintel.ml.supervised.train import score_distress_model
     from tests.real_financial import real_ml_panel
