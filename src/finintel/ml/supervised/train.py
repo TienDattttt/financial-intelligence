@@ -1479,6 +1479,8 @@ def evaluate_distress_models(
     *,
     target: str = "distress_target",
     evaluation_role: str = "OUT_OF_SAMPLE_TEST",
+    n_bootstrap: int = 1000,
+    seed: int = 42,
 ) -> dict[str, Any]:
     """Evaluate calibrated Altman Z'', Shumway Logit and Monotone XGBoost on a common sample."""
     prepared = _prepare_eval_fold(fold, target=target)
@@ -1489,12 +1491,43 @@ def evaluate_distress_models(
             np.empty(0, dtype=np.float64),
             reference_prevalence=ref_prev,
         )
+        empty_y = np.empty(0, dtype=np.int8)
+        empty_p = np.empty(0, dtype=np.float64)
+        empty_iss: NDArray[Any] = np.empty(0, dtype=object)
         return {
             "evaluation_role": evaluation_role,
             "total_sample_count": 0,
             "common_sample_count": 0,
             "positive_count": 0,
             "unique_positive_issuers": 0,
+            # T3.2 (B-10): test-fold issuer count, per-model calibration ECE
+            # and per-model issuer-clustered bootstrap CI — fail-closed on
+            # an empty fold (no fake calibration or CI from zero rows).
+            "unique_issuers": 0,
+            "calibration_ece": {
+                m: compute_calibration_ece(empty_y, empty_p)
+                for m in (
+                    "Baseline_1_AltmanZ",
+                    "Baseline_2_Logit",
+                    "XGBoost",
+                )
+            },
+            "cluster_bootstrap_ci95": {
+                m: cluster_bootstrap_metrics(
+                    empty_y,
+                    empty_p,
+                    empty_iss,
+                    f2_threshold=0.5,
+                    reference_prevalence=ref_prev,
+                    n_bootstrap=n_bootstrap,
+                    seed=seed,
+                )
+                for m in (
+                    "Baseline_1_AltmanZ",
+                    "Baseline_2_Logit",
+                    "XGBoost",
+                )
+            },
             "prevalence": None,
             "reference_train_prevalence": ref_prev,
             "models": {
@@ -1560,6 +1593,49 @@ def evaluate_distress_models(
                     reference_prevalence=ref_prev,
                 ),
             }
+    # T3.2 (B-10): test-fold issuer count, per-model calibration ECE and
+    # per-model issuer-clustered bootstrap CI, all on the common sample
+    # (rows where all three models produced finite scores) so the three
+    # models are compared on identical rows. The bootstrap reuses
+    # cluster_bootstrap_metrics (T0.3) verbatim — no third bootstrap —
+    # with the same seed for every model, so all three models share the
+    # same drawn_clusters sequence per draw (T3.1 pairing philosophy).
+    # unique_issuers counts the whole prepared fold, not the common
+    # sample: B-10 asks for the total issuers in the test fold.
+    unique_issuers = (
+        int(prepared["issuer_id"].drop_nulls().n_unique())
+        if "issuer_id" in prepared.columns
+        else None
+    )
+    model_probs = {
+        "Baseline_1_AltmanZ": alt_prob[common],
+        "Baseline_2_Logit": log_prob[common],
+        "XGBoost": xgb_prob[common],
+    }
+    model_thresholds = {
+        "Baseline_1_AltmanZ": alt_thr,
+        "Baseline_2_Logit": log_thr,
+        "XGBoost": xgb_thr,
+    }
+    calibration_ece = {
+        m: compute_calibration_ece(y_common, probs) for m, probs in model_probs.items()
+    }
+    cluster_bootstrap_ci95 = (
+        {
+            m: cluster_bootstrap_metrics(
+                y_common,
+                probs,
+                issuers_arr[common],
+                f2_threshold=model_thresholds[m],
+                reference_prevalence=ref_prev,
+                n_bootstrap=n_bootstrap,
+                seed=seed,
+            )
+            for m, probs in model_probs.items()
+        }
+        if issuers_arr is not None
+        else {m: None for m in model_probs}
+    )
     return {
         "evaluation_role": evaluation_role,
         "total_sample_count": int(len(y)),
@@ -1567,6 +1643,9 @@ def evaluate_distress_models(
         "dropped_missing_altman_count": int((~common).sum()),
         "positive_count": int((y_common == 1).sum()),
         "unique_positive_issuers": unique_pos_issuers,
+        "unique_issuers": unique_issuers,
+        "calibration_ece": calibration_ece,
+        "cluster_bootstrap_ci95": cluster_bootstrap_ci95,
         "prevalence": float(y_common.mean()) if y_common.size > 0 else None,
         "reference_train_prevalence": ref_prev,
         "frozen_validation_f2_thresholds": {
@@ -1897,6 +1976,125 @@ def filter_true_unseen_issuers(
     if not prior_issuers:
         return test_fold
     return test_fold.filter(~pl.col("issuer_id").is_in(sorted(prior_issuers)))
+
+
+def compute_calibration_ece(
+    y: NDArray[np.int8],
+    prob: NDArray[np.float64],
+    *,
+    n_bins: int = 10,
+) -> dict[str, Any]:
+    """Binned Expected Calibration Error (ECE) + reliability bins (PLAN_03 T3.2, B-10).
+
+    Reporting only — no calibration fitting (PLAN_03 Global Constraints:
+    no isotonic/Platt fitting on small OOF).
+
+    ``ece_uniform`` uses ``n_bins`` equal-width bins over [0, 1];
+    ``ece_quantile`` uses quantile bins: the bin edges are the
+    ``n_bins``-quantiles of the predicted probs (duplicate edges collapsed,
+    so tied probs always stay in one bin and a constant predictor yields a
+    single bin). Each ECE is ``sum((count_i / n) * |mean_pred_i -
+    empirical_rate_i|)`` over its bins. ``bins_quantile`` lists the
+    non-empty quantile bins as ``{"bin", "lower_edge", "upper_edge",
+    "count", "mean_predicted_prob", "empirical_rate"}``.
+
+    ``pred_to_emp_ratio = mean_predicted_prob / empirical_rate``; it is
+    None (never inf/nan) when ``empirical_rate == 0``. Non-finite probs
+    are dropped before binning (labels stay positionally aligned).
+
+    Fail-closed: empty input or a single-class ``y`` returns ECEs None,
+    ratio None and no bins — a calibration claim needs both classes.
+    """
+    if n_bins < 1:
+        raise ContractViolationError("compute_calibration_ece requires n_bins >= 1.")
+    y_arr = np.asarray(y, dtype=np.int8).reshape(-1)
+    p_arr = np.asarray(prob, dtype=np.float64).reshape(-1)
+    if y_arr.shape != p_arr.shape:
+        raise ContractViolationError(
+            "compute_calibration_ece requires y and prob to have the same length."
+        )
+    finite = np.isfinite(p_arr)
+    y_fin = y_arr[finite]
+    p_fin = p_arr[finite]
+    n = int(y_fin.size)
+    mean_pred = float(np.mean(p_fin)) if n > 0 else None
+    emp_rate = float(np.mean(y_fin)) if n > 0 else None
+    if n == 0 or np.unique(y_fin).size < 2:
+        return {
+            "ece_uniform": None,
+            "ece_quantile": None,
+            "mean_predicted_prob": mean_pred,
+            "empirical_rate": emp_rate,
+            "pred_to_emp_ratio": None,
+            "bins_quantile": [],
+        }
+    ratio = (
+        float(mean_pred / emp_rate)
+        if emp_rate is not None and emp_rate != 0.0
+        else None
+    )
+
+    def _bin_ece(bin_idx: NDArray[np.int64]) -> float:
+        total = 0.0
+        for idx in np.unique(bin_idx):
+            mask = bin_idx == idx
+            cnt = int(mask.sum())
+            if cnt == 0:
+                continue
+            total += (cnt / n) * abs(
+                float(np.mean(p_fin[mask])) - float(np.mean(y_fin[mask]))
+            )
+        return float(total)
+
+    edges_uniform = np.linspace(0.0, 1.0, n_bins + 1)
+    # Last bin is closed on the right so a prob of exactly 1.0 lands in it.
+    uniform_idx = np.clip(
+        np.searchsorted(edges_uniform, p_fin, side="right") - 1, 0, n_bins - 1
+    )
+    ece_uniform = _bin_ece(uniform_idx)
+
+    edges_quantile = np.unique(np.quantile(p_fin, np.linspace(0.0, 1.0, n_bins + 1)))
+    if edges_quantile.size < 2:
+        quantile_idx = np.zeros(n, dtype=np.int64)
+        n_q_bins = 1
+    else:
+        quantile_idx = np.clip(
+            np.searchsorted(edges_quantile, p_fin, side="right") - 1,
+            0,
+            edges_quantile.size - 2,
+        )
+        n_q_bins = int(edges_quantile.size - 1)
+    ece_quantile = _bin_ece(quantile_idx)
+    bins_quantile: list[dict[str, float | int]] = []
+    for i in range(n_q_bins):
+        mask = quantile_idx == i
+        cnt = int(mask.sum())
+        if cnt == 0:
+            continue
+        if edges_quantile.size < 2:
+            lower = float(edges_quantile[0])
+            upper = float(edges_quantile[0])
+        else:
+            lower = float(edges_quantile[i])
+            upper = float(edges_quantile[i + 1])
+        bins_quantile.append(
+            {
+                "bin": i,
+                "lower_edge": lower,
+                "upper_edge": upper,
+                "count": cnt,
+                "mean_predicted_prob": float(np.mean(p_fin[mask])),
+                "empirical_rate": float(np.mean(y_fin[mask])),
+            }
+        )
+    return {
+        "ece_uniform": ece_uniform,
+        "ece_quantile": ece_quantile,
+        "mean_predicted_prob": mean_pred,
+        "empirical_rate": emp_rate,
+        "pred_to_emp_ratio": ratio,
+        "bins_quantile": bins_quantile,
+    }
 
 
 def cluster_bootstrap_metrics(
@@ -2255,11 +2453,15 @@ def run_expanding_walk_forward_evaluation(
             trained,
             tr_prepared,
             evaluation_role="IN_SAMPLE_TRAIN_OVERFITTING_DIAGNOSTIC",
+            n_bootstrap=n_bootstrap,
+            seed=seed,
         )
         test_eval = evaluate_distress_models(
             trained,
             te_prepared,
             evaluation_role="OUT_OF_SAMPLE_TEST",
+            n_bootstrap=n_bootstrap,
+            seed=seed,
         )
         unseen_df = filter_true_unseen_issuers(
             te_prepared,
@@ -2271,6 +2473,8 @@ def run_expanding_walk_forward_evaluation(
             trained,
             unseen_df,
             evaluation_role="OUT_OF_SAMPLE_TRUE_UNSEEN_ISSUERS",
+            n_bootstrap=n_bootstrap,
+            seed=seed,
         )
 
         # Accumulate pooled common-sample OOS predictions for Cluster Bootstrap 95% CI.
