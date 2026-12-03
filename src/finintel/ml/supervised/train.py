@@ -3034,6 +3034,41 @@ def export_risk_tier_cutoffs_spec(result: TrainingResult) -> dict[str, Any]:
     }
 
 
+PSI_MODERATE_DRIFT_THRESHOLD: float = 0.10
+_DECILE_SPEC: tuple[tuple[str, float], ...] = tuple(
+    (f"p{pct:02d}", pct / 100.0) for pct in range(0, 101, 10)
+)
+
+
+def _validate_drift_features(features: Sequence[str]) -> tuple[str, ...]:
+    """Validate a nonempty, unique sequence of feature column names."""
+    if isinstance(features, (str, bytes)):
+        raise ContractViolationError(
+            "features must be a sequence of column names, not a string."
+        )
+    feature_tuple = tuple(features)
+    if not feature_tuple:
+        raise ContractViolationError("features must be nonempty.")
+    if any(not isinstance(name, str) or not name for name in feature_tuple):
+        raise ContractViolationError(
+            "features must contain only nonempty string column names."
+        )
+    if len(set(feature_tuple)) != len(feature_tuple):
+        raise ContractViolationError("features must not contain duplicate names.")
+    return feature_tuple
+
+
+def _extract_feature_float64(frame: pl.DataFrame, feature: str) -> NDArray[np.float64]:
+    """Extract a numeric or boolean feature column as a 1D Float64 numpy array."""
+    series = frame.get_column(feature)
+    dtype = series.dtype
+    if not (dtype.is_numeric() or dtype in (pl.Boolean, pl.Null)):
+        raise ContractViolationError(
+            f"Feature column {feature!r} must be numeric or boolean, got {dtype}."
+        )
+    return np.asarray(series.cast(pl.Float64).to_numpy(), dtype=np.float64)
+
+
 def _population_stability_index(
     ref_vals: NDArray[np.float64],
     tgt_vals: NDArray[np.float64],
@@ -3059,6 +3094,147 @@ def _population_stability_index(
     ref_pct = ref_pct / ref_pct.sum()
     tgt_pct = tgt_pct / tgt_pct.sum()
     return float(np.sum((tgt_pct - ref_pct) * np.log(tgt_pct / ref_pct)))
+
+
+def compute_feature_deciles(
+    frame: pl.DataFrame,
+    *,
+    features: Sequence[str] = SECTOR_ADJUSTED_FEATURES,
+) -> dict[str, Any]:
+    """Compute finite counts, missingness rates, and p00..p100 deciles for each feature."""
+    feature_list = _validate_drift_features(features)
+    missing = [name for name in feature_list if name not in frame.columns]
+    if missing:
+        raise ContractViolationError(
+            f"Frame is missing requested feature column(s): {missing}"
+        )
+
+    total_rows = int(frame.height)
+    quantile_points = [q for _, q in _DECILE_SPEC]
+    per_feature: dict[str, dict[str, Any]] = {}
+    for feat in feature_list:
+        raw = _extract_feature_float64(frame, feat)
+        fin = raw[np.isfinite(raw)]
+        finite_count = int(fin.size)
+        missing_rate = (
+            float((total_rows - finite_count) / total_rows) if total_rows > 0 else None
+        )
+        if finite_count > 0:
+            q_vals = np.quantile(fin, quantile_points)
+            deciles: dict[str, float | None] = {
+                label: float(val)
+                for (label, _), val in zip(_DECILE_SPEC, q_vals, strict=True)
+            }
+        else:
+            deciles = {label: None for label, _ in _DECILE_SPEC}
+        per_feature[feat] = {
+            "count_total": total_rows,
+            "count_finite": finite_count,
+            "missing_rate": missing_rate,
+            "deciles": deciles,
+        }
+
+    return {
+        "rows": total_rows,
+        "feature_count": len(feature_list),
+        "features": per_feature,
+    }
+
+
+def compute_train_test_feature_drift_summary(
+    train_df: pl.DataFrame,
+    test_df: pl.DataFrame,
+    *,
+    features: Sequence[str] = SECTOR_ADJUSTED_FEATURES,
+    n_bins: int = 10,
+    alert_threshold: float = PSI_MODERATE_DRIFT_THRESHOLD,
+) -> dict[str, Any]:
+    """Measure per-feature train-vs-test PSI and missingness drift across all configured features."""
+    feature_list = _validate_drift_features(features)
+    if (
+        isinstance(n_bins, (bool, np.bool_))
+        or not isinstance(n_bins, numbers.Integral)
+        or int(n_bins) < 2
+    ):
+        raise ContractViolationError("n_bins must be an integer >= 2.")
+    if (
+        isinstance(alert_threshold, (bool, np.bool_))
+        or not isinstance(alert_threshold, numbers.Real)
+        or not math.isfinite(float(alert_threshold))
+        or float(alert_threshold) < 0.0
+    ):
+        raise ContractViolationError(
+            "alert_threshold must be a finite non-negative float."
+        )
+
+    missing_train = [name for name in feature_list if name not in train_df.columns]
+    if missing_train:
+        raise ContractViolationError(
+            f"train_df is missing requested feature column(s): {missing_train}"
+        )
+    missing_test = [name for name in feature_list if name not in test_df.columns]
+    if missing_test:
+        raise ContractViolationError(
+            f"test_df is missing requested feature column(s): {missing_test}"
+        )
+
+    bins_int = int(n_bins)
+    threshold_raw = float(alert_threshold)
+    threshold = 0.0 if threshold_raw == 0.0 else threshold_raw
+    train_rows = int(train_df.height)
+    test_rows = int(test_df.height)
+
+    per_feature: dict[str, dict[str, float | int | None]] = {}
+    finite_psis: list[float] = []
+    above_threshold: list[str] = []
+
+    for feat in feature_list:
+        tr_raw = _extract_feature_float64(train_df, feat)
+        te_raw = _extract_feature_float64(test_df, feat)
+        psi_raw = _population_stability_index(tr_raw, te_raw, n_bins=bins_int)
+        psi_val: float | None = (
+            float(psi_raw) if psi_raw is not None and math.isfinite(psi_raw) else None
+        )
+        if psi_val is not None:
+            finite_psis.append(psi_val)
+            if psi_val > threshold:
+                above_threshold.append(feat)
+
+        tr_finite_count = int(np.count_nonzero(np.isfinite(tr_raw)))
+        te_finite_count = int(np.count_nonzero(np.isfinite(te_raw)))
+        tr_missing_rate = (
+            float((train_rows - tr_finite_count) / train_rows)
+            if train_rows > 0
+            else None
+        )
+        te_missing_rate = (
+            float((test_rows - te_finite_count) / test_rows) if test_rows > 0 else None
+        )
+        missing_rate_delta = (
+            float(te_missing_rate - tr_missing_rate)
+            if tr_missing_rate is not None and te_missing_rate is not None
+            else None
+        )
+        per_feature[feat] = {
+            "psi": psi_val,
+            "train_missing_rate": tr_missing_rate,
+            "test_missing_rate": te_missing_rate,
+            "missing_rate_delta": missing_rate_delta,
+            "train_finite_count": tr_finite_count,
+            "test_finite_count": te_finite_count,
+        }
+
+    return {
+        "feature_count": len(feature_list),
+        "train_rows": train_rows,
+        "test_rows": test_rows,
+        "n_bins": bins_int,
+        "alert_threshold": threshold,
+        "features": per_feature,
+        "mean_psi": float(np.mean(finite_psis)) if finite_psis else None,
+        "max_psi": float(np.max(finite_psis)) if finite_psis else None,
+        "features_above_0_10": sorted(above_threshold),
+    }
 
 
 def compute_taxonomy_drift_psi(

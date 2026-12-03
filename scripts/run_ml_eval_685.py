@@ -71,7 +71,9 @@ from finintel.ml.supervised.train import (
     _prepare_eval_fold,
     assign_risk_tiers,
     build_evaluation_report,
+    compute_feature_deciles as compute_feature_deciles,
     compute_taxonomy_drift_psi,
+    compute_train_test_feature_drift_summary as compute_train_test_feature_drift_summary,
     evaluate_risk_tier_reliability,
     format_walk_forward_summary_table,
     paired_cluster_bootstrap_delta_pr_auc,
@@ -198,6 +200,51 @@ def assert_safe_write_root(target: Path, forbidden_roots: Sequence[Path]) -> Pat
                 f"Refusing to mutate protected directory: {resolved}"
             )
     return resolved
+
+
+def _align_onset_cohort(frame: pl.DataFrame) -> pl.DataFrame:
+    """Align a labeled split to the onset evaluation cohort used by ``_prepare_eval_fold``."""
+    aligned = frame
+    if "already_distressed_at_t" in aligned.columns:
+        aligned = aligned.filter(~pl.col("already_distressed_at_t").fill_null(True))
+    if "distress_target" in aligned.columns:
+        aligned = aligned.filter(pl.col("distress_target").is_not_null())
+    return aligned
+
+
+def persist_train_test_feature_drift_artifacts(
+    ml_runs_dir: Path,
+    train_df: pl.DataFrame,
+    test_df: pl.DataFrame,
+    *,
+    features: Sequence[str] = SECTOR_ADJUSTED_FEATURES,
+) -> dict[str, Any]:
+    """Persist train/test feature deciles and 23-feature train-vs-test PSI JSON artifacts (O2)."""
+    train_deciles = compute_feature_deciles(train_df, features=features)
+    test_deciles = compute_feature_deciles(test_df, features=features)
+    drift_summary = compute_train_test_feature_drift_summary(
+        train_df, test_df, features=features
+    )
+
+    ml_runs_dir.mkdir(parents=True, exist_ok=True)
+    artifacts: tuple[tuple[str, dict[str, Any]], ...] = (
+        ("train_feature_deciles.json", train_deciles),
+        ("test_feature_deciles.json", test_deciles),
+        ("train_vs_test_23feat_psi.json", drift_summary),
+    )
+    for filename, payload in artifacts:
+        (ml_runs_dir / filename).write_text(
+            json.dumps(
+                payload,
+                sort_keys=True,
+                indent=2,
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    return drift_summary
 
 
 def compute_shap_explanations_float32_safe(
@@ -1280,6 +1327,20 @@ def publish_production_685_snapshot(
         json.dumps(run_manifest, ensure_ascii=False, sort_keys=True, default=str),
         encoding="utf-8",
     )
+    train_vs_test_23feat_psi = persist_train_test_feature_drift_artifacts(
+        ml_runs_dir,
+        _align_onset_cohort(splits["train"]),
+        _align_onset_cohort(splits["test"]),
+        features=SECTOR_ADJUSTED_FEATURES,
+    )
+    logger.info(
+        "Persisted 23-feature train-vs-test PSI & decile artifacts to %s (mean_psi=%s, max_psi=%s, >%.2f=%d)",
+        ml_runs_dir,
+        train_vs_test_23feat_psi["mean_psi"],
+        train_vs_test_23feat_psi["max_psi"],
+        train_vs_test_23feat_psi["alert_threshold"],
+        len(train_vs_test_23feat_psi["features_above_0_10"]),
+    )
 
     # Verify Extension Port tables survived DuckLake publish_snapshot (B-03)
     con_check = store._open_rw_connection()
@@ -1344,6 +1405,7 @@ def publish_production_685_snapshot(
             overlay_hbc.get("regulatory_markers", [])
         ),
         "served_hbc_overlay_model_markers": len(overlay_hbc.get("model_markers", [])),
+        "train_vs_test_23feat_psi": train_vs_test_23feat_psi,
     }
 
 
@@ -2566,6 +2628,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         benchmarks_as_of=benchmarks_as_of,
     )
 
+    ml_runs_dir = publish_root / "metadata" / "ml_runs" / run_id
     publish_info: dict[str, Any] | None = None
     if not args.skip_publish:
         logger.info(
@@ -2580,6 +2643,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             as_of=as_of,
             run_id=run_id,
             n_bootstrap=args.n_bootstrap,
+        )
+        train_vs_test_23feat_psi = publish_info["train_vs_test_23feat_psi"]
+    else:
+        train_vs_test_23feat_psi = persist_train_test_feature_drift_artifacts(
+            ml_runs_dir,
+            _align_onset_cohort(prod_splits_ex["train"]),
+            _align_onset_cohort(prod_splits_ex["test"]),
+            features=SECTOR_ADJUSTED_FEATURES,
+        )
+        logger.info(
+            "Persisted 23-feature train-vs-test PSI & decile artifacts to %s (--skip-publish; mean_psi=%s, max_psi=%s, >%.2f=%d)",
+            ml_runs_dir,
+            train_vs_test_23feat_psi["mean_psi"],
+            train_vs_test_23feat_psi["max_psi"],
+            train_vs_test_23feat_psi["alert_threshold"],
+            len(train_vs_test_23feat_psi["features_above_0_10"]),
         )
 
     exchange_counts = {
@@ -2628,6 +2707,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reliability_exact_2022_2025": rel_ex_2225,
         "psi_exact": psi_exact,
         "psi_expanded": psi_expanded,
+        "train_vs_test_23feat_psi": train_vs_test_23feat_psi,
         "case_studies": case_studies,
         "publish_info": publish_info,
     }
@@ -2636,9 +2716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report_md, encoding="utf-8")
 
-    summary_out = (
-        publish_root / "metadata" / "ml_runs" / run_id / "eval_summary_685.json"
-    )
+    summary_out = ml_runs_dir / "eval_summary_685.json"
     summary_out.parent.mkdir(parents=True, exist_ok=True)
     summary_out.write_text(
         json.dumps(summary, ensure_ascii=False, indent=2, default=str),
