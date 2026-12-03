@@ -3,6 +3,7 @@ import * as React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MethodologyPage from "@/app/methodology/page";
+import { WALK_FORWARD_METRIC_META } from "@/components/charts/ModelCardCharts";
 import { MethodologyFormulaCards } from "@/components/financial/MethodologyFormulaCards";
 
 const mockReplace = vi.fn();
@@ -207,5 +208,16 @@ describe("TASK-12 (.tsx JSDOM): /methodology WAI-ARIA tabs, 10 red flags, and fo
     ).toBeTruthy();
     expect(screen.getByText(/EDF = Φ\(−DTD\)/i)).toBeTruthy();
     expect(container.textContent).not.toContain("BS_SHORT_TERM_BORROWINGS");
+  });
+});
+
+describe("T0.6: PR-AUC label must not conflate PR-AUC with accuracy", () => {
+  it("WALK_FORWARD_METRIC_META.pr_auc.label names Precision–Recall and never 'chính xác'", () => {
+    // PR-AUC ≠ accuracy: on a 3.73%-prevalence panel, accuracy is meaningless,
+    // and the old label "PR-AUC (Độ chính xác nhóm hiếm)" misstates the metric.
+    const label = WALK_FORWARD_METRIC_META.pr_auc.label;
+    expect(label).toContain("Precision");
+    expect(label).toContain("Recall");
+    expect(label).not.toContain("chính xác");
   });
 });

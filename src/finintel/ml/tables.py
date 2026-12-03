@@ -702,7 +702,7 @@ def build_model_card_payload(
 
     limitations = [
         "Phạm vi áp dụng: chỉ chấm điểm doanh nghiệp phi tài chính niêm yết/đăng ký giao dịch (CORPORATE); loại trừ Ngân hàng, Chứng khoán và Bảo hiểm.",
-        f"Chế độ chuẩn hóa đặc trưng ngành: {peer_standardization_mode}.",
+        f"Chế độ chuẩn hóa đặc trưng so sánh: {peer_standardization_mode}.",
         "Dữ liệu BCTC lịch sử từ FHSC hiện lưu ở revision_no = 1 (chưa có chuỗi tái lập kiểm toán trước năm 2026).",
     ]
 

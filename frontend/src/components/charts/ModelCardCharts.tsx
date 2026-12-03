@@ -37,7 +37,7 @@ export const WALK_FORWARD_METRIC_META: Record<
     yMax: 1.0,
   },
   pr_auc: {
-    label: "PR-AUC (Độ chính xác nhóm hiếm)",
+    label: "PR-AUC (Precision–Recall; mốc cơ sở = tỷ lệ sự kiện)",
     isPercent: false,
     decimals: 3,
     yMin: 0,
