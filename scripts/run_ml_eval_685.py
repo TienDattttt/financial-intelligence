@@ -66,6 +66,7 @@ from finintel.ml.supervised.train import (
     compute_taxonomy_drift_psi,
     evaluate_risk_tier_reliability,
     format_walk_forward_summary_table,
+    resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
     train_distress_model,
@@ -1054,6 +1055,7 @@ def publish_production_685_snapshot(
     )
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "code_commit_sha": resolve_git_commit_sha(),
         "cadence_mode": "retrain",
         "retrained": True,
         "as_of": as_of.isoformat(),

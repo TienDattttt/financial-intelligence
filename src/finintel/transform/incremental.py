@@ -763,6 +763,7 @@ def write_ml_artifact_bundle(
     from finintel.ml.supervised.train import (
         export_calibrator_spec,
         export_risk_tier_cutoffs_spec,
+        resolve_git_commit_sha,
     )
 
     resolved_dir = artifact_dir.resolve()
@@ -840,6 +841,7 @@ def write_ml_artifact_bundle(
     run_manifest_payload: dict[str, object] = {
         "schema_version": ML_ARTIFACT_SCHEMA_VERSION,
         "run_id": artifact.trained_run_id,
+        "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
         "statement_scope": artifact.statement_scope,
@@ -870,6 +872,7 @@ def write_ml_artifact_bundle(
         "versioned_dir": versioned_rel,
         "component_sha256s": component_sha256s,
         "risk_tier_cutoffs": cutoffs_spec,
+        "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
         "statement_scope": artifact.statement_scope,
@@ -1112,6 +1115,7 @@ def _train_ml_with_bundle(
         MODEL_VERSION,
         SECTOR_ADJUSTED_FEATURES,
         build_evaluation_report,
+        resolve_git_commit_sha,
         train_distress_model,
     )
     from finintel.ml.tables import (
@@ -1238,6 +1242,7 @@ def _train_ml_with_bundle(
 
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "code_commit_sha": resolve_git_commit_sha(),
         "cadence_mode": "retrain",
         "retrained": True,
         "as_of": as_of.isoformat(),
@@ -1734,6 +1739,13 @@ def run_incremental_analytics_transform(
     ml_run_manifest: dict[str, Any] | None = None
     ml_artifact_payload: PersistedMLArtifactBundle | None = None
     model_card_meta: pl.DataFrame | None = None
+    # Provenance for the inline run manifests below (retrain resolves its own
+    # inside _train_ml_with_bundle; the incremental_score branches share this one).
+    code_commit_sha: str | None = None
+    if effective_ml_mode in ("retrain", "incremental_score"):
+        from finintel.ml.supervised.train import resolve_git_commit_sha
+
+        code_commit_sha = resolve_git_commit_sha()
     if effective_ml_mode == "retrain":
         assert effective_ml.test_start is not None
         if effective_ml.model_artifact_dir is not None:
@@ -1869,6 +1881,7 @@ def run_incremental_analytics_transform(
             ml_run_manifest = {
                 "cadence_mode": "incremental_score",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "model_version": loaded_artifact.model_version,
                 "trained_run_id": loaded_artifact.trained_run_id,
                 "artifact_sha256": loaded_artifact.artifact_sha256,
@@ -1917,6 +1930,7 @@ def run_incremental_analytics_transform(
             ml_run_manifest = {
                 "cadence_mode": "incremental_score_preserve_prior",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "scored_issuers": issuers_to_score,
                 "scored_issuers_count": len(issuers_to_score),
                 "total_ml_rows": int(ml_scores.height),
@@ -1929,6 +1943,7 @@ def run_incremental_analytics_transform(
             ml_run_manifest = {
                 "cadence_mode": "classical_screening_pending_model",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "total_ml_rows": ml_scores.height,
             }
     else:

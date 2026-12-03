@@ -38,6 +38,7 @@ from finintel.analytics.stress_test import (  # noqa: E402
     summarize_stress_by_sector,
 )
 from finintel.analytics.tables import build_analytics_tables  # noqa: E402
+from finintel.ml.supervised.train import MODEL_VERSION  # noqa: E402
 from finintel.pipeline.state_store import StateStore  # noqa: E402
 from finintel.quality.gate import evaluate_quality_gate, verify_analytics_quality_gate  # noqa: E402
 from finintel.serving.api import create_app  # noqa: E402
@@ -451,7 +452,7 @@ def _build_synthetic_v2_tables() -> dict[str, pl.DataFrame]:
                 "relative_risk_lift": (prob / 0.025)
                 if (is_q and prob is not None)
                 else None,
-                "model_version": "xgboost-layer4b-v2" if is_q else None,
+                "model_version": MODEL_VERSION if is_q else None,
                 "shap_top_drivers_json": shap_str,
             }
         )

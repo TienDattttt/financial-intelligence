@@ -44,6 +44,7 @@ from finintel.ml.supervised.train import (
     evaluate_risk_tier_reliability,
     export_calibrator_spec,
     export_risk_tier_cutoffs_spec,
+    resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
     train_distress_model,
@@ -1118,6 +1119,7 @@ def build_ml_artifacts(
 
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "code_commit_sha": resolve_git_commit_sha(),
         "as_of": as_of.isoformat(),
         "validation_start": validation_start.isoformat()
         if validation_start is not None
