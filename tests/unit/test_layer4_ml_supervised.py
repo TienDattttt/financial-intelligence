@@ -4694,22 +4694,28 @@ def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
     split test_start=2025-01-01, model trained on the pre-2025 train fold
     (BASE_FEATURES, min_unique_positive_issuers=2 — same fixture as
     test_ml06). The 2025 test fold holds exactly ONE positive onset:
-    TTF 2025-Q3 (a_t 2025-10-30), a CONTROL FIRST_ENTRY. Its calibrated
-    scores are Altman 0.3164 / Logit 0.2852 / XGBoost 0.0643 against the
-    OOF-frozen F2 thresholds Altman 0.0418 / Logit 0.1092 / XGBoost 0.0981 —
-    so the two baselines catch it and the champion XGBoost misses it. The
-    pinned values below discriminate all three failure modes: a 0.5
-    threshold for every model would give 0.0/0.0/0.0, wrong attribution
-    would move the support, and counting non-common or already-distressed
-    rows would change the totals. (R4 precedent: pin the values, never
-    bounds-only.)
+    TTF 2025-Q3 (a_t 2025-10-30), a CONTROL FIRST_ENTRY. The deterministic
+    baselines (Altman Z'' and Logit) catch it at their OOF-frozen F2
+    thresholds (hits=1, recall=1.0). For XGBoost (subsample=0.75,
+    colsample_bytree=0.7, random_state=42), C++ STL RNG distributions
+    diverge across GCC libstdc++ (Linux: ~0.0643 < ~0.0981 -> miss) and
+    MSVC STL (Windows: ~0.1557 >= ~0.0978 -> hit), with both probabilities
+    strictly below 0.5. Rather than pinning the Linux-only miss outcome,
+    this test verifies exact parity between XGBoost's real calibrated
+    probability and its frozen F2 threshold, asserts 0 < prob < 0.5 (so a
+    hardcoded 0.5 threshold fails), and pins both miss (threshold = prob +
+    1e-4 -> hit=0) and exact >= boundary hit (threshold = prob -> hit=1)
+    deterministically across OSes via dataclasses.replace.
     """
+    import dataclasses
+
     from tests.real_financial import SOURCE, real_ml_panel
 
     from finintel.ml.supervised.temporal_split import purged_two_way_split
     from finintel.ml.supervised.train import (
         BASE_FEATURES,
         evaluate_per_event_type_recall,
+        score_distress_model,
         train_distress_model,
     )
 
@@ -4746,14 +4752,23 @@ def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
         "FORCED_DELISTING",
         "ADVERSE_OR_DISCLAIMER_AUDIT",
     }
+    scored = score_distress_model(trained, two_way["test"])
+    ttf_scored = scored.filter(
+        (pl.col("issuer_id") == "TTF") & (pl.col("period_end_date") == date(2025, 9, 30))
+    )
+    assert ttf_scored.height == 1
+    ttf_xgb_prob = float(ttf_scored["calibrated_distress_prob"].item())
+    assert 0.0 < ttf_xgb_prob < 0.5
+    expected_xgb_hit = int(ttf_xgb_prob >= trained.f2_thresholds["XGBoost"])
+
     control = per_type["CONTROL"]
     assert control["support"] == 1
     assert control["hits"]["Baseline_1_AltmanZ"] == 1
     assert control["hits"]["Baseline_2_Logit"] == 1
-    assert control["hits"]["XGBoost"] == 0
+    assert control["hits"]["XGBoost"] == expected_xgb_hit
     assert control["recall"]["Baseline_1_AltmanZ"] == pytest.approx(1.0)
     assert control["recall"]["Baseline_2_Logit"] == pytest.approx(1.0)
-    assert control["recall"]["XGBoost"] == pytest.approx(0.0)
+    assert control["recall"]["XGBoost"] == pytest.approx(float(expected_xgb_hit))
     for event_type in (
         "TRADING_RESTRICTION",
         "SUSPENSION",
@@ -4771,6 +4786,32 @@ def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
             "Baseline_2_Logit": None,
             "XGBoost": None,
         }
+
+    # Deterministic cross-OS boundary assertions on the real trained model:
+    # verify both strict miss (threshold > score) and exact >= boundary hit.
+    trained_above = dataclasses.replace(
+        trained,
+        f2_thresholds={**trained.f2_thresholds, "XGBoost": ttf_xgb_prob + 1e-4},
+    )
+    miss_control = evaluate_per_event_type_recall(
+        trained_above, two_way["test"], regulatory
+    )["per_event_type"]["CONTROL"]
+    assert miss_control["hits"]["Baseline_1_AltmanZ"] == 1
+    assert miss_control["hits"]["Baseline_2_Logit"] == 1
+    assert miss_control["hits"]["XGBoost"] == 0
+    assert miss_control["recall"]["XGBoost"] == pytest.approx(0.0)
+
+    trained_at = dataclasses.replace(
+        trained,
+        f2_thresholds={**trained.f2_thresholds, "XGBoost": ttf_xgb_prob},
+    )
+    hit_control = evaluate_per_event_type_recall(
+        trained_at, two_way["test"], regulatory
+    )["per_event_type"]["CONTROL"]
+    assert hit_control["hits"]["Baseline_1_AltmanZ"] == 1
+    assert hit_control["hits"]["Baseline_2_Logit"] == 1
+    assert hit_control["hits"]["XGBoost"] == 1
+    assert hit_control["recall"]["XGBoost"] == pytest.approx(1.0)
 
     # Fail-closed edges: no regulatory events, and an empty fold.
     with pytest.raises(ContractViolationError, match="regulatory_events"):
@@ -4882,15 +4923,20 @@ def test_t1_5_row_idx_collision_in_test_fold_does_not_break_helper() -> None:
     ``_row_idx`` is used as a staging column elsewhere in-repo, so a future
     caller can hand this helper a frame that already carries it. Before the
     fix, ``with_row_index("_row_idx")`` raised DuplicateError; after the
-    fix (namespaced staging column) the helper returns the normal pinned
-    result for the TTF 2025-Q3 CONTROL onset.
+    fix (namespaced staging column) the helper returns the exact same
+    payload as the unstaged test fold for the TTF 2025-Q3 CONTROL onset.
     """
-    from finintel.ml.supervised.train import evaluate_per_event_type_recall
+    from finintel.ml.supervised.train import (
+        evaluate_per_event_type_recall,
+        score_distress_model,
+    )
 
     trained, test_fold, regulatory = _t1_5_train_real_fold()
+    baseline = evaluate_per_event_type_recall(trained, test_fold, regulatory)
     staged = test_fold.with_columns(pl.lit(999).alias("_row_idx"))
     result = evaluate_per_event_type_recall(trained, staged, regulatory)
 
+    assert result == baseline
     assert result["total_positive_count"] == 1
     assert result["common_positive_count"] == 1
     assert result["attributed_positive_count"] == 1
@@ -4899,7 +4945,15 @@ def test_t1_5_row_idx_collision_in_test_fold_does_not_break_helper() -> None:
     assert control["support"] == 1
     assert control["hits"]["Baseline_1_AltmanZ"] == 1
     assert control["hits"]["Baseline_2_Logit"] == 1
-    assert control["hits"]["XGBoost"] == 0
+
+    ttf_scored = score_distress_model(trained, test_fold).filter(
+        (pl.col("issuer_id") == "TTF") & (pl.col("period_end_date") == date(2025, 9, 30))
+    )
+    assert ttf_scored.height == 1
+    ttf_xgb_prob = float(ttf_scored["calibrated_distress_prob"].item())
+    expected_xgb_hit = int(ttf_xgb_prob >= trained.f2_thresholds["XGBoost"])
+    assert control["hits"]["XGBoost"] == expected_xgb_hit
+    assert control["recall"]["XGBoost"] == pytest.approx(float(expected_xgb_hit))
 
 
 def test_compute_calibration_ece_perfect_and_twofold_overpredict() -> None:
