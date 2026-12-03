@@ -98,6 +98,11 @@ _DATE_DM_SHORT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Optional subject phrase ("cổ phiếu <name>" / "chứng khoán <name>"): length- and
+# punctuation-bounded so multi-word company names cannot cause catastrophic
+# backtracking (ReDoS). Never use an unbounded ``.*`` / ``\S+`` here.
+_SUBJECT_OPT = r"(?:(?:cổ\s+phiếu|chứng\s+khoán)(?:\s+của)?(?:\s+[^,.;:()]{1,60})?\s+)?"
+
 # Strictly excluded false-positive patterns (commentary, explanations, bonds, governance)
 _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"trái\s+phiếu", flags=re.IGNORECASE),
@@ -106,6 +111,21 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"kiểm\s+soát\s+nội\s+bộ", flags=re.IGNORECASE),
     re.compile(r"kiểm\s+soát\s+viên", flags=re.IGNORECASE),
     re.compile(r"giải\s+trình", flags=re.IGNORECASE),
+    # Personal penalty of an executive / insider (e.g. PBC CEO): the ban hits
+    # the person, not the listed company, so it is not a corporate event.
+    re.compile(
+        r"(?:tổng\s+giám\s+đốc|giám\s+đốc|chủ\s+tịch|thành\s+viên\s+hđqt"
+        r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân)"
+        r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
+        flags=re.IGNORECASE,
+    ),
+    # Remediation plan / roadmap / report on fixing a controlled state:
+    # commentary about the state, not a new state decision.
+    re.compile(
+        r"(?:kế\s+hoạch|lộ\s+trình|báo\s+cáo|giải\s+trình|biện\s+pháp)"
+        r"\s+khắc\s+phục",
+        flags=re.IGNORECASE,
+    ),
     re.compile(
         r"báo\s+cáo\s+(?:biện\s+pháp|tình\s+hình|tiến\s+độ)?\s*khắc\s+phục",
         flags=re.IGNORECASE,
@@ -156,8 +176,10 @@ _RESOLUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "CONTROL",
         re.compile(
-            r"(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?)\s*diện\s+kiểm\s+soát"
-            r"|chuyển\s+(?:cổ\s+phiếu\s+)?từ\s+diện\s+kiểm\s+soát\s+sang\s+(?:diện|điện)\s+cảnh\s+báo"
+            r"(?:đưa\s+" + _SUBJECT_OPT + r"ra\s+khỏi|thoát\s+(?:khỏi\s+)?"
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?)\s*(?:diện\s+)?(?:bị\s+)?kiểm\s+soát"
+            r"|chuyển\s+" + _SUBJECT_OPT + r"từ\s+(?:diện|điện)\s+(?:bị\s+)?"
+            r"kiểm\s+soát\s+sang\s+(?:diện|điện)\s+cảnh\s+báo"
             r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?kiểm\s+soát",
             flags=re.IGNORECASE,
         ),
@@ -165,17 +187,25 @@ _RESOLUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "TRADING_RESTRICTION",
         re.compile(
-            r"(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?|gỡ(?:\s+bỏ)?)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dich"
-            r"|(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?|gỡ(?:\s+bỏ)?)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
-            r"|chuyển\s+(?:cổ\s+phiếu\s+)?từ\s+diện\s+hạn\s+chế\s+giao\s+dịch\s+sang\s+diện\s+cảnh\s+báo",
+            r"(?:đưa\s+" + _SUBJECT_OPT + r"ra\s+khỏi|thoát\s+(?:khỏi\s+)?"
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?)\s*(?:(?:diện|hiện)\s+)?(?:bị\s+)?"
+            r"hạn\s+chế\s+giao\s+dịch"
+            r"|ra\s+khỏi\s+(?:diện|hiện)\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+            r"|chuyển\s+" + _SUBJECT_OPT + r"từ\s+(?:diện|hiện)\s+(?:bị\s+)?"
+            r"hạn\s+chế\s+giao\s+dịch\s+sang\s+(?:diện|điện)\s+cảnh\s+báo",
             flags=re.IGNORECASE,
         ),
     ),
     (
         "SUSPENSION",
         re.compile(
-            r"(?:được\s+giao\s+dịch\s+trở\s+lại|ra\s+khỏi\s+diện\s+đình\s+chỉ\s+giao\s+dịch|gỡ\s+đình\s+chỉ\s+giao\s+dịch)"
-            r"(?!.*(?:dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát|hạn\s+chế\s+giao\s+dịch))",
+            r"(?:được\s+giao\s+dịch\s+trở\s+lại"
+            r"|ra\s+khỏi\s+(?:diện\s+)?(?:bị\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
+            r"\s+giao\s+dịch"
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?\s*(?:diện\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
+            r"\s+giao\s+dịch)"
+            r"(?!.*(?:dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
+            r"|hạn\s+chế\s+giao\s+dịch))",
             flags=re.IGNORECASE,
         ),
     ),
@@ -220,15 +250,47 @@ _TECH_HALT_RE = re.compile(
     r"(?:cổ\s+tức|chốt\s+quyền|ngày\s+đăng\s+ký\s+cuối\s+cùng|đại\s+hội\s+(?:đồng\s+)?cổ\s+đông|vụ\s+án|xét\s+xử|tòa\s+án|thi\s+hành\s+án)",
     flags=re.IGNORECASE,
 )
+# Entry patterns use explicit action verbs only. The old bare ``|bị`` branch is
+# gone: a lone "bị ..." never proves an onset (it also matched removals).
 _TRADING_RESTRICTION_RE = re.compile(
-    r"(?:đưa\s+(?:cổ\s+phiếu\s+)?vào|chuyển(?:\s+cổ\s+phiếu)?(?:\s+từ[^,.]+)?\s+sang|duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên)|bị)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
-    r"|hạn\s+chế\s+giao\s+dịch\s+(?:từ|kể\s+từ)",
+    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
+    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
+    r"\s*(?:diện\s+)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
+    r"|cổ\s+phiếu\s+[^,.;:()]{1,40}\s+bị\s+(?:đưa\s+vào\s+)?(?:diện\s+)?"
+    r"hạn\s+chế\s+giao\s+dịch"
+    r"|hạn\s+chế\s+giao\s+dịch\s+(?:từ|kể\s+từ)"
+    r"|(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)\s*(?:diện\s+)?(?:bị\s+)?"
+    r"hạn\s+chế\s+giao\s+dịch",
     flags=re.IGNORECASE,
 )
 _CONTROL_RE = re.compile(
-    r"(?:đưa\s+(?:cổ\s+phiếu\s+)?vào|chuyển(?:\s+cổ\s+phiếu)?(?:\s+từ[^,.]+)?\s+sang|duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên)|bị)\s*diện\s+(?:cảnh\s+báo\s+và\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
-    r"|(?:cổ\s+phiếu\s+\S+\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)\s+diện\s+kiểm\s+soát(?:\s+đặc\s+biệt)?"
-    r"|dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát",
+    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
+    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
+    r"\s*(?:(?:diện|điện)\s+)?(?:cảnh\s+báo\s+và\s+)?(?:bị\s+)?"
+    r"kiểm\s+soát(?:\s+đặc\s+biệt)?"
+    r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
+    r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
+    r"|dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
+    r"|(?:duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên))"
+    r"\s*(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát",
+    flags=re.IGNORECASE,
+)
+# A headline is a CONTINUATION ("duy trì" / "giữ nguyên" / full-time restore
+# under CONTROL) only when it matches this pattern AND no new-entry action
+# verb is present in the same headline (composite headlines such as ECI/CVN
+# announce a heavier state and are entries, not continuations).
+_CONTINUATION_RE = re.compile(
+    r"(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)"
+    r"|giao\s+dịch\s+toàn\s+thời\s+gian\s+trở\s+lại\s+dưới\s+dạng\s+chứng\s+khoán"
+    r"\s+bị\s+kiểm\s+soát",
+    flags=re.IGNORECASE,
+)
+_NEW_ENTRY_VERB_RE = re.compile(
+    r"đưa\s+" + _SUBJECT_OPT + r"vào"
+    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang"
+    r"\s+(?:diện|điện|hiện)\s+(?:bị\s+)?(?:hạn\s+chế\s+giao\s+dịch|kiểm\s+soát)"
+    r"|thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
     flags=re.IGNORECASE,
 )
 _AUDIT_DISCLAIMER_RE = re.compile(
@@ -283,6 +345,11 @@ class ClassifiedHeadline:
     effective_from: date
     exchange_hint: str | None
     is_official_decision: bool
+    # True only when the headline maintains an already-open distress state
+    # ("duy trì" / "giữ nguyên" / full-time restore under CONTROL) with no
+    # new-entry action verb in the same headline. T1.2 maps this to
+    # event_stage "CONTINUATION" (left-censored, no onset label).
+    is_continuation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -872,6 +939,14 @@ def classify_regulatory_headline(
             is_official_decision=is_official,
         )
 
+    # A "duy trì" / "giữ nguyên" headline is a CONTINUATION only when no
+    # new-entry action verb appears in the same headline: composite headlines
+    # (ECI/CVN/DDG) announce a heavier state and are entries.
+    is_continuation = (
+        _CONTINUATION_RE.search(norm) is not None
+        and _NEW_ENTRY_VERB_RE.search(norm) is None
+    )
+
     if _TRADING_RESTRICTION_RE.search(norm) is not None:
         return ClassifiedHeadline(
             kind="EVENT",
@@ -879,6 +954,7 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=is_continuation,
         )
 
     if _CONTROL_RE.search(norm) is not None:
@@ -888,6 +964,7 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=is_continuation,
         )
 
     if (
