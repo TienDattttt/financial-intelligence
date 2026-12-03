@@ -1211,6 +1211,42 @@ def _t13_audit_module() -> tuple[object, object, object]:
     )
 
 
+def _t13_main() -> object:
+    from scripts.audit_regulatory_classifier import main
+
+    return main
+
+
+def _t13_large_cands() -> list[RawHeadlineCandidate]:
+    """Fix Round 1 (F2/F5): 300 candidates, 50 per stratum.
+
+    One headline template per stratum (each template's classification is
+    already pinned by the Step 1 determinism test); distinct ticker
+    prefixes keep every raw headline distinct. 50 per stratum is
+    deliberately above the 40-per-stratum draw, so the seeded
+    ``frame.sample`` branch actually executes.
+    """
+    templates = [
+        ("C", "Quyết định đưa cổ phiếu vào diện kiểm soát"),
+        ("T", "Quyết định đưa cổ phiếu vào diện hạn chế giao dịch"),
+        ("S", "Quyết định đình chỉ giao dịch cổ phiếu"),
+        ("D", "Quyết định hủy niêm yết bắt buộc cổ phiếu"),
+        ("R", "Đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch"),
+        (
+            "N",
+            "Đại hội đồng cổ đông thông qua kế hoạch kiểm soát chi phí năm 2024",
+        ),
+    ]
+    cands: list[RawHeadlineCandidate] = []
+    for prefix, template in templates:
+        for i in range(50):
+            ticker = f"{prefix}{i:02d}"
+            cands.append(
+                _t13_cand(f"{ticker}: {template}", issuer_id=ticker, ticker=ticker)
+            )
+    return cands
+
+
 def test_audit_classified_ledger_counts_stages_by_type_and_year() -> None:
     """T1.3 Step 1: stage counts by event_type and year come from the ledger."""
     audit_classified_ledger, _, _ = _t13_audit_module()
@@ -1512,3 +1548,132 @@ def test_evaluate_hand_labeled_csv_rejects_bad_input(tmp_path: Path) -> None:
     )
     with pytest.raises(ContractViolationError):
         evaluate_hand_labeled_csv(empty)
+
+
+# ---------------------------------------------------------------------------
+# T1.3 Fix Round 1: VERIFIED_FIX_LIST F1–F5 (debate synthesis)
+# Each test below was written BEFORE its production fix and watched FAIL
+# (RED) — see task-T1.3-fix1-report.md for the per-fix RED evidence.
+# ---------------------------------------------------------------------------
+
+
+def test_main_fails_closed_on_empty_raw_dir(tmp_path: Path) -> None:
+    """Fix Round 1 F1: an empty --raw-dir must fail closed, not print AUDIT PASSED."""
+    main = _t13_main()
+    raw_dir = tmp_path / "empty_raw"
+    raw_dir.mkdir()
+    out_dir = tmp_path / "out"
+    with pytest.raises(ContractViolationError):
+        main(["--raw-dir", str(raw_dir), "--output-dir", str(out_dir)])
+    assert not (out_dir / "audit_report.json").exists()
+
+
+def test_main_fails_closed_on_raw_dir_without_archive_subdirs(tmp_path: Path) -> None:
+    """Fix Round 1 F1 guard: unrelated files only (no vietcap_iq/cafef_events) fails too."""
+    main = _t13_main()
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "notes.txt").write_text("not an archive\n", encoding="utf-8")
+    out_dir = tmp_path / "out"
+    with pytest.raises(ContractViolationError):
+        main(["--raw-dir", str(raw_dir), "--output-dir", str(out_dir)])
+    assert not (out_dir / "audit_report.json").exists()
+
+
+def test_export_stratified_validation_sample_exercises_seeded_path() -> None:
+    """Fix Round 1 F2: >40 candidates in one stratum must hit the seeded sample branch."""
+    _, _, export_stratified_validation_sample = _t13_audit_module()
+    cands = _t13_large_cands()
+    first = export_stratified_validation_sample(cands, n_samples=240, seed=42)
+    second = export_stratified_validation_sample(cands, n_samples=240, seed=42)
+    third = export_stratified_validation_sample(cands, n_samples=240, seed=7)
+    assert first.height == 240
+    assert first.equals(second)
+    assert not first.equals(third)
+    assert first.filter(pl.col("stratum") == "CONTROL").height == 40
+    assert first.filter(pl.col("stratum") == "TRADING_RESTRICTION").height == 40
+    assert first.filter(pl.col("stratum") == "SUSPENSION").height == 40
+    assert first.filter(pl.col("stratum") == "FORCED_DELISTING").height == 40
+    assert first.filter(pl.col("stratum") == "RESOLUTION").height == 40
+    assert first.filter(pl.col("stratum") == "UNMATCHED_KEYWORD_NEAR_MISS").height == 40
+
+
+def test_audit_classified_ledger_rejects_unknown_event_stage() -> None:
+    """Fix Round 1 F3: a typo'd event_stage must fail closed, not be counted."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    rows = [_t13_ledger_row(event_stage="FIRST_ENTYR")]
+    with pytest.raises(ContractViolationError):
+        audit_classified_ledger([], _t13_ledger(rows))
+
+
+def test_evaluate_hand_labeled_csv_rejects_duplicate_row_id(tmp_path: Path) -> None:
+    """Fix Round 1 F4a: the same row_id twice must fail closed, not double-count."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    labeled = tmp_path / "dup.csv"
+    labeled.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,CONTROL,false,EVENT,CONTROL,false,HIGH\n"
+        "r1,ABC,2024-03-02,x,EVENT,CONTROL,false,EVENT,CONTROL,false,HIGH\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(labeled)
+
+
+def test_evaluate_hand_labeled_csv_rejects_unknown_kind(tmp_path: Path) -> None:
+    """Fix Round 1 F4b: an out-of-vocabulary gold kind must fail closed."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    labeled = tmp_path / "bad_kind.csv"
+    labeled.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,CONTROL,false,BOGUS,CONTROL,false,HIGH\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(labeled)
+
+
+def test_evaluate_hand_labeled_csv_rejects_none_mismatch(tmp_path: Path) -> None:
+    """Fix Round 1 F4c: NONE kind and NONE event_type must agree."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    labeled = tmp_path / "none_mismatch.csv"
+    labeled.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,NONE,false,EVENT,CONTROL,false,HIGH\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(labeled)
+
+
+def test_evaluate_hand_labeled_csv_rejects_non_high_low_confidence(
+    tmp_path: Path,
+) -> None:
+    """Fix Round 1 F4d: a confidence other than HIGH/LOW must fail closed."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    labeled = tmp_path / "medium.csv"
+    labeled.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,CONTROL,false,EVENT,CONTROL,false,MEDIUM\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(labeled)
+
+
+def test_export_stratified_validation_sample_rejects_indivisible_n_samples() -> None:
+    """Fix Round 1 F5: n_samples not divisible by 6 must fail closed, not drop rows."""
+    _, _, export_stratified_validation_sample = _t13_audit_module()
+    cands = _t13_large_cands()
+    with pytest.raises(ContractViolationError):
+        export_stratified_validation_sample(cands, n_samples=241, seed=42)
+    guard = export_stratified_validation_sample(cands, n_samples=240, seed=42)
+    assert guard.height == 240
