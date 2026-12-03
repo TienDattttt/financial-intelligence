@@ -40,6 +40,16 @@ UNSUPERVISED_FEATURE_SET = (
     "accruals_to_assets",
 )
 INDUSTRY = "icb_code_level2"
+# Flags whose interest_coverage is a favorable (non-distress) signal when the
+# firm is profitable: zero interest expense and a tiny interest denominator
+# are the same economic fact — the firm comfortably covers its interest.
+FAVORABLE_INTEREST_COVERAGE_FLAGS = frozenset(
+    {"NO_INTEREST_EXPENSE", "TINY_DENOMINATOR"}
+)
+# Principled economic cap for the favorable interest_coverage value, applied
+# as min(train p95, 30.0): it follows the training data while blocking
+# volatile p95 outliers (e.g. 153.71) from becoming the favorable value.
+INTEREST_COVERAGE_FAVORABLE_CAP = 30.0
 _POSITIVE_UNSUPERVISED_DIRECTIONS: tuple[float, ...] = (
     1.0,  # roa
     1.0,  # ebit_margin
@@ -232,9 +242,12 @@ class CrossSectionalPreprocessor:
             )
             if name == "interest_coverage" and self._p95 is not None:
                 favorable = (
-                    pl.col("interest_coverage_flag") == "NO_INTEREST_EXPENSE"
+                    pl.col("interest_coverage_flag").is_in(
+                        FAVORABLE_INTEREST_COVERAGE_FLAGS
+                    )
                 ) & (pl.col("ebit_ttm") > 0)
-                value = pl.when(favorable).then(self._p95).otherwise(value)
+                favorable_value = min(float(self._p95), INTEREST_COVERAGE_FAVORABLE_CAP)
+                value = pl.when(favorable).then(favorable_value).otherwise(value)
             values.append(value.alias(name))
         return clean.with_columns(values)
 
@@ -251,7 +264,8 @@ class CrossSectionalPreprocessor:
                 "Fit the ML preprocessor before transforming data."
             )
         adjusted = self._adjust(self._clean(frame))
-        # Record missingness only for values still null after contextual NO_INTEREST_EXPENSE replacement.
+        # Record missingness only for values still null after contextual
+        # favorable-flag (NO_INTEREST_EXPENSE / TINY_DENOMINATOR) replacement.
         missing = adjusted.select(
             *(
                 pl.col(name).is_null().cast(pl.Float64).alias(indicator)
