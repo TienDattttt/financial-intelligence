@@ -2148,6 +2148,28 @@ def _paired_delta_vs_base(
             "base": "walk_forward_exact",
             "reason": "pooled scores unavailable (rerun with return_pooled_scores=True)",
         }
+    # T2.5 fix loop round 1 (F2): fail closed on duplicate (issuer, date)
+    # keys — a duplicated base key silently overwrites the earlier (y,
+    # score) pair in the dict below, and a duplicated branch key is
+    # aligned (and bootstrap-weighted) twice. One duplicated key with a
+    # flipped label swung the paired point 0.0 -> -0.29, so silent
+    # alignment is wrong; return a reason dict (the helper's established
+    # contract), never a raise — a raise would kill the whole eval run
+    # and lose the other branches' results.
+    base_key_tuples = [tuple(k) for k in base_keys]
+    branch_key_tuples = [tuple(k) for k in branch_keys]
+    if len(set(base_key_tuples)) != len(base_key_tuples) or len(
+        set(branch_key_tuples)
+    ) != len(branch_key_tuples):
+        return {
+            "point": None,
+            "ci95": None,
+            "n_bootstrap_valid": 0,
+            "n_clusters": 0,
+            "n_aligned_rows": len(set(base_key_tuples) & set(branch_key_tuples)),
+            "base": "walk_forward_exact",
+            "reason": "duplicate (issuer_id, period_end_date) keys in pooled scores",
+        }
     base_by_key = {
         tuple(k): (y_v, s_v)
         for k, y_v, s_v in zip(base_keys, base_y, base_scores, strict=True)

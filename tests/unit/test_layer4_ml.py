@@ -365,6 +365,34 @@ def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_exp
     assert raw["interest_coverage_missing"][12] == 1.0
 
 
+def test_preprocessor_casts_boolean_features_to_float64() -> None:
+    """T2.5 fix loop round 1 (F1): a Boolean feature (is_filed_late) must not
+    crash CrossSectionalPreprocessor._clean — Polars is_finite() raises
+    InvalidOperationError on bool. _clean must cast True/False to 1.0/0.0
+    with null preserved; fit must succeed; impute must flag the null row
+    with the missing indicator. (The imputed False value is winsor-clipped
+    to the 1% quantile bound ~0.02, so exact 0.0 is pinned at the _clean
+    level and approx at the impute level.)"""
+    from finintel.ml.unsupervised import CrossSectionalPreprocessor
+
+    train = pl.DataFrame(
+        {
+            "roa": [0.10, 0.20, 0.05, 0.15],
+            "is_filed_late": [True, False, None, True],
+            "icb_code_level2": ["A", "A", "B", "B"],
+            "accounting_regime": ["CORPORATE"] * 4,
+        }
+    )
+    processor = CrossSectionalPreprocessor(("roa", "is_filed_late")).fit(train)
+    clean = processor._clean(train)
+    assert clean["is_filed_late"].to_list() == [1.0, 0.0, None, 1.0]
+    raw = processor.impute(train)
+    assert raw["is_filed_late"].to_list() == pytest.approx(
+        [1.0, 0.0, 1.0, 1.0], abs=0.05
+    )
+    assert raw["is_filed_late_missing"].to_list() == [0.0, 0.0, 1.0, 0.0]
+
+
 def test_preprocessor_favorable_value_follows_low_train_p95() -> None:
     """The favorable value is min(train p95, cap): with p95 below the cap it follows p95."""
     from finintel.ml.unsupervised import CrossSectionalPreprocessor
