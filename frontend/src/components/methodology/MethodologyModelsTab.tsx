@@ -131,7 +131,7 @@ export function MethodologyModelsTab({
             </span>
           </div>
           <div>
-            <span className="font-semibold text-ink">Chuẩn hóa đặc trưng ngành: </span>
+            <span className="font-semibold text-ink">Chế độ chuẩn hóa đặc trưng so sánh: </span>
             <span className="text-ink-muted">
               {formatPeerStandardizationMode(card.peer_standardization_mode)}
             </span>
