@@ -10,7 +10,7 @@
 
 | Task ID | Module | Plan | Mô tả ngắn | Phụ thuộc | Model Tier gợi ý | Lệnh Verify nhanh | Trạng thái |
 |---|---|---|---|---|---|---|---|
-| **T0.1** | `ml-p0-integrity` | `PLAN_01` | Vá P0 crash `stopping_folds[:1]` trên block đầu toàn NULL + smoke 5/5 năm | — | Standard/Pro | `pytest tests/unit/test_ml_phase3_contracts.py tests/unit/test_layer4_ml_supervised.py -v` | `[ ] PENDING` |
+| **T0.1** | `ml-p0-integrity` | `PLAN_01` | Vá P0 crash `stopping_folds[:1]` trên block đầu toàn NULL + smoke 5/5 năm | — | Standard/Pro | `pytest tests/unit/test_ml_phase3_contracts.py tests/unit/test_layer4_ml_supervised.py -v` | `[x] COMPLETE` |
 | **T0.2** | `ml-p0-integrity` | `PLAN_01` | Vá B-08: hợp nhất WF roles trong `incremental.py`, thêm `run_id` vào `ML_SCORES_SCHEMA` + guard | `T0.1` | Standard/Pro | `pytest tests/unit/test_ml08_model_card.py tests/unit/test_option_b_incremental_transform.py -v` | `[ ] PENDING` |
 | **T0.3** | `ml-p0-integrity` | `PLAN_01` | Vá B-03: `cluster_bootstrap_metrics` hỗ trợ vector ngưỡng $\tau_i$ + xuất `ci95["f2_score"]` | `T0.1` | Standard | `pytest tests/unit/test_layer4_ml_supervised.py -v` | `[ ] PENDING` |
 | **T0.4** | `ml-p0-integrity` | `PLAN_01` | Vá bug `incremental.py:1399` mutate `artifact.training.tt99_mrm_gate` trên subset | `T0.2` | Flash/Mid | `pytest tests/unit/test_option_b_incremental_transform.py -v` | `[ ] PENDING` |
@@ -52,21 +52,27 @@
 *(Coordinator ghi nối tiếp theo thứ tự thời gian — không bao giờ xóa lịch sử đã ghi.)*
 
 ### 2.1 Preflight Conflict Scan
-- `Status:` Chưa khởi chạy (chờ tạo worktree `feat/ml-v3-remediation` từ `2fde592`).
+- `Status:` DONE 2026-12-03 ~09:35 (+07). Worktree `~/workspace/financial-intelligence-ml-v3`, branch `feat/ml-v3-remediation`, BASE_SHA `277fe4aade9f20699596bd644108e1c6178ffddf` (main; docs-only commit on top of spec baseline `2fde592`, no ML code changed).
+- Linux adaptation: worktree python `.venv/bin/python` (symlink), `data/` symlink read-only, Windows paths in docs do NOT apply.
 - `File Overlap Rule:` Các task chạm cùng file (`train.py`, `incremental.py`, `schemas.py`, `tables.py`, `regulatory_events_collector.py`) **chạy tuần tự nghiêm ngặt**; chỉ 2 Reviewer (Reviewer A & Reviewer B) chạy song song trên mỗi diff đóng băng `BASE..HEAD`.
+- Preflight BLOCKER: `tests/conftest.py` session-autouse live-PG fixture needs `FININTEL_PG_PASSWORD` + live PG 16 + Valkey; VM replaced 2026-12-03 wiped them (no postgres installed, no `.env`). PG 16.15 restore dispatched to a setup agent 2026-12-03 ~09:35 (apt candidate 16.15-0ubuntu0.24.04.1, trust auth loopback, redis-server for Valkey role). T0.1 coding dispatch waits on PG restore verification. Detail: `.superpowers/sdd/ml-v3/step0-preflight.md`.
 
 ### 2.2 Completed Tasks Log
 *(Mẫu chuẩn sau khi Coordinator Deep Re-Review ký duyệt:)*
 ```text
 - Task <ID>: COMPLETE (commits <base7>..<head7>, debate=<0|1>, fix_rounds=<0..5>, pytest=<X>/<X> PASS, coord_recheck=CLEAN)
 ```
+- Task T0.1: COMPLETE (commits 277fe4a..b5f14e0, impl cf90ecc + fix-round-1 b5f14e0, debate=1, fix_rounds=1, pytest=43/43 PASS, coord_recheck=CLEAN — coordinator independently re-ran 2 targeted stopping-fold tests, 2 passed in 6.40s, exit 0). Smoke real-data: 1/5 years (2025 PASS, best_n_estimators 60, early_stop 1, calibration 6); 2021–2024 fail-closed per Ruling R1 below.
 
 ### 2.3 Deferred Minors (Bắt buộc đưa vào Whole-Branch Final Review)
 ```text
+- T0.1 (from Reviewers A+B, debate 2026-12-03): condition-(3) later-fold guard weaker than downstream calibration predicate (np.unique(...).size >= 1 vs all-rows check); main test never pins WHICH fold was selected (only fold counts); per-feature filter scans in _has_observed_feature_medians; temporal_validation_windows annotation dict[str, list[str] | int] imprecise; fixture label maturity simplified (label_available_at = period_end + 365d vs real Mode B event-driven maturity).
 - (chưa có)
 ```
 
 ### 2.4 Coordinator Rulings (Bắt buộc trình đủ cho Human Partner khi bàn giao)
 ```text
+- Ruling R1 (T0.1, 2026-12-03): Spec §8 M1.1 "train_distress_model() runs 5/5 years 2021–2025" is DEFERRED, not met by T0.1. Verified evidence (report §4, smoke one-year-per-process, POLARS_MAX_THREADS=1): 2025 PASS; 2021–2023 fail-closed InsufficientModelData because Mode B labels mature ~15–18mo after period_end, so no medians-valid stopping fold leaves a surviving calibration window; 2024 selects a stopping fold but MarginPlattCalibrator.fit_margins raises (calibration window only 2 distinct dates, _build_inner_oof_folds requires ≥4). Cause is outside T0.1's file scope (train.py:971-1046 + helpers). Follow-up tasks required before T3.6 gate: (a) early-year horizon / calibration-window design for 2021–2023, (b) Platt inner-OOF minimum-date handling for 2024. Risk if wrong: V1 M1 criterion stays unmet until those land; T3.6 must re-run the 2021–2024 smoke.
+- Ruling R2 (T0.1, 2026-12-03): PLAN_01 Task T0.1 Step 1 fixture is corrected to 24 quarterly dates (n_early_dates=2, n_valid_dates=22), not 12 (n_valid_dates=10 as written). With 12 dates the calibration window holds only 2 dates and Platt raises before any assertion can run — proven during GREEN iteration. Old fail-closed test renamed test_preprocessor_raises_when_feature_missing_from_full_train (full-train guard, passes both sides); new discriminating test is test_stopping_fold_raises_when_no_valid_stopping_fold_exists (match="No temporal early-stopping window").
 - (chưa có)
 ```

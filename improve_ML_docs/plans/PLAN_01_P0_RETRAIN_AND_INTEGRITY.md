@@ -60,6 +60,8 @@ def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallbac
 ```
 *(Ghi chú: Helper `_make_temporal_training_frame_with_early_null_block` tạo Polars DataFrame thật với lịch trình quý 2018–2023, `accounting_regime="CORPORATE"`, cột `period_end_date`, `_period_available_at`, `label_available_at = a_t + 365d`, trong đó 2 quý đầu có `roa/roic/interest_coverage = None` và các quý sau có đủ dữ liệu thật đa dạng 2 lớp. Cũng thêm test fail-closed `test_stopping_fold_raises_when_all_blocks_missing_feature` kiểm tra vẫn raise `InsufficientModelData` khi toàn bộ train thiếu 1 feature.)*
 
+> **Ruling R2 (Coordinator, 2026-12-03, T0.1):** Fixture chuẩn là **24 quý (2018–2023)**: gọi helper với `n_early_dates=2, n_valid_dates=22`, KHÔNG phải 12 quý (`n_valid_dates=10`) như snippet trên. Với 12 quý, cửa sổ calibration chỉ còn 2 mốc ngày và `MarginPlattCalibrator.fit_margins` raise `InsufficientModelData` trước khi assertion nào chạy được (đã chứng minh trong lúc GREEN). Test fail-closed cũ đổi tên thành `test_preprocessor_raises_when_feature_missing_from_full_train` (guard cho `prep.fit` toàn train); test phân biệt mới là `test_stopping_fold_raises_when_no_valid_stopping_fold_exists` (`match="No temporal early-stopping window"`).
+
 - [ ] **Step 2 (Verify RED): Chạy pytest xác nhận FAIL đúng lỗi `InsufficientModelData`**
 
 Run: `.venv\Scripts\python.exe -m pytest tests/unit/test_ml_phase3_contracts.py -k "test_stopping_fold" -v`  
