@@ -1779,6 +1779,13 @@ def test_cluster_bootstrap_metrics_supports_per_observation_f2_threshold_vector_
     lo, hi = ci
     assert np.isfinite(lo) and np.isfinite(hi)
     assert 0.0 <= lo <= hi <= 1.0
+    # Value pin (F1, debate): the bounds above pass for the MISALIGNED CI too
+    # ([0.5707, 0.7759] when the bootstrap loop passes the full unsliced
+    # threshold vector), so only the exact value discriminates the slicing
+    # fix at train.py:1676 (thr_b = thr_fin[idx]). Deterministic under the
+    # test's fixed seed=42, n_bootstrap=200; tolerance 1e-3 still separates
+    # the aligned 0.8155 from the misaligned 0.7759 (gap 0.04).
+    assert ci == pytest.approx([0.5714, 0.8155], abs=1e-3)
     assert result["n_bootstrap_valid"] > 0
 
     # NaN scores: the threshold vector stays aligned to the ORIGINAL rows
