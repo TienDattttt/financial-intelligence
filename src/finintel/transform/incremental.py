@@ -1006,6 +1006,8 @@ def _assemble_ml_scores_table(
     unsupervised_out: pl.DataFrame,
     supervised_out: pl.DataFrame,
     shap_out: pl.DataFrame,
+    *,
+    run_id: str | None = None,
 ) -> pl.DataFrame:
     join_keys = list(ML_SCORES_KEY)
     supervised_join = (
@@ -1020,7 +1022,8 @@ def _assemble_ml_scores_table(
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
-            pl.coalesce("_supervised_model_role", "model_role").alias("model_role")
+            pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+            pl.lit(run_id, dtype=pl.String).alias("run_id"),
         )
         .select(
             *(
@@ -1099,7 +1102,6 @@ def _train_ml_with_bundle(
     from datetime import UTC, datetime
 
     from finintel.ml.classical_scores import add_classical_scores
-    from finintel.ml.supervised.explain import explain_distress
     from finintel.ml.supervised.temporal_split import (
         attach_pit_sector_z_features,
         build_pit_ml_splits,
@@ -1110,7 +1112,6 @@ def _train_ml_with_bundle(
         MODEL_VERSION,
         SECTOR_ADJUSTED_FEATURES,
         build_evaluation_report,
-        score_distress_model,
         train_distress_model,
     )
     from finintel.ml.tables import (
@@ -1118,6 +1119,7 @@ def _train_ml_with_bundle(
         _installed_versions,
         build_model_card_meta_table,
         build_model_card_payload,
+        score_and_explain_with_pit_roles,
     )
     from finintel.ml.unsupervised import FinancialArchetypes
 
@@ -1212,21 +1214,26 @@ def _train_ml_with_bundle(
         training, eligible, features=tuple(selected_features)
     )
     unsupervised_out = archetypes.transform(eligible)
-    role_values = [
-        "OUT_OF_SAMPLE_LIVE"
-        if isinstance(pend, date) and pend >= ml_config.test_start
-        else "IN_SAMPLE_TRAIN"
-        for pend in eligible["period_end_date"].cast(pl.Date).to_list()
-    ]
-    supervised_out = score_distress_model(training, eligible, model_role=role_values)
-    shap_out = explain_distress(
-        training,
-        eligible,
+    supervised_out, shap_out = score_and_explain_with_pit_roles(
+        training=training,
+        eligible=eligible,
+        facts=clean_facts,
+        issuers=issuers,
+        classical_as_of=classical_as_of,
         peer_medians=industry_benchmarks,
+        as_of=as_of,
+        test_start=ml_config.test_start,
+        selected_features=selected_features,
+        statement_scope=ml_config.statement_scope,
+        taxonomy_version=ml_config.taxonomy_version,
+        target_mode=ml_config.target_mode,
         peer_standardization_mode=peer_standardization_mode,
+        require_exact_filing=ml_config.require_exact_filing,
+        regulatory_events=ml_config.regulatory_events,
+        min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
     )
     scores_table = _assemble_ml_scores_table(
-        classical_as_of, unsupervised_out, supervised_out, shap_out
+        classical_as_of, unsupervised_out, supervised_out, shap_out, run_id=run_id
     )
 
     run_manifest: dict[str, Any] = {
@@ -1412,8 +1419,47 @@ def _score_ml_with_bundle(
         peer_standardization_mode=artifact.peer_standardization_mode,
     )
     return _assemble_ml_scores_table(
-        classical_sub, unsupervised_out, supervised_out, shap_out
+        classical_sub,
+        unsupervised_out,
+        supervised_out,
+        shap_out,
+        run_id=artifact.trained_run_id,
     )
+
+
+def _merge_incremental_ml_scores(
+    previous_ml_scores: pl.DataFrame,
+    new_ml: pl.DataFrame,
+    *,
+    known_filings: pl.DataFrame,
+    artifact_model_version: str,
+) -> pl.DataFrame:
+    """Merge rescored rows into previous ML scores, preserving history.
+
+    A dirty-issuer rescore regenerates that issuer's history with the
+    persisted artifact, which can only label pre-test_start quarters
+    ``IN_SAMPLE_TRAIN`` (B-08). A previous row already scored as
+    ``OUT_OF_SAMPLE_WALK_FORWARD`` with this model version therefore keeps
+    its role, version and calibrated probability verbatim instead of being
+    downgraded; every other previous row whose join key was rescored is
+    replaced by the new row, and previous rows with unknown filings drop.
+    """
+    keys = list(ML_SCORES_KEY)
+    previous = previous_ml_scores.select(ML_SCORES_SCHEMA.names()).join(
+        known_filings, on="filing_id", how="semi"
+    )
+    new = (
+        new_ml.select(ML_SCORES_SCHEMA.names())
+        if not new_ml.is_empty()
+        else pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    )
+    preserved = previous.filter(
+        (pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD")
+        & (pl.col("model_version") == artifact_model_version)
+    )
+    new_kept = new.join(preserved.select(keys), on=keys, how="anti")
+    previous_kept = previous.join(new_kept.select(keys), on=keys, how="anti")
+    return pl.concat([previous_kept, new_kept], how="vertical").sort(keys)
 
 
 def run_incremental_analytics_transform(
@@ -1763,12 +1809,6 @@ def run_incremental_analytics_transform(
                 ml_scores = kept_ml
             elif ml_usable and not full_rebuild:
                 assert previous_ml_scores is not None
-                dirty_list = list(dirty_issuers)
-                kept_ml = (
-                    previous_ml_scores.filter(~pl.col("issuer_id").is_in(dirty_list))
-                    .select(ML_SCORES_SCHEMA.names())
-                    .join(known_filings, on="filing_id", how="semi")
-                )
                 issuers_to_score = sorted(set(dirty_issuers) & curr_ids)
                 if issuers_to_score:
                     dirty_ml_facts = qg1.clean_facts.filter(
@@ -1795,7 +1835,12 @@ def run_incremental_analytics_transform(
                 )
 
                 ml_scores = compute_cross_sectional_risk_percentile(
-                    pl.concat([kept_ml, new_ml], how="vertical")
+                    _merge_incremental_ml_scores(
+                        previous_ml_scores,
+                        new_ml,
+                        known_filings=known_filings,
+                        artifact_model_version=loaded_artifact.model_version,
+                    )
                 ).sort(list(ML_SCORES_KEY))
             else:
                 issuers_to_score = sorted(curr_ids)

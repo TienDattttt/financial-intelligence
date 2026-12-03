@@ -212,6 +212,7 @@ ML_SCORES_SCHEMA = pl.Schema(
         "market_base_rate": pl.Float64,
         "relative_risk_lift": pl.Float64,
         "model_version": pl.String,
+        "run_id": pl.String,
         "shap_top_drivers_json": pl.String,
     }
 )

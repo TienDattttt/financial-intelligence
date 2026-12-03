@@ -1090,6 +1090,12 @@ def build_ml_artifacts(
         min_unique_positive_issuers=min_unique_positive_issuers,
     )
 
+    resolved_run_id = (
+        run_id.strip()
+        if isinstance(run_id, str) and run_id.strip()
+        else f"ml_{as_of.strftime('%Y%m%d')}_{(facts_sha256 or 'manual')[:12]}"
+    )
+
     join_keys = list(ML_SCORES_KEY)
     supervised_join = supervised_out.rename({"model_role": "_supervised_model_role"})
     assembled = (
@@ -1097,7 +1103,8 @@ def build_ml_artifacts(
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
-            pl.coalesce("_supervised_model_role", "model_role").alias("model_role")
+            pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+            pl.lit(resolved_run_id, dtype=pl.String).alias("run_id"),
         )
         .select(
             *(
@@ -1161,11 +1168,6 @@ def build_ml_artifacts(
         },
         "package_versions": _installed_versions(),
     }
-    resolved_run_id = (
-        run_id.strip()
-        if isinstance(run_id, str) and run_id.strip()
-        else f"ml_{as_of.strftime('%Y%m%d')}_{(facts_sha256 or 'manual')[:12]}"
-    )
     model_card: dict[str, Any] | None = None
     model_card_meta: pl.DataFrame | None = None
     if include_model_card:
