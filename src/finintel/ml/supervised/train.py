@@ -1985,6 +1985,120 @@ def cluster_bootstrap_metrics(
     }
 
 
+_PAIRED_DELTA_METRIC_KEYS: tuple[str, ...] = ("pr_auc", "roc_auc", "brier_score")
+
+
+def paired_cluster_bootstrap_delta(
+    y: NDArray[np.int8],
+    score_a: NDArray[np.float64],
+    score_b: NDArray[np.float64],
+    issuer_ids: NDArray[Any],
+    *,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired issuer-clustered bootstrap 95% CI for Δ = metric(A) − metric(B).
+
+    Same resampling scheme as cluster_bootstrap_metrics (GATE-ML-4): the
+    same issuer-cluster draws are scored by BOTH models, so each CI is on
+    the paired per-draw difference — not a difference of two independent
+    CIs. A feature change is gated by these CIs excluding 0 (PLAN_03
+    Global Constraints).
+
+    Sign convention (PLAN_03 T3.1): Δ = metric(A) − metric(B), so a
+    positive delta means A is better for pr_auc/roc_auc (higher is
+    better) and a NEGATIVE delta means A is better for brier_score
+    (lower is better). Rows are aligned by position: ``y``, ``score_a``,
+    ``score_b`` and ``issuer_ids`` must describe the same pooled OOS rows
+    in the same order.
+
+    ``p_value_two_sided[k]`` is the standard bootstrap two-sided
+    p-value for metric ``k``: ``min(1.0, 2 * min(P(delta <= 0),
+    P(delta >= 0)))`` over the valid bootstrap deltas (capped at 1.0 so
+    an all-zero delta gives p = 1.0, not 2.0).
+
+    Validity rule (same as cluster_bootstrap_metrics): a draw counts
+    toward ``n_bootstrap_valid`` only when both classes are present AND
+    all six metric values (3 metrics x 2 models) are finite. A metric's
+    CI and p-value are ``None`` when fewer than 10 valid draws exist.
+    """
+    a = np.asarray(score_a, dtype=np.float64)
+    b = np.asarray(score_b, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.int8)
+    iss = np.asarray(issuer_ids)
+    finite = np.isfinite(a) & np.isfinite(b)
+    y_fin = y_arr[finite]
+    a_fin = a[finite]
+    b_fin = b[finite]
+    iss_fin = iss[finite]
+    point_a = _metrics(y_fin, a_fin)
+    point_b = _metrics(y_fin, b_fin)
+    delta_point: dict[str, float | None] = {
+        k: (
+            float(point_a[k] - point_b[k])
+            if point_a[k] is not None and point_b[k] is not None
+            else None
+        )
+        for k in _PAIRED_DELTA_METRIC_KEYS
+    }
+    if (
+        y_fin.size == 0
+        or np.unique(y_fin).size < 2
+        or any(v is None for v in delta_point.values())
+    ):
+        return {
+            "delta_point": delta_point,
+            "delta_ci95": {k: None for k in _PAIRED_DELTA_METRIC_KEYS},
+            "p_value_two_sided": {k: None for k in _PAIRED_DELTA_METRIC_KEYS},
+            "n_bootstrap_valid": 0,
+            "n_clusters": 0,
+        }
+
+    unique_issuers = np.unique(iss_fin)
+    cluster_indices = [np.flatnonzero(iss_fin == iss) for iss in unique_issuers]
+    n_clusters = len(cluster_indices)
+    rng = np.random.default_rng(seed)
+    samples: dict[str, list[float]] = {k: [] for k in _PAIRED_DELTA_METRIC_KEYS}
+    valid_draws = 0
+    for _ in range(n_bootstrap):
+        drawn_clusters = rng.integers(0, n_clusters, size=n_clusters)
+        idx = np.concatenate([cluster_indices[int(c)] for c in drawn_clusters])
+        y_b = y_fin[idx]
+        if np.unique(y_b).size < 2:
+            continue
+        m_a = _metrics(y_b, a_fin[idx])
+        m_b = _metrics(y_b, b_fin[idx])
+        vals_a = [m_a[k] for k in _PAIRED_DELTA_METRIC_KEYS]
+        vals_b = [m_b[k] for k in _PAIRED_DELTA_METRIC_KEYS]
+        if any(v is None or not np.isfinite(v) for v in vals_a + vals_b):
+            continue
+        valid_draws += 1
+        for k, va, vb in zip(_PAIRED_DELTA_METRIC_KEYS, vals_a, vals_b, strict=True):
+            samples[k].append(float(va - vb))
+
+    delta_ci95: dict[str, list[float] | None] = {}
+    p_value_two_sided: dict[str, float | None] = {}
+    for k in _PAIRED_DELTA_METRIC_KEYS:
+        vals = samples[k]
+        if len(vals) >= 10:
+            lo, hi = np.percentile(vals, [2.5, 97.5])
+            delta_ci95[k] = [float(lo), float(hi)]
+            arr = np.asarray(vals, dtype=np.float64)
+            p_value_two_sided[k] = float(
+                min(1.0, 2.0 * min(np.mean(arr <= 0.0), np.mean(arr >= 0.0)))
+            )
+        else:
+            delta_ci95[k] = None
+            p_value_two_sided[k] = None
+    return {
+        "delta_point": delta_point,
+        "delta_ci95": delta_ci95,
+        "p_value_two_sided": p_value_two_sided,
+        "n_bootstrap_valid": valid_draws,
+        "n_clusters": n_clusters,
+    }
+
+
 def paired_cluster_bootstrap_delta_pr_auc(
     y: NDArray[np.int8],
     score_a: NDArray[np.float64],
@@ -2004,60 +2118,20 @@ def paired_cluster_bootstrap_delta_pr_auc(
     ``score_b`` and ``issuer_ids`` must describe the same pooled OOS rows
     in the same order (the eval script aligns runs by (issuer_id,
     period_end_date) before calling this).
+
+    T3.1: delegates to :func:`paired_cluster_bootstrap_delta` with A/B
+    swapped, so the B − A sign convention of this helper is preserved
+    exactly (the new function defines Δ = A − B). Return shape and
+    behavior are unchanged.
     """
-    a = np.asarray(score_a, dtype=np.float64)
-    b = np.asarray(score_b, dtype=np.float64)
-    y_arr = np.asarray(y, dtype=np.int8)
-    iss = np.asarray(issuer_ids)
-    finite = np.isfinite(a) & np.isfinite(b)
-    y_fin = y_arr[finite]
-    a_fin = a[finite]
-    b_fin = b[finite]
-    iss_fin = iss[finite]
-    point_a = _metrics(y_fin, a_fin)["pr_auc"]
-    point_b = _metrics(y_fin, b_fin)["pr_auc"]
-    point = (
-        float(point_b - point_a)
-        if point_a is not None and point_b is not None
-        else None
+    result = paired_cluster_bootstrap_delta(
+        y, score_b, score_a, issuer_ids, n_bootstrap=n_bootstrap, seed=seed
     )
-    if y_fin.size == 0 or np.unique(y_fin).size < 2 or point is None:
-        return {
-            "point": point,
-            "ci95": None,
-            "n_bootstrap_valid": 0,
-            "n_clusters": 0,
-        }
-
-    unique_issuers = np.unique(iss_fin)
-    cluster_indices = [np.flatnonzero(iss_fin == iss) for iss in unique_issuers]
-    n_clusters = len(cluster_indices)
-    rng = np.random.default_rng(seed)
-    deltas: list[float] = []
-    valid_draws = 0
-    for _ in range(n_bootstrap):
-        drawn_clusters = rng.integers(0, n_clusters, size=n_clusters)
-        idx = np.concatenate([cluster_indices[int(c)] for c in drawn_clusters])
-        y_b = y_fin[idx]
-        if np.unique(y_b).size < 2:
-            continue
-        pr_a = _metrics(y_b, a_fin[idx])["pr_auc"]
-        pr_b = _metrics(y_b, b_fin[idx])["pr_auc"]
-        if pr_a is None or pr_b is None:
-            continue
-        valid_draws += 1
-        deltas.append(float(pr_b - pr_a))
-
-    if len(deltas) >= 10:
-        lo, hi = np.percentile(deltas, [2.5, 97.5])
-        ci95: list[float] | None = [float(lo), float(hi)]
-    else:
-        ci95 = None
     return {
-        "point": point,
-        "ci95": ci95,
-        "n_bootstrap_valid": valid_draws,
-        "n_clusters": n_clusters,
+        "point": result["delta_point"]["pr_auc"],
+        "ci95": result["delta_ci95"]["pr_auc"],
+        "n_bootstrap_valid": result["n_bootstrap_valid"],
+        "n_clusters": result["n_clusters"],
     }
 
 
@@ -2321,6 +2395,10 @@ def run_expanding_walk_forward_evaluation(
     )
     pooled_bootstrap: dict[str, Any] = {}
     pooled_reliability: dict[str, Any] | None = None
+    # T3.1: paired OOS model comparisons on the pooled rows (same
+    # issuer-clustered bootstrap scheme as pooled_bootstrap). Empty when
+    # there are no pooled OOS rows, like pooled_bootstrap.
+    paired_oos_comparisons: dict[str, Any] = {}
     if pooled_y:
         all_y = np.concatenate(pooled_y)
         all_iss = np.concatenate(pooled_iss)
@@ -2338,6 +2416,25 @@ def run_expanding_walk_forward_evaluation(
                 all_iss,
                 reference_prevalence=pooled_ref_vec,
                 f2_threshold=np.concatenate(pooled_f2_thresholds[m]),
+                n_bootstrap=n_bootstrap,
+                seed=seed,
+            )
+        # T3.1: Δ = metric(A) − metric(B) on the same drawn_clusters per
+        # draw, so a positive pr_auc/roc_auc delta (or negative brier
+        # delta) means the first-named model is better.
+        pooled_scores_concat = {
+            m: np.concatenate(pooled_scores[m]) for m in model_names
+        }
+        for label, model_a, model_b in (
+            ("XGBoost_vs_Logit", "XGBoost", "Baseline_2_Logit"),
+            ("XGBoost_vs_AltmanZ", "XGBoost", "Baseline_1_AltmanZ"),
+            ("Logit_vs_AltmanZ", "Baseline_2_Logit", "Baseline_1_AltmanZ"),
+        ):
+            paired_oos_comparisons[label] = paired_cluster_bootstrap_delta(
+                all_y,
+                pooled_scores_concat[model_a],
+                pooled_scores_concat[model_b],
+                all_iss,
                 n_bootstrap=n_bootstrap,
                 seed=seed,
             )
@@ -2380,6 +2477,7 @@ def run_expanding_walk_forward_evaluation(
         "yearly_summary_all_oos": _summarize_yearly("test"),
         "yearly_summary_true_unseen": _summarize_yearly("true_unseen_issuers"),
         "pooled_oos_cluster_bootstrap": pooled_bootstrap,
+        "paired_oos_comparisons": paired_oos_comparisons,
         "pooled_true_unseen_cluster_bootstrap": unseen_bootstrap,
         "pooled_oos_risk_tier_reliability": pooled_reliability,
         "pooled_reference_train_prevalence": pooled_ref_prev,

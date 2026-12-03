@@ -287,6 +287,249 @@ def test_paired_cluster_bootstrap_delta_pr_auc() -> None:
     assert degenerate["n_bootstrap_valid"] == 0
 
 
+def test_paired_cluster_bootstrap_delta_uses_shared_draws_and_detects_gain() -> None:
+    """T3.1 (PLAN_03): the generalized paired issuer-clustered bootstrap
+    CI for Δ = metric(A) − metric(B) on the SAME drawn_clusters per draw —
+    pr_auc + roc_auc + brier_score, with a two-sided bootstrap p-value.
+
+    (a) Two highly-covariant models (score_a = score_b + a small boost on
+    positives): the paired PR-AUC CI is much narrower than the two
+    separate marginal CIs and excludes 0 (lo > 0). (b) Identical scores
+    give an exactly-zero delta on every metric. The sign convention is
+    pinned across metric directions: A better means a POSITIVE delta for
+    pr_auc/roc_auc and a NEGATIVE delta for brier_score."""
+    from finintel.ml.supervised.train import (
+        cluster_bootstrap_metrics,
+        paired_cluster_bootstrap_delta,
+    )
+
+    # 20 issuers x 4 rows; 10 positive issuers, 10 negative (prevalence 0.5).
+    rng = np.random.default_rng(7)
+    issuers = np.array([f"I{i}" for i in range(20) for _ in range(4)])
+    y = np.array([1] * 40 + [0] * 40, dtype=np.int8)
+    u = rng.random(len(y))
+    score_b = np.where(y == 1, 0.4 + 0.5 * u, 0.1 + 0.5 * u)
+    score_a = score_b + 0.05 * y
+
+    result = paired_cluster_bootstrap_delta(
+        y, score_a, score_b, issuers, n_bootstrap=200, seed=42
+    )
+    # A ranks better: positive deltas for the AUC metrics, negative for
+    # brier (lower is better) — the A − B sign convention, documented.
+    assert result["delta_point"]["pr_auc"] > 0.0
+    assert result["delta_point"]["roc_auc"] > 0.0
+    assert result["delta_point"]["brier_score"] < 0.0
+    lo, hi = result["delta_ci95"]["pr_auc"]
+    assert lo > 0.0  # paired CI excludes 0: A is genuinely better.
+    # The paired CI is much narrower than the two marginal CIs combined:
+    # the shared draws cancel the sampling variation common to both models.
+    marg_a = cluster_bootstrap_metrics(y, score_a, issuers, n_bootstrap=200, seed=42)
+    marg_b = cluster_bootstrap_metrics(y, score_b, issuers, n_bootstrap=200, seed=42)
+    width_a = marg_a["ci95"]["pr_auc"][1] - marg_a["ci95"]["pr_auc"][0]
+    width_b = marg_b["ci95"]["pr_auc"][1] - marg_b["ci95"]["pr_auc"][0]
+    assert (hi - lo) < 0.5 * (width_a + width_b)
+    # The other two metrics' paired CIs also exclude 0, in their own
+    # directions (roc_auc above 0, brier_score below 0).
+    assert result["delta_ci95"]["roc_auc"][0] > 0.0
+    assert result["delta_ci95"]["brier_score"][1] < 0.0
+    # Two-sided p-values: the gain is significant on every metric.
+    assert result["p_value_two_sided"]["pr_auc"] < 0.05
+    assert result["p_value_two_sided"]["roc_auc"] < 0.05
+    assert result["p_value_two_sided"]["brier_score"] < 0.05
+    assert result["n_bootstrap_valid"] > 0
+    assert result["n_clusters"] == 20
+
+    # Identical scores: the delta is exactly zero on every resample.
+    same = paired_cluster_bootstrap_delta(
+        y, score_b, score_b, issuers, n_bootstrap=50, seed=42
+    )
+    for key in ("pr_auc", "roc_auc", "brier_score"):
+        assert same["delta_point"][key] == pytest.approx(0.0, abs=1e-12)
+        assert same["delta_ci95"][key] == [0.0, 0.0]
+        assert same["p_value_two_sided"][key] == pytest.approx(1.0, abs=1e-12)
+
+    # Degenerate single-class sample: no CI, like cluster_bootstrap_metrics.
+    y_one = np.zeros(80, dtype=np.int8)
+    degenerate = paired_cluster_bootstrap_delta(
+        y_one, score_a, score_b, issuers, n_bootstrap=50, seed=42
+    )
+    for key in ("pr_auc", "roc_auc", "brier_score"):
+        assert degenerate["delta_point"][key] is None
+        assert degenerate["delta_ci95"][key] is None
+        assert degenerate["p_value_two_sided"][key] is None
+    assert degenerate["n_bootstrap_valid"] == 0
+    assert degenerate["n_clusters"] == 0
+
+
+def test_paired_cluster_bootstrap_delta_wired_into_walk_forward_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T3.1 (coordinator-added): run_expanding_walk_forward_evaluation
+    attaches paired_oos_comparisons (XGBoost_vs_Logit, XGBoost_vs_AltmanZ,
+    Logit_vs_AltmanZ) computed on the pooled OOS rows. Same stubbed-WF
+    harness as P1-2/T2.5, but with distinct per-model stub scores so the
+    deltas actually discriminate (XGB ranks best, Altman worst)."""
+    from finintel.ml.supervised import train as train_mod
+
+    def _mk_df(
+        issuer_ids: list[str],
+        targets: list[int],
+        alt: list[float],
+        log: list[float],
+        xgb: list[float],
+    ) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": issuer_ids,
+                "accounting_regime": ["CORPORATE"] * len(issuer_ids),
+                "statement_scope": ["CONSOLIDATED"] * len(issuer_ids),
+                "taxonomy_version": ["VAS_TT200_2014"] * len(issuer_ids),
+                "altman_z_double_prime": [2.0] * len(issuer_ids),
+                "period_end_date": [date(2021, 12, 31)] * len(issuer_ids),
+                "_period_available_at": [date(2021, 1, 1)] * len(issuer_ids),
+                "distress_target": targets,
+                "_stub_alt": alt,
+                "_stub_log": log,
+                "_stub_xgb": xgb,
+            }
+        )
+
+    # 8 pooled rows per fold, 4 positives / 4 negatives each; XGB ranks
+    # perfectly, Logit misses one positive, Altman overlaps heavily.
+    fake_splits = {
+        2021: {
+            "train": _mk_df(["TR1"], [0], [0.01], [0.01], [0.01]),
+            "test": _mk_df(
+                ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"],
+                [0, 0, 0, 0, 1, 1, 1, 1],
+                [0.50, 0.45, 0.40, 0.35, 0.60, 0.55, 0.50, 0.45],
+                [0.30, 0.30, 0.30, 0.25, 0.70, 0.70, 0.70, 0.20],
+                [0.10, 0.10, 0.10, 0.10, 0.90, 0.90, 0.90, 0.90],
+            ),
+        },
+        2022: {
+            "train": _mk_df(["TR2"], [0], [0.05], [0.05], [0.05]),
+            "test": _mk_df(
+                ["B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8"],
+                [0, 0, 0, 0, 1, 1, 1, 1],
+                [0.50, 0.45, 0.40, 0.35, 0.60, 0.55, 0.50, 0.45],
+                [0.30, 0.30, 0.30, 0.25, 0.70, 0.70, 0.70, 0.20],
+                [0.10, 0.10, 0.10, 0.10, 0.90, 0.90, 0.90, 0.90],
+            ),
+        },
+    }
+    cutoffs_by_train = {
+        "TR1": (0.01, 0.02, 0.05, 0.10),
+        "TR2": (0.05, 0.10, 0.20, 0.30),
+    }
+
+    monkeypatch.setattr(
+        train_mod,
+        "build_expanding_walk_forward_splits",
+        lambda *a, **kw: fake_splits,
+    )
+
+    class _FakeTrained:
+        def __init__(self, cutoffs: tuple[float, float, float, float]) -> None:
+            self.risk_tier_cutoffs = cutoffs
+            self.train_prevalence = 0.05
+            self.oof_strategy = "PURGED_TEMPORAL_OOF"
+            self.best_n_estimators = 20
+            self.scale_pos_weight = 1.0
+            self.min_child_weight = 2.0
+            self.platt_slope = 1.0
+            self.platt_intercept = 0.0
+            self.f2_thresholds = {
+                "Baseline_1_AltmanZ": 0.5,
+                "Baseline_2_Logit": 0.5,
+                "XGBoost": 0.5,
+            }
+
+    monkeypatch.setattr(
+        train_mod,
+        "train_distress_model",
+        lambda tr_df, *a, **kw: _FakeTrained(cutoffs_by_train[tr_df["issuer_id"][0]]),
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "evaluate_distress_models",
+        lambda *a, **kw: {
+            "common_sample_count": 2,
+            "positive_count": 1,
+            "unique_positive_issuers": 1,
+            "models": {
+                m: {
+                    "roc_auc": 0.8,
+                    "pr_auc": 0.5,
+                    "brier_score": 0.1,
+                    "brier_skill_score": 0.1,
+                    "recall_at_top_5_percent": 0.5,
+                    "recall_at_top_10_percent": 0.5,
+                }
+                for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+            },
+        },
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "filter_true_unseen_issuers",
+        lambda df, **kw: df,
+    )
+
+    def _fake_score_three(
+        _trained: object, df: pl.DataFrame, *, target: str
+    ) -> tuple[
+        np.ndarray[tuple[int, ...], np.dtype[np.int8]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[bool]],
+    ]:
+        y = df[target].to_numpy().astype(np.int8)
+        alt = df["_stub_alt"].to_numpy().astype(np.float64)
+        log = df["_stub_log"].to_numpy().astype(np.float64)
+        xgb = df["_stub_xgb"].to_numpy().astype(np.float64)
+        mask = np.ones(len(y), dtype=bool)
+        return y, alt, log, xgb, mask
+
+    monkeypatch.setattr(train_mod, "_score_three_models", _fake_score_three)
+
+    wf = train_mod.run_expanding_walk_forward_evaluation(
+        pl.DataFrame(),
+        pl.DataFrame(),
+        as_of=date(2023, 1, 1),
+        test_years=(2021, 2022),
+        n_bootstrap=50,
+    )
+    comparisons = wf["paired_oos_comparisons"]
+    assert set(comparisons) == {
+        "XGBoost_vs_Logit",
+        "XGBoost_vs_AltmanZ",
+        "Logit_vs_AltmanZ",
+    }
+    for pair in comparisons.values():
+        assert set(pair) == {
+            "delta_point",
+            "delta_ci95",
+            "p_value_two_sided",
+            "n_bootstrap_valid",
+            "n_clusters",
+        }
+        assert pair["n_clusters"] == 16
+        assert pair["n_bootstrap_valid"] > 0
+    # XGB ranks best, Altman worst: both AUC deltas positive, brier negative.
+    assert comparisons["XGBoost_vs_Logit"]["delta_point"]["pr_auc"] > 0.0
+    assert comparisons["Logit_vs_AltmanZ"]["delta_point"]["pr_auc"] > 0.0
+    assert comparisons["XGBoost_vs_AltmanZ"]["delta_point"]["pr_auc"] > 0.0
+    assert comparisons["XGBoost_vs_Logit"]["delta_point"]["brier_score"] < 0.0
+    # The three deltas are consistent: XGB−Altman = (XGB−Logit) + (Logit−Altman).
+    assert comparisons["XGBoost_vs_AltmanZ"]["delta_point"]["pr_auc"] == pytest.approx(
+        comparisons["XGBoost_vs_Logit"]["delta_point"]["pr_auc"]
+        + comparisons["Logit_vs_AltmanZ"]["delta_point"]["pr_auc"],
+        abs=1e-9,
+    )
+
+
 def _paired_wf_dict(
     keys: list[tuple[str, str]], y: list[int], scores: list[float]
 ) -> dict[str, object]:
