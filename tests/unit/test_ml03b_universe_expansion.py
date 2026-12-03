@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import httpx
 import polars as pl
@@ -730,3 +732,478 @@ def test_ingest_auto_detects_non_calendar_fiscal_years_and_transitions(
     assert outcome_fresh.status == StepStatus.SUCCEEDED
     assert handler_fresh.detected_fiscal_calendars["SBT"].fy_end_month == 6
     assert handler_fresh.detected_fiscal_calendars["SBT"].annual_year_offset == 1
+
+
+def _build_23_feature_frame(
+    n_rows: int,
+    *,
+    shift_features: Mapping[str, float] | None = None,
+    constant_features: Mapping[str, float] | None = None,
+    null_fraction_feature: tuple[str, int] | None = None,
+) -> pl.DataFrame:
+    """Build a deterministic real Polars DataFrame containing all 23 SECTOR_ADJUSTED_FEATURES."""
+    import numpy as np
+
+    from finintel.ml.supervised.train import SECTOR_ADJUSTED_FEATURES
+
+    shifts = shift_features or {}
+    constants = constant_features or {}
+    idx = np.arange(n_rows, dtype=np.float64)
+    grid = (idx + 0.5) / max(n_rows, 1)  # uniform on (0, 1) so quantiles align cleanly
+    cols: dict[str, pl.Series] = {}
+    for feat_idx, feat in enumerate(SECTOR_ADJUSTED_FEATURES):
+        if feat in constants:
+            vals: list[float | None] = [float(constants[feat])] * n_rows
+            cols[feat] = pl.Series(feat, vals, dtype=pl.Float64)
+            continue
+        base = (grid - 0.5) * (2.0 + 0.15 * (feat_idx % 5)) + 0.1 * feat_idx
+        shift = float(shifts.get(feat, 0.0))
+        shifted = base + shift
+        if null_fraction_feature is not None and feat == null_fraction_feature[0]:
+            n_bad = null_fraction_feature[1]
+            mixed: list[float | None] = [float(v) for v in shifted]
+            # Distribute None, NaN, and +inf evenly across the quantile grid (MCAR) so
+            # missingness shifts (+0.15) while the finite value distribution stays unchanged.
+            step = max(1, n_rows // max(1, n_bad))
+            for k in range(n_bad):
+                pos = (k * step) % n_rows
+                if k % 3 == 0:
+                    mixed[pos] = None
+                elif k % 3 == 1:
+                    mixed[pos] = float("nan")
+                else:
+                    mixed[pos] = float("inf")
+            cols[feat] = pl.Series(feat, mixed, dtype=pl.Float64)
+        else:
+            cols[feat] = pl.Series(feat, shifted.tolist(), dtype=pl.Float64)
+    return pl.DataFrame(cols)
+
+
+def test_train_test_feature_drift_summary_23_features_and_artifact_persistence(
+    tmp_path: Path,
+) -> None:
+    """T3.5 (O2): 23-feature deciles, train-vs-test PSI summary, and 3 JSON run artifacts."""
+    import numpy as np
+
+    import finintel.ml as ml_pkg
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import (
+        PSI_MODERATE_DRIFT_THRESHOLD,
+        SECTOR_ADJUSTED_FEATURES,
+        _population_stability_index,
+        compute_feature_deciles,
+        compute_train_test_feature_drift_summary,
+    )
+
+    assert len(SECTOR_ADJUSTED_FEATURES) == 23
+    assert PSI_MODERATE_DRIFT_THRESHOLD == pytest.approx(0.10)
+    assert ml_pkg.compute_feature_deciles is compute_feature_deciles
+    assert (
+        ml_pkg.compute_train_test_feature_drift_summary
+        is compute_train_test_feature_drift_summary
+    )
+    assert ml_pkg.PSI_MODERATE_DRIFT_THRESHOLD == pytest.approx(0.10)
+    assert eval_mod.compute_feature_deciles is compute_feature_deciles
+    assert (
+        eval_mod.compute_train_test_feature_drift_summary
+        is compute_train_test_feature_drift_summary
+    )
+
+    train_df = _build_23_feature_frame(
+        200,
+        constant_features={"consecutive_loss_quarters": 0.0},
+        null_fraction_feature=("net_debt_to_ebitda", 20),
+    )
+    test_df = _build_23_feature_frame(
+        120,
+        shift_features={
+            "overdue_or_late_count_4q": 1.25,
+            "revenue_growth_yoy": -1.10,
+        },
+        constant_features={"consecutive_loss_quarters": 0.0},
+        null_fraction_feature=("net_debt_to_ebitda", 30),
+    )
+
+    summary = compute_train_test_feature_drift_summary(
+        train_df, test_df, features=SECTOR_ADJUSTED_FEATURES
+    )
+    assert summary["feature_count"] == 23
+    assert summary["train_rows"] == 200
+    assert summary["test_rows"] == 120
+    assert summary["n_bins"] == 10
+    assert summary["alert_threshold"] == pytest.approx(0.10)
+    assert set(summary["features"]) == set(SECTOR_ADJUSTED_FEATURES)
+
+    # Verify DRY equivalence against _population_stability_index for every single feature.
+    expected_psis: list[float] = []
+    for feat in SECTOR_ADJUSTED_FEATURES:
+        entry = summary["features"][feat]
+        tr_arr = np.asarray(
+            train_df.get_column(feat).cast(pl.Float64).to_numpy(), dtype=np.float64
+        )
+        te_arr = np.asarray(
+            test_df.get_column(feat).cast(pl.Float64).to_numpy(), dtype=np.float64
+        )
+        direct_psi = _population_stability_index(tr_arr, te_arr, n_bins=10)
+        assert direct_psi is not None
+        assert entry["psi"] == pytest.approx(direct_psi, abs=1e-12)
+        expected_psis.append(direct_psi)
+
+    assert summary["mean_psi"] == pytest.approx(float(np.mean(expected_psis)), abs=1e-12)
+    assert summary["max_psi"] == pytest.approx(float(np.max(expected_psis)), abs=1e-12)
+
+    # Shifted features exceed 0.10, identical features stay near 0.0, constant feature is 0.0.
+    assert summary["features_above_0_10"] == [
+        "overdue_or_late_count_4q",
+        "revenue_growth_yoy",
+    ]
+    assert summary["features"]["overdue_or_late_count_4q"]["psi"] > 0.10
+    assert summary["features"]["revenue_growth_yoy"]["psi"] > 0.10
+    assert summary["features"]["roa"]["psi"] < 0.01
+    assert summary["features"]["consecutive_loss_quarters"]["psi"] == pytest.approx(0.0)
+
+    # Missingness rates & finite counts include None, NaN, and Inf symmetrically.
+    nd_entry = summary["features"]["net_debt_to_ebitda"]
+    assert nd_entry["train_finite_count"] == 180
+    assert nd_entry["test_finite_count"] == 90
+    assert nd_entry["train_missing_rate"] == pytest.approx(0.10)
+    assert nd_entry["test_missing_rate"] == pytest.approx(0.25)
+    assert nd_entry["missing_rate_delta"] == pytest.approx(0.15)
+
+    # Boundary check: alert_threshold comparison is strictly greater (>), not >=.
+    boundary_summary = compute_train_test_feature_drift_summary(
+        train_df,
+        test_df,
+        features=SECTOR_ADJUSTED_FEATURES,
+        alert_threshold=summary["max_psi"],
+    )
+    assert boundary_summary["features_above_0_10"] == []
+
+    # Feature deciles check (exact p00..p100 quantiles and missing rates).
+    expected_decile_keys = [f"p{pct:02d}" for pct in range(0, 101, 10)]
+    train_deciles = compute_feature_deciles(train_df, features=SECTOR_ADJUSTED_FEATURES)
+    assert train_deciles["rows"] == 200
+    assert train_deciles["feature_count"] == 23
+    assert set(train_deciles["features"]) == set(SECTOR_ADJUSTED_FEATURES)
+    nd_dec = train_deciles["features"]["net_debt_to_ebitda"]
+    assert nd_dec["count_total"] == 200
+    assert nd_dec["count_finite"] == 180
+    assert nd_dec["missing_rate"] == pytest.approx(0.10)
+    assert list(nd_dec["deciles"].keys()) == expected_decile_keys
+    nd_raw = np.asarray(
+        train_df.get_column("net_debt_to_ebitda").cast(pl.Float64).to_numpy(),
+        dtype=np.float64,
+    )
+    nd_fin = nd_raw[np.isfinite(nd_raw)]
+    for pct in range(0, 101, 10):
+        key = f"p{pct:02d}"
+        assert nd_dec["deciles"][key] == pytest.approx(
+            float(np.quantile(nd_fin, pct / 100.0)), abs=1e-12
+        )
+
+    # Persist all 3 deterministic JSON artifacts into nested run directory.
+    run_dir = tmp_path / "metadata" / "ml_runs" / "run_t35_test"
+    persisted = eval_mod.persist_train_test_feature_drift_artifacts(
+        run_dir, train_df, test_df, features=SECTOR_ADJUSTED_FEATURES
+    )
+    assert persisted == summary
+    # Strict JSON validation (no NaN / Infinity tokens allowed).
+    json.dumps(persisted, allow_nan=False)
+
+    train_dec_path = run_dir / "train_feature_deciles.json"
+    test_dec_path = run_dir / "test_feature_deciles.json"
+    psi_path = run_dir / "train_vs_test_23feat_psi.json"
+    assert train_dec_path.is_file()
+    assert test_dec_path.is_file()
+    assert psi_path.is_file()
+
+    assert json.loads(train_dec_path.read_text(encoding="utf-8")) == train_deciles
+    assert json.loads(test_dec_path.read_text(encoding="utf-8")) == (
+        compute_feature_deciles(test_df, features=SECTOR_ADJUSTED_FEATURES)
+    )
+    assert json.loads(psi_path.read_text(encoding="utf-8")) == summary
+
+    # Deterministic output: second write yields byte-identical JSON files.
+    first_bytes = psi_path.read_bytes()
+    eval_mod.persist_train_test_feature_drift_artifacts(
+        run_dir, train_df, test_df, features=SECTOR_ADJUSTED_FEATURES
+    )
+    assert psi_path.read_bytes() == first_bytes
+
+
+def test_feature_deciles_and_drift_edge_cases_and_fail_closed(tmp_path: Path) -> None:
+    """T3.5 (O2): boolean/sparse/all-null/empty/constant edge cases & fail-closed guards."""
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import (
+        compute_feature_deciles,
+        compute_train_test_feature_drift_summary,
+    )
+
+    # 1. Boolean, sparse (<10 finite), all-null, and constant columns.
+    edge_train = pl.DataFrame(
+        {
+            "bool_flag": pl.Series(
+                [True, False, None] * 6 + [True, False], dtype=pl.Boolean
+            ),
+            "sparse_feat": pl.Series(
+                [1.0, 2.0, 3.0, 4.0, 5.0] + [None] * 15, dtype=pl.Float64
+            ),
+            "all_null_feat": pl.Series([None] * 20, dtype=pl.Null),
+            "const_feat": pl.Series([7.5] * 20, dtype=pl.Float64),
+        }
+    )
+    edge_test = pl.DataFrame(
+        {
+            "bool_flag": pl.Series([False, True] * 10, dtype=pl.Boolean),
+            "sparse_feat": pl.Series([1.0, 2.0, 3.0] + [None] * 17, dtype=pl.Float64),
+            "all_null_feat": pl.Series([None] * 20, dtype=pl.Float64),
+            "const_feat": pl.Series([7.5] * 20, dtype=pl.Float64),
+        }
+    )
+
+    dec = compute_feature_deciles(
+        edge_train,
+        features=("bool_flag", "sparse_feat", "all_null_feat", "const_feat"),
+    )
+    assert dec["features"]["bool_flag"]["count_total"] == 20
+    assert dec["features"]["bool_flag"]["count_finite"] == 14
+    assert dec["features"]["bool_flag"]["missing_rate"] == pytest.approx(6 / 20)
+    assert dec["features"]["bool_flag"]["deciles"]["p00"] == pytest.approx(0.0)
+    assert dec["features"]["bool_flag"]["deciles"]["p100"] == pytest.approx(1.0)
+
+    assert dec["features"]["sparse_feat"]["count_finite"] == 5
+    assert dec["features"]["sparse_feat"]["deciles"]["p50"] == pytest.approx(3.0)
+
+    assert dec["features"]["all_null_feat"]["count_finite"] == 0
+    assert dec["features"]["all_null_feat"]["missing_rate"] == pytest.approx(1.0)
+    assert all(
+        v is None for v in dec["features"]["all_null_feat"]["deciles"].values()
+    )
+
+    drift_edge = compute_train_test_feature_drift_summary(
+        edge_train,
+        edge_test,
+        features=("bool_flag", "sparse_feat", "all_null_feat", "const_feat"),
+    )
+    assert drift_edge["features"]["sparse_feat"]["psi"] is None
+    assert drift_edge["features"]["all_null_feat"]["psi"] is None
+    assert drift_edge["features"]["const_feat"]["psi"] == pytest.approx(0.0)
+    assert drift_edge["mean_psi"] == pytest.approx(0.0)
+    assert drift_edge["max_psi"] == pytest.approx(0.0)
+    assert drift_edge["features_above_0_10"] == []
+
+    # All-None PSI yields mean_psi=None and max_psi=None.
+    drift_all_none = compute_train_test_feature_drift_summary(
+        edge_train, edge_test, features=("sparse_feat", "all_null_feat")
+    )
+    assert drift_all_none["mean_psi"] is None
+    assert drift_all_none["max_psi"] is None
+    assert drift_all_none["features_above_0_10"] == []
+
+    # 2. Empty DataFrame handling.
+    empty_df = pl.DataFrame(schema={"roa": pl.Float64})
+    non_empty_df = pl.DataFrame({"roa": [float(i) for i in range(20)]})
+    empty_dec = compute_feature_deciles(empty_df, features=("roa",))
+    assert empty_dec["rows"] == 0
+    assert empty_dec["features"]["roa"]["count_total"] == 0
+    assert empty_dec["features"]["roa"]["count_finite"] == 0
+    assert empty_dec["features"]["roa"]["missing_rate"] is None
+    assert all(v is None for v in empty_dec["features"]["roa"]["deciles"].values())
+
+    empty_drift = compute_train_test_feature_drift_summary(
+        empty_df, non_empty_df, features=("roa",)
+    )
+    assert empty_drift["train_rows"] == 0
+    assert empty_drift["test_rows"] == 20
+    assert empty_drift["features"]["roa"]["train_missing_rate"] is None
+    assert empty_drift["features"]["roa"]["test_missing_rate"] == pytest.approx(0.0)
+    assert empty_drift["features"]["roa"]["missing_rate_delta"] is None
+    assert empty_drift["features"]["roa"]["psi"] is None
+    assert empty_drift["mean_psi"] is None
+    assert empty_drift["max_psi"] is None
+
+    # 3. Valid boundaries: n_bins=2, alert_threshold=0.0, and alert_threshold=-0.0 normalization.
+    drift_2bins = compute_train_test_feature_drift_summary(
+        non_empty_df, non_empty_df, features=("roa",), n_bins=2, alert_threshold=-0.0
+    )
+    assert drift_2bins["n_bins"] == 2
+    assert drift_2bins["alert_threshold"] == 0.0
+    assert math.copysign(1.0, drift_2bins["alert_threshold"]) == 1.0
+    assert drift_2bins["features"]["roa"]["psi"] == pytest.approx(0.0)
+    assert drift_2bins["features_above_0_10"] == []
+
+    # 4. Fail-closed ContractViolationError guards.
+    with pytest.raises(ContractViolationError, match="features"):
+        compute_feature_deciles(non_empty_df, features=())
+    with pytest.raises(ContractViolationError, match="features"):
+        compute_feature_deciles(non_empty_df, features="roa")
+    with pytest.raises(ContractViolationError, match="duplicate|unique"):
+        compute_feature_deciles(non_empty_df, features=("roa", "roa"))
+    with pytest.raises(ContractViolationError, match="missing"):
+        compute_feature_deciles(non_empty_df, features=("roa", "not_a_col"))
+    with pytest.raises(ContractViolationError, match="numeric|boolean"):
+        compute_feature_deciles(
+            pl.DataFrame({"label": ["a", "b"]}), features=("label",)
+        )
+
+    with pytest.raises(ContractViolationError, match="features"):
+        compute_train_test_feature_drift_summary(non_empty_df, non_empty_df, features=())
+    with pytest.raises(ContractViolationError, match="features"):
+        compute_train_test_feature_drift_summary(
+            non_empty_df, non_empty_df, features="roa"
+        )
+    with pytest.raises(ContractViolationError, match="duplicate|unique"):
+        compute_train_test_feature_drift_summary(
+            non_empty_df, non_empty_df, features=("roa", "roa")
+        )
+    with pytest.raises(ContractViolationError, match="missing"):
+        compute_train_test_feature_drift_summary(
+            non_empty_df,
+            pl.DataFrame({"other": [1.0]}),
+            features=("roa",),
+        )
+    with pytest.raises(ContractViolationError, match="missing"):
+        compute_train_test_feature_drift_summary(
+            pl.DataFrame({"other": [1.0]}),
+            non_empty_df,
+            features=("roa",),
+        )
+    import numpy as np
+
+    bad_bins_cases: tuple[Any, ...] = (1, 0, -3, True, False, np.bool_(True), 2.5)
+    for bad_bins in bad_bins_cases:
+        with pytest.raises(ContractViolationError, match="n_bins"):
+            compute_train_test_feature_drift_summary(
+                non_empty_df, non_empty_df, features=("roa",), n_bins=bad_bins
+            )
+    bad_thresh_cases: tuple[Any, ...] = (
+        -0.01,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+        np.bool_(True),
+    )
+    for bad_thresh in bad_thresh_cases:
+        with pytest.raises(ContractViolationError, match="alert_threshold"):
+            compute_train_test_feature_drift_summary(
+                non_empty_df,
+                non_empty_df,
+                features=("roa",),
+                alert_threshold=bad_thresh,
+            )
+
+    # Failing persist_train_test_feature_drift_artifacts leaves zero partial artifacts.
+    bad_dir = tmp_path / "should_not_exist"
+    with pytest.raises(ContractViolationError):
+        eval_mod.persist_train_test_feature_drift_artifacts(
+            bad_dir, non_empty_df, non_empty_df, features=("missing_col",)
+        )
+    assert not bad_dir.exists()
+
+
+def test_run_ml_eval_685_onset_alignment_and_both_artifact_paths() -> None:
+    """T3.5 (O2): core helpers stay pure; run_ml_eval_685 aligns onset cohort in both publish & --skip-publish."""
+    import inspect
+
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import (
+        compute_feature_deciles,
+        compute_train_test_feature_drift_summary,
+    )
+
+    # Construct train & test where onset rows are identical, while already_distressed_at_t=True,
+    # already_distressed_at_t=None, and distress_target=None carry extreme shift values.
+    onset_vals = [float(i) / 40.0 for i in range(40)]
+    train_raw = pl.DataFrame(
+        {
+            "roa": onset_vals + [50.0] * 15,
+            "already_distressed_at_t": [False] * 40 + [True] * 10 + [None] * 5,
+            "distress_target": [0] * 35 + [1] * 5 + [0] * 15,
+        }
+    )
+    test_raw = pl.DataFrame(
+        {
+            "roa": onset_vals + [-50.0] * 20,
+            "already_distressed_at_t": [False] * 40 + [True] * 10 + [False] * 10,
+            "distress_target": [0] * 35 + [1] * 5 + [0] * 10 + [None] * 10,
+        }
+    )
+
+    # 1. Core helpers remain pure (no implicit filtering of already_distressed / null target).
+    raw_dec = compute_feature_deciles(test_raw, features=("roa",))
+    assert raw_dec["rows"] == 60
+    raw_drift = compute_train_test_feature_drift_summary(
+        train_raw, test_raw, features=("roa",)
+    )
+    assert raw_drift["train_rows"] == 55
+    assert raw_drift["test_rows"] == 60
+    assert raw_drift["features"]["roa"]["psi"] > 0.10
+
+    # 2. _align_onset_cohort filters to ~already_distressed_at_t.fill_null(True) & distress_target.is_not_null().
+    train_onset = eval_mod._align_onset_cohort(train_raw)
+    test_onset = eval_mod._align_onset_cohort(test_raw)
+    assert train_onset.height == 40
+    assert test_onset.height == 40
+    aligned_drift = compute_train_test_feature_drift_summary(
+        train_onset, test_onset, features=("roa",)
+    )
+    assert aligned_drift["train_rows"] == 40
+    assert aligned_drift["test_rows"] == 40
+    assert aligned_drift["features"]["roa"]["psi"] == pytest.approx(0.0, abs=1e-12)
+
+    # Pass-through when onset columns are absent.
+    plain = pl.DataFrame({"roa": [0.1, 0.2, 0.3]})
+    assert eval_mod._align_onset_cohort(plain).height == 3
+
+    # 3. AST-verify BOTH publish_production_685_snapshot and main() (including --skip-publish)
+    #    wrap BOTH train and test arguments in _align_onset_cohort(...) and record
+    #    train_vs_test_23feat_psi in eval_summary_685.json.
+    import ast
+    import textwrap
+
+    def _find_persist_calls(node: ast.AST) -> list[ast.Call]:
+        return [
+            call
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "persist_train_test_feature_drift_artifacts"
+        ]
+
+    def _is_onset_aligned_arg(arg: ast.expr) -> bool:
+        return (
+            isinstance(arg, ast.Call)
+            and isinstance(arg.func, ast.Name)
+            and arg.func.id == "_align_onset_cohort"
+        )
+
+    pub_ast = ast.parse(textwrap.dedent(inspect.getsource(eval_mod.publish_production_685_snapshot)))
+    pub_calls = _find_persist_calls(pub_ast)
+    assert len(pub_calls) == 1
+    assert len(pub_calls[0].args) >= 3
+    assert _is_onset_aligned_arg(pub_calls[0].args[1])
+    assert _is_onset_aligned_arg(pub_calls[0].args[2])
+    assert '"train_vs_test_23feat_psi"' in inspect.getsource(
+        eval_mod.publish_production_685_snapshot
+    )
+
+    main_src = inspect.getsource(eval_mod.main)
+    main_ast = ast.parse(textwrap.dedent(main_src))
+    skip_if_nodes = [
+        stmt
+        for stmt in ast.walk(main_ast)
+        if isinstance(stmt, ast.If) and "skip_publish" in ast.unparse(stmt.test)
+    ]
+    assert len(skip_if_nodes) == 1
+    skip_else_calls = [
+        call
+        for branch_stmt in skip_if_nodes[0].orelse
+        for call in _find_persist_calls(branch_stmt)
+    ]
+    assert len(skip_else_calls) == 1
+    assert len(skip_else_calls[0].args) >= 3
+    assert _is_onset_aligned_arg(skip_else_calls[0].args[1])
+    assert _is_onset_aligned_arg(skip_else_calls[0].args[2])
+    assert '"train_vs_test_23feat_psi": train_vs_test_23feat_psi' in main_src
