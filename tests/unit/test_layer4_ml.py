@@ -301,6 +301,110 @@ def test_preprocessor_favorable_value_follows_low_train_p95() -> None:
     assert raw["interest_coverage_missing"][7] == 0.0
 
 
+def test_negative_equity_and_non_positive_ebitda_flags_separate_from_direct_cf_missingness() -> (
+    None
+):
+    """Insolvency flags are explicit binaries, disentangled from direct-CF missing depreciation (T2.2)."""
+    baseline: dict[str, float | None] = {
+        "BS_TOTAL_ASSETS": 100,
+        "BS_TOTAL_EQUITY": 60,
+        "BS_TOTAL_LIABILITIES": 40,
+        "BS_CURRENT_ASSETS": 40,
+        "BS_CURRENT_LIABILITIES": 20,
+        "BS_RETAINED_EARNINGS": 20,
+        "BS_LONG_TERM_BORROWINGS": 20,
+        "BS_TRADE_RECEIVABLES_ST": 10,
+        "BS_TANGIBLE_FIXED_ASSETS": 30,
+        "BS_CASH_AND_EQUIVALENTS": 5,
+        "IS_PROFIT_BEFORE_TAX": 10,
+        "IS_INTEREST_EXPENSE": 0,
+        "IS_NET_REVENUE": 50,
+        "IS_GROSS_PROFIT": 15,
+        "IS_NET_INCOME": 5,
+        "IS_SELLING_EXPENSES": 2,
+        "IS_ADMINISTRATIVE_EXPENSES": 3,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 5,
+        "CF_OPERATING_CASH_FLOW": 8,
+        "CF_DEPRECIATION_AMORTIZATION": 3,
+    }
+    current: dict[str, float | None] = {
+        **baseline,
+        "BS_CURRENT_LIABILITIES": 10,
+        "IS_NET_REVENUE": 100,
+        "IS_GROSS_PROFIT": 40,
+        "IS_NET_INCOME": 10,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 10,
+        "CF_OPERATING_CASH_FLOW": 15,
+        "CF_EQUITY_ISSUANCE_PROCEEDS": 0,
+        "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": 0,
+    }
+
+    def score(
+        updates: dict[str, float | None],
+        base: dict[str, float | None] | None = None,
+    ) -> dict[str, object]:
+        prior = base if base is not None else baseline
+        source = facts(
+            {(2023, None): prior, (2024, None): prior, (2025, None): updates}
+        )
+        periods = prepare_periods(
+            source, issuer(), as_of=date(2026, 6, 1), include_ml_inputs=True
+        )
+        return calculate_ratios(periods).row(-1, named=True)
+
+    healthy = score(current)
+    assert healthy["is_negative_equity"] == 0.0
+    assert healthy["is_non_positive_ebitda"] == 0.0
+
+    negative_equity = score({**current, "BS_TOTAL_EQUITY": -10})
+    assert negative_equity["is_negative_equity"] == 1.0
+    assert negative_equity["is_non_positive_ebitda"] == 0.0
+
+    # parent_equity < 0 while total equity stays positive: the OR branch.
+    negative_parent = score({**current, "BS_MINORITY_INTEREST": 70})
+    assert negative_parent["is_negative_equity"] == 1.0
+
+    non_positive_ebitda = score({**current, "IS_PROFIT_BEFORE_TAX": -50})
+    assert non_positive_ebitda["is_non_positive_ebitda"] == 1.0
+    assert non_positive_ebitda["is_negative_equity"] == 0.0
+
+    zero_ebitda = score({**current, "IS_PROFIT_BEFORE_TAX": -3})
+    assert zero_ebitda["is_non_positive_ebitda"] == 1.0
+
+    # Direct-CF statement missing depreciation: the firm is NOT flagged as
+    # negative EBITDA — the flag is None, fully separated from insolvency.
+    missing_dep = score({**current, "CF_DEPRECIATION_AMORTIZATION": None})
+    assert missing_dep["is_non_positive_ebitda"] is None
+    assert missing_dep["is_negative_equity"] == 0.0
+
+    missing_equity = score({**current, "BS_TOTAL_EQUITY": None})
+    assert missing_equity["is_negative_equity"] is None
+    assert missing_equity["is_non_positive_ebitda"] == 0.0
+
+    # net_debt uncomputable (no cash) -> net_debt_to_ebitda_flag MISSING_INPUT.
+    no_cash_base = {k: v for k, v in baseline.items() if k != "BS_CASH_AND_EQUIVALENTS"}
+    no_cash_current = {
+        k: v for k, v in current.items() if k != "BS_CASH_AND_EQUIVALENTS"
+    }
+    no_cash = score(no_cash_current, base=no_cash_base)
+    assert no_cash["is_non_positive_ebitda"] is None
+    assert no_cash["is_negative_equity"] == 0.0
+
+    # Both flags are Float64.
+    frame = calculate_ratios(
+        prepare_periods(
+            facts(
+                {(2023, None): baseline, (2024, None): baseline, (2025, None): current}
+            ),
+            issuer(),
+            as_of=date(2026, 6, 1),
+            include_ml_inputs=True,
+        )
+    )
+    assert frame.schema["is_negative_equity"] == pl.Float64
+    assert frame.schema["is_non_positive_ebitda"] == pl.Float64
+
+
 def test_preprocessor_uses_only_training_statistics() -> None:
     from finintel.ml.unsupervised import CrossSectionalPreprocessor
 

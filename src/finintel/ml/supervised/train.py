@@ -75,6 +75,11 @@ ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS: dict[str, int] = {
     "merton_dtd": -1,
     "equity_volatility_1y": 1,
     "naive_edf": 1,
+    # T2.2: insolvency flags, monotone +1 (flagged = more distressed).
+    # Ablation candidates only — NOT added to BASE_FEATURES /
+    # SECTOR_ADJUSTED_FEATURES (23-feature contract stands until T2.5–T2.6).
+    "is_negative_equity": 1,
+    "is_non_positive_ebitda": 1,
 }
 BASE_FEATURES: tuple[str, ...] = tuple(
     sorted((NEGATIVE | POSITIVE | UNCONSTRAINED) - set(SECTOR_RAW_TO_Z.values()))

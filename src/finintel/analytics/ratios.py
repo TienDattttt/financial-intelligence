@@ -500,5 +500,30 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
                 *CORE_PROFIT_INPUTS,
                 *EBIT_INPUTS,
             ),
+        ).with_columns(
+            # T2.2: explicit insolvency binaries, disentangled from the
+            # direct-CF missing-depreciation artefact. This second
+            # with_columns runs after net_debt_to_ebitda_flag exists.
+            pl.when((c(EQUITY) <= 0) | (c("parent_equity") <= 0))
+            .then(pl.lit(1.0))
+            .when(c(EQUITY).is_null() & c("parent_equity").is_null())
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.lit(0.0))
+            .alias("is_negative_equity"),
+            pl.when(c("net_debt_to_ebitda_flag") == Flag.NON_POSITIVE_EBITDA.value)
+            .then(pl.lit(1.0))
+            .when(
+                c("net_debt_to_ebitda_flag").is_in(
+                    [
+                        Flag.MISSING_DEPRECIATION_DIRECT_CF.value,
+                        Flag.MISSING_INPUT.value,
+                    ]
+                )
+            )
+            .then(pl.lit(None, dtype=pl.Float64))
+            .when(c("ebitda_ttm") > 0)
+            .then(pl.lit(0.0))
+            .otherwise(pl.lit(None, dtype=pl.Float64))
+            .alias("is_non_positive_ebitda"),
         )
     )
