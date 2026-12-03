@@ -1,6 +1,6 @@
 """Temporal/censoring/MRM regression tests on archived financial and regulatory observations."""
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -10,9 +10,12 @@ import pytest
 from finintel.exceptions import ContractViolationError
 from finintel.ml.supervised.target import build_distress_targets
 from finintel.ml.supervised.train import (
+    SECTOR_ADJUSTED_FEATURES,
+    XGB_MIN_ESTIMATORS,
     _build_inner_oof_folds,
     MarginPlattCalibrator,
     TrainingResult,
+    train_distress_model,
 )
 from finintel.ml.unsupervised import InsufficientModelData
 from tests.real_financial import AS_OF, SOURCE, real_ml_panel, real_periods
@@ -232,3 +235,126 @@ def test_actual_oos_three_model_comparison_and_tier_audit() -> None:
         trained.oof_targets, trained.oof_calibrated_probs, trained.risk_tier_cutoffs
     )
     print("Actual tier reliability:", json.dumps(reliability, default=str))
+
+# --- T0.1: P0 all-null early stopping block (Fold 0 FY2018) -------------------
+
+# Plausible per-feature (base, distressed-delta, jitter-scale) triples. Values are
+# deterministic synthetic fixtures, varied per issuer and quarter, with distressed
+# issuers shifted toward weaker ratios. They only exercise the stopping-fold
+# selection path; no real-data claim is made from them.
+_T0_1_FEATURE_PROFILE: dict[str, tuple[float, float, float]] = {
+    "accruals_to_assets": (0.02, 0.03, 0.01),
+    "altman_z_double_prime": (2.5, -1.7, 0.2),
+    "cash_ratio": (0.8, -0.5, 0.1),
+    "consecutive_loss_quarters": (0.0, 2.0, 0.5),
+    "cross_sectional_asset_size_pct": (50.0, -10.0, 5.0),
+    "current_ratio": (2.0, -1.1, 0.2),
+    "fcf_to_revenue": (0.05, -0.08, 0.02),
+    "financial_debt_to_assets": (0.4, 0.25, 0.05),
+    "interest_coverage": (3.0, -2.5, 0.3),
+    "liabilities_to_assets": (0.5, 0.3, 0.05),
+    "net_debt_to_ebitda": (2.0, 2.0, 0.3),
+    "ocf_to_current_liabilities": (0.3, -0.25, 0.05),
+    "overdue_or_late_count_4q": (0.0, 1.0, 0.5),
+    "piotroski_f_score": (5.0, -3.0, 1.0),
+    "quick_ratio": (1.2, -0.7, 0.1),
+    "revenue_growth_yoy": (0.08, -0.15, 0.05),
+    "roa": (0.04, -0.10, 0.01),
+    "roe_parent": (0.08, -0.16, 0.02),
+    "roic": (0.06, -0.11, 0.01),
+    "sector_z_asset_turnover": (0.0, -0.8, 0.2),
+    "sector_z_cash_conversion_cycle": (0.0, 0.8, 0.2),
+    "sector_z_debt_to_equity": (0.0, 0.8, 0.2),
+    "sector_z_ebit_margin": (0.0, -0.8, 0.2),
+}
+
+
+def _make_temporal_training_frame_with_early_null_block(
+    *,
+    early_null_features: tuple[str, ...] = ("roa", "roic", "interest_coverage"),
+    n_early_dates: int = 2,
+    n_valid_dates: int = 10,
+) -> pl.DataFrame:
+    """Build a real Polars panel with an early all-null feature block.
+
+    Quarterly period ends from 2018-03-31, eight issuers per quarter, three
+    distressed issuers at every date (both classes in every validation block).
+    The first ``n_early_dates`` quarters have ``early_null_features`` set to
+    ``None`` on every row, reproducing the HEAD P0 crash where the earliest
+    inner block (FY2018) has all-null TTM ratios. ``label_available_at`` is
+    ``period_end_date + 365d`` (GATE-ML-2 symmetric censoring) and
+    ``_period_available_at`` is ``period_end_date + 45d``.
+    """
+    quarter_ends = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+    period_ends: list[date] = []
+    for year in range(2018, 2024):
+        for quarter in range(1, 5):
+            month, day = quarter_ends[quarter]
+            period_ends.append(date(year, month, day))
+    period_ends = period_ends[: n_early_dates + n_valid_dates]
+    issuers = ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH")
+    rows: list[dict[str, object]] = []
+    for date_idx, period_end in enumerate(period_ends):
+        for issuer_idx, issuer_id in enumerate(issuers):
+            distressed = issuer_idx < 3
+            row: dict[str, object] = {
+                "issuer_id": issuer_id,
+                "statement_scope": "CONSOLIDATED",
+                "taxonomy_version": "VAS_TT200_2014",
+                "accounting_regime": "CORPORATE",
+                "icb_code_level2": "1000" if issuer_idx % 2 == 0 else "2000",
+                "period_end_date": period_end,
+                "_period_available_at": period_end + timedelta(days=45),
+                "label_available_at": period_end + timedelta(days=365),
+                "distress_target": 1 if distressed else 0,
+            }
+            for name, (base, pos_delta, jitter_scale) in _T0_1_FEATURE_PROFILE.items():
+                if date_idx < n_early_dates and name in early_null_features:
+                    row[name] = None
+                else:
+                    jitter = ((issuer_idx * 7 + date_idx * 3) % 9 - 4) * jitter_scale
+                    value = base + (pos_delta if distressed else 0.0) + jitter
+                    row[name] = value
+            rows.append(row)
+    return pl.DataFrame(rows)
+
+
+def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallback() -> None:
+    """Reproduces HEAD P0 crash where earliest inner block (FY2018) has all-null TTM ratios."""
+    train = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=("roa", "roic", "interest_coverage"),
+        n_early_dates=2,
+        # 24 quarterly dates (2018-2023) per the brief note, not 12: the
+        # downstream Platt calibration rebuilds inner OOF folds on the
+        # calibration window alone, which needs >= 4 unique dates spanning
+        # > 1y of label maturity. With 12 dates the calibration window holds
+        # only 2 dates and MarginPlattCalibrator.fit_margins raises
+        # InsufficientModelData before any assertion can run.
+        n_valid_dates=22,
+    )
+    result = train_distress_model(
+        train,
+        validation=None,
+        features=SECTOR_ADJUSTED_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    assert result.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert result.best_n_estimators >= XGB_MIN_ESTIMATORS
+    assert result.temporal_validation_windows["early_stop_fold_count"] == 1
+    assert result.temporal_validation_windows["calibration_fold_count"] >= 1
+
+
+def test_stopping_fold_raises_when_all_blocks_missing_feature() -> None:
+    """Fail-closed: no stopping fold exists when every block lacks one feature."""
+    train = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=("roa",),
+        n_early_dates=12,
+        n_valid_dates=0,
+    )
+    with pytest.raises(InsufficientModelData):
+        train_distress_model(
+            train,
+            validation=None,
+            features=SECTOR_ADJUSTED_FEATURES,
+            min_unique_positive_issuers=2,
+        )
