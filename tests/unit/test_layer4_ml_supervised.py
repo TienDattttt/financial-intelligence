@@ -4595,3 +4595,140 @@ def test_t1_5_row_idx_collision_in_test_fold_does_not_break_helper() -> None:
     assert control["hits"]["Baseline_1_AltmanZ"] == 1
     assert control["hits"]["Baseline_2_Logit"] == 1
     assert control["hits"]["XGBoost"] == 0
+
+
+def test_compute_calibration_ece_perfect_and_twofold_overpredict() -> None:
+    """T3.2 (B-10): binned ECE is 0.0 on perfectly calibrated probs and
+    detects a fixed 2x over-prediction (ratio 2.0, ECE > 0).
+
+    Perfect case: predicted prob equals the label on every row, so every
+    bin's mean prediction equals its empirical rate. 2x case: mean
+    predicted 0.5 against a 0.25 event rate (pattern [0.4, 0.4, 0.4, 0.8]
+    over [0, 0, 0, 1], repeated): uniform ECE is exactly 0.75*|0.4-0|
+    + 0.25*|0.8-1| = 0.35. The quantile edges collapse to the two distinct
+    probs, so there is a single quantile bin [0.4, 0.8] and ece_quantile
+    is |0.5-0.25| = 0.25 — tied probs never split across quantile bins.
+    """
+    from finintel.ml.supervised.train import compute_calibration_ece
+
+    y_perfect = np.array([0] * 50 + [1] * 50, dtype=np.int8)
+    p_perfect = y_perfect.astype(np.float64)
+    perfect = compute_calibration_ece(y_perfect, p_perfect)
+    assert perfect["ece_uniform"] == 0.0
+    assert perfect["ece_quantile"] == 0.0
+    assert perfect["mean_predicted_prob"] == pytest.approx(0.5)
+    assert perfect["empirical_rate"] == pytest.approx(0.5)
+    assert perfect["pred_to_emp_ratio"] == pytest.approx(1.0)
+
+    # Constant prob == empirical rate is perfectly calibrated in aggregate:
+    # the single uniform bin holds mean_pred == empirical_rate.
+    p_const = np.full(100, 0.5, dtype=np.float64)
+    const = compute_calibration_ece(y_perfect, p_const)
+    assert const["ece_uniform"] == 0.0
+
+    y_over = np.array(([0, 0, 0, 1] * 25), dtype=np.int8)
+    p_over = np.array(([0.4, 0.4, 0.4, 0.8] * 25), dtype=np.float64)
+    over = compute_calibration_ece(y_over, p_over)
+    assert over["mean_predicted_prob"] == pytest.approx(0.5)
+    assert over["empirical_rate"] == pytest.approx(0.25)
+    assert over["pred_to_emp_ratio"] == pytest.approx(2.0)
+    assert over["ece_uniform"] == pytest.approx(0.35)
+    assert over["ece_quantile"] == pytest.approx(0.25)
+    assert over["ece_uniform"] > 0.0
+    bins = over["bins_quantile"]
+    assert len(bins) == 1
+    assert sum(b["count"] for b in bins) == 100
+    assert [b["count"] for b in bins] == [100]
+    assert bins[0]["lower_edge"] == pytest.approx(0.4)
+    assert bins[0]["upper_edge"] == pytest.approx(0.8)
+    for b in bins:
+        assert set(b) == {
+            "bin",
+            "lower_edge",
+            "upper_edge",
+            "count",
+            "mean_predicted_prob",
+            "empirical_rate",
+        }
+
+    # Distinct probs: the quantile edges stay distinct, so all 10 bins
+    # exist and the counts sum to n.
+    p_distinct = np.linspace(0.05, 0.95, 100)
+    y_distinct = np.array([0] * 75 + [1] * 25, dtype=np.int8)
+    distinct = compute_calibration_ece(y_distinct, p_distinct)
+    assert distinct["pred_to_emp_ratio"] == pytest.approx(2.0)
+    assert distinct["ece_quantile"] > 0.0
+    assert len(distinct["bins_quantile"]) == 10
+    assert sum(b["count"] for b in distinct["bins_quantile"]) == 100
+
+
+def test_compute_calibration_ece_fails_closed_on_degenerate_input() -> None:
+    """T3.2 (B-10): empty / single-class input never yields a fake ECE.
+
+    ECEs are None, the ratio is None (never inf/nan — the all-zero-label
+    case has empirical_rate == 0), and no reliability bins are emitted.
+    """
+    from finintel.ml.supervised.train import compute_calibration_ece
+
+    empty = compute_calibration_ece(
+        np.empty(0, dtype=np.int8), np.empty(0, dtype=np.float64)
+    )
+    assert empty["ece_uniform"] is None
+    assert empty["ece_quantile"] is None
+    assert empty["mean_predicted_prob"] is None
+    assert empty["empirical_rate"] is None
+    assert empty["pred_to_emp_ratio"] is None
+    assert empty["bins_quantile"] == []
+
+    y_zero = np.zeros(20, dtype=np.int8)
+    p_any = np.full(20, 0.3, dtype=np.float64)
+    single_class = compute_calibration_ece(y_zero, p_any)
+    assert single_class["ece_uniform"] is None
+    assert single_class["ece_quantile"] is None
+    assert single_class["pred_to_emp_ratio"] is None
+    assert single_class["bins_quantile"] == []
+    assert single_class["empirical_rate"] == pytest.approx(0.0)
+
+    with pytest.raises(ContractViolationError, match="n_bins"):
+        compute_calibration_ece(y_zero, p_any, n_bins=0)
+
+
+def test_fold_emits_unique_issuers_and_ci() -> None:
+    """T3.2 (B-10): the test-fold eval emits unique_issuers, calibration_ece
+    and cluster_bootstrap_ci95.
+
+    ``evaluate_distress_models`` returns the exact dict the walk-forward
+    stores as ``per_year[yr]["test"]`` (and ``build_evaluation_report``
+    stores as ``["test"]``), so asserting on its real 2025-fold output
+    proves the test section carries the three new keys. Deleting any of
+    the three keys from the return dict makes this test FAIL (KeyError).
+    The expected issuer count is the distinct issuers surviving
+    ``_prepare_eval_fold`` (already-distressed rows and null targets
+    dropped), replicated here from its documented filters.
+    """
+    from finintel.ml.supervised.train import evaluate_distress_models
+
+    trained, test_fold, _regulatory = _t1_5_train_real_fold()
+    prepared = test_fold.filter(
+        ~pl.col("already_distressed_at_t").fill_null(True)
+        & pl.col("distress_target").is_not_null()
+    )
+    expected_unique = int(prepared["issuer_id"].n_unique())
+    assert expected_unique > 0
+
+    test_eval = evaluate_distress_models(trained, test_fold, n_bootstrap=200)
+    assert test_eval["unique_issuers"] == expected_unique
+    ece = test_eval["calibration_ece"]
+    assert set(ece) == {"Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost"}
+    for model_name, entry in ece.items():
+        assert 0.0 <= entry["ece_uniform"] <= 1.0, model_name
+        assert 0.0 <= entry["ece_quantile"] <= 1.0, model_name
+        assert entry["pred_to_emp_ratio"] is None or entry["pred_to_emp_ratio"] > 0.0
+    ci = test_eval["cluster_bootstrap_ci95"]
+    assert set(ci) == {"Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost"}
+    for model_name, entry in ci.items():
+        assert entry["n_clusters"] > 0, model_name
+        assert entry["n_bootstrap_valid"] > 0, model_name
+        assert entry["ci95"]["pr_auc"] is not None, model_name
+        lo, hi = entry["ci95"]["pr_auc"]
+        assert 0.0 <= lo <= hi <= 1.0, model_name
