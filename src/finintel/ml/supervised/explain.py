@@ -102,6 +102,73 @@ _PEER_JOIN_CANDIDATES = (
 )
 
 
+def _original_feature_index_groups(
+    model_features: tuple[str, ...],
+) -> list[tuple[str, tuple[int, ...]]]:
+    """Group model feature indices by original feature name (folding ``*_missing``)."""
+    if len(set(model_features)) != len(model_features):
+        raise ContractViolationError(
+            "training.features contains duplicate feature names."
+        )
+    feature_to_index = {name: idx for idx, name in enumerate(model_features)}
+    original_features = tuple(
+        name for name in model_features if not name.endswith("_missing")
+    )
+    groups: list[tuple[str, tuple[int, ...]]] = []
+    covered: set[int] = set()
+    for name in original_features:
+        indices = [feature_to_index[name]]
+        missing_name = f"{name}_missing"
+        if missing_name in feature_to_index:
+            indices.append(feature_to_index[missing_name])
+        covered.update(indices)
+        groups.append((name, tuple(indices)))
+    if len(covered) != len(model_features):
+        orphans = [
+            name for idx, name in enumerate(model_features) if idx not in covered
+        ]
+        raise ContractViolationError(
+            f"Orphan missingness indicators without base feature: {orphans}."
+        )
+    return groups
+
+
+def _resolve_booster_feature_keys(
+    model_features: tuple[str, ...], booster: Any
+) -> tuple[str, ...]:
+    """Map ``model_features`` positionally to booster score/tree keys, failing closed on mismatch."""
+    num_booster_features = int(booster.num_features())
+    if num_booster_features != len(model_features):
+        raise ContractViolationError(
+            f"Booster expects {num_booster_features} features, "
+            f"but training.features has {len(model_features)}."
+        )
+    booster_feature_names = booster.feature_names
+    if booster_feature_names is None:
+        return tuple(f"f{idx}" for idx in range(len(model_features)))
+    if tuple(booster_feature_names) != tuple(model_features):
+        raise ContractViolationError(
+            "Booster feature_names do not match training.features."
+        )
+    return tuple(model_features)
+
+
+def _extract_feature_tree_ids(
+    booster: Any, num_rounds: int
+) -> dict[str, set[int]]:
+    """Return unique tree IDs where each booster feature key appears in a split node."""
+    if num_rounds <= 0:
+        return {}
+    trees_df = booster.trees_to_dataframe()
+    split_nodes = trees_df.loc[trees_df["Feature"] != "Leaf", ["Tree", "Feature"]]
+    tree_ids_by_key: dict[str, set[int]] = {}
+    for tree_id, feat_key in zip(
+        split_nodes["Tree"].tolist(), split_nodes["Feature"].tolist(), strict=True
+    ):
+        tree_ids_by_key.setdefault(str(feat_key), set()).add(int(tree_id))
+    return tree_ids_by_key
+
+
 def compute_shap_contributions(
     result: TrainingResult, frame: pl.DataFrame
 ) -> tuple[float, tuple[str, ...], NDArray[np.float64], NDArray[np.float64]]:
@@ -122,16 +189,13 @@ def compute_shap_contributions(
             "TreeSHAP output does not match the model feature matrix."
         )
 
-    feature_to_index = {name: idx for idx, name in enumerate(result.features)}
-    original_features = tuple(
-        name for name in result.features if not name.endswith("_missing")
-    )
-    aggregated = np.zeros((frame.height, len(original_features)), dtype=np.float64)
-    for out_idx, name in enumerate(original_features):
-        contrib = values[:, feature_to_index[name]]
-        missing_name = f"{name}_missing"
-        if missing_name in feature_to_index:
-            contrib = contrib + values[:, feature_to_index[missing_name]]
+    groups = _original_feature_index_groups(result.features)
+    original_features = tuple(name for name, _ in groups)
+    aggregated = np.zeros((frame.height, len(groups)), dtype=np.float64)
+    for out_idx, (_, indices) in enumerate(groups):
+        contrib = values[:, indices[0]]
+        for extra_idx in indices[1:]:
+            contrib = contrib + values[:, extra_idx]
         aggregated[:, out_idx] = contrib
 
     if not np.allclose(
@@ -374,93 +438,95 @@ def explain_global_importance(
 def export_global_feature_importance(
     training: TrainingResult, reference_frame: pl.DataFrame
 ) -> dict[str, Any]:
-    """Combine booster gain/weight/cover with exact TreeSHAP into one global
-    importance payload (PLAN_03 T3.3, B-11).
+    """Combine booster gain/split/tree coverage with exact TreeSHAP (PLAN_03 T3.3, B-11).
 
-    Booster scores come from ``training.classifier.get_booster().get_score``:
-    the classifier was fit on a bare numpy matrix, so ``feature_names`` is
-    None and the score dicts are keyed ``f{i}`` positionally — ``f{i}`` maps
-    to ``training.features[i]`` (the original features first, then the
-    ``*_missing`` indicators, per ``_model_features`` in train.py). Splits
-    on a ``foo_missing`` indicator are folded into ``foo`` (gain and split
-    counts summed; cover combined as the split-count-weighted mean, which
-    preserves the "average samples covered by splits on this feature"
-    meaning). ``mean_abs_shap`` reuses ``explain_global_importance`` (exact
-    TreeSHAP, already folded the same way) — no second SHAP implementation.
+    Booster scores come from ``training.classifier.get_booster().get_score``
+    and tree split coverage from ``booster.trees_to_dataframe()``: both unnamed
+    boosters (``feature_names is None``, keyed ``f{i}`` positionally) and named
+    boosters (``tuple(feature_names) == tuple(training.features)``) are
+    supported; any schema mismatch or unmapped booster key fails closed with
+    ``ContractViolationError``.
 
-    Shares are computed over the original features only and sum to 1.0 when
-    the booster has at least one split with positive total gain. Entries
-    are sorted by ``gain_share`` descending (ties by feature name, so the
-    order is deterministic).
+    Splits on a ``foo_missing`` indicator are folded into ``foo``:
+    - ``gain_share`` and ``split_share`` sum the base and ``*_missing`` values
+      and normalize over total booster gain/splits (summing to 1.0 when splits
+      exist).
+    - ``tree_coverage`` is the folded unique-tree fraction in ``[0.0, 1.0]``:
+      ``len(tree_ids_using_base_or_missing) / booster.num_boosted_rounds()``
+      (union of tree IDs so a tree splitting on both base and ``*_missing`` is
+      counted once; ``0.0`` when ``num_boosted_rounds() == 0``).
+    - ``mean_abs_shap`` reuses ``explain_global_importance`` (exact TreeSHAP,
+      folded identically) over the supplied bounded evaluation ``reference_frame``
+      without implicit cohort filtering.
 
-    Fail-closed: an empty reference frame or a booster with zero splits
-    (stumps only) returns ``{"features": [], "total_gain": ..., "total_splits": 0,
-    "reference_rows": ...}`` — never a fabricated uniform distribution.
+    Entries are sorted by ``gain_share`` descending (ties by feature name
+    ascending). Fail-closed: after validating the booster, schema, and required
+    reference columns, an empty ``reference_frame`` or a zero-split booster
+    returns ``{"features": [], "total_gain": <true booster gain>,
+    "total_splits": <true booster splits>, "reference_rows": <row count>}``.
     """
-    reference_rows = int(reference_frame.height)
-    if reference_frame.is_empty():
-        return {
-            "features": [],
-            "total_gain": 0.0,
-            "total_splits": 0,
-            "reference_rows": reference_rows,
-        }
     get_booster = getattr(training.classifier, "get_booster", None)
-    if get_booster is None:
+    if not callable(get_booster):
         raise ContractViolationError(
             "export_global_feature_importance requires an XGBoost classifier "
             "with get_booster()."
         )
     booster = get_booster()
+    groups = _original_feature_index_groups(training.features)
+    feature_keys = _resolve_booster_feature_keys(training.features, booster)
+    mapped_keys = set(feature_keys)
+
     gain = booster.get_score(importance_type="total_gain")
     weight = booster.get_score(importance_type="weight")
-    cover = booster.get_score(importance_type="cover")
-    total_gain = float(sum(gain.values()))
-    total_splits = int(sum(weight.values()))
-    if total_splits == 0:
+    num_rounds = int(booster.num_boosted_rounds())
+    tree_ids_by_key = _extract_feature_tree_ids(booster, num_rounds)
+    unmapped_keys = (set(gain) | set(weight) | set(tree_ids_by_key)) - mapped_keys
+    if unmapped_keys:
+        raise ContractViolationError(
+            f"Booster returned unmapped feature keys: {sorted(unmapped_keys)}."
+        )
+
+    total_gain = float(sum(float(value) for value in gain.values()))
+    total_splits = int(sum(int(value) for value in weight.values()))
+
+    missing_columns = set(training.preprocessor.features) - set(reference_frame.columns)
+    if missing_columns:
+        raise ContractViolationError(
+            "reference_frame is missing required ML features: "
+            f"{sorted(missing_columns)}."
+        )
+
+    reference_rows = int(reference_frame.height)
+    if reference_frame.is_empty() or total_splits == 0:
         return {
             "features": [],
             "total_gain": total_gain,
-            "total_splits": 0,
+            "total_splits": total_splits,
             "reference_rows": reference_rows,
         }
-    original_features = tuple(
-        name for name in training.features if not name.endswith("_missing")
-    )
-    shap = explain_global_importance(training, reference_frame)
-    missing_shap = set(original_features) - set(shap)
-    if missing_shap:
-        raise ContractViolationError(
-            f"TreeSHAP global importance is missing features: {sorted(missing_shap)}."
-        )
-    # Positional f{i} -> training.features[i] (the booster was fit on a bare
-    # numpy matrix, so feature_names is None).
-    feature_index = {name: idx for idx, name in enumerate(training.features)}
+
+    shap_importance = explain_global_importance(training, reference_frame)
     entries: list[dict[str, Any]] = []
-    for name in original_features:
-        idxs = [feature_index[name]]
-        missing_name = f"{name}_missing"
-        if missing_name in feature_index:
-            idxs.append(feature_index[missing_name])
-        folded_gain = sum(float(gain.get(f"f{idx}", 0.0)) for idx in idxs)
-        folded_splits = sum(int(weight.get(f"f{idx}", 0.0)) for idx in idxs)
-        if folded_splits > 0:
-            folded_cover = (
-                sum(
-                    float(cover.get(f"f{idx}", 0.0)) * float(weight.get(f"f{idx}", 0.0))
-                    for idx in idxs
-                )
-                / folded_splits
-            )
+    for name, indices in groups:
+        keys = [feature_keys[idx] for idx in indices]
+        folded_gain = sum(float(gain.get(key, 0.0)) for key in keys)
+        folded_splits = sum(int(weight.get(key, 0.0)) for key in keys)
+        if num_rounds > 0:
+            covered_trees: set[int] = set()
+            for key in keys:
+                covered_trees.update(tree_ids_by_key.get(key, ()))
+            tree_coverage = len(covered_trees) / num_rounds
         else:
-            folded_cover = 0.0
+            tree_coverage = 0.0
         entries.append(
             {
                 "feature": name,
-                "gain_share": folded_gain / total_gain if total_gain > 0.0 else 0.0,
+                "gain_share": min(1.0, folded_gain / total_gain)
+                if total_gain > 0.0
+                else 0.0,
                 "split_share": folded_splits / total_splits,
-                "tree_coverage": float(folded_cover),
-                "mean_abs_shap": float(shap[name]),
+                "tree_coverage": float(tree_coverage),
+                "mean_abs_shap": float(shap_importance[name]),
             }
         )
     entries.sort(key=lambda entry: (-entry["gain_share"], entry["feature"]))

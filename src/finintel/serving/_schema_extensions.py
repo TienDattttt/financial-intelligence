@@ -245,6 +245,25 @@ class TT99MrmGateItem(BaseModel):
     summary_vi: str
 
 
+class GlobalFeatureImportanceEntryItem(BaseModel):
+    """Single original-feature global importance entry (booster gain + exact TreeSHAP, T3.3 / B-11)."""
+
+    feature: str
+    gain_share: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    split_share: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    tree_coverage: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    mean_abs_shap: float = Field(ge=0.0, allow_inf_nan=False)
+
+
+class GlobalFeatureImportanceItem(BaseModel):
+    """Global booster gain/split/tree coverage and exact TreeSHAP payload (T3.3 / B-11)."""
+
+    features: list[GlobalFeatureImportanceEntryItem] = Field(default_factory=list)
+    total_gain: float = Field(ge=0.0, allow_inf_nan=False)
+    total_splits: int = Field(ge=0)
+    reference_rows: int = Field(ge=0)
+
+
 class ModelCardResponse(BaseModel):
     """V2 Meta route response: complete DuckLake-persisted Model Card (ML-08 / H-04)."""
 
@@ -268,6 +287,7 @@ class ModelCardResponse(BaseModel):
     risk_tier_cutoffs: RiskTierCutoffsItem
     f2_thresholds: dict[str, float]
     walk_forward: WalkForwardReportItem
+    global_feature_importance: GlobalFeatureImportanceItem | None = None
     risk_tier_reliability: RiskTierReliabilityReportItem
     taxonomy_drift_psi: TaxonomyDriftPSIItem
     tt99_mrm_gate: TT99MrmGateItem | None = None

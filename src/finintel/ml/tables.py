@@ -633,12 +633,12 @@ def build_model_card_payload(
     target_mode: str,
     peer_standardization_mode: str,
     require_exact_filing: bool,
+    reference_frame: pl.DataFrame,
     regulatory_events: pl.DataFrame | None = None,
     min_unique_positive_issuers: int = 3,
     precomputed_as_of_scored: pl.DataFrame | None = None,
     artifact_sha256: str | None = None,
     walk_forward_n_bootstrap: int = 1000,
-    reference_frame: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
     if reference_frame is None:
@@ -716,13 +716,19 @@ def build_model_card_payload(
         "Dữ liệu BCTC lịch sử từ FHSC hiện lưu ở revision_no = 1 (chưa có chuỗi tái lập kiểm toán trước năm 2026).",
     ]
 
-    # T3.3 (B-11): global booster gain + exact TreeSHAP importance, computed
-    # on the evaluation (test) fold — the same frame class
-    # explain_global_importance is called with elsewhere. The payload is
-    # serialized whole into model_card_json by build_model_card_meta_table,
-    # so the key flows into model_card_meta automatically.
+    # T3.3 (B-11, F4): align reference_frame to the onset evaluation cohort
+    # used by _prepare_eval_fold (exclude already_distressed_at_t rows and
+    # unlabeled target rows) before computing global booster + TreeSHAP
+    # importance; export_global_feature_importance itself stays pure.
+    eval_reference = reference_frame
+    if "already_distressed_at_t" in eval_reference.columns:
+        eval_reference = eval_reference.filter(
+            ~pl.col("already_distressed_at_t").fill_null(True)
+        )
+    if "distress_target" in eval_reference.columns:
+        eval_reference = eval_reference.filter(pl.col("distress_target").is_not_null())
     global_feature_importance = export_global_feature_importance(
-        training, reference_frame
+        training, eval_reference
     )
 
     return {

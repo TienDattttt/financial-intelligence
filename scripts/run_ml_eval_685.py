@@ -1046,6 +1046,7 @@ def publish_production_685_snapshot(
         precomputed_as_of_scored=classical_as_of,
         artifact_sha256=artifact_sha,
         walk_forward_n_bootstrap=n_bootstrap,
+        reference_frame=splits["test"],
     )
     model_card_meta = build_model_card_meta_table(model_card)
 
