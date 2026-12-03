@@ -44,6 +44,11 @@ from finintel.analytics.intermediates import (
 
 c = pl.col
 
+# T2.4 (B-05): a Piotroski F-score is computed only when at least this many
+# of the 9 signals are valid; below the minimum the score stays None
+# (fail-closed) instead of silently dropping to a partial sum.
+PIOTROSKI_MIN_VALID_COMPONENTS = 6
+
 
 def _divide(numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
     result = numerator / denominator
@@ -158,9 +163,28 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
             pl.sum_horizontal(*(c(name).is_not_null().cast(pl.Int8) for name in names))
             .cast(pl.Int8)
             .alias("piotroski_valid_components_count"),
-            pl.sum_horizontal(
-                *(c(name).cast(pl.Int8) for name in names), ignore_nulls=False
+        )
+        .with_columns(
+            # T2.4 (B-05): scale the partial sum back to the 0..9 scale so a
+            # firm with 6–8 valid signals is scored like one with 9/9 — it
+            # must NOT lose a point just because one signal is missing (e.g.
+            # no share-issuance cash-flow line). Below the minimum the score
+            # stays None (fail-closed). The valid sum ignores nulls; the
+            # count column (first with_columns above) is visible here.
+            pl.when(
+                c("piotroski_valid_components_count") >= PIOTROSKI_MIN_VALID_COMPONENTS
             )
+            .then(
+                (
+                    9.0
+                    * pl.sum_horizontal(
+                        *(c(name).cast(pl.Int8) for name in names),
+                        ignore_nulls=True,
+                    )
+                    / c("piotroski_valid_components_count")
+                ).round(0)
+            )
+            .otherwise(None)
             .cast(pl.Int8)
             .alias("piotroski_f_score"),
         )

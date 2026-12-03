@@ -78,7 +78,9 @@ def test_classical_scores_exactness_and_missing_note_evidence() -> None:
     )
     assert missing["beneish_m8_score"] is None
     assert missing["beneish_flag"] == "MISSING_DEPRECIATION_DIRECT_CF"
-    assert missing["piotroski_f_score"] is None
+    # T2.4: 8/9 valid, all valid True — the scaled partial sum is 9*8/8 = 9,
+    # not None (the pre-T2.4 assertion pinned the old all-or-nothing rule).
+    assert missing["piotroski_f_score"] == 9
     assert missing["piotroski_valid_components_count"] == 8
     assert (
         score({**current, "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": 2})[
@@ -144,7 +146,9 @@ def test_classical_scores_exactness_and_missing_note_evidence() -> None:
         )
     ).row(-1, named=True)
     assert ambiguous_row["piotroski_valid_components_count"] == 8
-    assert ambiguous_row["piotroski_f_score"] is None
+    # T2.4: 8/9 valid, all valid True — the scaled partial sum is 9*8/8 = 9,
+    # not None (the pre-T2.4 assertion pinned the old all-or-nothing rule).
+    assert ambiguous_row["piotroski_f_score"] == 9
 
     cash_issuance_no_note = score(
         {
@@ -155,6 +159,90 @@ def test_classical_scores_exactness_and_missing_note_evidence() -> None:
     )
     assert cash_issuance_no_note["piotroski_valid_components_count"] == 9
     assert cash_issuance_no_note["piotroski_f_score"] == 8
+
+
+def test_piotroski_f_score_computes_scaled_partial_score_at_6_to_8_signals() -> None:
+    baseline: dict[str, float | None] = {
+        "BS_TOTAL_ASSETS": 100,
+        "BS_TOTAL_EQUITY": 60,
+        "BS_TOTAL_LIABILITIES": 40,
+        "BS_CURRENT_ASSETS": 40,
+        "BS_CURRENT_LIABILITIES": 20,
+        "BS_RETAINED_EARNINGS": 20,
+        "BS_LONG_TERM_BORROWINGS": 20,
+        "BS_TRADE_RECEIVABLES_ST": 10,
+        "BS_TANGIBLE_FIXED_ASSETS": 30,
+        "IS_PROFIT_BEFORE_TAX": 10,
+        "IS_INTEREST_EXPENSE": 0,
+        "IS_NET_REVENUE": 50,
+        "IS_GROSS_PROFIT": 15,
+        "IS_NET_INCOME": 5,
+        "IS_SELLING_EXPENSES": 2,
+        "IS_ADMINISTRATIVE_EXPENSES": 3,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 5,
+        "CF_OPERATING_CASH_FLOW": 8,
+        "CF_DEPRECIATION_AMORTIZATION": 3,
+    }
+    current: dict[str, float | None] = {
+        **baseline,
+        "BS_CURRENT_LIABILITIES": 10,
+        "IS_NET_REVENUE": 100,
+        "IS_GROSS_PROFIT": 40,
+        "IS_NET_INCOME": 10,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 10,
+        "CF_OPERATING_CASH_FLOW": 15,
+        "CF_EQUITY_ISSUANCE_PROCEEDS": 0,
+        "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": 0,
+    }
+
+    def score(updates: dict[str, float | None]) -> dict[str, object]:
+        source = facts(
+            {(2023, None): baseline, (2024, None): baseline, (2025, None): updates}
+        )
+        periods = prepare_periods(
+            source, issuer(), as_of=date(2026, 6, 1), include_ml_inputs=True
+        )
+        return add_classical_scores(calculate_ratios(periods)).row(-1, named=True)
+
+    # T2.4: 8/9 valid, all valid True — the missing share-issuance signal
+    # (noncash issuance note absent) must NOT cost a point: scaled 9*8/8 = 9.
+    eight_of_nine = score(
+        {
+            **current,
+            "CF_DEPRECIATION_AMORTIZATION": None,
+            "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": None,
+        }
+    )
+    assert eight_of_nine["piotroski_valid_components_count"] == 8
+    assert eight_of_nine["piotroski_f_score"] == 9
+
+    # T2.4: 6/9 valid, 4 True / 2 False — CFO None nulls signals 2 and 4,
+    # the absent noncash note nulls signal 7, and negative net income makes
+    # signals 1 (ROA > 0) and 3 (ROA > prior ROA) False. Scaled 9*4/6 = 6.
+    six_of_nine = score(
+        {
+            **current,
+            "CF_OPERATING_CASH_FLOW": None,
+            "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": None,
+            "IS_NET_INCOME": -5,
+        }
+    )
+    assert six_of_nine["piotroski_valid_components_count"] == 6
+    assert six_of_nine["piotroski_f_score"] == 6
+
+    # T2.4: 5/9 valid — fail-closed below the minimum of 6 components.
+    # CFO None nulls signals 2 and 4, the absent noncash note nulls
+    # signal 7, and missing current assets nulls signal 6.
+    five_of_nine = score(
+        {
+            **current,
+            "CF_OPERATING_CASH_FLOW": None,
+            "IS_DILUTIVE_NONCASH_EQUITY_ISSUANCE": None,
+            "BS_CURRENT_ASSETS": None,
+        }
+    )
+    assert five_of_nine["piotroski_valid_components_count"] == 5
+    assert five_of_nine["piotroski_f_score"] is None
 
 
 def test_classical_scores_exclude_noncorporate_regimes() -> None:
