@@ -2893,3 +2893,45 @@ def test_p2_10_pit_cross_sectional_peer_filtering_blocks_late_filer_leakage() ->
     assert row_early["sector_z_ebit_margin"] == pytest.approx(
         row_late["sector_z_ebit_margin"]
     )
+
+
+def test_mode_b_continuation_marks_already_distressed_without_creating_positive_onset() -> (
+    None
+):
+    """T1.2: a CONTINUATION stage never creates a y=1 onset but still marks already-distressed."""
+    cont_events = pl.DataFrame(
+        {
+            "issuer_id": ["ABC"],
+            "event_date": [date(2022, 5, 1)],
+            "event_type": ["TRADING_RESTRICTION"],
+            "event_stage": ["CONTINUATION"],
+            "resolution_date": [None],
+        },
+        schema={
+            "issuer_id": pl.String,
+            "event_date": pl.Date,
+            "event_type": pl.String,
+            "event_stage": pl.String,
+            "resolution_date": pl.Date,
+        },
+    )
+    out = build_distress_targets(
+        _periods(),
+        mode="REGULATORY_DISTRESS",
+        as_of=date(2023, 12, 31),
+        regulatory_events=cont_events,
+    )
+    # Quarter before the event, inside the 365-day horizon: no fake onset,
+    # and not yet already distressed (the event is not public at a_t).
+    q3_2021 = out.filter(
+        (pl.col("fiscal_year") == 2021) & (pl.col("fiscal_quarter") == 3)
+    ).row(0, named=True)
+    assert q3_2021["distress_target"] == 0
+    assert q3_2021["already_distressed_at_t"] is False
+    # Quarter after the event: the open CONTINUATION interval marks the
+    # issuer already distressed (excluded from the onset set).
+    q2_2022 = out.filter(
+        (pl.col("fiscal_year") == 2022) & (pl.col("fiscal_quarter") == 2)
+    ).row(0, named=True)
+    assert q2_2022["already_distressed_at_t"] is True
+    assert q2_2022["distress_target"] == 0

@@ -29,6 +29,7 @@ from datetime import date
 import polars as pl
 
 from finintel.exceptions import ContractViolationError
+from finintel.storage.schemas import REGULATORY_EVENT_STAGES
 
 _REQUIRED = (
     "issuer_id",
@@ -57,7 +58,9 @@ _ALLOWED_REGULATORY_EVENT_TYPES = frozenset(
         "ADVERSE_OR_DISCLAIMER_AUDIT",
     }
 )
-_ALLOWED_REGULATORY_EVENT_STAGES = frozenset({"FIRST_ENTRY", "ESCALATION"})
+# Single source of truth lives in finintel.storage.schemas (DRY): the allowed
+# stages for Mode B validation must stay in sync with the Port 1 schema.
+_ALLOWED_REGULATORY_EVENT_STAGES = REGULATORY_EVENT_STAGES
 
 
 def resolve_target_mode(

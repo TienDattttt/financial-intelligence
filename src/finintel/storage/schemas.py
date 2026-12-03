@@ -459,7 +459,9 @@ REGULATORY_EVENT_TYPES: frozenset[str] = frozenset(
         "ADVERSE_OR_DISCLAIMER_AUDIT",
     }
 )
-REGULATORY_EVENT_STAGES: frozenset[str] = frozenset({"FIRST_ENTRY", "ESCALATION"})
+REGULATORY_EVENT_STAGES: frozenset[str] = frozenset(
+    {"FIRST_ENTRY", "ESCALATION", "CONTINUATION"}
+)
 REGULATORY_DELISTING_EXCHANGES: frozenset[str] = frozenset({"HOSE", "HNX", "UPCOM"})
 REGULATORY_EVENTS_SCHEMA = pl.Schema(
     {
