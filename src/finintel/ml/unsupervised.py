@@ -220,13 +220,25 @@ class CrossSectionalPreprocessor:
             "interest_coverage_flag": pl.String,
             "ebit_ttm": pl.Float64,
         }
+        # ebit_ttm is an optional column that gates the favorable-flag
+        # replacement in _adjust: non-finite values (NaN / ±inf) are unknown
+        # profitability and must behave exactly like null (median imputation,
+        # missing 1.0), not like a positive number (Polars evaluates
+        # NaN > 0 as True, so the gate alone cannot exclude them).
+        finite_exprs = [
+            pl.when(pl.col(name).is_finite())
+            .then(pl.col(name).cast(pl.Float64))
+            .alias(name)
+            for name in self.features
+        ]
+        if "ebit_ttm" in frame.columns:
+            finite_exprs.append(
+                pl.when(pl.col("ebit_ttm").is_finite())
+                .then(pl.col("ebit_ttm").cast(pl.Float64))
+                .alias("ebit_ttm")
+            )
         return frame.with_columns(
-            *(
-                pl.when(pl.col(name).is_finite())
-                .then(pl.col(name).cast(pl.Float64))
-                .alias(name)
-                for name in self.features
-            ),
+            *finite_exprs,
             *(
                 pl.lit(None, dtype=dtype).alias(name)
                 for name, dtype in optional.items()

@@ -169,7 +169,10 @@ def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_exp
     None
 ):
     """Eliminates non-monotone cliff (153.71 -> 4.85) on interest_coverage (#2 booster feature)."""
-    from finintel.ml.unsupervised import CrossSectionalPreprocessor
+    from finintel.ml.unsupervised import (
+        INTEREST_COVERAGE_FAVORABLE_CAP,
+        CrossSectionalPreprocessor,
+    )
 
     train = pl.DataFrame(
         {
@@ -184,6 +187,11 @@ def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_exp
                 None,
                 None,
                 None,
+                None,
+                None,
+                None,
+                1.0,
+                2.0,
             ],
             "interest_coverage_flag": ["VALID"] * 6
             + [
@@ -191,20 +199,63 @@ def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_exp
                 "TINY_DENOMINATOR",
                 "TINY_DENOMINATOR",
                 "TINY_DENOMINATOR",
+                "TINY_DENOMINATOR",
+                "NO_INTEREST_EXPENSE",
+                "TINY_DENOMINATOR",
+                "VALID",
+                "VALID",
             ],
-            "ebit_ttm": [1.0] * 8 + [-1.0, None],
-            "roa": [0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.2],
-            "icb_code_level2": ["A", "A", "A", "B", "B", "B", "A", "A", "A", "A"],
-            "accounting_regime": ["CORPORATE"] * 10,
+            "ebit_ttm": [1.0] * 8
+            + [-1.0, None, float("nan"), float("nan"), 0.0, 1.0, 1.0],
+            "roa": [
+                0.1,
+                0.2,
+                0.3,
+                0.1,
+                0.2,
+                0.3,
+                0.1,
+                0.2,
+                0.1,
+                0.2,
+                0.1,
+                0.2,
+                0.1,
+                0.2,
+                0.1,
+            ],
+            "icb_code_level2": [
+                "A",
+                "A",
+                "A",
+                "B",
+                "B",
+                "B",
+                "A",
+                "A",
+                "A",
+                "A",
+                "A",
+                "A",
+                "A",
+                "A",
+                "A",
+            ],
+            "accounting_regime": ["CORPORATE"] * 15,
         }
     )
     processor = CrossSectionalPreprocessor(("interest_coverage", "roa")).fit(train)
     raw = processor.impute(train)
-    # p95 of [1, 2, 3, 4, 5, 200] is 151.25, so the favorable cap (30.0) binds.
+    # p95 of [1, 2, 3, 4, 5, 200, 1, 2] is 131.75, so the favorable cap binds.
+    # Rows 13-14 are plain VALID "A" rows: they anchor the "A" industry median
+    # below the cap so the loss/null/NaN/zero rows impute below 30.0 instead of
+    # inheriting a median polluted by favorable 30.0 values (imputation is
+    # coalesce(value, industry median, global median)).
+    assert INTEREST_COVERAGE_FAVORABLE_CAP == 30.0
     no_interest = raw["interest_coverage"][6]
     tiny_profitable = raw["interest_coverage"][7]
     assert tiny_profitable == no_interest
-    assert no_interest == pytest.approx(30.0)
+    assert no_interest == pytest.approx(INTEREST_COVERAGE_FAVORABLE_CAP)
     assert raw["interest_coverage_missing"][6] == 0.0
     assert raw["interest_coverage_missing"][7] == 0.0
     # Loss-making (ebit_ttm <= 0) and null-ebit TINY_DENOMINATOR rows must NOT
@@ -213,6 +264,41 @@ def test_preprocessor_treats_profitable_tiny_denominator_same_as_no_interest_exp
     assert raw["interest_coverage_missing"][8] == 1.0
     assert raw["interest_coverage"][9] < 30.0
     assert raw["interest_coverage_missing"][9] == 1.0
+    # NaN ebit_ttm is unknown profitability, exactly like null: a NaN-EBIT
+    # TINY_DENOMINATOR / NO_INTEREST_EXPENSE row must NOT receive the
+    # favorable cap (Polars evaluates NaN > 0 as True, so the gate alone
+    # cannot be trusted to exclude it).
+    assert raw["interest_coverage"][10] < 30.0
+    assert raw["interest_coverage_missing"][10] == 1.0
+    assert raw["interest_coverage"][11] < 30.0
+    assert raw["interest_coverage_missing"][11] == 1.0
+    # The zero boundary: ebit_ttm == 0.0 must NOT receive the favorable cap.
+    assert raw["interest_coverage"][12] < 30.0
+    assert raw["interest_coverage_missing"][12] == 1.0
+
+
+def test_preprocessor_favorable_value_follows_low_train_p95() -> None:
+    """The favorable value is min(train p95, cap): with p95 below the cap it follows p95."""
+    from finintel.ml.unsupervised import CrossSectionalPreprocessor
+
+    train = pl.DataFrame(
+        {
+            "interest_coverage": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, None, None],
+            "interest_coverage_flag": ["VALID"] * 6
+            + ["NO_INTEREST_EXPENSE", "TINY_DENOMINATOR"],
+            "ebit_ttm": [1.0] * 8,
+            "roa": [0.1, 0.2, 0.3, 0.1, 0.2, 0.3, 0.1, 0.2],
+            "icb_code_level2": ["A", "A", "A", "B", "B", "B", "A", "A"],
+            "accounting_regime": ["CORPORATE"] * 8,
+        }
+    )
+    processor = CrossSectionalPreprocessor(("interest_coverage", "roa")).fit(train)
+    raw = processor.impute(train)
+    # p95 of [1..6] is 5.75 < cap, so the favorable value follows p95, not 30.0.
+    assert raw["interest_coverage"][6] == pytest.approx(5.75)
+    assert raw["interest_coverage"][7] == pytest.approx(5.75)
+    assert raw["interest_coverage_missing"][6] == 0.0
+    assert raw["interest_coverage_missing"][7] == 0.0
 
 
 def test_preprocessor_uses_only_training_statistics() -> None:
