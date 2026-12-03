@@ -904,6 +904,113 @@ def test_treeshap_additivity_original_feature_names_and_per_period_peer_medians(
     assert all(not name.endswith("_missing") for name in importance)
 
 
+def test_export_global_feature_importance_folds_missing_indicators() -> None:
+    """T3.3 (B-11): booster gain/weight shares fold *_missing indicators into
+    their base feature, shares sum to 1.0, and mean_abs_shap matches
+    explain_global_importance. Expected shares are recomputed here from the
+    raw booster get_score dicts (positional f{i} map), not from the
+    function under test."""
+    from finintel.ml.supervised.explain import (
+        explain_global_importance,
+        export_global_feature_importance,
+    )
+    from finintel.ml.supervised.train import train_distress_model
+    from tests.real_financial import real_ml_panel
+
+    features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    )
+    evaluation = panel.filter(
+        (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    ).head(12)
+    assert evaluation.height == 12
+    result = train_distress_model(train, features=features)
+    exported = export_global_feature_importance(result, evaluation)
+    entries = exported["features"]
+    assert {entry["feature"] for entry in entries} == set(features)
+    assert not any(entry["feature"].endswith("_missing") for entry in entries)
+    assert sum(entry["gain_share"] for entry in entries) == pytest.approx(1.0)
+    assert sum(entry["split_share"] for entry in entries) == pytest.approx(1.0)
+    assert exported["total_splits"] > 0
+    assert exported["reference_rows"] == 12
+
+    booster = result.classifier.get_booster()
+    gain = booster.get_score(importance_type="total_gain")
+    weight = booster.get_score(importance_type="weight")
+    total_gain = float(sum(gain.values()))
+    total_splits = int(sum(weight.values()))
+    assert exported["total_gain"] == pytest.approx(total_gain)
+    assert exported["total_splits"] == total_splits
+    shap = explain_global_importance(result, evaluation)
+    for entry in entries:
+        assert entry["mean_abs_shap"] == pytest.approx(shap[entry["feature"]])
+        folded_idx = [
+            idx
+            for idx, name in enumerate(result.features)
+            if name == entry["feature"] or name == f"{entry['feature']}_missing"
+        ]
+        expected_gain = sum(gain.get(f"f{idx}", 0.0) for idx in folded_idx)
+        assert entry["gain_share"] == pytest.approx(expected_gain / total_gain)
+        expected_splits = sum(weight.get(f"f{idx}", 0.0) for idx in folded_idx)
+        assert entry["split_share"] == pytest.approx(expected_splits / total_splits)
+
+
+def test_export_global_feature_importance_fails_closed_on_zero_split_model() -> None:
+    """T3.3 (B-11): a model whose booster grew stumps only (constant
+    features -> get_score returns {}) yields an empty feature list, never a
+    fabricated uniform distribution."""
+    from finintel.ml.supervised.explain import export_global_feature_importance
+    from finintel.ml.supervised.train import train_distress_model
+    from tests.real_financial import real_ml_panel
+
+    features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    )
+    evaluation = panel.filter(
+        (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    ).head(12)
+    const_train = train.with_columns([pl.lit(0.5).alias(name) for name in features])
+    const_result = train_distress_model(const_train, features=features)
+    booster = const_result.classifier.get_booster()
+    assert booster.get_score(importance_type="total_gain") == {}
+    assert booster.get_score(importance_type="weight") == {}
+    exported = export_global_feature_importance(const_result, evaluation)
+    assert exported["features"] == []
+    assert exported["total_splits"] == 0
+    assert exported["total_gain"] == pytest.approx(0.0)
+
+
+def test_export_global_feature_importance_fails_closed_on_empty_frame() -> None:
+    """T3.3 (B-11): an empty reference frame yields an empty feature list
+    (no SHAP claim from zero rows)."""
+    from finintel.ml.supervised.explain import export_global_feature_importance
+    from finintel.ml.supervised.train import train_distress_model
+    from tests.real_financial import real_ml_panel
+
+    features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    )
+    evaluation = panel.filter(
+        (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    ).head(12)
+    result = train_distress_model(train, features=features)
+    exported = export_global_feature_importance(result, evaluation.head(0))
+    assert exported["features"] == []
+    assert exported["reference_rows"] == 0
+
+
 def test_pit_splits_prevent_restatement_leakage_and_enforce_exact_filing() -> None:
     from finintel.ml.supervised.temporal_split import (
         build_pit_ml_splits,

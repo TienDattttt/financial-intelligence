@@ -13,6 +13,8 @@ Verified Sources:
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import polars as pl
 import shap  # type: ignore[import-untyped]
@@ -366,4 +368,105 @@ def explain_global_importance(
     return {
         name: float(np.abs(orig_shap[:, index]).mean())
         for index, name in enumerate(original_features)
+    }
+
+
+def export_global_feature_importance(
+    training: TrainingResult, reference_frame: pl.DataFrame
+) -> dict[str, Any]:
+    """Combine booster gain/weight/cover with exact TreeSHAP into one global
+    importance payload (PLAN_03 T3.3, B-11).
+
+    Booster scores come from ``training.classifier.get_booster().get_score``:
+    the classifier was fit on a bare numpy matrix, so ``feature_names`` is
+    None and the score dicts are keyed ``f{i}`` positionally — ``f{i}`` maps
+    to ``training.features[i]`` (the original features first, then the
+    ``*_missing`` indicators, per ``_model_features`` in train.py). Splits
+    on a ``foo_missing`` indicator are folded into ``foo`` (gain and split
+    counts summed; cover combined as the split-count-weighted mean, which
+    preserves the "average samples covered by splits on this feature"
+    meaning). ``mean_abs_shap`` reuses ``explain_global_importance`` (exact
+    TreeSHAP, already folded the same way) — no second SHAP implementation.
+
+    Shares are computed over the original features only and sum to 1.0 when
+    the booster has at least one split with positive total gain. Entries
+    are sorted by ``gain_share`` descending (ties by feature name, so the
+    order is deterministic).
+
+    Fail-closed: an empty reference frame or a booster with zero splits
+    (stumps only) returns ``{"features": [], "total_gain": ..., "total_splits": 0,
+    "reference_rows": ...}`` — never a fabricated uniform distribution.
+    """
+    reference_rows = int(reference_frame.height)
+    if reference_frame.is_empty():
+        return {
+            "features": [],
+            "total_gain": 0.0,
+            "total_splits": 0,
+            "reference_rows": reference_rows,
+        }
+    get_booster = getattr(training.classifier, "get_booster", None)
+    if get_booster is None:
+        raise ContractViolationError(
+            "export_global_feature_importance requires an XGBoost classifier "
+            "with get_booster()."
+        )
+    booster = get_booster()
+    gain = booster.get_score(importance_type="total_gain")
+    weight = booster.get_score(importance_type="weight")
+    cover = booster.get_score(importance_type="cover")
+    total_gain = float(sum(gain.values()))
+    total_splits = int(sum(weight.values()))
+    if total_splits == 0:
+        return {
+            "features": [],
+            "total_gain": total_gain,
+            "total_splits": 0,
+            "reference_rows": reference_rows,
+        }
+    original_features = tuple(
+        name for name in training.features if not name.endswith("_missing")
+    )
+    shap = explain_global_importance(training, reference_frame)
+    missing_shap = set(original_features) - set(shap)
+    if missing_shap:
+        raise ContractViolationError(
+            f"TreeSHAP global importance is missing features: {sorted(missing_shap)}."
+        )
+    # Positional f{i} -> training.features[i] (the booster was fit on a bare
+    # numpy matrix, so feature_names is None).
+    feature_index = {name: idx for idx, name in enumerate(training.features)}
+    entries: list[dict[str, Any]] = []
+    for name in original_features:
+        idxs = [feature_index[name]]
+        missing_name = f"{name}_missing"
+        if missing_name in feature_index:
+            idxs.append(feature_index[missing_name])
+        folded_gain = sum(float(gain.get(f"f{idx}", 0.0)) for idx in idxs)
+        folded_splits = sum(int(weight.get(f"f{idx}", 0.0)) for idx in idxs)
+        if folded_splits > 0:
+            folded_cover = (
+                sum(
+                    float(cover.get(f"f{idx}", 0.0)) * float(weight.get(f"f{idx}", 0.0))
+                    for idx in idxs
+                )
+                / folded_splits
+            )
+        else:
+            folded_cover = 0.0
+        entries.append(
+            {
+                "feature": name,
+                "gain_share": folded_gain / total_gain if total_gain > 0.0 else 0.0,
+                "split_share": folded_splits / total_splits,
+                "tree_coverage": float(folded_cover),
+                "mean_abs_shap": float(shap[name]),
+            }
+        )
+    entries.sort(key=lambda entry: (-entry["gain_share"], entry["feature"]))
+    return {
+        "features": entries,
+        "total_gain": total_gain,
+        "total_splits": total_splits,
+        "reference_rows": reference_rows,
     }
