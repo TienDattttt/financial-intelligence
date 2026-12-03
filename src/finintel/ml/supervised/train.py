@@ -59,12 +59,15 @@ NEGATIVE = frozenset(
 )
 POSITIVE = frozenset(
     "liabilities_to_assets financial_debt_to_assets debt_to_equity net_debt_to_ebitda "
-    "accruals_to_assets sector_z_cash_conversion_cycle sector_z_debt_to_equity "
+    "sector_z_cash_conversion_cycle sector_z_debt_to_equity "
     "overdue_or_late_count_4q consecutive_loss_quarters".split()
 )
 UNCONSTRAINED = frozenset(
     "asset_turnover cash_conversion_cycle revenue_growth_yoy "
-    "cross_sectional_asset_size_pct".split()
+    # T2.3: accruals_to_assets moved here from POSITIVE — its empirical
+    # correlation with distress is negative on train (-0.091) and test
+    # (-0.050), so the +1 monotone constraint was inverted.
+    "accruals_to_assets cross_sectional_asset_size_pct".split()
 )
 # Ablation-only candidate monotonicity definitions (evaluated in ML-05 and dropped from active
 # feature sets after failing OOS ablation criteria, retained here for reproducible ablations).
