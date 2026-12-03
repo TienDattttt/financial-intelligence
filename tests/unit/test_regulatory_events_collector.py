@@ -12,6 +12,7 @@ import pytest
 
 from finintel.exceptions import ContractViolationError, RateLimitOrCircuitOpenError
 from finintel.ingestion.regulatory_events_collector import (
+    ClassifiedHeadline,
     CuratedRegulatoryEventsCollector,
     PoliteHostHttpClient,
     RawHeadlineCandidate,
@@ -825,3 +826,156 @@ def test_task05_quality_gate_catches_intra_provider_dup_and_audit_tier_reconcile
     )
     assert cands == []
     assert out.errors == ()
+
+
+# --- T1.1: classifier overhaul — real headlines, 7 error groups, 28 cases -------
+
+
+def _t11_classify(headline: str) -> ClassifiedHeadline | None:
+    return classify_regulatory_headline(headline, event_date=date(2024, 4, 1))
+
+
+def _t11_assert_event(headline: str, event_type: str, *, is_continuation: bool) -> None:
+    result = _t11_classify(headline)
+    assert result is not None, f"Expected EVENT/{event_type} for: {headline}"
+    assert result.kind == "EVENT", headline
+    assert result.event_type == event_type, headline
+    assert result.is_continuation is is_continuation, headline
+
+
+def _t11_assert_resolution(headline: str, event_type: str) -> None:
+    result = _t11_classify(headline)
+    assert result is not None, f"Expected RESOLUTION/{event_type} for: {headline}"
+    assert result.kind == "RESOLUTION", headline
+    assert result.event_type == event_type, headline
+    assert result.is_continuation is False, headline
+
+
+def test_tr_resolution_with_bi_and_ticker_and_no_ticker_not_misclassified_as_event() -> (
+    None
+):
+    """T1.1 group 1: TR removals (with/without 'bị', ticker, no ticker) are RESOLUTION."""
+    for headline in (
+        "đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch",
+        "đưa cổ phiếu ACS ra khỏi diện bị hạn chế giao dịch",
+        "đưa cổ phiếu ACS ra khỏi diện hạn chế giao dịch",
+        "đưa ra khỏi diện bị hạn chế giao dịch",
+        "Ra khỏi diện bị hạn chế giao dịch",
+        "dỡ bỏ diện hạn chế giao dịch đối với cổ phiếu ACM",
+        # Exchange typo "hiện" (SAC): still a removal, not an onset.
+        "ra khỏi hiện bị hạn chế giao dịch",
+    ):
+        _t11_assert_resolution(headline, "TRADING_RESTRICTION")
+
+
+def test_control_and_suspension_resolutions_handle_bi_ticker_and_tam_ngung() -> None:
+    """T1.1 group 2: CONTROL/SUSPENSION removals incl. 'bị', ticker, 'tạm ngừng'."""
+    _t11_assert_resolution("đưa cổ phiếu ACS ra khỏi diện kiểm soát", "CONTROL")
+    _t11_assert_resolution("đưa cổ phiếu FID ra khỏi diện bị kiểm soát", "CONTROL")
+    _t11_assert_resolution(
+        "chuyển cổ phiếu ACS từ diện kiểm soát sang diện cảnh báo", "CONTROL"
+    )
+    _t11_assert_resolution(
+        "HNM: Đưa cổ phiếu ra khỏi diện tạm ngừng giao dịch chuyển sang diện bị cảnh báo",
+        "SUSPENSION",
+    )
+    _t11_assert_resolution("dỡ bỏ kiểm soát đối với cổ phiếu CT6", "CONTROL")
+
+
+def test_silent_drop_recovery_upcom_tr_and_dien_bi_kiem_soat_and_dien_typo() -> None:
+    """T1.1 group 3: silent-drop entries (UPCoM TR, 'diện bị kiểm soát', 'điện')."""
+    _t11_assert_event(
+        "ACS: Thông báo về việc hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "ABC: Thông báo hạn chế giao dịch cổ phiếu",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "AAV: Quyết định đưa cổ phiếu vào diện bị kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "KSQ: Đưa cổ phiếu KSQ vào diện bị kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "AAT: Chuyển cổ phiếu từ diện cảnh báo sang điện kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "AGM: Chuyển cổ phiếu sang kiểm soát từ ngày 10/05/2023",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "XPH: Quyết định về việc đưa cổ phiếu XPH vào diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_continuation_duy_tri_separated_from_composite_new_entry() -> None:
+    """T1.1 group 4: 'duy trì'/'giữ nguyên' are CONTINUATION; composites are entries."""
+    _t11_assert_event(
+        "ABC: Thông báo duy trì diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "CIG: Giữ nguyên diện kiểm soát đối với cổ phiếu CIG",
+        "CONTROL",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "Tiếp tục duy trì diện bị hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    # Composite genuine entries: a heavier state is announced, so the entry
+    # verb wins over the "duy trì" of the old (lighter) state.
+    _t11_assert_event(
+        "ECI: Đưa ra khỏi diện bị cảnh báo và Quyết định đưa vào diện bị hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "CVN: Quyết định chuyển cổ phiếu từ diện kiểm soát sang diện hạn chế giao dịch và duy trì diện cảnh báo",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "DDG: Quyết định chuyển cổ phiếu từ diện cảnh báo sang diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_exclusions_block_ceo_personal_ban_remediation_plan_and_fulltime_restore() -> (
+    None
+):
+    """T1.1 group 5: personal CEO ban + remediation plan excluded; DLG restore is a continuation."""
+    assert (
+        _t11_classify(
+            "Tổng giám đốc Pharbaco (PBC) bị phạt và đình chỉ giao dịch chứng khoán "
+            "do không báo cáo dự kiến giao dịch"
+        )
+        is None
+    )
+    assert (
+        _t11_classify("SDG: Kế hoạch khắc phục tình trạng chứng khoán bị kiểm soát")
+        is None
+    )
+    # Decided in the brief: still under CONTROL, so keep the active state
+    # (is_continuation=True) instead of creating a fake FIRST_ENTRY onset.
+    _t11_assert_event(
+        "DLG: Cổ phiếu được giao dịch toàn thời gian trở lại dưới dạng chứng khoán bị kiểm soát",
+        "CONTROL",
+        is_continuation=True,
+    )
