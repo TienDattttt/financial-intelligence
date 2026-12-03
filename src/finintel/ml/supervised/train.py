@@ -18,9 +18,11 @@ Verified Sources:
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -89,7 +91,41 @@ MERTON_ABLATION_FEATURES: tuple[str, ...] = (
     "equity_volatility_1y",
     "naive_edf",
 )
-MODEL_VERSION = "xgboost-layer4b-v2"
+MODEL_VERSION = "xgboost-layer4b-v3"
+
+
+def resolve_git_commit_sha(start: Path | None = None) -> str:
+    """Return the short (12-char) HEAD commit SHA, or ``"unknown"`` if unavailable.
+
+    Never raises: any failure (no ``.git`` above ``start``, git missing, timeout)
+    falls back to ``"unknown"`` so manifest writing works in containers without
+    a repo checkout — catching every exception here is by design, not a swallow.
+    Git is never spawned when no ``.git`` exists above ``start``.
+    """
+    anchor = (start or Path(__file__).resolve()).resolve()
+    directory = anchor if anchor.is_dir() else anchor.parent
+    repo_root: Path | None = None
+    for candidate in (directory, *directory.parents):
+        if (candidate / ".git").exists():
+            repo_root = candidate
+            break
+    if repo_root is None:
+        return "unknown"
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "--short=12", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except Exception:
+        return "unknown"
+    sha = completed.stdout.strip()
+    return sha if completed.returncode == 0 and sha else "unknown"
+
+
 ALTMAN_DISTRESS_CUTOFF = 1.10
 PLATT_MIN_SLOPE = 0.15
 PLATT_MAX_SLOPE = 5.0

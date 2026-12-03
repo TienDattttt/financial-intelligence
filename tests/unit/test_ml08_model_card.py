@@ -437,3 +437,47 @@ def test_ml08_scores_schema_includes_run_id() -> None:
     assert "run_id" in scores.columns
     assert scores["run_id"].null_count() == 0
     assert scores["run_id"].unique().to_list() == ["t02_run_id_001"]
+
+
+def test_model_version_is_layer4b_v3_and_run_manifest_records_code_commit_sha() -> None:
+    """T0.5: MODEL_VERSION bumped to v3 and build_ml_artifacts records the code commit."""
+    from finintel.ml.supervised.train import MODEL_VERSION
+
+    assert MODEL_VERSION == "xgboost-layer4b-v3"
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    artifacts = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=date(2026, 8, 15),
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        run_id="t05_version_sha_001",
+        walk_forward_n_bootstrap=60,
+    )
+    sha = artifacts.run_manifest.get("code_commit_sha")
+    assert isinstance(sha, str) and sha
+
+
+def test_resolve_git_commit_sha_returns_short_hex_or_unknown() -> None:
+    """T0.5: resolve_git_commit_sha never crashes; returns a short hex SHA or "unknown"."""
+    from finintel.ml.supervised.train import resolve_git_commit_sha
+
+    sha = resolve_git_commit_sha()
+    assert sha == "unknown" or (
+        7 <= len(sha) <= 40 and all(c in "0123456789abcdef" for c in sha)
+    )
+
+
+def test_resolve_git_commit_sha_returns_unknown_without_git_repo(
+    tmp_path: Path,
+) -> None:
+    """T0.5: no .git above the start path means "unknown", without spawning git."""
+    from finintel.ml.supervised.train import resolve_git_commit_sha
+
+    assert resolve_git_commit_sha(start=tmp_path) == "unknown"

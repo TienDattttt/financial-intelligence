@@ -175,7 +175,7 @@ def _score_accounting_only_ml(
             risk_tier=str(srow["risk_tier"])
             if srow.get("risk_tier") is not None
             else None,
-            model_version="xgboost-layer4b-v2",
+            model_version=train_mod.MODEL_VERSION,
             accounting_feature_coverage=round(coverage, 4),
             missing_market_tt96_features=list(MISSING_MARKET_TT96_FEATURES),
             coverage_warning_vi=coverage_warning,
