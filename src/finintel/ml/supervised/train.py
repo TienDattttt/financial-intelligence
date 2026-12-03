@@ -673,7 +673,6 @@ def _select_valid_stopping_folds(
     *,
     features: tuple[str, ...],
     max_stopping_folds: int = 1,
-    validation: pl.DataFrame | None = None,
 ) -> list[tuple[NDArray[np.intp], NDArray[np.intp]]]:
     """Select the earliest preprocessor-valid purged temporal stopping folds.
 
@@ -681,11 +680,11 @@ def _select_valid_stopping_folds(
     ``max_stopping_folds`` folds satisfying all three conditions: (1) the
     validation block holds both classes, (2) the training block has at least
     one finite observed value per feature (so ``CrossSectionalPreprocessor.fit``
-    can learn medians), and (3) when ``validation is None``, at least one later
-    fold still has ``period_end_date`` at or after the stopping fold's label
-    maturity, so a calibration window survives. Never falls back to random,
-    shuffled, or grouped CV: folds that fail any condition are skipped, and an
-    empty result stays fail-closed at the caller.
+    can learn medians), and (3) at least one later fold still has
+    ``period_end_date`` at or after the stopping fold's label maturity, so a
+    calibration window survives. Never falls back to random, shuffled, or
+    grouped CV: folds that fail any condition are skipped, and an empty result
+    stays fail-closed at the caller.
     """
     selected: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
     for fold_idx, (tr_idx, va_idx) in enumerate(inner_folds):
@@ -695,18 +694,16 @@ def _select_valid_stopping_folds(
             continue
         if not _has_observed_feature_medians(train[tr_idx.tolist()], features):
             continue
-        if validation is None:
-            stop_label_cutoff = train[va_idx.tolist()]["label_available_at"].max()
-            if not isinstance(stop_label_cutoff, date):
-                continue
-            has_later_calibration_fold = any(
-                train[later_va.tolist()]["period_end_date"].max()
-                >= stop_label_cutoff
-                and np.unique(y_train[later_va]).size >= 1
-                for _, later_va in inner_folds[fold_idx + 1 :]
-            )
-            if not has_later_calibration_fold:
-                continue
+        stop_label_cutoff = train[va_idx.tolist()]["label_available_at"].max()
+        if not isinstance(stop_label_cutoff, date):
+            continue
+        has_later_calibration_fold = any(
+            train[later_va.tolist()]["period_end_date"].max() >= stop_label_cutoff
+            and np.unique(y_train[later_va]).size >= 1
+            for _, later_va in inner_folds[fold_idx + 1 :]
+        )
+        if not has_later_calibration_fold:
+            continue
         selected.append((tr_idx, va_idx))
     return selected
 
@@ -1079,7 +1076,7 @@ def train_distress_model(
             "Separate temporal early-stopping and calibration windows are required."
         )
     stopping_folds = _select_valid_stopping_folds(
-        train, y_train, inner_folds, features=features, validation=validation
+        train, y_train, inner_folds, features=features
     )
     if not stopping_folds:
         raise InsufficientModelData(
