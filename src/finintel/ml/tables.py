@@ -31,7 +31,10 @@ from finintel.ml.supervised.explain import (
     explain_distress,
     export_global_feature_importance,
 )
-from finintel.ml.supervised.target import resolve_target_mode
+from finintel.ml.supervised.target import (
+    attach_active_regulatory_distress,
+    resolve_target_mode,
+)
 from finintel.ml.supervised.temporal_split import (
     attach_pit_sector_z_features,
     build_pit_ml_splits,
@@ -50,6 +53,7 @@ from finintel.ml.supervised.train import (
     resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
+    select_champion_model,
     train_distress_model,
 )
 from finintel.ml.unsupervised import FinancialArchetypes, InsufficientModelData
@@ -665,6 +669,7 @@ def build_model_card_payload(
         strict_years=False,
     )
     walk_forward = _format_walk_forward_for_card(wf_raw)
+    model_selection_decision = select_champion_model(wf_raw)
 
     pooled_rel = walk_forward.get("pooled_oos_risk_tier_reliability")
     test_rel = evaluation_report.get("test", {}).get("risk_tier_reliability")
@@ -756,6 +761,7 @@ def build_model_card_payload(
         },
         "f2_thresholds": {k: float(v) for k, v in training.f2_thresholds.items()},
         "walk_forward": walk_forward,
+        "model_selection_decision": model_selection_decision,
         "global_feature_importance": global_feature_importance,
         "risk_tier_reliability": risk_tier_reliability,
         "taxonomy_drift_psi": taxonomy_drift_psi,
@@ -1125,8 +1131,15 @@ def build_ml_artifacts(
 
     join_keys = list(ML_SCORES_KEY)
     supervised_join = supervised_out.rename({"model_role": "_supervised_model_role"})
+    classical_flagged = attach_active_regulatory_distress(
+        classical_as_of,
+        regulatory_events,
+        as_of=as_of,
+    )
     assembled = (
-        classical_as_of.join(unsupervised_out, on=join_keys, how="left", validate="1:1")
+        classical_flagged.join(
+            unsupervised_out, on=join_keys, how="left", validate="1:1"
+        )
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(

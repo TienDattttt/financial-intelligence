@@ -39,6 +39,9 @@ from finintel.serving._schema_extensions import (
 from finintel.serving._schema_extensions import (
     ModelCardResponse as ModelCardResponse,
 )
+from finintel.serving._schema_extensions import (
+    ModelSelectionDecisionItem as ModelSelectionDecisionItem,
+)
 from finintel.serving.routers.screener_v3 import (
     RatioNameV3,
     ScreenerSortFieldV3,
@@ -212,6 +215,7 @@ class MLScoreItem(BaseModel):
     anomaly_flag: str | None = None
     distress_risk_score: float | None = None
     calibrated_distress_prob: float | None = None
+    active_regulatory_distress: bool | None = None
     risk_tier: RiskTier | str | None = None
     risk_market_percentile: float | None = None
     market_base_rate: float | None = None

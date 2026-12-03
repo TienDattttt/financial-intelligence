@@ -1011,7 +1011,25 @@ def _assemble_ml_scores_table(
     shap_out: pl.DataFrame,
     *,
     run_id: str | None = None,
+    regulatory_events: pl.DataFrame | None = None,
+    as_of: date | None = None,
 ) -> pl.DataFrame:
+    if regulatory_events is not None and as_of is None:
+        raise ContractViolationError(
+            "_assemble_ml_scores_table requires as_of when regulatory_events is provided."
+        )
+    if as_of is not None:
+        from finintel.ml.supervised.target import attach_active_regulatory_distress
+
+        classical_flagged = attach_active_regulatory_distress(
+            classical_df,
+            regulatory_events,
+            as_of=as_of,
+        )
+    else:
+        classical_flagged = classical_df.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
     join_keys = list(ML_SCORES_KEY)
     supervised_join = (
         supervised_out.rename({"model_role": "_supervised_model_role"})
@@ -1021,7 +1039,9 @@ def _assemble_ml_scores_table(
         )
     )
     assembled = (
-        classical_df.join(unsupervised_out, on=join_keys, how="left", validate="1:1")
+        classical_flagged.join(
+            unsupervised_out, on=join_keys, how="left", validate="1:1"
+        )
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
@@ -1046,11 +1066,13 @@ def _score_ml_classical_fallback(
     *,
     as_of: date,
     market_prices: pl.DataFrame | None = None,
+    regulatory_events: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Compute classical screening scores matching ``ML_SCORES_SCHEMA`` without model artifact."""
     if facts_subset.is_empty():
         return pl.DataFrame(schema=ML_SCORES_SCHEMA)
     from finintel.ml.classical_scores import add_classical_scores
+    from finintel.ml.supervised.target import attach_active_regulatory_distress
 
     periods = prepare_periods(
         facts_subset,
@@ -1064,6 +1086,11 @@ def _score_ml_classical_fallback(
     classical = add_classical_scores(calculate_ratios(periods))
     if classical.is_empty():
         return pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    classical = attach_active_regulatory_distress(
+        classical,
+        regulatory_events,
+        as_of=as_of,
+    )
     missing_exprs = [
         pl.lit(None, dtype=dtype).alias(name)
         for name, dtype in ML_SCORES_SCHEMA.items()
@@ -1237,7 +1264,13 @@ def _train_ml_with_bundle(
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
     )
     scores_table = _assemble_ml_scores_table(
-        classical_as_of, unsupervised_out, supervised_out, shap_out, run_id=run_id
+        classical_as_of,
+        unsupervised_out,
+        supervised_out,
+        shap_out,
+        run_id=run_id,
+        regulatory_events=ml_config.regulatory_events,
+        as_of=as_of,
     )
 
     run_manifest: dict[str, Any] = {
@@ -1350,6 +1383,7 @@ def _score_ml_with_bundle(
     industry_benchmarks: pl.DataFrame,
     market_prices: pl.DataFrame | None = None,
     context_facts: pl.DataFrame | None = None,
+    regulatory_events: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Score only ``facts_subset`` (dirty issuers) using a persisted model artifact."""
     if facts_subset.is_empty():
@@ -1429,6 +1463,8 @@ def _score_ml_with_bundle(
         supervised_out,
         shap_out,
         run_id=artifact.trained_run_id,
+        regulatory_events=regulatory_events,
+        as_of=as_of,
     )
 
 
@@ -1838,6 +1874,7 @@ def run_incremental_analytics_transform(
                         industry_benchmarks=industry_benchmarks,
                         market_prices=dirty_ml_prices,
                         context_facts=qg1.clean_facts,
+                        regulatory_events=effective_ml.regulatory_events,
                     )
                 else:
                     new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1865,6 +1902,7 @@ def run_incremental_analytics_transform(
                     financial_ratios=financial_ratios,
                     industry_benchmarks=industry_benchmarks,
                     market_prices=market_prices,
+                    regulatory_events=effective_ml.regulatory_events,
                 )
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if loaded_artifact.model_card is not None:
@@ -1911,6 +1949,7 @@ def run_incremental_analytics_transform(
                     issuers,
                     as_of=as_of,
                     market_prices=dirty_ml_prices,
+                    regulatory_events=effective_ml.regulatory_events,
                 )
             else:
                 new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1941,7 +1980,11 @@ def run_incremental_analytics_transform(
         else:
             # Classical screening rows carry no supervised PD or risk tier.
             ml_scores = _score_ml_classical_fallback(
-                qg1.clean_facts, issuers, as_of=as_of, market_prices=market_prices
+                qg1.clean_facts,
+                issuers,
+                as_of=as_of,
+                market_prices=market_prices,
+                regulatory_events=effective_ml.regulatory_events,
             )
             ml_run_manifest = {
                 "cadence_mode": "classical_screening_pending_model",

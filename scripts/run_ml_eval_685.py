@@ -45,7 +45,10 @@ from finintel.domain.schemas import EMPIRICAL_STATUTORY_DELAY_P90_DAYS
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
 from finintel.ml.supervised.explain import get_feature_display_names
-from finintel.ml.supervised.target import build_distress_targets
+from finintel.ml.supervised.target import (
+    attach_active_regulatory_distress,
+    build_distress_targets,
+)
 from finintel.ml.supervised.temporal_split import (
     PeerStandardizationMode,
     attach_pit_sector_z_features,
@@ -1007,12 +1010,20 @@ def publish_production_685_snapshot(
 
     join_keys = list(ML_SCORES_KEY)
     supervised_join = supervised_out.rename({"model_role": "_supervised_model_role"})
+    classical_flagged = attach_active_regulatory_distress(
+        classical_as_of,
+        regulatory_events,
+        as_of=as_of,
+    )
     ml_scores = (
-        classical_as_of.join(unsupervised_out, on=join_keys, how="left", validate="1:1")
+        classical_flagged.join(
+            unsupervised_out, on=join_keys, how="left", validate="1:1"
+        )
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
-            pl.coalesce("_supervised_model_role", "model_role").alias("model_role")
+            pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+            pl.lit(run_id, dtype=pl.String).alias("run_id"),
         )
         .select(
             *(

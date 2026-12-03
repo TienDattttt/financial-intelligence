@@ -620,6 +620,129 @@ def test_resolve_git_commit_sha_returns_short_hex_or_unknown() -> None:
     )
 
 
+def test_model_card_selection_decision_and_live_active_regulatory_distress() -> None:
+    """T3.4 (B-09): build_ml_artifacts attaches model_selection_decision in the
+    model card (persisted into model_card_meta JSON) and populates
+    active_regulatory_distress in ML_SCORES_SCHEMA, while staying backward-safe
+    (all-None Boolean) when regulatory_events is None."""
+    import ast
+
+    from finintel.analytics.intermediates import prepare_periods
+    from finintel.ml.supervised.target import attach_active_regulatory_distress
+
+    assert "active_regulatory_distress" in ML_SCORES_SCHEMA.names()
+    assert ML_SCORES_SCHEMA["active_regulatory_distress"] == pl.Boolean
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    artifacts = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=as_of,
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        run_id="t34_decision_and_flag_run",
+        walk_forward_n_bootstrap=60,
+    )
+    assert artifacts.model_card is not None
+    assert artifacts.model_card_meta is not None
+
+    decision = artifacts.model_card["model_selection_decision"]
+    assert decision["status"] in {
+        "XGB_WINS",
+        "LOGIT_WINS",
+        "STATISTICAL_TIE",
+        "INSUFFICIENT_EVIDENCE",
+    }
+    assert decision["selected_model"] in {"XGBoost", "Baseline_2_Logit"}
+    assert decision["baseline_challenger"] == "Baseline_2_Logit"
+    assert decision["min_practical_delta"] == pytest.approx(0.01)
+    assert isinstance(decision["rationale"], str) and decision["rationale"].strip()
+    meta_json = json.loads(artifacts.model_card_meta["model_card_json"][0])
+    assert meta_json["model_selection_decision"] == decision
+
+    scores = artifacts.scores_table
+    assert scores.schema == ML_SCORES_SCHEMA
+    assert scores["active_regulatory_distress"].dtype == pl.Boolean
+    assert int(scores["active_regulatory_distress"].eq(True).sum()) > 0
+    assert int(scores["active_regulatory_distress"].eq(False).sum()) > 0
+
+    # Exact row-by-row parity with attach_active_regulatory_distress on corporate periods
+    periods = prepare_periods(facts, issuers, as_of=as_of, include_ml_inputs=True)
+    corp_flagged = attach_active_regulatory_distress(
+        periods.filter(pl.col("accounting_regime") == "CORPORATE"),
+        regulatory_events,
+        as_of=as_of,
+    )
+    keys = [
+        "issuer_id",
+        "statement_scope",
+        "period_type",
+        "period_end_date",
+        "filing_id",
+    ]
+    joined = scores.select([*keys, "active_regulatory_distress"]).join(
+        corp_flagged.select(
+            [*keys, pl.col("active_regulatory_distress").alias("expected_flag")]
+        ),
+        on=keys,
+        how="inner",
+        validate="1:1",
+    )
+    assert joined.height == scores.height
+    assert (
+        joined["active_regulatory_distress"].to_list()
+        == joined["expected_flag"].to_list()
+    )
+
+    # Backward-compatible when regulatory_events=None (Mode A): all-None pl.Boolean
+    artifacts_no_reg = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=as_of,
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="FUNDAMENTAL_DISTRESS",
+        regulatory_events=None,
+        min_unique_positive_issuers=2,
+        run_id="t34_no_reg_run",
+        include_model_card=False,
+    )
+    assert (
+        artifacts_no_reg.scores_table["active_regulatory_distress"].dtype == pl.Boolean
+    )
+    assert (
+        artifacts_no_reg.scores_table["active_regulatory_distress"].null_count()
+        == artifacts_no_reg.scores_table.height
+    )
+
+    # Verify scripts/run_ml_eval_685.py wires attach_active_regulatory_distress
+    repo_root = Path(__file__).resolve().parents[2]
+    eval_script = (repo_root / "scripts" / "run_ml_eval_685.py").read_text(
+        encoding="utf-8"
+    )
+    tree = ast.parse(eval_script)
+    called_names = {
+        node.func.id
+        if isinstance(node.func, ast.Name)
+        else node.func.attr
+        if isinstance(node.func, ast.Attribute)
+        else ""
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+    }
+    assert "attach_active_regulatory_distress" in called_names
+
+
 def test_resolve_git_commit_sha_returns_unknown_without_git_repo(
     tmp_path: Path,
 ) -> None:
