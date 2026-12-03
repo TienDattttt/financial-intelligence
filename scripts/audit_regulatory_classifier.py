@@ -22,7 +22,8 @@ against the classifier's predictions (Precision / Recall / F1 per
 Determinism: file iteration is sorted, sampling is seeded, template ranking
 breaks ties alphabetically, and no wall-clock time or unseeded randomness
 enters any output. The script only reads the raw archive and writes reports
-to ``--output-dir``. Exit code is ``1`` when a parse error occurred or any
+to ``--output-dir``. Exit code is ``1`` when a parse error occurred, when no
+headlines were loaded at all (fail-closed on an empty archive), or when any
 of the three zero-targets is non-zero, after all outputs are written.
 
 Run from the worktree root, for example::
@@ -48,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import polars as pl
 
 from finintel.exceptions import ContractViolationError
+from finintel.storage.schemas import REGULATORY_EVENT_STAGES
 from finintel.ingestion.regulatory_events_collector import (
     RawHeadlineCandidate,
     _CONTINUATION_RE,
@@ -205,6 +207,8 @@ def audit_classified_ledger(
     first_entry_rows: list[dict[str, Any]] = []
     for row in ledger_df.iter_rows(named=True):
         stage = str(row["event_stage"])
+        if stage not in REGULATORY_EVENT_STAGES:
+            raise ContractViolationError(f"Ledger event_stage is unknown: {stage!r}.")
         event_type = str(row["event_type"])
         event_date = row["event_date"]
         if not isinstance(event_date, date):
@@ -358,16 +362,22 @@ def export_stratified_validation_sample(
 ) -> pl.DataFrame:
     """Build a deterministic stratified validation sample from candidates.
 
-    ``n_samples // 6`` rows per stratum (40 by default); strata with fewer
-    candidates contribute all of them. Rows within a stratum are sorted by
-    ``(event_date, ticker, raw_headline)`` before a seeded sample is drawn,
-    so the same input and seed always produce the same frame. The returned
-    frame carries the classifier's predictions so the coordinator can join
-    hand labels back for evaluation; the CLI writes a blinded CSV without
-    the prediction columns for the annotators (prompt 06).
+    ``n_samples // 6`` rows per stratum (40 by default); ``n_samples`` must
+    be divisible by 6 (otherwise the remainder would be silently dropped).
+    Strata with fewer candidates contribute all of them. Rows within a
+    stratum are sorted by ``(event_date, ticker, raw_headline)`` before a
+    seeded sample is drawn, so the same input and seed always produce the
+    same frame. The returned frame carries the classifier's predictions so
+    the coordinator can join hand labels back for evaluation; the CLI writes
+    a blinded CSV without the prediction columns for the annotators
+    (prompt 06).
     """
     if n_samples <= 0:
         raise ContractViolationError("n_samples must be positive.")
+    if n_samples % len(STRATA) != 0:
+        raise ContractViolationError(
+            f"n_samples must be divisible by the number of strata ({len(STRATA)})."
+        )
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ContractViolationError("seed must be an int.")
     per_stratum = n_samples // len(STRATA)
@@ -478,11 +488,17 @@ def evaluate_hand_labeled_csv(labeled_csv: Path) -> dict[str, Any]:
 
     gold_types: set[str] = set()
     pred_types: set[str] = set()
+    seen_row_ids: set[str] = set()
     exact_matches = 0
     first_tp = first_fp = first_fn = 0
     confusion: Counter[tuple[str, str]] = Counter()
     for row in frame.iter_rows(named=True):
         row_id = str(row["row_id"])
+        if row_id in seen_row_ids:
+            raise ContractViolationError(
+                f"Hand-labeled CSV has a duplicate row_id: {row_id!r}."
+            )
+        seen_row_ids.add(row_id)
         pred_kind = str(row["predicted_kind"])
         pred_type = str(row["predicted_event_type"])
         pred_cont = _as_bool(
@@ -632,6 +648,15 @@ def main(argv: list[str] | None = None) -> int:
             continue
         seen.add(key)
         candidates.append(cand)
+    if not candidates:
+        # Fail closed: on an empty archive the three zero-targets are
+        # vacuously 0, so without this guard a mistyped --raw-dir would
+        # print "AUDIT PASSED" and exit 0. Raise before building the ledger
+        # or writing any outputs.
+        raise ContractViolationError(
+            f"No raw regulatory headlines loaded from {raw_dir}; refusing "
+            "to report a vacuous AUDIT PASSED."
+        )
 
     ledger_df = build_regulatory_events_table(candidates)
     report = audit_classified_ledger(candidates, ledger_df)
