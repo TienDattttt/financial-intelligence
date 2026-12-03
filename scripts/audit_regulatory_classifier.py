@@ -26,6 +26,12 @@ to ``--output-dir``. Exit code is ``1`` when a parse error occurred, when no
 headlines were loaded at all (fail-closed on an empty archive), or when any
 of the three zero-targets is non-zero, after all outputs are written.
 
+T4.5 adds the dual-annotator agreement evaluation for T1.4
+(``compute_inter_annotator_agreement`` + ``export_blinded_annotator_frame``):
+two independent annotators label the same blinded sample (prompt 06), their
+Cohen's κ is measured per Gilardi et al. (2023, *PNAS*), and only the
+disagreement / LOW-confidence rows are exported for human review.
+
 Run from the worktree root, for example::
 
     .venv/bin/python scripts/audit_regulatory_classifier.py \\
@@ -139,6 +145,26 @@ _LABELED_REQUIRED_COLUMNS: tuple[str, ...] = (
     "gold_event_type",
     "gold_is_continuation",
     "confidence",
+)
+
+# Prompt 06 columns: one annotator's labeled frame over the blinded sample.
+_ANNOTATOR_REQUIRED_COLUMNS: tuple[str, ...] = (
+    "row_id",
+    "ticker",
+    "event_date",
+    "raw_headline",
+    "gold_kind",
+    "gold_event_type",
+    "gold_is_continuation",
+    "confidence",
+)
+
+# The only columns the annotators may see (prompt 06): no predictions.
+_BLINDED_ANNOTATOR_COLUMNS: tuple[str, ...] = (
+    "row_id",
+    "ticker",
+    "event_date",
+    "raw_headline",
 )
 
 _SAMPLE_SCHEMA = pl.Schema(
@@ -575,6 +601,225 @@ def evaluate_hand_labeled_csv(labeled_csv: Path) -> dict[str, Any]:
         "accuracy_exact": exact_matches / frame.height,
         "per_event_type": per_event_type,
         "first_entry": first_entry,
+    }
+
+
+def _cohen_kappa(a: list[str], b: list[str]) -> float:
+    """Cohen's κ for two equal-length label lists: (p_o − p_e) / (1 − p_e).
+
+    Degenerate case: when both annotators use a single category, p_e == 1
+    and κ is 0/0 (``sklearn.metrics.cohen_kappa_score`` returns nan there);
+    this implementation defines κ = 1.0 for perfect agreement instead of
+    propagating nan into the T1.4 report.
+    """
+    n = len(a)
+    observed = sum(1 for x, y in zip(a, b, strict=True) if x == y) / n
+    counts_a: Counter[str] = Counter(a)
+    counts_b: Counter[str] = Counter(b)
+    expected = sum(
+        (counts_a[cat] / n) * (counts_b[cat] / n)
+        for cat in set(counts_a) | set(counts_b)
+    )
+    if expected == 1.0:
+        return 1.0
+    return (observed - expected) / (1.0 - expected)
+
+
+def export_blinded_annotator_frame(sample: pl.DataFrame) -> pl.DataFrame:
+    """Return the blinded annotator view of a validation sample frame.
+
+    Exactly the columns the annotators may see (prompt 06): ``row_id``,
+    ``ticker``, ``event_date``, ``raw_headline``. Prediction columns are
+    dropped by selection, never copied — both T1.4 annotator exports are
+    built from this frame so no classifier prediction can leak.
+    """
+    missing = [c for c in _BLINDED_ANNOTATOR_COLUMNS if c not in sample.columns]
+    if missing:
+        raise ContractViolationError(
+            f"Sample frame is missing blinded columns: {missing}."
+        )
+    return sample.select(list(_BLINDED_ANNOTATOR_COLUMNS))
+
+
+def compute_inter_annotator_agreement(
+    df_a: pl.DataFrame,
+    df_b: pl.DataFrame,
+    *,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compare two independent annotators' labels (prompt 06, T1.4) and
+    triage disagreements for human review (Gilardi et al. 2023, *PNAS*).
+
+    ``df_a`` / ``df_b`` are the annotators' labeled frames over the SAME
+    blinded sample (prompt 06 columns: ``row_id``, ``ticker``,
+    ``event_date``, ``raw_headline``, ``gold_kind``, ``gold_event_type``,
+    ``gold_is_continuation``, ``confidence``). Returns Cohen's κ for
+    ``gold_kind`` and ``gold_event_type``, the exact-agreement rate over
+    the (kind, event_type, is_continuation) triple, the disagreement count,
+    and writes ``disagreements_for_human_review.csv`` (default: that name
+    in the current working directory, or ``output_path`` when given) with
+    ONLY the rows where A ≠ B on kind or event_type, or where either
+    annotator marked ``confidence == "LOW"``. An is_continuation mismatch
+    alone does not trigger inclusion, but is flagged in
+    ``disagreement_reason`` when the row is exported for another reason.
+
+    Fail-closed: mismatched row sets, duplicate row_ids, unknown labels,
+    NONE kind/type mismatch, non-HIGH/LOW confidence, headline mismatch
+    for a shared row_id, or any classifier prediction column in the
+    inputs all raise ``ContractViolationError``.
+    """
+    for name, frame in (("A", df_a), ("B", df_b)):
+        missing = [c for c in _ANNOTATOR_REQUIRED_COLUMNS if c not in frame.columns]
+        if missing:
+            raise ContractViolationError(
+                f"Annotator {name} frame is missing columns: {missing}."
+            )
+        leaked = [
+            c for c in ("predicted_kind", "predicted_event_type") if c in frame.columns
+        ]
+        if leaked:
+            raise ContractViolationError(
+                f"Annotator {name} frame leaks classifier predictions: {leaked}."
+            )
+        if frame.height == 0:
+            raise ContractViolationError(f"Annotator {name} frame has no rows.")
+        if frame["row_id"].is_duplicated().any():
+            raise ContractViolationError(
+                f"Annotator {name} frame has a duplicate row_id."
+            )
+
+    ids_a = set(df_a["row_id"].to_list())
+    ids_b = set(df_b["row_id"].to_list())
+    if ids_a != ids_b:
+        raise ContractViolationError(
+            "Annotator row_id sets differ: "
+            f"only in A: {sorted(ids_a - ids_b)[:5]}, "
+            f"only in B: {sorted(ids_b - ids_a)[:5]}."
+        )
+
+    rows_a = {
+        str(row["row_id"]): row for row in df_a.sort("row_id").iter_rows(named=True)
+    }
+    rows_b = {
+        str(row["row_id"]): row for row in df_b.sort("row_id").iter_rows(named=True)
+    }
+    kinds_a: list[str] = []
+    kinds_b: list[str] = []
+    types_a: list[str] = []
+    types_b: list[str] = []
+    exact_matches = 0
+    disagreements: list[dict[str, Any]] = []
+    for row_id in sorted(ids_a):
+        row_a = rows_a[row_id]
+        row_b = rows_b[row_id]
+        for column in ("ticker", "event_date", "raw_headline"):
+            if str(row_a[column]) != str(row_b[column]):
+                raise ContractViolationError(
+                    f"Row {row_id}: annotators disagree on {column!r} — "
+                    "both must label the same blinded sample."
+                )
+        kind_a = str(row_a["gold_kind"])
+        kind_b = str(row_b["gold_kind"])
+        type_a = str(row_a["gold_event_type"])
+        type_b = str(row_b["gold_event_type"])
+        cont_a = _as_bool(
+            row_a["gold_is_continuation"],
+            column="gold_is_continuation",
+            row_id=row_id,
+        )
+        cont_b = _as_bool(
+            row_b["gold_is_continuation"],
+            column="gold_is_continuation",
+            row_id=row_id,
+        )
+        conf_a = str(row_a["confidence"])
+        conf_b = str(row_b["confidence"])
+        for side, kind, event_type, conf in (
+            ("A", kind_a, type_a, conf_a),
+            ("B", kind_b, type_b, conf_b),
+        ):
+            if kind not in AUDIT_KINDS:
+                raise ContractViolationError(
+                    f"Row {row_id}: annotator {side} kind must be one of {AUDIT_KINDS}."
+                )
+            if event_type not in AUDIT_EVENT_TYPES:
+                raise ContractViolationError(
+                    f"Row {row_id}: annotator {side} event_type must be one of "
+                    f"{AUDIT_EVENT_TYPES}."
+                )
+            if (kind == "NONE") != (event_type == "NONE"):
+                raise ContractViolationError(
+                    f"Row {row_id}: annotator {side} NONE kind and NONE "
+                    "event_type must agree."
+                )
+            if conf not in ("HIGH", "LOW"):
+                raise ContractViolationError(
+                    f"Row {row_id}: annotator {side} confidence must be HIGH or LOW."
+                )
+        kinds_a.append(kind_a)
+        kinds_b.append(kind_b)
+        types_a.append(type_a)
+        types_b.append(type_b)
+        if kind_a == kind_b and type_a == type_b and cont_a == cont_b:
+            exact_matches += 1
+        reasons: list[str] = []
+        if kind_a != kind_b:
+            reasons.append("kind")
+        if type_a != type_b:
+            reasons.append("event_type")
+        if cont_a != cont_b:
+            reasons.append("is_continuation")
+        if conf_a == "LOW":
+            reasons.append("low_confidence_a")
+        if conf_b == "LOW":
+            reasons.append("low_confidence_b")
+        if kind_a != kind_b or type_a != type_b or conf_a == "LOW" or conf_b == "LOW":
+            disagreements.append(
+                {
+                    "row_id": row_id,
+                    "ticker": str(row_a["ticker"]),
+                    "event_date": row_a["event_date"],
+                    "raw_headline": str(row_a["raw_headline"]),
+                    "kind_a": kind_a,
+                    "event_type_a": type_a,
+                    "is_continuation_a": cont_a,
+                    "confidence_a": conf_a,
+                    "kind_b": kind_b,
+                    "event_type_b": type_b,
+                    "is_continuation_b": cont_b,
+                    "confidence_b": conf_b,
+                    "disagreement_reason": ";".join(reasons),
+                }
+            )
+
+    total_rows = len(ids_a)
+    target = output_path or Path("disagreements_for_human_review.csv")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(
+        disagreements,
+        schema={
+            "row_id": pl.String,
+            "ticker": pl.String,
+            "event_date": pl.Date,
+            "raw_headline": pl.String,
+            "kind_a": pl.String,
+            "event_type_a": pl.String,
+            "is_continuation_a": pl.Boolean,
+            "confidence_a": pl.String,
+            "kind_b": pl.String,
+            "event_type_b": pl.String,
+            "is_continuation_b": pl.Boolean,
+            "confidence_b": pl.String,
+            "disagreement_reason": pl.String,
+        },
+    ).write_csv(target)
+    return {
+        "total_rows": total_rows,
+        "cohen_kappa_kind": _cohen_kappa(kinds_a, kinds_b),
+        "cohen_kappa_event_type": _cohen_kappa(types_a, types_b),
+        "exact_agreement_rate": exact_matches / total_rows,
+        "disagreement_count": len(disagreements),
+        "disagreements_path": str(target),
     }
 
 
