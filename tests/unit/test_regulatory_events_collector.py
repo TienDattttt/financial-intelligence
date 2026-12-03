@@ -1411,11 +1411,17 @@ def test_audit_classified_ledger_reports_unmatched_keyword_headlines() -> None:
         _t13_cand("ABC: Báo cáo kiểm soát nội bộ năm 2024"),
         # Classified as an EVENT: not unmatched.
         _t13_cand("ABC: Quyết định đưa cổ phiếu vào diện kiểm soát"),
+        # T1.1 Fix Round 2: the old fixture here ("Thông báo về việc bổ
+        # sung lý do hạn chế giao dịch ...") now classifies as a TR
+        # continuation (F1), so it can no longer serve as an unmatched
+        # example. Replacement: a real still-unmatched headline from the
+        # post-fix corpus — "duy trì trạng thái hạn chế giao dịch"
+        # (a TR continuation whose "trạng thái" word the continuation
+        # pattern does not accept; recorded as a deferred minor).
         # Lowercase ticker prefix (CafeF style) must still be stripped from
         # the template, or one template fragments per ticker.
         _t13_cand(
-            "g20: Thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ "
-            "thống giao dịch upcom",
+            "g20: Quyết định duy trì trạng thái hạn chế giao dịch",
             issuer_id="G20",
             ticker="G20",
         ),
@@ -1432,10 +1438,7 @@ def test_audit_classified_ledger_reports_unmatched_keyword_headlines() -> None:
         "đại hội đồng cổ đông thông qua kế hoạch kiểm soát chi phí năm 2024"
         in templates
     )
-    assert (
-        "thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ thống "
-        "giao dịch upcom" in templates
-    )
+    assert "quyết định duy trì trạng thái hạn chế giao dịch" in templates
     assert not any(
         t["template"].startswith("g20:") for t in report["unmatched_top_templates"]
     )
@@ -2168,3 +2171,249 @@ def test_fix5_existing_disagreement_csv_is_not_silently_overwritten(
     result = compute_inter_annotator_agreement(df_a, df_b, output_path=fresh)
     assert result["disagreement_count"] == 0
     assert fresh.is_file()
+
+
+# ---------------------------------------------------------------------------
+# T1.1 Fix Loop Round 2: missed templates found by the T1.3 audit (report §6)
+# Each test below was written BEFORE its production fix and watched FAIL
+# (RED) — see task-T1.1-fix2-report.md for the per-fix RED evidence.
+# Step-0 re-derived counts (full unmatched set, audit script's own
+# functions): F1 208, F2 41 (+1 VTJ), F3 11, F4 3, F6A 6 TR + 19 CONTROL,
+# F6B 14, F7 10 (coordinator-discovered bare "ra khỏi" CONTROL resolution).
+# ---------------------------------------------------------------------------
+
+
+def test_fix2_f1_bo_sung_thay_doi_ly_do_is_tr_continuation() -> None:
+    """Fix Round 2 F1: "bổ sung/thay đổi lý do hạn chế giao dịch" (208) is a
+    TR restatement — EVENT/TRADING_RESTRICTION is_continuation=True.
+
+    Evidence: 195/208 have a prior TR mention (142 with an open TR
+    interval at the headline date); the phrase itself presupposes an
+    existing restriction. The 13 with no earlier mention at all become
+    orphan CONTINUATIONs (left-censored, per T1.2 design) — deferred minor.
+    """
+    for headline in (
+        "Thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Thông báo về việc thay đổi lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "bổ sung lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "thay đổi lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Thông báo bổ sung lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Thông báo v/v bổ sung lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "ATA: Thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        # Diacritic typo variant (exchange misspelling "lí" for "lý", ×2
+        # in the post-fix audit top templates): the same restatement.
+        "Thông báo về việc bổ sung lí do hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        # "bị" variant (×3 in the post-fix audit top templates): the same
+        # restatement — "lý do bị hạn chế giao dịch".
+        "Thông báo về việc bổ sung lý do bị hạn chế giao dịch trên hệ thống giao dịch Upcom",
+    ):
+        _t11_assert_event(headline, "TRADING_RESTRICTION", is_continuation=True)
+    # Guard: a plain TR notification entry stays a fresh onset.
+    _t11_assert_event(
+        "Thông báo về việc hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_fix2_f2_bare_control_continuation_with_dot_date() -> None:
+    """Fix Round 2 F2a: bare CONTROL continuations "kiểm soát từ <dot-date>"
+    (42: 41 Step-0 + VTJ) are EVENT/CONTROL is_continuation=True."""
+    for headline in (
+        "duy trì kiểm soát từ 13.5.2026",
+        "bị kiểm soát từ 13.5.2026",
+        "bị kiểm soát, duy trì cảnh báo từ 19.8.2026",
+        "kiểm soát từ 10.7.2026",
+        "kiểm soát, duy trì cảnh báo từ 24.9.2026",
+        "duy trì cảnh báo, kiểm soát từ 9.4.2024",
+        "cổ phiếu bị kiểm soát từ 13.5.2026",
+        "hạn chế gd, duy trì kiểm soát từ 30.10.2025",
+    ):
+        _t11_assert_event(headline, "CONTROL", is_continuation=True)
+    # Guards: "hết kiểm soát" stays RESOLUTION; board appointments stay None;
+    # the bare "vào diện kiểm soát" duplicate stays None (onset captured
+    # same-day by the decision headline — SPI, probe 3).
+    _t11_assert_resolution("hết kiểm soát từ 14.9.2026", "CONTROL")
+    _t11_assert_resolution("Duy trì cảnh báo, hết kiểm soát từ 6.4.2026", "CONTROL")
+    assert (
+        _t11_classify(
+            "Bổ nhiệm ông Nguyễn Văn A giữ chức vụ Trưởng Ban kiểm soát từ 13.5.2026"
+        )
+        is None
+    )
+    assert _t11_classify("Cổ phiếu vào diện kiểm soát từ 8.4.2024") is None
+
+
+def test_fix2_f2b_bare_duy_tri_kiem_soat_without_dien() -> None:
+    """Fix Round 2 F2b: bare "duy trì kiểm soát" (no diện, no date tail) is a
+    CONTROL continuation — the _CONTROL_RE continuation form must not
+    require (diện|điện). ~17 newly classified; remediation commentary
+    stays excluded and TR-entry composites still win."""
+    for headline in (
+        "Quyết định duy trì kiểm soát và Thông báo về tình trạng chứng khoán",
+        "Duy trì kiểm soát cổ phiếu AMV",
+        "Duy trì kiểm soát đối với cổ phiếu API",
+        "Quyết định duy trì kiểm soát",
+        "Thông báo về việc duy trì cảnh báo và duy trì kiểm soát",
+        "Quyết định duy trì cảnh báo, duy trì kiểm soát và Thông báo trạng thái chứng khoán",
+    ):
+        _t11_assert_event(headline, "CONTROL", is_continuation=True)
+    # Guards: remediation commentary stays excluded; a TR-entry composite
+    # still returns the TR entry, not the CONTROL continuation.
+    assert (
+        _t11_classify(
+            "Công văn lộ trình khắc phục tình trạng chứng khoán bị duy trì kiểm soát"
+        )
+        is None
+    )
+    _t11_assert_event(
+        "CVN: Quyết định chuyển sang diện bị hạn chế giao dịch, duy trì kiểm soát "
+        "và Thông báo tình trạng chứng khoán",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_fix2_f3_control_to_warning_with_bi_is_resolution() -> None:
+    """Fix Round 2 F3: CONTROL→WARNING transfer with "bị" (11) is
+    RESOLUTION/CONTROL — the transfer alternative must allow (bị )? before
+    "cảnh báo". The TR transfer pattern is untouched (no evidence)."""
+    _t11_assert_resolution(
+        "chuyển cổ phiếu VHL từ diện kiểm soát sang diện bị cảnh báo", "CONTROL"
+    )
+    _t11_assert_resolution(
+        "chuyển cổ phiếu từ diện bị kiểm soát sang diện bị cảnh báo", "CONTROL"
+    )
+    # Guard: a TR removal that merely mentions the warning transfer stays
+    # RESOLUTION/TRADING_RESTRICTION via the "ra khỏi" alternative.
+    _t11_assert_resolution(
+        "đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch và chuyển sang diện bị cảnh báo",
+        "TRADING_RESTRICTION",
+    )
+
+
+def test_fix2_f4_abbreviated_tb_notification_is_tr_entry() -> None:
+    """Fix Round 2 F4: abbreviated "TB về việc hạn chế giao dịch" (3: DCH /
+    DLD / DUS, 2021-07-26) is a TR entry. The "tb" is word-bound so it
+    cannot match inside another word."""
+    for headline in (
+        "DCH: TB về việc hạn chế giao dịch trên hệ thống UpCom",
+        "DLD: TB về việc hạn chế giao dịch trên hệ thống UpCom",
+        "DUS: TB về việc hạn chế giao dịch trên hệ thống UpCom",
+    ):
+        _t11_assert_event(headline, "TRADING_RESTRICTION", is_continuation=False)
+    # Guard: "tb" inside another word (CTB) must not fire the entry.
+    assert _t11_classify("CTB về việc hạn chế giao dịch trên hệ thống UpCom") is None
+
+
+def test_fix2_f5_nguy_co_roi_vao_kiem_soat_is_excluded() -> None:
+    """Fix Round 2 F5: "nguy cơ rơi vào diện kiểm soát" (PNC 2018-02-07,
+    the 1 false positive among 76 "nguy cơ" headlines) is excluded —
+    a risk warning, not an onset. Genuine "rơi vào" entries still classify."""
+    assert _t11_classify("PNC: Thông báo nguy cơ rơi vào diện kiểm soát") is None
+    assert _t11_classify("Thông báo nguy cơ rơi vào diện bị kiểm soát") is None
+    # Guards: a genuine "rơi vào" entry still classifies as CONTROL onset.
+    _t11_assert_event(
+        "Cổ phiếu rơi vào diện kiểm soát và duy trì diện cảnh báo",
+        "CONTROL",
+        is_continuation=False,
+    )
+
+
+def test_fix2_f6a_dual_listing_warning_plus_tr_is_tr_continuation() -> None:
+    """Fix Round 2 F6A-TR: "duy trì diện cảnh báo, hạn chế giao dịch" (6)
+    is a TR continuation — the TR check runs before CONTROL, so the
+    heavier state wins the single return."""
+    _t11_assert_event(
+        "Duy trì diện cảnh báo, hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "Duy trì diện bị cảnh báo, hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    # Guard: a suspension entry verb in the same headline wins (ECI) —
+    # and the row carries is_continuation=True because the headline also
+    # maintains the old state ("duy trì ..."), per the F3 Fix Round 1
+    # rule for "duy trì"-containing suspension headlines.
+    _t11_assert_event(
+        "Quyết định duy trì diện cảnh báo, hạn chế giao dịch; Quyết định đình chỉ giao dịch cổ phiếu",
+        "SUSPENSION",
+        is_continuation=True,
+    )
+
+
+def test_fix2_f6a_dual_listing_warning_plus_control_is_control_continuation() -> None:
+    """Fix Round 2 F6A-CONTROL: "duy trì diện cảnh báo, kiểm soát" (19,
+    diện optional) is a CONTROL continuation. Evidence: 5/7 of the
+    diện-required subset have an open CONTROL interval at the headline
+    date; the 2 VTJ headlines without one are orphan continuations
+    (left-censored, per T1.2 design)."""
+    for headline in (
+        "Duy trì diện cảnh báo, kiểm soát",
+        "Duy trì diện bị cảnh báo, kiểm soát",
+        "Duy trì cảnh báo, kiểm soát",
+        "Duy trì cảnh báo, kiểm soát đối với cổ phiếu DDG",
+        "Quyết định duy trì cảnh báo, kiểm soát và Thông báo tình trạng chứng khoán",
+    ):
+        _t11_assert_event(headline, "CONTROL", is_continuation=True)
+    # Guards: "kiểm soát nội bộ" stays excluded; the TR dual listing
+    # still returns TR (TR check precedes CONTROL).
+    assert _t11_classify("Duy trì cảnh báo, kiểm soát nội bộ") is None
+    _t11_assert_event(
+        "Duy trì diện cảnh báo, hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+
+
+def test_fix2_f6b_bare_restriction_statements_are_tr_continuation() -> None:
+    """Fix Round 2 F6B: bare restriction status lines (14) are TR
+    continuations — but only when headline-anchored, so remediation
+    commentary and mid-headline mentions cannot match."""
+    for headline in (
+        "ALV: Hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Bị hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "Hạn chế giao dịch trên HTGD Upcom",
+        "AME: Chứng khoán bị hạn chế giao dịch",
+        "Chứng khoán bị hạn chế giao dịch",
+        "TNA: Bị hạn chế giao dịch",
+        "Bị hạn chế giao dịch",
+    ):
+        _t11_assert_event(headline, "TRADING_RESTRICTION", is_continuation=True)
+    # Guards: the same phrase with a "thông báo" prefix is a fresh entry,
+    # not a continuation; remediation commentary stays excluded.
+    _t11_assert_event(
+        "Thông báo về việc hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    assert _t11_classify("Lộ trình khắc phục chứng khoán bị hạn chế giao dịch") is None
+
+
+def test_fix2_f7_bare_ra_khoi_kiem_soat_is_control_resolution() -> None:
+    """Fix Round 2 F7 (coordinator-discovered, probe 5): bare "ra khỏi
+    (diện|điện) (bị )?kiểm soát" (10) is a RESOLUTION/CONTROL. The TR
+    pattern has had this bare alternative since T1.1; CONTROL lacked it
+    — a pattern asymmetry, not a new rule. The FID "ra khỏidiện" typo
+    (missing space) is covered by \\s*."""
+    for headline in (
+        "Quyết định về việc ra khỏi diện bị kiểm soát",
+        "Thông báo cổ phiếu ra khỏi diện kiểm soát do đã khắc phục chậm nộp BCTC kiểm toán",
+        "Cổ phiếu PVC được ra khỏi diện bị kiểm soát từ 29/3",
+        "Ra khỏi diện bị kiểm soát",
+        "Quyết định duy trì diện bị cảnh báo, ra khỏidiện bị kiểm soát và Thông báo tính trạng chứng khoán",
+        "Quyết định ra khỏi diện bị cảnh báo, ra khỏi diện bị kiểm soát",
+        "Cổ phiếu ra khỏi diện kiểm soát, cảnh báo từ 15.12.2025",
+    ):
+        _t11_assert_resolution(headline, "CONTROL")
+    # Guard: a composite that also enters a Port-1 state still returns
+    # the entry (F2 Fix Round 1 rule).
+    _t11_assert_event(
+        "Đưa cổ phiếu ra khỏi diện bị kiểm soát và chuyển sang diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
