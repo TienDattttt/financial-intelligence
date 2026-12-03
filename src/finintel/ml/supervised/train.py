@@ -1535,6 +1535,169 @@ def evaluate_distress_models(
     }
 
 
+_EVAL_MODEL_NAMES: tuple[str, ...] = (
+    "Baseline_1_AltmanZ",
+    "Baseline_2_Logit",
+    "XGBoost",
+)
+_EVENT_TYPE_RECALL_TYPES: tuple[str, ...] = (
+    "CONTROL",
+    "TRADING_RESTRICTION",
+    "SUSPENSION",
+    "FORCED_DELISTING",
+    "ADVERSE_OR_DISCLAIMER_AUDIT",
+)
+
+
+def evaluate_per_event_type_recall(
+    trained: TrainingResult,
+    test_df: pl.DataFrame,
+    regulatory_events: pl.DataFrame | None,
+) -> dict[str, Any]:
+    """Break down out-of-sample recall of positive onsets by causing event type.
+
+    T1.5 (M2): for every positive row in ``test_df`` (a Mode B onset, i.e. a
+    FIRST_ENTRY regulatory event in the 365-day forward horizon), attribute
+    the onset to the earliest FIRST_ENTRY event for that issuer inside
+    ``(a_t, a_t + 365d]`` — the exact rule ``build_distress_targets`` uses
+    to label the row — then report, per event type and per model, how many
+    of those positives the model caught at its OOF-frozen F2 threshold (the
+    same operating point ``evaluate_distress_models`` uses).
+
+    Recall is computed on the common sample only (rows where all three
+    models produced finite scores), matching ``evaluate_distress_models``.
+    Positives with no FIRST_ENTRY event inside the window (e.g. a fold
+    labelled under a different ledger, or Mode A labels) are counted in
+    ``unattributed_positive_count`` and excluded from every type's support
+    — never silently assigned. A type with zero support reports recall None.
+    """
+    if regulatory_events is None:
+        raise ContractViolationError(
+            "evaluate_per_event_type_recall requires regulatory_events "
+            "(Mode B attribution has no event to attribute to)."
+        )
+    missing_test = {
+        "issuer_id",
+        "distress_target",
+        "_period_available_at",
+        "altman_z_double_prime",
+        "accounting_regime",
+    } - set(test_df.columns)
+    if missing_test:
+        raise ContractViolationError(
+            "evaluate_per_event_type_recall is missing test_df columns: "
+            f"{sorted(missing_test)}."
+        )
+    if test_df.schema.get("_period_available_at") != pl.Date:
+        raise ContractViolationError(
+            "evaluate_per_event_type_recall requires _period_available_at "
+            "as a Date column."
+        )
+    missing_reg = {
+        "issuer_id",
+        "event_date",
+        "event_type",
+        "event_stage",
+    } - set(regulatory_events.columns)
+    if missing_reg:
+        raise ContractViolationError(
+            "evaluate_per_event_type_recall is missing regulatory_events "
+            f"columns: {sorted(missing_reg)}."
+        )
+    if regulatory_events.schema.get("event_date") != pl.Date:
+        raise ContractViolationError(
+            "evaluate_per_event_type_recall requires event_date as a Date column."
+        )
+    per_type: dict[str, dict[str, Any]] = {
+        event_type: {
+            "support": 0,
+            "hits": {model: 0 for model in _EVAL_MODEL_NAMES},
+            "recall": {model: None for model in _EVAL_MODEL_NAMES},
+        }
+        for event_type in _EVENT_TYPE_RECALL_TYPES
+    }
+    empty_result: dict[str, Any] = {
+        "total_positive_count": 0,
+        "common_positive_count": 0,
+        "attributed_positive_count": 0,
+        "unattributed_positive_count": 0,
+        "per_event_type": per_type,
+    }
+    prepared = _prepare_eval_fold(test_df, target="distress_target")
+    if prepared.is_empty():
+        return empty_result
+    indexed = prepared.with_row_index("_row_idx")
+    y, alt_prob, log_prob, xgb_prob, common = _score_three_models(
+        trained, indexed, target="distress_target"
+    )
+    probs = {
+        "Baseline_1_AltmanZ": alt_prob,
+        "Baseline_2_Logit": log_prob,
+        "XGBoost": xgb_prob,
+    }
+    thresholds = {
+        model: trained.f2_thresholds.get(model, 0.5) for model in _EVAL_MODEL_NAMES
+    }
+    total_positive = int((y == 1).sum())
+    common_idx = {i for i, ok in enumerate(common) if ok}
+    common_positive = int(
+        sum(1 for i, label in enumerate(y) if label == 1 and i in common_idx)
+    )
+    if common_positive == 0:
+        return {
+            **empty_result,
+            "total_positive_count": total_positive,
+        }
+    first_entries = regulatory_events.filter(
+        pl.col("event_stage") == "FIRST_ENTRY"
+    ).select("issuer_id", "event_date", "event_type")
+    attributed = (
+        indexed.filter(pl.col("distress_target") == 1)
+        .join(first_entries, on="issuer_id", how="left")
+        .filter(
+            (pl.col("event_date") > pl.col("_period_available_at"))
+            & (
+                pl.col("event_date")
+                <= pl.col("_period_available_at") + pl.duration(days=365)
+            )
+        )
+        .sort(["_row_idx", "event_date", "event_type"])
+        .unique(subset=["_row_idx"], keep="first", maintain_order=True)
+        .filter(pl.col("_row_idx").is_in(sorted(common_idx)))
+    )
+    attributed_positive = int(attributed.height)
+    for row in attributed.iter_rows(named=True):
+        event_type = str(row["event_type"])
+        if event_type not in per_type:
+            # A FIRST_ENTRY type outside the five Port 1 types cannot happen
+            # under the validated ledger contract; fail closed, never silently
+            # fold it into another type's support.
+            raise ContractViolationError(
+                "evaluate_per_event_type_recall found an unsupported "
+                f"event_type in regulatory_events: {event_type!r}."
+            )
+        entry = per_type[event_type]
+        entry["support"] += 1
+        position = int(row["_row_idx"])
+        for model in _EVAL_MODEL_NAMES:
+            if probs[model][position] >= thresholds[model]:
+                entry["hits"][model] += 1
+    for event_type, entry in per_type.items():
+        support = int(entry["support"])
+        if support:
+            entry["recall"] = {
+                model: float(entry["hits"][model]) / support
+                for model in _EVAL_MODEL_NAMES
+            }
+    return {
+        "total_positive_count": total_positive,
+        "common_positive_count": common_positive,
+        "attributed_positive_count": attributed_positive,
+        "unattributed_positive_count": common_positive - attributed_positive,
+        "per_event_type": per_type,
+    }
+
+
 def build_evaluation_report(
     result: TrainingResult,
     *,
@@ -1934,6 +2097,15 @@ def run_expanding_walk_forward_evaluation(
             "train_models": train_eval["models"],
             "test": test_eval,
             "true_unseen_issuers": unseen_eval,
+            # T1.5: per-event-type recall of the test-fold onsets, wired into
+            # the real WF function (run_expanding_walk_forward_evaluation).
+            # None when no regulatory ledger was supplied (Mode A runs have
+            # no event to attribute to).
+            "per_event_type_recall": (
+                evaluate_per_event_type_recall(trained, te_prepared, regulatory_events)
+                if regulatory_events is not None
+                else None
+            ),
         }
 
     def _summarize_yearly(
