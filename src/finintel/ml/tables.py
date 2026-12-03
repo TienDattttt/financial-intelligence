@@ -27,7 +27,10 @@ from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
 from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
-from finintel.ml.supervised.explain import explain_distress
+from finintel.ml.supervised.explain import (
+    explain_distress,
+    export_global_feature_importance,
+)
 from finintel.ml.supervised.target import resolve_target_mode
 from finintel.ml.supervised.temporal_split import (
     attach_pit_sector_z_features,
@@ -635,8 +638,15 @@ def build_model_card_payload(
     precomputed_as_of_scored: pl.DataFrame | None = None,
     artifact_sha256: str | None = None,
     walk_forward_n_bootstrap: int = 1000,
+    reference_frame: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
+    if reference_frame is None:
+        raise ContractViolationError(
+            "build_model_card_payload requires reference_frame: the "
+            "evaluation (test) fold the global feature importance is "
+            "computed on — pass splits['test'] from the caller."
+        )
     resolved_sha = artifact_sha256 or _compute_training_artifact_sha256(training)
     wf_raw = run_expanding_walk_forward_evaluation(
         facts,
@@ -706,6 +716,15 @@ def build_model_card_payload(
         "Dữ liệu BCTC lịch sử từ FHSC hiện lưu ở revision_no = 1 (chưa có chuỗi tái lập kiểm toán trước năm 2026).",
     ]
 
+    # T3.3 (B-11): global booster gain + exact TreeSHAP importance, computed
+    # on the evaluation (test) fold — the same frame class
+    # explain_global_importance is called with elsewhere. The payload is
+    # serialized whole into model_card_json by build_model_card_meta_table,
+    # so the key flows into model_card_meta automatically.
+    global_feature_importance = export_global_feature_importance(
+        training, reference_frame
+    )
+
     return {
         "schema_version": MODEL_CARD_SCHEMA_VERSION,
         "run_id": run_id,
@@ -731,6 +750,7 @@ def build_model_card_payload(
         },
         "f2_thresholds": {k: float(v) for k, v in training.f2_thresholds.items()},
         "walk_forward": walk_forward,
+        "global_feature_importance": global_feature_importance,
         "risk_tier_reliability": risk_tier_reliability,
         "taxonomy_drift_psi": taxonomy_drift_psi,
         "tt99_mrm_gate": psi_raw.get("tt99_mrm_gate"),
@@ -1194,6 +1214,7 @@ def build_ml_artifacts(
             precomputed_as_of_scored=classical_as_of,
             artifact_sha256=artifact_sha256,
             walk_forward_n_bootstrap=walk_forward_n_bootstrap,
+            reference_frame=splits["test"],
         )
         model_card_meta = build_model_card_meta_table(model_card)
     return MLArtifacts(

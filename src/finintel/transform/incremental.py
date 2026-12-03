@@ -1314,6 +1314,9 @@ def _train_ml_with_bundle(
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
         precomputed_as_of_scored=classical_as_of,
         artifact_sha256=artifact_sha256,
+        # T3.3 (B-11): same reference frame as the build_ml_artifacts path —
+        # the evaluation (test) fold. Required by build_model_card_payload.
+        reference_frame=splits["test"],
     )
     model_card_meta = build_model_card_meta_table(model_card)
     bundle = PersistedMLArtifactBundle(

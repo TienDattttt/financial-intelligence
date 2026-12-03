@@ -414,6 +414,59 @@ def test_build_ml_artifacts_direct_emits_model_card_and_meta() -> None:
     assert artifacts.model_card_meta.height == 1
 
 
+def test_model_card_persists_global_booster_gain_and_treeshap() -> None:
+    """T3.3 (B-11): model_card persists global booster gain + exact TreeSHAP
+    importance for the full 23-feature contract, and the meta-table JSON
+    carries the same payload (serialized whole by build_model_card_meta_table)."""
+    from finintel.ml.supervised.train import BASE_FEATURES
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    artifacts = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=date(2026, 8, 15),
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        run_id="t33_gfi_run",
+        walk_forward_n_bootstrap=60,
+    )
+    assert artifacts.model_card is not None
+    assert artifacts.model_card_meta is not None
+    gfi = artifacts.model_card["global_feature_importance"]
+    features = gfi["features"]
+    assert len(features) == 23
+    assert len(features) == len(BASE_FEATURES) == len(SECTOR_ADJUSTED_FEATURES)
+    assert {entry["feature"] for entry in features} == set(SECTOR_ADJUSTED_FEATURES)
+    assert not any(entry["feature"].endswith("_missing") for entry in features)
+    for entry in features:
+        assert {
+            "feature",
+            "gain_share",
+            "split_share",
+            "mean_abs_shap",
+            "tree_coverage",
+        } <= set(entry)
+        assert entry["gain_share"] >= 0.0
+        assert entry["split_share"] >= 0.0
+        assert entry["mean_abs_shap"] >= 0.0
+        assert entry["tree_coverage"] >= 0.0
+    assert sum(entry["gain_share"] for entry in features) == pytest.approx(1.0)
+    assert sum(entry["split_share"] for entry in features) == pytest.approx(1.0)
+    assert gfi["total_splits"] > 0
+    meta_json = json.loads(artifacts.model_card_meta["model_card_json"][0])
+    meta_features = meta_json["global_feature_importance"]["features"]
+    assert len(meta_features) == 23
+    assert {entry["feature"] for entry in meta_features} == set(
+        SECTOR_ADJUSTED_FEATURES
+    )
+
+
 def test_ml08_scores_schema_includes_run_id() -> None:
     """T0.2: ML_SCORES_SCHEMA carries run_id and build_ml_artifacts stamps it on every scored row."""
     assert "run_id" in ML_SCORES_SCHEMA.names()
