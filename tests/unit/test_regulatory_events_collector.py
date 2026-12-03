@@ -1677,3 +1677,260 @@ def test_export_stratified_validation_sample_rejects_indivisible_n_samples() -> 
         export_stratified_validation_sample(cands, n_samples=241, seed=42)
     guard = export_stratified_validation_sample(cands, n_samples=240, seed=42)
     assert guard.height == 240
+
+
+# ---------------------------------------------------------------------------
+# T4.5: Dual-Agent Annotation + Cohen's κ for T1.4 (Gilardi et al. 2023 PNAS)
+# Each test below was written BEFORE its production code and watched FAIL
+# (RED) — see task-T4.5-report.md for the per-test RED evidence.
+# ---------------------------------------------------------------------------
+
+_T45_HEADLINES: dict[str, str] = {
+    "ANNOT-001": "Quyết định đưa cổ phiếu vào diện kiểm soát",
+    "ANNOT-002": "Quyết định đưa cổ phiếu vào diện hạn chế giao dịch",
+    "ANNOT-003": "Thông báo về việc đưa cổ phiếu vào diện kiểm soát",
+    "ANNOT-004": "Quyết định đình chỉ giao dịch cổ phiếu",
+    "ANNOT-005": "Quyết định đưa cổ phiếu ra khỏi diện bị kiểm soát",
+    "ANNOT-006": "Quyết định đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch",
+    "ANNOT-007": "Thông báo về việc duy trì diện cảnh báo đối với cổ phiếu",
+    "ANNOT-008": "Quyết định hủy niêm yết bắt buộc cổ phiếu",
+    "ANNOT-009": "Quyết định chuyển cổ phiếu sang diện bị kiểm soát",
+    "ANNOT-010": "Báo cáo biện pháp khắc phục tình trạng chứng khoán bị kiểm soát",
+}
+
+_T45_ANNOTATOR_SCHEMA = pl.Schema(
+    {
+        "row_id": pl.String,
+        "ticker": pl.String,
+        "event_date": pl.Date,
+        "raw_headline": pl.String,
+        "gold_kind": pl.String,
+        "gold_event_type": pl.String,
+        "gold_is_continuation": pl.Boolean,
+        "confidence": pl.String,
+    }
+)
+
+
+def _t45_annotator_frame(
+    labels: list[tuple[str, str, str, bool, str]],
+) -> pl.DataFrame:
+    """Build one annotator's labeled frame from (row_id, kind, event_type,
+    is_continuation, confidence) tuples (prompt 06 columns)."""
+    rows = [
+        {
+            "row_id": row_id,
+            "ticker": "ABC",
+            "event_date": date(2024, 4, 1),
+            "raw_headline": _T45_HEADLINES[row_id],
+            "gold_kind": kind,
+            "gold_event_type": event_type,
+            "gold_is_continuation": is_continuation,
+            "confidence": confidence,
+        }
+        for row_id, kind, event_type, is_continuation, confidence in labels
+    ]
+    return pl.DataFrame(rows, schema=_T45_ANNOTATOR_SCHEMA)
+
+
+def _t45_agreement_module() -> tuple[object, object]:
+    from scripts.audit_regulatory_classifier import (
+        compute_inter_annotator_agreement,
+        export_blinded_annotator_frame,
+    )
+
+    return compute_inter_annotator_agreement, export_blinded_annotator_frame
+
+
+def test_dual_annotator_cohen_kappa_and_disagreement_filter(tmp_path: Path) -> None:
+    """T4.5 Step 1: κ matches sklearn to 1e-9; filter keeps exactly A≠B + LOW rows.
+
+    10-row hand-built fixture. Kind agreement 8/10, type agreement 7/10,
+    exact (kind, event_type, is_continuation) agreement 7/10. Disagreements:
+    ANNOT-003 (kind+type+continuation), ANNOT-006 (kind+type, B LOW),
+    ANNOT-009 (type only), ANNOT-010 (labels agree, B LOW — LOW-only row).
+    """
+    compute_inter_annotator_agreement, export_blinded_annotator_frame = (
+        _t45_agreement_module()
+    )
+    labels_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ("ANNOT-003", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-004", "EVENT", "SUSPENSION", False, "HIGH"),
+        ("ANNOT-005", "RESOLUTION", "CONTROL", False, "HIGH"),
+        ("ANNOT-006", "RESOLUTION", "TRADING_RESTRICTION", False, "HIGH"),
+        ("ANNOT-007", "NONE", "NONE", False, "HIGH"),
+        ("ANNOT-008", "EVENT", "FORCED_DELISTING", False, "HIGH"),
+        ("ANNOT-009", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-010", "NONE", "NONE", False, "HIGH"),
+    ]
+    labels_b = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ("ANNOT-003", "RESOLUTION", "SUSPENSION", True, "HIGH"),
+        ("ANNOT-004", "EVENT", "SUSPENSION", False, "HIGH"),
+        ("ANNOT-005", "RESOLUTION", "CONTROL", False, "HIGH"),
+        ("ANNOT-006", "EVENT", "CONTROL", False, "LOW"),
+        ("ANNOT-007", "NONE", "NONE", False, "HIGH"),
+        ("ANNOT-008", "EVENT", "FORCED_DELISTING", False, "HIGH"),
+        ("ANNOT-009", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ("ANNOT-010", "NONE", "NONE", False, "LOW"),
+    ]
+    df_a = _t45_annotator_frame(labels_a)
+    df_b = _t45_annotator_frame(labels_b)
+
+    # (a) Cohen's κ matches sklearn to 1e-9 on both dimensions.
+    from sklearn.metrics import cohen_kappa_score
+
+    kinds_a = [label[1] for label in labels_a]
+    kinds_b = [label[1] for label in labels_b]
+    types_a = [label[2] for label in labels_a]
+    types_b = [label[2] for label in labels_b]
+    output = tmp_path / "disagreements_for_human_review.csv"
+    result = compute_inter_annotator_agreement(df_a, df_b, output_path=output)
+    assert result["cohen_kappa_kind"] == pytest.approx(
+        cohen_kappa_score(kinds_a, kinds_b), abs=1e-9
+    )
+    assert result["cohen_kappa_event_type"] == pytest.approx(
+        cohen_kappa_score(types_a, types_b), abs=1e-9
+    )
+    assert result["total_rows"] == 10
+    assert result["exact_agreement_rate"] == pytest.approx(7 / 10)
+    assert result["disagreement_count"] == 4
+
+    # (b) The disagreement CSV keeps exactly the A≠B rows + LOW-confidence rows.
+    assert output.is_file()
+    disagreements = pl.read_csv(output)
+    assert disagreements.height == 4
+    assert disagreements["row_id"].to_list() == [
+        "ANNOT-003",
+        "ANNOT-006",
+        "ANNOT-009",
+        "ANNOT-010",
+    ]
+    reasons = dict(
+        zip(
+            disagreements["row_id"].to_list(),
+            disagreements["disagreement_reason"].to_list(),
+            strict=True,
+        )
+    )
+    assert "kind" in reasons["ANNOT-003"] and "event_type" in reasons["ANNOT-003"]
+    assert "is_continuation" in reasons["ANNOT-003"]
+    assert "kind" in reasons["ANNOT-006"] and "low_confidence_b" in reasons["ANNOT-006"]
+    assert reasons["ANNOT-009"] == "event_type"
+    assert reasons["ANNOT-010"] == "low_confidence_b"
+    assert "predicted_kind" not in disagreements.columns
+    assert "predicted_event_type" not in disagreements.columns
+
+    # (c) The annotator export carries no classifier prediction columns (leak test).
+    sample_with_predictions = pl.DataFrame(
+        {
+            "row_id": ["CONTROL-001"],
+            "ticker": ["ABC"],
+            "event_date": [date(2024, 4, 1)],
+            "raw_headline": ["Quyết định đưa cổ phiếu vào diện kiểm soát"],
+            "stratum": ["CONTROL"],
+            "predicted_kind": ["EVENT"],
+            "predicted_event_type": ["CONTROL"],
+            "predicted_is_continuation": [False],
+            "source_provider": ["vietcap_iq"],
+        }
+    )
+    blinded = export_blinded_annotator_frame(sample_with_predictions)
+    assert blinded.columns == ["row_id", "ticker", "event_date", "raw_headline"]
+    assert "predicted_kind" not in blinded.columns
+    assert "predicted_event_type" not in blinded.columns
+
+
+def test_compute_inter_annotator_agreement_rejects_bad_input() -> None:
+    """T4.5: duplicate row_ids, mismatched row sets, empty frames, bad labels,
+    headline mismatch, and leaked prediction columns all fail closed."""
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    base_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    base_b = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    df_a = _t45_annotator_frame(base_a)
+    df_b = _t45_annotator_frame(base_b)
+
+    duplicate_b = pl.concat([df_b, df_b.slice(0, 1)], how="vertical")
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, duplicate_b)
+    missing_row_b = df_b.slice(0, 1)
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, missing_row_b)
+    empty = df_a.clear()
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(empty, empty)
+    bad_kind_b = _t45_annotator_frame(
+        [
+            ("ANNOT-001", "WARNING", "CONTROL", False, "HIGH"),
+            ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ]
+    )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, bad_kind_b)
+    none_mismatch_b = _t45_annotator_frame(
+        [
+            ("ANNOT-001", "EVENT", "NONE", False, "HIGH"),
+            ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ]
+    )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, none_mismatch_b)
+    medium_conf_b = _t45_annotator_frame(
+        [
+            ("ANNOT-001", "EVENT", "CONTROL", False, "MEDIUM"),
+            ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+        ]
+    )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, medium_conf_b)
+    headline_mismatch_b = _t45_annotator_frame(base_b).with_columns(
+        pl.when(pl.col("row_id") == "ANNOT-001")
+        .then(pl.lit("Tiêu đề khác"))
+        .otherwise(pl.col("raw_headline"))
+        .alias("raw_headline")
+    )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, headline_mismatch_b)
+    leaked_a = df_a.with_columns(
+        pl.lit("EVENT").alias("predicted_kind"),
+        pl.lit("CONTROL").alias("predicted_event_type"),
+    )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(leaked_a, df_b)
+
+
+def test_cohen_kappa_single_category_perfect_agreement_is_one(
+    tmp_path: Path,
+) -> None:
+    """T4.5: degenerate single-category perfect agreement defines κ = 1.0.
+
+    sklearn returns nan here (expected agreement is 1, so κ is 0/0 — verified
+    live in this turn); the implementation defines 1.0 for perfect agreement
+    instead of propagating nan into the T1.4 report.
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    labels = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-003", "EVENT", "CONTROL", False, "HIGH"),
+    ]
+    output = tmp_path / "disagreements_for_human_review.csv"
+    result = compute_inter_annotator_agreement(
+        _t45_annotator_frame(labels),
+        _t45_annotator_frame(labels),
+        output_path=output,
+    )
+    assert result["cohen_kappa_kind"] == pytest.approx(1.0)
+    assert result["cohen_kappa_event_type"] == pytest.approx(1.0)
+    assert result["exact_agreement_rate"] == pytest.approx(1.0)
+    assert result["disagreement_count"] == 0
+    assert pl.read_csv(output).height == 0
