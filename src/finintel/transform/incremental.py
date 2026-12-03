@@ -1403,11 +1403,8 @@ def _score_ml_with_bundle(
         else "IN_SAMPLE_TRAIN"
         for pend in eligible["period_end_date"].cast(pl.Date).to_list()
     ]
-    refresh_tt99_mrm_gate(
-        artifact.training,
-        eligible,
-        features=tuple(artifact.training.preprocessor.features),
-    )
+    # Universe-level MRM gate: refresh only on a full-universe retrain, never
+    # on a dirty-issuer subset (too few TT99 samples would degrade it).
     unsupervised_out = artifact.archetypes.transform(eligible)
     supervised_out = score_distress_model(
         artifact.training, eligible, model_role=role_values

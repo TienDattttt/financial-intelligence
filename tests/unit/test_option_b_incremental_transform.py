@@ -1788,3 +1788,103 @@ def test_incremental_score_preserves_simulated_walk_forward_history(
             after[filing_id]["calibrated_distress_prob"]
             == (simulated_before[filing_id]["calibrated_distress_prob"])
         )
+
+
+def test_incremental_score_subset_does_not_mutate_bundle_tt99_gate(
+    tmp_path: Path,
+) -> None:
+    """T0.4: scoring 1 dirty issuer must NOT degrade a READY_FOR_GA universe gate.
+
+    Setup: a real retrain bundle on the ml08 real-shape fixture. Its
+    artifact.training.tt99_mrm_gate is set to a real READY_FOR_GA evaluation
+    (evaluate_tt99_mrm_gate with 200 TT99 samples, per-feature PSI/delta
+    0.01) standing in for the universe-level gate a full-universe retrain
+    produces. The fixture retrain itself only reaches DRIFT_BREACH (38 TT99
+    samples, max PSI 1.13), so the gate is arranged as input state of the
+    artifact under test -- never mocked: the function under test is
+    _score_ml_with_bundle and the gate dict is its input.
+    """
+    from finintel.ml.mrm_tt99 import evaluate_tt99_mrm_gate
+    from finintel.transform.incremental import _score_ml_with_bundle
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t04_retrain"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    artifact = bundle.ml_artifact_payload
+    assert artifact is not None
+
+    # Universe-level gate: a real evaluation that yields READY_FOR_GA.
+    features = tuple(artifact.training.preprocessor.features)
+    universe_gate = evaluate_tt99_mrm_gate(
+        tt99_sample_count=200,
+        feature_psi={f: 0.01 for f in features},
+        missing_rate_delta={f: 0.01 for f in features},
+    ).to_dict()
+    assert universe_gate["verdict"] == "READY_FOR_GA"
+    assert universe_gate["shadow_mode_active"] is False
+    artifact.training.tt99_mrm_gate.clear()
+    artifact.training.tt99_mrm_gate.update(universe_gate)
+    gate_before = dict(artifact.training.tt99_mrm_gate)
+
+    # ml_scores carries no taxonomy_version column; recover it by joining
+    # fixture facts on filing_id, then take the first issuer with scored
+    # TT99 quarters.
+    tax_lookup = facts.select("filing_id", "taxonomy_version").unique()
+    tt99_issuers = (
+        bundle.ml_scores.join(tax_lookup, on="filing_id", how="left")
+        .filter(pl.col("taxonomy_version") == "VAS_TT99_2025")
+        .select("issuer_id")
+        .unique()
+        .sort("issuer_id")
+        .to_series()
+        .to_list()
+    )
+    assert tt99_issuers
+    issuer = tt99_issuers[0]
+
+    scored = _score_ml_with_bundle(
+        facts.filter(pl.col("issuer_id") == issuer),
+        issuers,
+        as_of=as_of,
+        artifact=artifact,
+        financial_ratios=bundle.financial_ratios,
+        industry_benchmarks=bundle.industry_benchmarks,
+    )
+
+    # The universe gate must survive the 1-issuer rescore untouched.
+    assert artifact.training.tt99_mrm_gate == gate_before
+    assert artifact.training.tt99_mrm_gate["verdict"] == "READY_FOR_GA"
+
+    tt99_scored = scored.join(tax_lookup, on="filing_id", how="left").filter(
+        pl.col("taxonomy_version") == "VAS_TT99_2025"
+    )
+    assert tt99_scored.height >= 1
+    assert (
+        tt99_scored["pd_display_suppressed"].to_list() == [False] * tt99_scored.height
+    )
+    assert tt99_scored["calibrated_distress_prob"].is_not_null().all()
