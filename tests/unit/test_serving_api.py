@@ -191,6 +191,88 @@ def test_model_card_response_preserves_global_feature_importance_and_legacy_defa
     assert legacy_parsed.global_feature_importance is None
 
 
+def test_model_card_response_preserves_model_selection_decision_and_ml_score_flag(
+    ml08_ducklake_root: tuple[Path, str, str],
+) -> None:
+    """T3.4 (B-09): ModelCardResponse validates & preserves model_selection_decision
+    (defaulting to None for legacy snapshots), rejects corrupt CIs, and MLScoreItem
+    preserves active_regulatory_distress (defaulting to None for legacy snapshots)."""
+    from pydantic import ValidationError
+
+    from finintel.serving.queries import DashboardQueryService
+    from finintel.serving.schemas import MLScoreItem, ModelSelectionDecisionItem
+
+    data_root, snapshot_id, _ = ml08_ducklake_root
+    repo = ParquetRepository(data_root=data_root, backend="ducklake")
+    card_payload = DashboardQueryService(repo).get_model_card()
+
+    parsed = ModelCardResponse(snapshot_id=snapshot_id, **card_payload)
+    assert isinstance(parsed.model_selection_decision, ModelSelectionDecisionItem)
+    assert parsed.model_selection_decision.status in {
+        "XGB_WINS",
+        "LOGIT_WINS",
+        "STATISTICAL_TIE",
+        "INSUFFICIENT_EVIDENCE",
+    }
+    assert parsed.model_selection_decision.selected_model in {
+        "XGBoost",
+        "Baseline_2_Logit",
+    }
+    assert parsed.model_selection_decision.baseline_challenger == "Baseline_2_Logit"
+    assert parsed.model_selection_decision.min_practical_delta == pytest.approx(0.01)
+    assert parsed.model_selection_decision.rationale.strip()
+
+    # Live HTTP route preserves model_selection_decision end-to-end
+    with live_api(data_root, backend="ducklake") as client:
+        resp = client.get("/api/v2/meta/model-card")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "model_selection_decision" in body
+        assert body["model_selection_decision"]["status"] == (
+            parsed.model_selection_decision.status
+        )
+
+    # Backward-compatible with legacy snapshots lacking model_selection_decision
+    legacy_payload = {
+        k: v for k, v in card_payload.items() if k != "model_selection_decision"
+    }
+    legacy_parsed = ModelCardResponse(snapshot_id=snapshot_id, **legacy_payload)
+    assert legacy_parsed.model_selection_decision is None
+
+    # Corrupt inverted CI rejected by ModelSelectionDecisionItem
+    with pytest.raises(ValidationError):
+        ModelSelectionDecisionItem(
+            status="XGB_WINS",
+            selected_model="XGBoost",
+            baseline_challenger="Baseline_2_Logit",
+            min_practical_delta=0.01,
+            delta_pr_auc_point=0.03,
+            delta_pr_auc_ci95=[0.05, 0.01],
+            p_value_two_sided=0.02,
+            tie_break_metrics={},
+            rationale="inverted bounds",
+        )
+
+    # MLScoreItem preserves active_regulatory_distress and defaults to None for legacy rows
+    score_active = MLScoreItem(
+        issuer_id="HBC",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        filing_id="FIL_HBC_2025Q1",
+        active_regulatory_distress=True,
+    )
+    assert score_active.active_regulatory_distress is True
+    score_legacy = MLScoreItem(
+        issuer_id="FPT",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        filing_id="FIL_FPT_2025Q1",
+    )
+    assert score_legacy.active_regulatory_distress is None
+
+
 def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> None:
     """Snapshots without model_card_meta.parquet return 404 cleanly without reading data/metadata/."""
     from finintel.analytics.tables import build_analytics_tables

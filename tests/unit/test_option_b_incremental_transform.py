@@ -1888,3 +1888,185 @@ def test_incremental_score_subset_does_not_mutate_bundle_tt99_gate(
         tt99_scored["pd_display_suppressed"].to_list() == [False] * tt99_scored.height
     )
     assert tt99_scored["calibrated_distress_prob"].is_not_null().all()
+
+
+def test_incremental_transform_active_regulatory_distress_parity_across_paths(
+    tmp_path: Path,
+) -> None:
+    """T3.4: active_regulatory_distress is populated consistently across disabled,
+    classical-only fallback, retrain (_train_ml_with_bundle), and incremental_score
+    (_score_ml_with_bundle) paths, defaulting to None when regulatory_events is None."""
+    from finintel.transform.incremental import (
+        _score_ml_classical_fallback,
+        _score_ml_with_bundle,
+        write_ml_artifact_bundle,
+    )
+    from tests.real_financial import SOURCE
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t34_inc_retrain"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    # 1. Retrain via _train_ml_with_bundle populates both active_regulatory_distress
+    #    and model_card["model_selection_decision"]
+    retrain_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    assert retrain_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    assert (
+        int(retrain_bundle.ml_scores["active_regulatory_distress"].eq(True).sum()) > 0
+    )
+    assert (
+        int(retrain_bundle.ml_scores["active_regulatory_distress"].eq(False).sum()) > 0
+    )
+    assert retrain_bundle.ml_artifact_payload is not None
+    assert retrain_bundle.ml_artifact_payload.model_card is not None
+    assert "model_selection_decision" in retrain_bundle.ml_artifact_payload.model_card
+    write_ml_artifact_bundle(model_dir, retrain_bundle.ml_artifact_payload)
+    write_transform_state(
+        state_path, retrain_bundle.next_transform_state, snapshot_id="snap_t34_1"
+    )
+
+    # 2. Classical-only fallback on identical clean_facts matches retrain 100%,
+    #    and defaults to all-None Boolean when regulatory_events is None
+    classical_with_reg = _score_ml_classical_fallback(
+        retrain_bundle.clean_facts,
+        issuers,
+        as_of=as_of,
+        regulatory_events=regulatory_events,
+    )
+    assert classical_with_reg.schema == ML_SCORES_SCHEMA
+    assert classical_with_reg.height == retrain_bundle.ml_scores.height
+    assert (
+        retrain_bundle.ml_scores["active_regulatory_distress"].to_list()
+        == classical_with_reg["active_regulatory_distress"].to_list()
+    )
+
+    classical_no_reg = _score_ml_classical_fallback(
+        retrain_bundle.clean_facts, issuers, as_of=as_of, regulatory_events=None
+    )
+    assert classical_no_reg.schema == ML_SCORES_SCHEMA
+    assert (
+        classical_no_reg["active_regulatory_distress"].null_count()
+        == classical_no_reg.height
+    )
+
+    # 3. Direct _score_ml_with_bundle with and without regulatory_events
+    distressed_issuers = (
+        retrain_bundle.ml_scores.filter(pl.col("active_regulatory_distress").eq(True))[
+            "issuer_id"
+        ]
+        .unique()
+        .sort()
+        .to_list()
+    )
+    assert distressed_issuers
+    target_issuer = distressed_issuers[0]
+
+    scored_with_reg = _score_ml_with_bundle(
+        retrain_bundle.clean_facts.filter(pl.col("issuer_id") == target_issuer),
+        issuers,
+        as_of=as_of,
+        artifact=retrain_bundle.ml_artifact_payload,
+        financial_ratios=retrain_bundle.financial_ratios,
+        industry_benchmarks=retrain_bundle.industry_benchmarks,
+        regulatory_events=regulatory_events,
+    )
+    expected_issuer_flags = retrain_bundle.ml_scores.filter(
+        pl.col("issuer_id") == target_issuer
+    )["active_regulatory_distress"].to_list()
+    assert scored_with_reg["active_regulatory_distress"].to_list() == expected_issuer_flags
+
+    scored_without_reg = _score_ml_with_bundle(
+        retrain_bundle.clean_facts.filter(pl.col("issuer_id") == target_issuer),
+        issuers,
+        as_of=as_of,
+        artifact=retrain_bundle.ml_artifact_payload,
+        financial_ratios=retrain_bundle.financial_ratios,
+        industry_benchmarks=retrain_bundle.industry_benchmarks,
+        regulatory_events=None,
+    )
+    assert (
+        scored_without_reg["active_regulatory_distress"].null_count()
+        == scored_without_reg.height
+    )
+
+    # 4. End-to-end incremental_score with a new quarter for FPT + regulatory_events
+    new_quarter = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(
+            (pl.col("issuer_id") == "FPT")
+            & (pl.col("period_end_date") == date(2026, 9, 30))
+        )
+        .collect()
+    )
+    assert new_quarter.height > 0
+    facts_v2 = canonicalize_financial_facts(
+        pl.concat(
+            [facts, canonicalize_financial_facts(new_quarter).select(facts.columns)]
+        )
+    )
+    inc_bundle = run_incremental_analytics_transform(
+        facts_v2,
+        issuers,
+        as_of=date(2026, 11, 1),
+        run_id="t34_inc_score",
+        previous_ratios=retrain_bundle.financial_ratios,
+        previous_benchmarks=retrain_bundle.industry_benchmarks,
+        previous_red_flags=retrain_bundle.accounting_red_flags,
+        previous_ml_scores=retrain_bundle.ml_scores,
+        previous_model_card_meta=retrain_bundle.model_card_meta,
+        previous_snapshot_id="snap_t34_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=regulatory_events,
+        ),
+        persist_state=False,
+    )
+    assert inc_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    fpt_new_row = inc_bundle.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT")
+        & (pl.col("period_end_date") == date(2026, 9, 30))
+    )
+    assert fpt_new_row.height >= 1
+    assert fpt_new_row["active_regulatory_distress"].to_list() == [
+        False
+    ] * fpt_new_row.height
+    # Clean distressed issuer flags preserved intact across incremental_score
+    assert (
+        int(
+            inc_bundle.ml_scores.filter(pl.col("issuer_id") == target_issuer)[
+                "active_regulatory_distress"
+            ]
+            .eq(True)
+            .sum()
+        )
+        > 0
+    )

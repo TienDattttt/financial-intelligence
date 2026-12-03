@@ -5091,3 +5091,410 @@ def test_fold_emits_unique_issuers_and_ci() -> None:
         assert entry["ci95"]["pr_auc"] is not None, model_name
         lo, hi = entry["ci95"]["pr_auc"]
         assert 0.0 <= lo <= hi <= 1.0, model_name
+
+
+def test_select_champion_model_all_branches_and_fail_closed() -> None:
+    """T3.4 (B-09): select_champion_model covers XGB_WINS, LOGIT_WINS,
+    STATISTICAL_TIE (CI includes 0 + below practical delta + all 3 tie-break
+    sub-cases), INSUFFICIENT_EVIDENCE, and fail-closed validation guards."""
+    import finintel.ml as ml_pkg
+    from finintel.ml.supervised.train import (
+        PAIRED_DELTA_PRACTICAL_MIN,
+        select_champion_model,
+    )
+
+    assert PAIRED_DELTA_PRACTICAL_MIN == pytest.approx(0.01)
+    assert ml_pkg.select_champion_model is select_champion_model
+
+    def _wf_report(
+        *,
+        delta_pr: float | None,
+        ci_pr: list[float] | None,
+        p_pr: float | None = 0.02,
+        delta_roc: float | None = 0.02,
+        xgb_f2: float | None = 0.35,
+        logit_f2: float | None = 0.30,
+    ) -> dict[str, Any]:
+        return {
+            "paired_oos_comparisons": {
+                "XGBoost_vs_Logit": {
+                    "delta_point": {"pr_auc": delta_pr, "roc_auc": delta_roc},
+                    "delta_ci95": {"pr_auc": ci_pr},
+                    "p_value_two_sided": {"pr_auc": p_pr},
+                }
+            },
+            "pooled_oos_cluster_bootstrap": {
+                "XGBoost": {"point": {"f2_score": xgb_f2}},
+                "Baseline_2_Logit": {"point": {"f2_score": logit_f2}},
+            },
+        }
+
+    expected_keys = {
+        "status",
+        "selected_model",
+        "baseline_challenger",
+        "min_practical_delta",
+        "delta_pr_auc_point",
+        "delta_pr_auc_ci95",
+        "p_value_two_sided",
+        "tie_break_metrics",
+        "rationale",
+    }
+
+    # 1. XGB_WINS: lo > 0.0 and delta >= min_practical_delta
+    xgb_win = select_champion_model(
+        _wf_report(delta_pr=0.045, ci_pr=[0.012, 0.078], p_pr=0.004)
+    )
+    assert set(xgb_win) == expected_keys
+    assert xgb_win["status"] == "XGB_WINS"
+    assert xgb_win["selected_model"] == "XGBoost"
+    assert xgb_win["baseline_challenger"] == "Baseline_2_Logit"
+    assert xgb_win["min_practical_delta"] == pytest.approx(0.01)
+    assert xgb_win["delta_pr_auc_point"] == pytest.approx(0.045)
+    assert xgb_win["delta_pr_auc_ci95"] == pytest.approx([0.012, 0.078])
+    assert xgb_win["p_value_two_sided"] == pytest.approx(0.004)
+    assert xgb_win["rationale"]
+
+    # 2. LOGIT_WINS: hi < 0.0 and delta <= -min_practical_delta
+    logit_win = select_champion_model(
+        _wf_report(delta_pr=-0.032, ci_pr=[-0.060, -0.005], p_pr=0.014)
+    )
+    assert set(logit_win) == expected_keys
+    assert logit_win["status"] == "LOGIT_WINS"
+    assert logit_win["selected_model"] == "Baseline_2_Logit"
+    assert logit_win["delta_pr_auc_point"] == pytest.approx(-0.032)
+    assert logit_win["delta_pr_auc_ci95"] == pytest.approx([-0.060, -0.005])
+    assert "Baseline_2_Logit" in logit_win["rationale"]
+
+    # 3a. STATISTICAL_TIE (CI includes 0.0) -> tie-break favors XGBoost (ROC > 0, F2 >= 0)
+    tie_xgb = select_champion_model(
+        _wf_report(
+            delta_pr=0.015,
+            ci_pr=[-0.010, 0.040],
+            p_pr=0.22,
+            delta_roc=0.018,
+            xgb_f2=0.36,
+            logit_f2=0.31,
+        )
+    )
+    assert tie_xgb["status"] == "STATISTICAL_TIE"
+    assert tie_xgb["selected_model"] == "XGBoost"
+    assert tie_xgb["tie_break_metrics"]["delta_roc_auc_point"] == pytest.approx(0.018)
+    assert tie_xgb["tie_break_metrics"]["xgb_f2"] == pytest.approx(0.36)
+    assert tie_xgb["tie_break_metrics"]["logit_f2"] == pytest.approx(0.31)
+    assert tie_xgb["tie_break_metrics"]["delta_f2"] == pytest.approx(0.05)
+    assert (
+        tie_xgb["tie_break_metrics"]["explainability_advantage"]
+        == "XGBoost_exact_TreeSHAP_vs_Logit_linear"
+    )
+    assert "0" in tie_xgb["rationale"]
+
+    # 3b. STATISTICAL_TIE -> tie-break favors XGBoost even when F2 is unavailable (delta_f2 is None)
+    tie_xgb_no_f2 = select_champion_model(
+        _wf_report(
+            delta_pr=0.004,
+            ci_pr=[-0.020, 0.028],
+            delta_roc=0.010,
+            xgb_f2=None,
+            logit_f2=0.30,
+        )
+    )
+    assert tie_xgb_no_f2["status"] == "STATISTICAL_TIE"
+    assert tie_xgb_no_f2["selected_model"] == "XGBoost"
+    assert tie_xgb_no_f2["tie_break_metrics"]["delta_f2"] is None
+
+    # 3c. STATISTICAL_TIE -> tie-break favors Baseline_2_Logit when BOTH ROC < 0 and F2 < 0
+    tie_logit = select_champion_model(
+        _wf_report(
+            delta_pr=-0.008,
+            ci_pr=[-0.030, 0.012],
+            delta_roc=-0.015,
+            xgb_f2=0.28,
+            logit_f2=0.33,
+        )
+    )
+    assert tie_logit["status"] == "STATISTICAL_TIE"
+    assert tie_logit["selected_model"] == "Baseline_2_Logit"
+    assert tie_logit["tie_break_metrics"]["delta_roc_auc_point"] == pytest.approx(
+        -0.015
+    )
+    assert tie_logit["tie_break_metrics"]["delta_f2"] == pytest.approx(-0.05)
+
+    # 3d. STATISTICAL_TIE -> mixed secondary metrics retain incumbent XGBoost (Ask-First Spec V1 §7)
+    tie_mixed = select_champion_model(
+        _wf_report(
+            delta_pr=-0.002,
+            ci_pr=[-0.020, 0.016],
+            delta_roc=-0.010,
+            xgb_f2=0.34,
+            logit_f2=0.30,
+        )
+    )
+    assert tie_mixed["status"] == "STATISTICAL_TIE"
+    assert tie_mixed["selected_model"] == "XGBoost"
+    assert "TreeSHAP" in tie_mixed["rationale"]
+
+    # 3e. STATISTICAL_TIE when CI strictly > 0.0 but |delta| < min_practical_delta
+    tie_practical = select_champion_model(
+        _wf_report(
+            delta_pr=0.006,
+            ci_pr=[0.001, 0.009],
+            p_pr=0.01,
+            delta_roc=0.005,
+            xgb_f2=0.35,
+            logit_f2=0.35,
+        )
+    )
+    assert tie_practical["status"] == "STATISTICAL_TIE"
+    assert tie_practical["selected_model"] == "XGBoost"
+    assert "practical" in tie_practical["rationale"].lower()
+
+    # Custom min_practical_delta threshold shifts an otherwise winning delta into a tie.
+    tie_custom = select_champion_model(
+        _wf_report(delta_pr=0.03, ci_pr=[0.01, 0.05]),
+        min_practical_delta=0.05,
+    )
+    assert tie_custom["status"] == "STATISTICAL_TIE"
+    assert tie_custom["min_practical_delta"] == pytest.approx(0.05)
+
+    # 4. INSUFFICIENT_EVIDENCE: missing paired section, missing CI, or non-finite values
+    for bad_report in (
+        {},
+        {"paired_oos_comparisons": {}},
+        _wf_report(delta_pr=None, ci_pr=[0.01, 0.05]),
+        _wf_report(delta_pr=0.02, ci_pr=None),
+        _wf_report(delta_pr=float("nan"), ci_pr=[0.01, 0.05]),
+        _wf_report(delta_pr=0.02, ci_pr=[0.01, float("inf")]),
+    ):
+        insuff = select_champion_model(bad_report)
+        assert set(insuff) == expected_keys
+        assert insuff["status"] == "INSUFFICIENT_EVIDENCE"
+        assert insuff["selected_model"] == "XGBoost"
+        assert insuff["baseline_challenger"] == "Baseline_2_Logit"
+        assert insuff["delta_pr_auc_point"] is None
+        assert insuff["delta_pr_auc_ci95"] is None
+        assert insuff["p_value_two_sided"] is None
+        assert insuff["tie_break_metrics"] == {}
+        assert insuff["rationale"]
+
+    # 5. Fail-closed guards: negative / non-finite / bool min_practical_delta, or inverted CI
+    for bad_delta in (-0.01, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ContractViolationError):
+            select_champion_model(
+                _wf_report(delta_pr=0.04, ci_pr=[0.01, 0.07]),
+                min_practical_delta=bad_delta,
+            )
+    bool_delta: Any = True
+    with pytest.raises(ContractViolationError):
+        select_champion_model(
+            _wf_report(delta_pr=0.04, ci_pr=[0.01, 0.07]),
+            min_practical_delta=bool_delta,
+        )
+    with pytest.raises(ContractViolationError):
+        select_champion_model(_wf_report(delta_pr=0.03, ci_pr=[0.05, 0.01]))
+
+
+def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> None:
+    """T3.4: attach_active_regulatory_distress enforces strict PIT causality across
+    FIRST_ENTRY/ESCALATION/CONTINUATION, future resolution censoring, None ledger,
+    null availability fail-closed, multi-event no-dup, and parity with build_distress_targets."""
+    from finintel.ml.supervised.target import (
+        attach_active_regulatory_distress,
+        build_distress_targets,
+    )
+
+    events_schema = {
+        "issuer_id": pl.String,
+        "event_date": pl.Date,
+        "effective_from": pl.Date,
+        "resolution_date": pl.Date,
+        "event_type": pl.String,
+        "event_stage": pl.String,
+    }
+    reg_events = pl.DataFrame(
+        [
+            # FIRST_ENTRY with retroactive effective_from < event_date and resolution
+            {
+                "issuer_id": "AAA",
+                "event_date": date(2023, 5, 10),
+                "effective_from": date(2023, 4, 1),
+                "resolution_date": date(2024, 2, 1),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            # Second overlapping/subsequent event for AAA (multi-event no-dup check)
+            {
+                "issuer_id": "AAA",
+                "event_date": date(2023, 7, 1),
+                "effective_from": date(2023, 7, 1),
+                "resolution_date": date(2023, 12, 1),
+                "event_type": "TRADING_RESTRICTION",
+                "event_stage": "ESCALATION",
+            },
+            # Left-censored CONTINUATION event (must activate distress!)
+            {
+                "issuer_id": "BBB",
+                "event_date": date(2022, 6, 1),
+                "effective_from": date(2022, 6, 1),
+                "resolution_date": None,
+                "event_type": "TRADING_RESTRICTION",
+                "event_stage": "CONTINUATION",
+            },
+            # Future resolution_date > as_of (must NOT leak resolution early!)
+            {
+                "issuer_id": "CCC",
+                "event_date": date(2023, 3, 15),
+                "effective_from": date(2023, 3, 15),
+                "resolution_date": date(2025, 9, 1),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            # Event announced strictly AFTER as_of (must be stripped by as_of)
+            {
+                "issuer_id": "DDD",
+                "event_date": date(2025, 8, 1),
+                "effective_from": date(2025, 8, 1),
+                "resolution_date": None,
+                "event_type": "SUSPENSION",
+                "event_stage": "FIRST_ENTRY",
+            },
+        ],
+        schema=events_schema,
+    )
+
+    frame = pl.DataFrame(
+        [
+            # 0: AAA between effective_from and event_date -> MUST be False (no retro leak)
+            {"row_id": "r0", "issuer_id": "AAA", "_period_available_at": date(2023, 4, 20)},
+            # 1: AAA on exact event_date -> True
+            {"row_id": "r1", "issuer_id": "AAA", "_period_available_at": date(2023, 5, 10)},
+            # 2: AAA during BOTH overlapping events -> True (single row, NO duplication!)
+            {"row_id": "r2", "issuer_id": "AAA", "_period_available_at": date(2023, 8, 15)},
+            # 3: AAA on exact resolution_date -> False (half-open [event_date, resolution_date))
+            {"row_id": "r3", "issuer_id": "AAA", "_period_available_at": date(2024, 2, 1)},
+            # 4: BBB active CONTINUATION -> True
+            {"row_id": "r4", "issuer_id": "BBB", "_period_available_at": date(2024, 1, 30)},
+            # 5: BBB with NULL availability -> None (fail-closed, never False!)
+            {"row_id": "r5", "issuer_id": "BBB", "_period_available_at": None},
+            # 6: CCC before resolution, as_of < resolution_date -> True
+            {"row_id": "r6", "issuer_id": "CCC", "_period_available_at": date(2025, 4, 30)},
+            # 7: CCC with a_t after future resolution_date while as_of < resolution_date -> True (no resolution lookahead!)
+            {"row_id": "r7", "issuer_id": "CCC", "_period_available_at": date(2025, 10, 1)},
+            # 8: DDD before future event_date (> as_of) -> False
+            {"row_id": "r8", "issuer_id": "DDD", "_period_available_at": date(2025, 10, 1)},
+            # 9: Healthy issuer with no events -> False
+            {"row_id": "r9", "issuer_id": "ZZZ", "_period_available_at": date(2024, 5, 1)},
+        ],
+        schema={
+            "row_id": pl.String,
+            "issuer_id": pl.String,
+            "_period_available_at": pl.Date,
+        },
+    )
+
+    as_of = date(2025, 6, 1)
+    out = attach_active_regulatory_distress(frame, reg_events, as_of=as_of)
+    assert out.height == frame.height
+    assert out["row_id"].to_list() == frame["row_id"].to_list()
+    assert out.schema["active_regulatory_distress"] == pl.Boolean
+    assert out["active_regulatory_distress"].to_list() == [
+        False,  # r0: retro effective_from must not leak
+        True,   # r1: exact event_date
+        True,   # r2: overlapping FIRST_ENTRY + ESCALATION, no duplication
+        False,  # r3: exact resolution_date -> resolved
+        True,   # r4: CONTINUATION active
+        None,   # r5: null availability -> None fail-closed
+        True,   # r6: active before future resolution
+        True,   # r7: resolution_date > as_of nulled -> still True
+        False,  # r8: event_date > as_of stripped -> False
+        False,  # r9: healthy issuer -> False
+    ]
+
+    # Once as_of passes CCC's resolution_date (2025-09-01), r7 becomes resolved (False)
+    out_later = attach_active_regulatory_distress(
+        frame, reg_events, as_of=date(2025, 12, 1)
+    )
+    by_id_later = dict(
+        zip(
+            out_later["row_id"].to_list(),
+            out_later["active_regulatory_distress"].to_list(),
+            strict=True,
+        )
+    )
+    assert by_id_later["r6"] is True
+    assert by_id_later["r7"] is False
+    assert by_id_later["r8"] is True  # DDD event_date 2025-08-01 <= 2025-10-01 <= as_of
+
+    # regulatory_events=None -> all None with pl.Boolean dtype (backward-compatible)
+    out_none = attach_active_regulatory_distress(frame, None, as_of=as_of)
+    assert out_none.height == frame.height
+    assert out_none.schema["active_regulatory_distress"] == pl.Boolean
+    assert out_none["active_regulatory_distress"].null_count() == frame.height
+
+    # Pre-existing active_regulatory_distress column overwritten cleanly (no DuplicateError)
+    pre_flagged = frame.with_columns(
+        pl.lit(False, dtype=pl.Boolean).alias("active_regulatory_distress")
+    )
+    overwritten = attach_active_regulatory_distress(
+        pre_flagged, reg_events, as_of=as_of
+    )
+    assert overwritten["active_regulatory_distress"].to_list() == out[
+        "active_regulatory_distress"
+    ].to_list()
+
+    # Empty frame handled cleanly (preserving Boolean schema), while invalid ledger still fails closed
+    empty_out = attach_active_regulatory_distress(frame.head(0), reg_events, as_of=as_of)
+    assert empty_out.height == 0
+    assert empty_out.schema["active_regulatory_distress"] == pl.Boolean
+
+    bad_events = reg_events.with_columns(pl.lit("BOGUS").alias("event_stage"))
+    with pytest.raises(ContractViolationError):
+        attach_active_regulatory_distress(frame.head(0), bad_events, as_of=as_of)
+
+    # Custom availability_col works identically
+    renamed = frame.rename({"_period_available_at": "available_at"})
+    out_custom = attach_active_regulatory_distress(
+        renamed, reg_events, as_of=as_of, availability_col="available_at"
+    )
+    assert out_custom["active_regulatory_distress"].to_list() == out[
+        "active_regulatory_distress"
+    ].to_list()
+
+    # DRY parity with build_distress_targets(..., mode="REGULATORY_DISTRESS")
+    panel = pl.DataFrame(
+        [
+            {
+                "issuer_id": iid,
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "fiscal_year": d.year,
+                "fiscal_quarter": q,
+                "period_end_date": date(d.year, q * 3, 28),
+                "accounting_regime": "CORPORATE",
+                "BS_TOTAL_EQUITY": 100.0,
+                "parent_equity": 100.0,
+                "interest_coverage": 5.0,
+                "CF_OPERATING_CASH_FLOW": 10.0,
+                "current_ratio": 2.0,
+                "roa": 0.05,
+                "_period_available_at": d,
+            }
+            for iid, q, d in (
+                ("AAA", 1, date(2023, 4, 20)),
+                ("AAA", 2, date(2023, 5, 10)),
+                ("AAA", 3, date(2023, 8, 15)),
+                ("AAA", 4, date(2024, 2, 1)),
+                ("BBB", 1, date(2024, 1, 30)),
+                ("CCC", 1, date(2025, 4, 30)),
+                ("ZZZ", 1, date(2024, 5, 1)),
+            )
+        ]
+    )
+    targets = build_distress_targets(
+        panel, mode="REGULATORY_DISTRESS", as_of=as_of, regulatory_events=reg_events
+    )
+    flagged = attach_active_regulatory_distress(targets, reg_events, as_of=as_of)
+    assert (
+        flagged["active_regulatory_distress"].to_list()
+        == targets["already_distressed_at_t"].to_list()
+    )

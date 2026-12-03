@@ -201,6 +201,126 @@ def _prepare_regulatory_events(
     return selected
 
 
+def _active_regulatory_state_expr(
+    availability_col: str = "_period_available_at",
+) -> pl.Expr:
+    """Strictly PIT-causal active regulatory distress predicate on ``[event_date, resolution_date)``.
+
+    Shared by ``build_distress_targets`` (Mode B ``already_distressed_at_t``) and
+    ``attach_active_regulatory_distress`` (live serving flag). Blocks retroactive
+    ``effective_from < event_date`` lookahead while treating ``a_t == resolution_date``
+    as resolved across all event stages (``FIRST_ENTRY``, ``ESCALATION``, ``CONTINUATION``).
+    """
+    avail = pl.col(availability_col)
+    return (pl.col("event_date") <= avail) & (
+        pl.col("resolution_date").is_null() | (avail < pl.col("resolution_date"))
+    )
+
+
+def attach_active_regulatory_distress(
+    frame: pl.DataFrame,
+    regulatory_events: pl.DataFrame | None,
+    *,
+    as_of: date,
+    availability_col: str = "_period_available_at",
+) -> pl.DataFrame:
+    """Attach PIT-causal ``active_regulatory_distress: pl.Boolean`` to ``frame`` (T3.4).
+
+    Distinguishes live on-distribution issuers (``False``) from issuers already under
+    active regulatory distress (``True`` across ``FIRST_ENTRY``, ``ESCALATION``, and
+    ``CONTINUATION``). Fails closed with ``None`` when ``regulatory_events is None`` or
+    when a row's ``availability_col`` / ``issuer_id`` is null. Preserves exact input row
+    count and row order with zero row duplication on multi-event issuers.
+    """
+    if type(as_of) is not date:
+        raise ContractViolationError(
+            "attach_active_regulatory_distress requires as_of as a datetime.date."
+        )
+    if regulatory_events is None:
+        return frame.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
+
+    reg_df = _prepare_regulatory_events(regulatory_events, as_of=as_of)
+
+    missing_cols = {"issuer_id", availability_col} - set(frame.columns)
+    if missing_cols:
+        raise ContractViolationError(
+            "attach_active_regulatory_distress input frame is missing required "
+            f"columns: {sorted(missing_cols)}"
+        )
+    if frame.schema.get("issuer_id") not in (pl.String, pl.Null):
+        raise ContractViolationError(
+            "attach_active_regulatory_distress requires 'issuer_id' as String or Null, "
+            f"got {frame.schema.get('issuer_id')!r}."
+        )
+    if frame.schema.get(availability_col) not in (pl.Date, pl.Null):
+        raise ContractViolationError(
+            f"attach_active_regulatory_distress requires {availability_col!r} as Date "
+            f"or Null, got {frame.schema.get(availability_col)!r}."
+        )
+
+    if frame.is_empty():
+        return frame.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
+
+    row_missing_key = pl.col("issuer_id").is_null() | pl.col(availability_col).is_null()
+    if reg_df.is_empty():
+        return frame.with_columns(
+            pl.when(row_missing_key)
+            .then(pl.lit(None, dtype=pl.Boolean))
+            .otherwise(pl.lit(False, dtype=pl.Boolean))
+            .alias("active_regulatory_distress")
+        )
+
+    row_idx_col = "_active_reg_row_idx"
+    while row_idx_col in frame.columns:
+        row_idx_col = f"_{row_idx_col}"
+    avail_tmp_col = "_active_reg_avail"
+    while avail_tmp_col in frame.columns or avail_tmp_col in reg_df.columns:
+        avail_tmp_col = f"_{avail_tmp_col}"
+    flag_tmp_col = "_active_reg_flag"
+    while flag_tmp_col in frame.columns:
+        flag_tmp_col = f"_{flag_tmp_col}"
+
+    indexed = frame.with_row_index(row_idx_col)
+    candidates = indexed.select(
+        pl.col(row_idx_col),
+        pl.col("issuer_id").cast(pl.String),
+        pl.col(availability_col).cast(pl.Date).alias(avail_tmp_col),
+    ).filter(pl.col("issuer_id").is_not_null() & pl.col(avail_tmp_col).is_not_null())
+
+    active_rows = (
+        candidates.join(
+            reg_df.select("issuer_id", "event_date", "resolution_date"),
+            on="issuer_id",
+            how="inner",
+        )
+        .filter(_active_regulatory_state_expr(avail_tmp_col))
+        .select(pl.col(row_idx_col))
+        .unique()
+        .with_columns(pl.lit(True, dtype=pl.Boolean).alias(flag_tmp_col))
+    )
+
+    return (
+        indexed.join(
+            active_rows,
+            on=row_idx_col,
+            how="left",
+            validate="1:1",
+            maintain_order="left",
+        )
+        .with_columns(
+            pl.when(row_missing_key)
+            .then(pl.lit(None, dtype=pl.Boolean))
+            .otherwise(pl.col(flag_tmp_col).fill_null(False))
+            .alias("active_regulatory_distress")
+        )
+        .drop(row_idx_col, flag_tmp_col)
+    )
+
+
 def build_distress_targets(
     periods: pl.DataFrame,
     *,
@@ -320,17 +440,9 @@ def build_distress_targets(
                         <= (pl.col("_period_available_at") + pl.duration(days=365))
                     )
                 ).alias("_is_future_first_entry"),
-                (
-                    # Strictly PIT-causal: an event cannot mark an issuer as already distressed
-                    # prior to its public announcement event_date (blocks retroactive lookahead
-                    # when effective_from < event_date, while still treating forward-effective
-                    # notices like forced delisting announcements as active from event_date).
-                    (pl.col("event_date") <= pl.col("_period_available_at"))
-                    & (
-                        pl.col("resolution_date").is_null()
-                        | (pl.col("_period_available_at") < pl.col("resolution_date"))
-                    )
-                ).alias("_is_active_reg_state"),
+                _active_regulatory_state_expr("_period_available_at").alias(
+                    "_is_active_reg_state"
+                ),
             )
             .group_by(["issuer_id", "statement_scope", "_quarter_index"])
             .agg(

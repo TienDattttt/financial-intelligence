@@ -13,8 +13,9 @@ import json
 import math
 import re
 from datetime import date
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from finintel.serving.queries import RiskTier
 
@@ -264,6 +265,41 @@ class GlobalFeatureImportanceItem(BaseModel):
     reference_rows: int = Field(ge=0)
 
 
+class ModelSelectionDecisionItem(BaseModel):
+    """Formal paired-bootstrap champion model selection rule decision (T3.4 / B-09)."""
+
+    status: Literal[
+        "XGB_WINS",
+        "LOGIT_WINS",
+        "STATISTICAL_TIE",
+        "INSUFFICIENT_EVIDENCE",
+    ]
+    selected_model: Literal["XGBoost", "Baseline_2_Logit"]
+    baseline_challenger: str
+    min_practical_delta: float = Field(ge=0.0, allow_inf_nan=False)
+    delta_pr_auc_point: float | None = Field(default=None, allow_inf_nan=False)
+    delta_pr_auc_ci95: list[float] | None = None
+    p_value_two_sided: float | None = Field(
+        default=None, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    tie_break_metrics: dict[str, Any] = Field(default_factory=dict)
+    rationale: str
+
+    @field_validator("delta_pr_auc_ci95")
+    @classmethod
+    def _validate_delta_ci95(cls, value: list[float] | None) -> list[float] | None:
+        if value is None:
+            return None
+        if len(value) != 2:
+            raise ValueError("delta_pr_auc_ci95 must contain exactly two bounds.")
+        lo, hi = float(value[0]), float(value[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            raise ValueError("delta_pr_auc_ci95 bounds must be finite.")
+        if lo > hi:
+            raise ValueError("delta_pr_auc_ci95 lower bound cannot exceed upper bound.")
+        return [lo, hi]
+
+
 class ModelCardResponse(BaseModel):
     """V2 Meta route response: complete DuckLake-persisted Model Card (ML-08 / H-04)."""
 
@@ -287,6 +323,7 @@ class ModelCardResponse(BaseModel):
     risk_tier_cutoffs: RiskTierCutoffsItem
     f2_thresholds: dict[str, float]
     walk_forward: WalkForwardReportItem
+    model_selection_decision: ModelSelectionDecisionItem | None = None
     global_feature_importance: GlobalFeatureImportanceItem | None = None
     risk_tier_reliability: RiskTierReliabilityReportItem
     taxonomy_drift_psi: TaxonomyDriftPSIItem
