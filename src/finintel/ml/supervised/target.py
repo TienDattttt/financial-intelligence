@@ -224,13 +224,17 @@ def attach_active_regulatory_distress(
     as_of: date,
     availability_col: str = "_period_available_at",
 ) -> pl.DataFrame:
-    """Attach PIT-causal ``active_regulatory_distress: pl.Boolean`` to ``frame`` (T3.4).
+    """Attach PIT active regulatory distress at filing availability date ``a_t`` (T3.4 / R10).
 
-    Distinguishes live on-distribution issuers (``False``) from issuers already under
-    active regulatory distress (``True`` across ``FIRST_ENTRY``, ``ESCALATION``, and
-    ``CONTINUATION``). Fails closed with ``None`` when ``regulatory_events is None`` or
-    when a row's ``availability_col`` / ``issuer_id`` is null. Preserves exact input row
-    count and row order with zero row duplication on multi-event issuers.
+    Evaluates ``active_regulatory_distress: pl.Boolean`` strictly at each row's filing
+    availability date ``a_t`` (``availability_col``, default ``_period_available_at``)
+    using the exact ``[event_date, resolution_date)`` interval shared with Mode B
+    ``already_distressed_at_t`` (``GATE-ML-2`` / ``H-05``) across ``FIRST_ENTRY``,
+    ``ESCALATION``, and ``CONTINUATION`` stages, censored to events/resolutions known
+    by ``as_of``. Fails closed with ``None`` when ``regulatory_events is None`` (without
+    requiring ``availability_col`` on legacy callers) or when a row's ``availability_col``
+    or ``issuer_id`` is null. Preserves exact input row count and row order with zero
+    row duplication on multi-event issuers.
     """
     if type(as_of) is not date:
         raise ContractViolationError(

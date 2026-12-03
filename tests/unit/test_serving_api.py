@@ -239,21 +239,24 @@ def test_model_card_response_preserves_model_selection_decision_and_ml_score_fla
     legacy_parsed = ModelCardResponse(snapshot_id=snapshot_id, **legacy_payload)
     assert legacy_parsed.model_selection_decision is None
 
-    # Corrupt inverted CI rejected by ModelSelectionDecisionItem
-    with pytest.raises(ValidationError):
-        ModelSelectionDecisionItem(
-            status="XGB_WINS",
-            selected_model="XGBoost",
-            baseline_challenger="Baseline_2_Logit",
-            min_practical_delta=0.01,
-            delta_pr_auc_point=0.03,
-            delta_pr_auc_ci95=[0.05, 0.01],
-            p_value_two_sided=0.02,
-            tie_break_metrics={},
-            rationale="inverted bounds",
-        )
+    # Corrupt inverted CI and boolean CI rejected by ModelSelectionDecisionItem (F4)
+    for bad_ci in ([0.05, 0.01], [False, True]):
+        with pytest.raises(ValidationError):
+            ModelSelectionDecisionItem(
+                status="XGB_WINS",
+                selected_model="XGBoost",
+                baseline_challenger="Baseline_2_Logit",
+                min_practical_delta=0.01,
+                delta_pr_auc_point=0.03,
+                delta_pr_auc_ci95=bad_ci,
+                p_value_two_sided=0.02,
+                tie_break_metrics={},
+                rationale="invalid bounds",
+            )
 
-    # MLScoreItem preserves active_regulatory_distress and defaults to None for legacy rows
+    # MLScoreItem and ScreenerItem preserve active_regulatory_distress and default to None (F3)
+    from finintel.serving.schemas import ScreenerItem
+
     score_active = MLScoreItem(
         issuer_id="HBC",
         statement_scope="CONSOLIDATED",
@@ -271,6 +274,86 @@ def test_model_card_response_preserves_model_selection_decision_and_ml_score_fla
         filing_id="FIL_FPT_2025Q1",
     )
     assert score_legacy.active_regulatory_distress is None
+
+    scr_active = ScreenerItem(
+        issuer_id="HBC",
+        ticker="HBC",
+        accounting_regime="CORPORATE",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        red_flag_count=0,
+        critical_red_flag_count=0,
+        active_regulatory_distress=True,
+    )
+    assert scr_active.active_regulatory_distress is True
+    scr_legacy = ScreenerItem(
+        issuer_id="FPT",
+        ticker="FPT",
+        accounting_regime="CORPORATE",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        red_flag_count=0,
+        critical_red_flag_count=0,
+    )
+    assert scr_legacy.active_regulatory_distress is None
+
+    # Live HTTP /api/v1/companies/{ticker}/profile and /api/v1/screener preserve
+    # active_regulatory_distress end-to-end (F3 + F5)
+    with live_api(data_root, backend="ducklake") as client:
+        hbc_prof = client.get("/api/v1/companies/HBC/profile?period_view=TTM")
+        assert hbc_prof.status_code == 200
+        hbc_ml = hbc_prof.json()["ml_scores"]
+        assert hbc_ml
+        assert all("active_regulatory_distress" in row for row in hbc_ml)
+        assert any(row["active_regulatory_distress"] is True for row in hbc_ml)
+
+        fpt_prof = client.get("/api/v1/companies/FPT/profile?period_view=TTM")
+        assert fpt_prof.status_code == 200
+        fpt_ml = fpt_prof.json()["ml_scores"]
+        assert fpt_ml
+        assert all(row["active_regulatory_distress"] is False for row in fpt_ml)
+
+        scr_resp = client.get(
+            "/api/v1/screener",
+            params={
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "limit": 100,
+            },
+        )
+        assert scr_resp.status_code == 200
+        scr_body = scr_resp.json()
+        scr_items = scr_body["items"]
+        assert scr_items
+        assert all("active_regulatory_distress" in item for item in scr_items)
+        flags_by_ticker = {
+            item["ticker"]: item["active_regulatory_distress"] for item in scr_items
+        }
+        assert any(val is False for val in flags_by_ticker.values())
+        assert any(val is True for val in flags_by_ticker.values())
+        # Verify 1:1 parity against ml_scores_and_explanations for the screened period
+        import polars as pl
+        from finintel.storage.schemas import ML_SCORES_TABLE
+
+        scr_period = date.fromisoformat(scr_body["period_end_date"])
+        ml_period_flags = {
+            row["issuer_id"]: row["active_regulatory_distress"]
+            for row in repo.read_table(ML_SCORES_TABLE)
+            .filter(
+                (pl.col("statement_scope") == "CONSOLIDATED")
+                & (pl.col("period_type") == "QUARTER")
+                & (pl.col("period_end_date") == scr_period)
+            )
+            .iter_rows(named=True)
+        }
+        for item in scr_items:
+            if item["issuer_id"] in ml_period_flags:
+                assert (
+                    item["active_regulatory_distress"]
+                    == ml_period_flags[item["issuer_id"]]
+                )
 
 
 def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> None:

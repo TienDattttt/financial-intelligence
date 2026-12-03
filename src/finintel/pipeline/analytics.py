@@ -344,6 +344,22 @@ class AnalyticsHandler:
             staging.rename(parent / context.run_id)
         return StepOutcome()
 
+    def _load_optional_regulatory_events(
+        self, raw_ml: Mapping[str, object]
+    ) -> pl.DataFrame | None:
+        raw_reg_path = raw_ml.get("regulatory_events_path")
+        if raw_reg_path is None:
+            return None
+        reg_path = self._confined_ml_input_path(
+            raw_reg_path, "ml.regulatory_events_path"
+        )
+        try:
+            return pl.read_parquet(reg_path)
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "Analytics ml.regulatory_events_path must point to a readable Parquet file."
+            ) from exc
+
     def _build_ml_config(self) -> MLTransformConfig:
         raw_ml = self.settings.get("ml")
         if raw_ml is None:
@@ -356,6 +372,12 @@ class AnalyticsHandler:
         if not isinstance(enabled, bool):
             raise ContractViolationError("Analytics ml.enabled must be a boolean.")
         if not enabled:
+            if raw_ml.get("mode") == "incremental_score":
+                return MLTransformConfig(
+                    enabled=False,
+                    mode="incremental_score",
+                    regulatory_events=self._load_optional_regulatory_events(raw_ml),
+                )
             return MLTransformConfig(enabled=False)
 
         require_exact = raw_ml.get("require_exact_filing", True)
@@ -421,18 +443,7 @@ class AnalyticsHandler:
             else "FUNDAMENTAL_DISTRESS"
         )
 
-        raw_reg_path = raw_ml.get("regulatory_events_path")
-        regulatory_events: pl.DataFrame | None = None
-        if raw_reg_path is not None:
-            reg_path = self._confined_ml_input_path(
-                raw_reg_path, "ml.regulatory_events_path"
-            )
-            try:
-                regulatory_events = pl.read_parquet(reg_path)
-            except (OSError, pl.exceptions.PolarsError) as exc:
-                raise ContractViolationError(
-                    "Analytics ml.regulatory_events_path must point to a readable Parquet file."
-                ) from exc
+        regulatory_events = self._load_optional_regulatory_events(raw_ml)
 
         return MLTransformConfig(
             enabled=True,

@@ -140,6 +140,7 @@ class PersistedMLArtifactBundle:
     run_manifest: dict[str, Any]
     model_card: dict[str, Any] | None = None
     artifact_sha256: str | None = None
+    regulatory_events: pl.DataFrame | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1369,6 +1370,7 @@ def _train_ml_with_bundle(
         run_manifest=run_manifest,
         model_card=model_card,
         artifact_sha256=artifact_sha256,
+        regulatory_events=ml_config.regulatory_events,
     )
     return scores_table, evaluation_report, run_manifest, bundle, model_card_meta
 
@@ -1468,6 +1470,55 @@ def _score_ml_with_bundle(
     )
 
 
+def _refresh_active_regulatory_distress(
+    ml_scores: pl.DataFrame,
+    financial_ratios: pl.DataFrame,
+    regulatory_events: pl.DataFrame | None,
+    *,
+    as_of: date,
+) -> pl.DataFrame:
+    """Re-evaluate PIT ``active_regulatory_distress`` on ``ml_scores`` using ``financial_ratios.available_at``.
+
+    Guarantees DBSP parity between ``incremental_score`` (including ``dirty_issuers == ()``
+    and preserved ``OUT_OF_SAMPLE_WALK_FORWARD`` rows) and a full rebuild without
+    re-running XGBoost or TreeSHAP on clean issuers.
+    """
+    if ml_scores.is_empty():
+        return ml_scores
+    if regulatory_events is None:
+        return ml_scores.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
+    from finintel.ml.supervised.target import attach_active_regulatory_distress
+
+    keys = list(ML_SCORES_KEY)
+    avail_lookup = financial_ratios.select(
+        [*keys, pl.col("available_at").cast(pl.Date)]
+    ).unique(subset=keys, keep="first")
+    avail_col = "_refresh_available_at"
+    while avail_col in ml_scores.columns:
+        avail_col = f"_{avail_col}"
+    with_avail = ml_scores.join(
+        avail_lookup.rename({"available_at": avail_col}),
+        on=keys,
+        how="left",
+        validate="1:1",
+        maintain_order="left",
+    )
+    refreshed = attach_active_regulatory_distress(
+        with_avail,
+        regulatory_events,
+        as_of=as_of,
+        availability_col=avail_col,
+    ).drop(avail_col)
+    return refreshed.select(
+        *(
+            pl.col(name).cast(dtype, strict=True).alias(name)
+            for name, dtype in ML_SCORES_SCHEMA.items()
+        )
+    )
+
+
 def _merge_incremental_ml_scores(
     previous_ml_scores: pl.DataFrame,
     new_ml: pl.DataFrame,
@@ -1481,8 +1532,10 @@ def _merge_incremental_ml_scores(
     persisted artifact, which can only label pre-test_start quarters
     ``IN_SAMPLE_TRAIN`` (B-08). A previous row already scored as
     ``OUT_OF_SAMPLE_WALK_FORWARD`` with this model version therefore keeps
-    its role, version and calibrated probability verbatim instead of being
-    downgraded; every other previous row whose join key was rescored is
+    its role, version, calibrated probability, risk tier and SHAP drivers
+    verbatim instead of being downgraded, while refreshing
+    ``active_regulatory_distress`` from ``new_ml`` when that key was
+    rescored; every other previous row whose join key was rescored is
     replaced by the new row, and previous rows with unknown filings drop.
     """
     keys = list(ML_SCORES_KEY)
@@ -1500,6 +1553,30 @@ def _merge_incremental_ml_scores(
     )
     new_kept = new.join(preserved.select(keys), on=keys, how="anti")
     previous_kept = previous.join(new_kept.select(keys), on=keys, how="anti")
+    if not new.is_empty() and not previous_kept.is_empty():
+        new_flag_updates = new.select(
+            [
+                *keys,
+                pl.col("active_regulatory_distress").alias("_new_active_reg_distress"),
+                pl.lit(True, dtype=pl.Boolean).alias("_has_new_active_reg"),
+            ]
+        )
+        previous_kept = (
+            previous_kept.join(
+                new_flag_updates,
+                on=keys,
+                how="left",
+                validate="1:1",
+                maintain_order="left",
+            )
+            .with_columns(
+                pl.when(pl.col("_has_new_active_reg").fill_null(False))
+                .then(pl.col("_new_active_reg_distress"))
+                .otherwise(pl.col("active_regulatory_distress"))
+                .alias("active_regulatory_distress")
+            )
+            .drop("_new_active_reg_distress", "_has_new_active_reg")
+        )
     return pl.concat([previous_kept, new_kept], how="vertical").sort(keys)
 
 
@@ -1845,6 +1922,16 @@ def run_incremental_analytics_transform(
             pl.col("filing_id").cast(pl.String)
         ).unique()
 
+        effective_reg_events: pl.DataFrame | None = (
+            effective_ml.regulatory_events
+            if effective_ml.regulatory_events is not None
+            else (
+                getattr(loaded_artifact, "regulatory_events", None)
+                if loaded_artifact is not None
+                else None
+            )
+        )
+
         if loaded_artifact is not None:
             if not full_rebuild and not dirty_issuers and ml_usable:
                 assert previous_ml_scores is not None
@@ -1854,7 +1941,16 @@ def run_incremental_analytics_transform(
                     .sort(list(ML_SCORES_KEY))
                 )
                 scored_issuers: list[str] = []
-                ml_scores = kept_ml
+                ml_scores = (
+                    _refresh_active_regulatory_distress(
+                        kept_ml,
+                        financial_ratios,
+                        effective_reg_events,
+                        as_of=as_of,
+                    )
+                    if effective_reg_events is not None
+                    else kept_ml
+                )
             elif ml_usable and not full_rebuild:
                 assert previous_ml_scores is not None
                 issuers_to_score = sorted(set(dirty_issuers) & curr_ids)
@@ -1874,7 +1970,7 @@ def run_incremental_analytics_transform(
                         industry_benchmarks=industry_benchmarks,
                         market_prices=dirty_ml_prices,
                         context_facts=qg1.clean_facts,
-                        regulatory_events=effective_ml.regulatory_events,
+                        regulatory_events=effective_reg_events,
                     )
                 else:
                     new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1891,6 +1987,13 @@ def run_incremental_analytics_transform(
                         artifact_model_version=loaded_artifact.model_version,
                     )
                 ).sort(list(ML_SCORES_KEY))
+                if effective_reg_events is not None:
+                    ml_scores = _refresh_active_regulatory_distress(
+                        ml_scores,
+                        financial_ratios,
+                        effective_reg_events,
+                        as_of=as_of,
+                    )
             else:
                 issuers_to_score = sorted(curr_ids)
                 scored_issuers = issuers_to_score
@@ -1902,7 +2005,7 @@ def run_incremental_analytics_transform(
                     financial_ratios=financial_ratios,
                     industry_benchmarks=industry_benchmarks,
                     market_prices=market_prices,
-                    regulatory_events=effective_ml.regulatory_events,
+                    regulatory_events=effective_reg_events,
                 )
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if loaded_artifact.model_card is not None:
@@ -1949,7 +2052,7 @@ def run_incremental_analytics_transform(
                     issuers,
                     as_of=as_of,
                     market_prices=dirty_ml_prices,
-                    regulatory_events=effective_ml.regulatory_events,
+                    regulatory_events=effective_reg_events,
                 )
             else:
                 new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1960,6 +2063,13 @@ def run_incremental_analytics_transform(
             ml_scores = compute_cross_sectional_risk_percentile(
                 pl.concat([kept_ml, new_ml], how="vertical")
             ).sort(list(ML_SCORES_KEY))
+            if effective_reg_events is not None:
+                ml_scores = _refresh_active_regulatory_distress(
+                    ml_scores,
+                    financial_ratios,
+                    effective_reg_events,
+                    as_of=as_of,
+                )
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if (
                 previous_model_card_meta is not None
@@ -1984,7 +2094,7 @@ def run_incremental_analytics_transform(
                 issuers,
                 as_of=as_of,
                 market_prices=market_prices,
-                regulatory_events=effective_ml.regulatory_events,
+                regulatory_events=effective_reg_events,
             )
             ml_run_manifest = {
                 "cadence_mode": "classical_screening_pending_model",

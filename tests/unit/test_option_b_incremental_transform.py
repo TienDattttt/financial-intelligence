@@ -2070,3 +2070,266 @@ def test_incremental_transform_active_regulatory_distress_parity_across_paths(
         )
         > 0
     )
+
+    # 5. Disabled mode returns empty ML_SCORES_SCHEMA carrying Boolean active_regulatory_distress
+    disabled_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_disabled",
+        ml_config=MLTransformConfig(enabled=False, mode="disabled"),
+        persist_state=False,
+    )
+    assert disabled_bundle.ml_scores.is_empty()
+    assert disabled_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    assert disabled_bundle.ml_scores.schema["active_regulatory_distress"] == pl.Boolean
+
+
+def test_merge_incremental_ml_scores_updates_active_regulatory_distress_on_preserved_wf_rows() -> (
+    None
+):
+    """T3.4 (F1): _merge_incremental_ml_scores preserves model_role, model_version,
+    and calibrated_distress_prob on OUT_OF_SAMPLE_WALK_FORWARD rows while updating
+    active_regulatory_distress from new_ml (and keeping untouched keys verbatim)."""
+    from finintel.ml.supervised.train import MODEL_VERSION
+    from finintel.transform.incremental import _merge_incremental_ml_scores
+
+    previous = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-rescored",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.42,
+                "risk_tier": "R4",
+                "active_regulatory_distress": False,
+            },
+            {
+                "issuer_id": "BBB",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 6, 30),
+                "filing_id": "f-wf-untouched",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.11,
+                "risk_tier": "R2",
+                "active_regulatory_distress": False,
+            },
+        ]
+    )
+    new_ml = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-rescored",
+                "model_role": "IN_SAMPLE_TRAIN",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.99,
+                "risk_tier": "R5",
+                "active_regulatory_distress": True,
+            }
+        ]
+    )
+    known_filings = pl.DataFrame({"filing_id": ["f-wf-rescored", "f-wf-untouched"]})
+    merged = _merge_incremental_ml_scores(
+        previous,
+        new_ml,
+        known_filings=known_filings,
+        artifact_model_version=MODEL_VERSION,
+    )
+    by_filing = {row["filing_id"]: row for row in merged.iter_rows(named=True)}
+    assert by_filing["f-wf-rescored"]["model_role"] == "OUT_OF_SAMPLE_WALK_FORWARD"
+    assert by_filing["f-wf-rescored"]["calibrated_distress_prob"] == pytest.approx(0.42)
+    assert by_filing["f-wf-rescored"]["risk_tier"] == "R4"
+    assert by_filing["f-wf-rescored"]["active_regulatory_distress"] is True
+    assert by_filing["f-wf-untouched"]["active_regulatory_distress"] is False
+
+
+def test_incremental_score_refreshes_active_regulatory_distress_with_zero_dirty_issuers(
+    tmp_path: Path,
+) -> None:
+    """T3.4 (F1): DBSP parity when regulatory_events updates (None -> ledger and
+    ledger v1 -> ledger v2 backfilled event) with unchanged facts (dirty_issuers == ())."""
+    from finintel.transform.incremental import (
+        _score_ml_classical_fallback,
+        write_ml_artifact_bundle,
+    )
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, reg_v1 = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t34_f1_mode_a"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    # Run 1: retrain with regulatory_events=None -> all active_regulatory_distress are None
+    base_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="FUNDAMENTAL_DISTRESS",
+            regulatory_events=None,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    assert base_bundle.ml_artifact_payload is not None
+    assert (
+        base_bundle.ml_scores["active_regulatory_distress"].null_count()
+        == base_bundle.ml_scores.height
+    )
+    write_ml_artifact_bundle(model_dir, base_bundle.ml_artifact_payload)
+    write_transform_state(
+        state_path, base_bundle.next_transform_state, snapshot_id="snap_f1_1"
+    )
+
+    # Run 2: incremental_score with IDENTICAL facts (dirty_issuers == ()) + reg_v1
+    inc_v1 = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_inc_v1",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=base_bundle.ml_scores,
+        previous_model_card_meta=base_bundle.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=reg_v1,
+        ),
+        persist_state=False,
+    )
+    assert inc_v1.diff.dirty_issuers == ()
+    expected_v1 = _score_ml_classical_fallback(
+        inc_v1.clean_facts, issuers, as_of=as_of, regulatory_events=reg_v1
+    )
+    assert (
+        inc_v1.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v1["active_regulatory_distress"].to_list()
+    )
+    assert int(inc_v1.ml_scores["active_regulatory_distress"].eq(True).sum()) > 0
+
+    # Run 3: ledger v2 adds a historical event <= a_t for FPT (still dirty_issuers == ())
+    extra_fpt_event = pl.DataFrame(
+        [
+            {
+                "issuer_id": "FPT",
+                "event_date": date(2024, 6, 1),
+                "effective_from": date(2024, 6, 1),
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            }
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "event_date": pl.Date,
+            "effective_from": pl.Date,
+            "resolution_date": pl.Date,
+            "event_type": pl.String,
+            "event_stage": pl.String,
+        },
+    )
+    reg_v2 = pl.concat(
+        [
+            reg_v1.select(
+                "issuer_id",
+                "event_date",
+                "effective_from",
+                "resolution_date",
+                "event_type",
+                "event_stage",
+            ),
+            extra_fpt_event,
+        ],
+        how="vertical",
+    )
+    inc_v2 = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_inc_v2",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=inc_v1.ml_scores,
+        previous_model_card_meta=inc_v1.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=reg_v2,
+        ),
+        persist_state=False,
+    )
+    assert inc_v2.diff.dirty_issuers == ()
+    expected_v2 = _score_ml_classical_fallback(
+        inc_v2.clean_facts, issuers, as_of=as_of, regulatory_events=reg_v2
+    )
+    assert (
+        inc_v2.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v2["active_regulatory_distress"].to_list()
+    )
+    fpt_post = inc_v2.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT") & (pl.col("period_end_date") >= date(2024, 6, 30))
+    )
+    assert fpt_post.height > 0
+    assert fpt_post["active_regulatory_distress"].all()
+
+    # Run 4: preserve_prior path (no persisted artifact) also refreshes clean issuers
+    inc_preserve = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_preserve_v2",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=inc_v1.ml_scores,
+        previous_model_card_meta=inc_v1.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=None,
+            regulatory_events=reg_v2,
+        ),
+        persist_state=False,
+    )
+    assert inc_preserve.ml_run_manifest is not None
+    assert (
+        inc_preserve.ml_run_manifest["cadence_mode"] == "incremental_score_preserve_prior"
+    )
+    assert (
+        inc_preserve.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v2["active_regulatory_distress"].to_list()
+    )

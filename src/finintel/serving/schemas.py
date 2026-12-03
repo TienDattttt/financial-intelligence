@@ -215,7 +215,10 @@ class MLScoreItem(BaseModel):
     anomaly_flag: str | None = None
     distress_risk_score: float | None = None
     calibrated_distress_prob: float | None = None
-    active_regulatory_distress: bool | None = None
+    active_regulatory_distress: bool | None = Field(
+        default=None,
+        description="PIT active regulatory distress at filing availability date a_t.",
+    )
     risk_tier: RiskTier | str | None = None
     risk_market_percentile: float | None = None
     market_base_rate: float | None = None
@@ -457,6 +460,10 @@ class ScreenerItem(ScreenerV3ItemFields):
     anomaly_flag: str | None = None
     distress_risk_score: float | None = None
     calibrated_distress_prob: float | None = None
+    active_regulatory_distress: bool | None = Field(
+        default=None,
+        description="PIT active regulatory distress at filing availability date a_t.",
+    )
     risk_tier: RiskTier | str | None = None
     risk_market_percentile: float | None = None
     market_base_rate: float | None = None

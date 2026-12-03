@@ -1266,6 +1266,7 @@ def publish_production_685_snapshot(
         run_manifest=run_manifest,
         model_card=model_card,
         artifact_sha256=artifact_sha,
+        regulatory_events=regulatory_events,
     )
     write_ml_artifact_bundle(publish_root / "metadata" / "ml_models", artifact_bundle)
 
