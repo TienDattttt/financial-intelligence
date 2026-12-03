@@ -1143,3 +1143,372 @@ def test_dedup_daily_prefers_entry_over_continuation_same_day() -> None:
         row = df.row(0, named=True)
         assert row["event_stage"] == "FIRST_ENTRY"
         assert row["event_type"] == "TRADING_RESTRICTION"
+
+
+# ---------------------------------------------------------------------------
+# T1.3: deterministic 786k-headline classifier audit + stratified validation
+# ---------------------------------------------------------------------------
+
+
+def _t13_cand(
+    headline: str,
+    *,
+    issuer_id: str = "ABC",
+    ticker: str = "ABC",
+    event_date: date = date(2024, 4, 1),
+) -> RawHeadlineCandidate:
+    return RawHeadlineCandidate(
+        issuer_id=issuer_id,
+        ticker=ticker,
+        event_date=event_date,
+        raw_headline=headline,
+        source_provider="vietcap_iq",
+        source_url="https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=ABC",
+        payload_sha256="e" * 64,
+    )
+
+
+def _t13_ledger_row(
+    *,
+    issuer_id: str = "ABC",
+    event_date: date = date(2024, 3, 1),
+    event_type: str = "TRADING_RESTRICTION",
+    event_stage: str = "FIRST_ENTRY",
+    raw_headline: str = "ABC: Quyết định đưa cổ phiếu vào diện hạn chế giao dịch",
+) -> dict[str, object]:
+    return {
+        "issuer_id": issuer_id,
+        "event_date": event_date,
+        "effective_from": event_date,
+        "resolution_date": None,
+        "event_type": event_type,
+        "event_stage": event_stage,
+        "exchange_delisted_from": None,
+        "source_provider": "vietcap_iq",
+        "source_url": "https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=ABC",
+        "raw_headline": raw_headline,
+        "payload_sha256": "e" * 64,
+    }
+
+
+def _t13_ledger(rows: list[dict[str, object]]) -> pl.DataFrame:
+    from finintel.storage.schemas import REGULATORY_EVENTS_SCHEMA
+
+    return pl.DataFrame(rows, schema=REGULATORY_EVENTS_SCHEMA)
+
+
+def _t13_audit_module() -> tuple[object, object, object]:
+    from scripts.audit_regulatory_classifier import (
+        audit_classified_ledger,
+        evaluate_hand_labeled_csv,
+        export_stratified_validation_sample,
+    )
+
+    return (
+        audit_classified_ledger,
+        evaluate_hand_labeled_csv,
+        export_stratified_validation_sample,
+    )
+
+
+def test_audit_classified_ledger_counts_stages_by_type_and_year() -> None:
+    """T1.3 Step 1: stage counts by event_type and year come from the ledger."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    rows = [
+        _t13_ledger_row(event_date=date(2024, 3, 1)),
+        _t13_ledger_row(
+            event_date=date(2024, 5, 1),
+            raw_headline="ABC: Thông báo về việc hạn chế giao dịch",
+        ),
+        _t13_ledger_row(
+            event_date=date(2024, 6, 1),
+            event_stage="CONTINUATION",
+            raw_headline="ABC: Duy trì diện hạn chế giao dịch",
+        ),
+        _t13_ledger_row(
+            event_date=date(2023, 2, 1),
+            event_type="CONTROL",
+            event_stage="ESCALATION",
+            raw_headline="ABC: Quyết định đưa cổ phiếu vào diện kiểm soát",
+        ),
+        _t13_ledger_row(
+            event_date=date(2023, 1, 1),
+            event_type="CONTROL",
+            raw_headline="ABC: Quyết định đưa cổ phiếu vào diện bị kiểm soát",
+        ),
+    ]
+    report = audit_classified_ledger([], _t13_ledger(rows))
+    assert report["total_ledger_rows"] == 5
+    assert report["total_candidates"] == 0
+    assert report["stage_counts_by_type_and_year"] == {
+        "FIRST_ENTRY": {
+            "TRADING_RESTRICTION": {"2024": 2},
+            "CONTROL": {"2023": 1},
+        },
+        "CONTINUATION": {"TRADING_RESTRICTION": {"2024": 1}},
+        "ESCALATION": {"CONTROL": {"2023": 1}},
+    }
+    assert report["removal_in_first_entry"] == 0
+    assert report["pure_duy_tri_in_first_entry"] == 0
+    assert report["ceo_personal_ban_in_first_entry"] == 0
+    assert report["unmatched_keyword_headlines"] == 0
+
+
+def test_audit_classified_ledger_catches_leftover_removal_in_first_entry() -> None:
+    """T1.3 Step 1: a FIRST_ENTRY row whose headline is a pure removal is flagged."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    rows = [
+        _t13_ledger_row(
+            raw_headline="ABC: Đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch",
+        ),
+        # Composite ECI headline: mentions "ra khỏi" but also announces an
+        # entry verb ("đưa vào"), so it is a genuine entry, not a leftover.
+        _t13_ledger_row(
+            event_date=date(2024, 4, 1),
+            raw_headline=(
+                "ECI: Đưa ra khỏi diện bị cảnh báo và Quyết định đưa vào "
+                "diện bị hạn chế giao dịch"
+            ),
+        ),
+    ]
+    report = audit_classified_ledger([], _t13_ledger(rows))
+    assert report["removal_in_first_entry"] == 1
+    assert len(report["removal_in_first_entry_examples"]) == 1
+    assert (
+        "ra khỏi diện bị hạn chế giao dịch"
+        in report["removal_in_first_entry_examples"][0]["raw_headline"]
+    )
+
+
+def test_audit_classified_ledger_catches_pure_duy_tri_in_first_entry() -> None:
+    """T1.3 Step 1: a FIRST_ENTRY row whose headline is pure duy trì is flagged."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    rows = [
+        _t13_ledger_row(raw_headline="ABC: Duy trì diện hạn chế giao dịch"),
+        # Composite CVN headline: "duy trì" plus a real entry verb, so it is
+        # a genuine entry, not a leftover continuation.
+        _t13_ledger_row(
+            event_date=date(2024, 4, 1),
+            raw_headline=(
+                "CVN: Quyết định chuyển cổ phiếu từ diện kiểm soát sang diện "
+                "hạn chế giao dịch và duy trì diện cảnh báo"
+            ),
+        ),
+    ]
+    report = audit_classified_ledger([], _t13_ledger(rows))
+    assert report["pure_duy_tri_in_first_entry"] == 1
+    assert len(report["pure_duy_tri_in_first_entry_examples"]) == 1
+    assert (
+        "Duy trì diện hạn chế giao dịch"
+        in report["pure_duy_tri_in_first_entry_examples"][0]["raw_headline"]
+    )
+
+
+def test_audit_classified_ledger_catches_ceo_personal_ban_in_first_entry() -> None:
+    """T1.3 Step 1: a FIRST_ENTRY row that is a CEO personal ban is flagged."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    pbc_headline = (
+        "Tổng giám đốc Pharbaco (PBC) bị phạt và đình chỉ giao dịch chứng khoán "
+        "do không báo cáo dự kiến giao dịch"
+    )
+    # The classifier itself must exclude this headline (pins the script's
+    # mirrored CEO-ban pattern against the real exclusion).
+    assert (
+        classify_regulatory_headline(pbc_headline, event_date=date(2026, 8, 20)) is None
+    )
+    rows = [
+        _t13_ledger_row(
+            event_date=date(2026, 8, 20),
+            event_type="SUSPENSION",
+            raw_headline=pbc_headline,
+        ),
+    ]
+    report = audit_classified_ledger([], _t13_ledger(rows))
+    assert report["ceo_personal_ban_in_first_entry"] == 1
+    assert len(report["ceo_personal_ban_in_first_entry_examples"]) == 1
+
+
+def test_audit_classified_ledger_counts_silent_drop_recovery() -> None:
+    """T1.3 Step 1: the five silent-drop recovery groups are counted."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    cands = [
+        _t13_cand(
+            "ACS: Thông báo về việc hạn chế giao dịch", issuer_id="ACS", ticker="ACS"
+        ),
+        _t13_cand(
+            "AAV: Quyết định đưa cổ phiếu vào diện bị kiểm soát",
+            issuer_id="AAV",
+            ticker="AAV",
+        ),
+        _t13_cand(
+            "AAT: Chuyển cổ phiếu từ diện cảnh báo sang điện kiểm soát",
+            issuer_id="AAT",
+            ticker="AAT",
+        ),
+        _t13_cand(
+            "dỡ bỏ diện hạn chế giao dịch đối với cổ phiếu ACM",
+            issuer_id="ACM",
+            ticker="ACM",
+        ),
+        _t13_cand(
+            "đưa cổ phiếu ra khỏi diện bị kiểm soát", issuer_id="ABC", ticker="ABC"
+        ),
+    ]
+    report = audit_classified_ledger(cands, _t13_ledger([]))
+    assert report["silent_drop_recovery"] == {
+        "upcom_tr_notification": 1,
+        "dien_bi_kiem_soat": 1,
+        "dien_typo_dien_kiem_soat": 1,
+        "do_bo_resolution": 1,
+        "ra_khoi_dien_bi_kiem_soat_resolution": 1,
+    }
+
+
+def test_audit_classified_ledger_reports_unmatched_keyword_headlines() -> None:
+    """T1.3 Step 1: keyword headlines the classifier drops are reported by template."""
+    audit_classified_ledger, _, _ = _t13_audit_module()
+    cands = [
+        _t13_cand(
+            "ABC: Đại hội đồng cổ đông thông qua kế hoạch kiểm soát chi phí năm 2024"
+        ),
+        # Excluded by the "kiểm soát nội bộ" pattern: not an unmatched near-miss.
+        _t13_cand("ABC: Báo cáo kiểm soát nội bộ năm 2024"),
+        # Classified as an EVENT: not unmatched.
+        _t13_cand("ABC: Quyết định đưa cổ phiếu vào diện kiểm soát"),
+        # Lowercase ticker prefix (CafeF style) must still be stripped from
+        # the template, or one template fragments per ticker.
+        _t13_cand(
+            "g20: Thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ "
+            "thống giao dịch upcom",
+            issuer_id="G20",
+            ticker="G20",
+        ),
+    ]
+    report = audit_classified_ledger(cands, _t13_ledger([]))
+    assert report["unmatched_keyword_headlines"] == 2
+    assert report["unmatched_keyword_by_keyword"] == {
+        "kiểm soát": 1,
+        "hạn chế giao dịch": 1,
+    }
+    assert len(report["unmatched_top_templates"]) == 2
+    templates = {t["template"] for t in report["unmatched_top_templates"]}
+    assert (
+        "đại hội đồng cổ đông thông qua kế hoạch kiểm soát chi phí năm 2024"
+        in templates
+    )
+    assert (
+        "thông báo về việc bổ sung lý do hạn chế giao dịch trên hệ thống "
+        "giao dịch upcom" in templates
+    )
+    assert not any(
+        t["template"].startswith("g20:") for t in report["unmatched_top_templates"]
+    )
+
+
+def test_export_stratified_validation_sample_stratifies_and_is_deterministic() -> None:
+    """T1.3 Step 1: 40-per-stratum sample is stratified and seed-deterministic."""
+    _, _, export_stratified_validation_sample = _t13_audit_module()
+    cands = [
+        _t13_cand("ABC: Quyết định đưa cổ phiếu vào diện kiểm soát"),
+        _t13_cand(
+            "AAV: Quyết định đưa cổ phiếu vào diện bị kiểm soát",
+            issuer_id="AAV",
+            ticker="AAV",
+        ),
+        _t13_cand("ABC: Thông báo về việc hạn chế giao dịch"),
+        _t13_cand("ABC: Quyết định đưa cổ phiếu vào diện hạn chế giao dịch"),
+        _t13_cand("Quyết định đình chỉ giao dịch cổ phiếu XYZ"),
+        _t13_cand("Quyết định hủy niêm yết bắt buộc cổ phiếu ABC"),
+        _t13_cand("ABC: Đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch"),
+        _t13_cand(
+            "ABC: Đại hội đồng cổ đông thông qua kế hoạch kiểm soát chi phí năm 2024"
+        ),
+    ]
+    first = export_stratified_validation_sample(cands, n_samples=240, seed=42)
+    second = export_stratified_validation_sample(cands, n_samples=240, seed=42)
+    assert first.equals(second)
+    assert first.height == 8
+    assert first["row_id"].n_unique() == first.height
+    assert set(first["stratum"].to_list()) == {
+        "CONTROL",
+        "TRADING_RESTRICTION",
+        "SUSPENSION",
+        "FORCED_DELISTING",
+        "RESOLUTION",
+        "UNMATCHED_KEYWORD_NEAR_MISS",
+    }
+    assert first.filter(pl.col("stratum") == "CONTROL").height == 2
+    assert first.filter(pl.col("stratum") == "TRADING_RESTRICTION").height == 2
+    assert first.filter(pl.col("stratum") == "UNMATCHED_KEYWORD_NEAR_MISS").height == 1
+    # Prediction columns travel with the sample so the coordinator can
+    # evaluate hand labels against them (the CLI writes a blinded CSV
+    # without these columns for the annotators).
+    assert {
+        "predicted_kind",
+        "predicted_event_type",
+        "predicted_is_continuation",
+    } <= set(first.columns)
+
+
+def test_evaluate_hand_labeled_csv_computes_precision_recall_f1(tmp_path: Path) -> None:
+    """T1.3 Step 1: per-event-type and FIRST_ENTRY P/R/F1 are exact."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    labeled = tmp_path / "labeled.csv"
+    labeled.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,CONTROL,false,EVENT,CONTROL,false,HIGH\n"
+        "r2,ABC,2024-03-02,x,EVENT,CONTROL,false,EVENT,CONTROL,false,HIGH\n"
+        "r3,ABC,2024-03-03,x,EVENT,CONTROL,false,NONE,NONE,false,HIGH\n"
+        "r4,ABC,2024-03-04,x,NONE,NONE,false,EVENT,CONTROL,false,HIGH\n"
+        "r5,ABC,2024-03-05,x,EVENT,TRADING_RESTRICTION,true,EVENT,TRADING_RESTRICTION,true,HIGH\n"
+        "r6,ABC,2024-03-06,x,RESOLUTION,TRADING_RESTRICTION,false,RESOLUTION,TRADING_RESTRICTION,false,HIGH\n",
+        encoding="utf-8",
+    )
+    metrics = evaluate_hand_labeled_csv(labeled)
+    assert metrics["total_rows"] == 6
+    assert metrics["accuracy_exact"] == pytest.approx(4 / 6)
+    control = metrics["per_event_type"]["CONTROL"]
+    assert control["precision"] == pytest.approx(2 / 3)
+    assert control["recall"] == pytest.approx(2 / 3)
+    assert control["f1"] == pytest.approx(2 / 3)
+    assert control["support_gold"] == 3
+    assert control["support_pred"] == 3
+    tr = metrics["per_event_type"]["TRADING_RESTRICTION"]
+    assert tr["precision"] == pytest.approx(1.0)
+    assert tr["recall"] == pytest.approx(1.0)
+    assert tr["f1"] == pytest.approx(1.0)
+    none_metrics = metrics["per_event_type"]["NONE"]
+    assert none_metrics["precision"] == pytest.approx(0.0)
+    assert none_metrics["recall"] == pytest.approx(0.0)
+    assert none_metrics["f1"] == pytest.approx(0.0)
+    first_entry = metrics["first_entry"]
+    assert first_entry["precision"] == pytest.approx(2 / 3)
+    assert first_entry["recall"] == pytest.approx(2 / 3)
+    assert first_entry["f1"] == pytest.approx(2 / 3)
+    assert first_entry["support_gold"] == 3
+    assert first_entry["support_pred"] == 3
+
+
+def test_evaluate_hand_labeled_csv_rejects_bad_input(tmp_path: Path) -> None:
+    """T1.3 Step 1: missing gold columns or an empty file fails closed."""
+    _, evaluate_hand_labeled_csv, _ = _t13_audit_module()
+    missing_gold = tmp_path / "missing_gold.csv"
+    missing_gold.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_is_continuation,confidence\n"
+        "r1,ABC,2024-03-01,x,EVENT,CONTROL,false,EVENT,false,HIGH\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(missing_gold)
+    empty = tmp_path / "empty.csv"
+    empty.write_text(
+        "row_id,ticker,event_date,raw_headline,predicted_kind,predicted_event_type,"
+        "predicted_is_continuation,gold_kind,gold_event_type,gold_is_continuation,"
+        "confidence\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ContractViolationError):
+        evaluate_hand_labeled_csv(empty)
