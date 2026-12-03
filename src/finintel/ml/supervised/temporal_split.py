@@ -31,6 +31,11 @@ from finintel.ml.supervised.target import build_distress_targets, resolve_target
 
 PeerStandardizationMode = Literal["PIT_ICB", "PIT_REGIME_SYMMETRIC"]
 _PIT_ICB_COVERAGE_THRESHOLD = 0.80
+# B-06: Q4 statement publication + audit window under TT96 for all quarters
+# < test_end. Historical test-fold features are materialized at
+# min(as_of, test_end + this delay) so later-year ICB snapshots, restatements,
+# and cross-provider records can never leak into a fold.
+TEST_FEATURE_CUTOFF_DELAY_DAYS = 120
 SECTOR_RAW_TO_Z: dict[str, str] = {
     "cash_conversion_cycle": "sector_z_cash_conversion_cycle",
     "asset_turnover": "sector_z_asset_turnover",
@@ -89,7 +94,17 @@ def _quantiles_after_removal(
     otherwise, so each linear-interpolation quantile reads at most two neighbours. This keeps
     the per-row cost O(1) after the per-date-group sort (overall O(N log N)-ish), instead of
     re-running np.quantile over the whole pool for every row.
+
+    Precondition: ``sorted_arr`` has at least 2 elements, so at least one element
+    remains after removal; raises ``ValueError`` otherwise (quantiles of an empty
+    array are undefined).
     """
+    if sorted_arr.size < 2:
+        raise ValueError(
+            "_quantiles_after_removal requires a pool of at least 2 elements "
+            f"(got {sorted_arr.size}); the shortened array would be empty and "
+            "quantiles are undefined."
+        )
     m = sorted_arr.size - 1
     if m == 1:
         only = float(sorted_arr[0] if remove_pos == 1 else sorted_arr[1])
@@ -116,7 +131,10 @@ def _compute_leave_one_out_z(value: float, pool_sorted: np.ndarray) -> float | N
     ``pool_sorted`` is the sorted peer pool INCLUDING the row's own value; exactly one
     occurrence is removed (the row's own contribution) before the median/IQR are computed,
     so a same-day peer's z never depends on the row itself. Returns None when the
-    leave-one-out pool is empty (lone filer: no peers at all). Scale and clip match the
+    leave-one-out pool is empty (lone filer: no peers at all). Raises
+    ``ContractViolationError`` if ``value`` is not in the pool -- the caller contract
+    requires the row to have contributed its value; silently computing the full-pool
+    (self-included) z would be B-07's exact failure mode. Scale and clip match the
     pre-B-07 formula: ``max((q75 - q25) * 0.7413011, 1e-6)``, clipped to [-5, 5].
     """
     if pool_sorted.size == 0:
@@ -125,16 +143,14 @@ def _compute_leave_one_out_z(value: float, pool_sorted: np.ndarray) -> float | N
     if pos < pool_sorted.size and pool_sorted[pos] == value:
         remove_pos = pos
     else:
-        # Value not in the pool (should not happen: the row contributed it); fall back
-        # to the full pool rather than dropping an unrelated element.
-        remove_pos = -1
-    loo_size = pool_sorted.size - 1 if remove_pos >= 0 else pool_sorted.size
+        raise ContractViolationError(
+            "_compute_leave_one_out_z: value not in pool -- caller contract "
+            "violated (the row's own value must be in the pool)"
+        )
+    loo_size = pool_sorted.size - 1
     if loo_size == 0:
         return None
-    if remove_pos >= 0:
-        q25, med, q75 = _quantiles_after_removal(pool_sorted, remove_pos)
-    else:
-        q25, med, q75 = np.quantile(pool_sorted, [0.25, 0.50, 0.75], method="linear")
+    q25, med, q75 = _quantiles_after_removal(pool_sorted, remove_pos)
     scale = max(float(q75 - q25) * 0.7413011, 1e-6)
     return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
 
@@ -557,11 +573,13 @@ def build_pit_two_way_split(
         )
 
     train_raw = _materialize_at(test_start)
-    # B-06: +120d covers Q4 statement publication + audit under TT96 for all quarters
-    # < test_end, while blocking ICB/overwrite records from later years (e.g. 2025-2026).
+    # B-06: test features at the cutoff (see TEST_FEATURE_CUTOFF_DELAY_DAYS) while
+    # blocking ICB/overwrite records from later years (e.g. 2025-2026).
     # WF 2021: test_end=2022-01-01 -> min(as_of, 2022-05-01).
     test_feature_cutoff = (
-        min(as_of, test_end + timedelta(days=120)) if test_end is not None else as_of
+        min(as_of, test_end + timedelta(days=TEST_FEATURE_CUTOFF_DELAY_DAYS))
+        if test_end is not None
+        else as_of
     )
     test_raw = _materialize_at(
         test_feature_cutoff,
@@ -676,7 +694,12 @@ def build_pit_ml_splits(
     When ``validation_start`` is ``None`` (recommended 2-way ``B-02`` mode), delegates
     to ``build_pit_two_way_split`` returning ``{"train": ..., "test": ...}``.
     When ``validation_start`` is supplied (legacy 3-way callers), materializes
-    train at ``validation_start``, validation at ``test_start``, and test at ``as_of``.
+    train at ``validation_start``, validation at ``test_start``, and test features at
+    ``test_feature_cutoff = min(as_of, test_end + TEST_FEATURE_CUTOFF_DELAY_DAYS)``
+    when ``test_end`` is set (``as_of`` otherwise) -- B-06, same as the 2-way path;
+    test labels still use ``as_of`` (12-month horizon kept). With ``test_end=None``
+    there is no fold boundary to cut at, so test is materialized at ``as_of``
+    (documented live behavior the retrain path depends on).
     """
     if validation_start is None:
         return build_pit_two_way_split(
@@ -700,8 +723,12 @@ def build_pit_ml_splits(
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
 
     def _materialize_at(
-        cutoff: date, *, precomputed_scored: pl.DataFrame | None = None
+        cutoff: date,
+        *,
+        label_as_of: date | None = None,
+        precomputed_scored: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
+        """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
         if precomputed_scored is not None:
             scored = precomputed_scored
         else:
@@ -715,13 +742,26 @@ def build_pit_ml_splits(
         return build_distress_targets(
             scoped,
             mode=resolved_target_mode,
-            as_of=cutoff,
+            as_of=label_as_of if label_as_of is not None else cutoff,
             regulatory_events=regulatory_events,
         )
 
     train_raw = _materialize_at(validation_start)
     valid_raw = _materialize_at(test_start)
-    test_raw = _materialize_at(as_of, precomputed_scored=precomputed_as_of_scored)
+    # B-06 (fix loop round 1): same per-fold test_end cutoff as the 2-way path --
+    # a precomputed as-of scored frame cannot be un-leaked, so it is ignored for
+    # the test split when test_end is set and test features are re-materialized
+    # from facts at the cutoff instead. Labels still use as_of.
+    test_feature_cutoff = (
+        min(as_of, test_end + timedelta(days=TEST_FEATURE_CUTOFF_DELAY_DAYS))
+        if test_end is not None
+        else as_of
+    )
+    test_raw = _materialize_at(
+        test_feature_cutoff,
+        label_as_of=as_of,
+        precomputed_scored=(precomputed_as_of_scored if test_end is None else None),
+    )
 
     pre_train = purged_walk_forward_split(
         train_raw,
