@@ -152,6 +152,8 @@ git commit -m "fix(ml): preserve walk-forward roles in artifact retrain and add 
 
 - [ ] **Step 1 (RED): Viết 2 failing tests trong `tests/unit/test_layer4_ml_supervised.py`**
   1. `test_cluster_bootstrap_metrics_supports_per_observation_f2_threshold_vector_and_emits_ci`: Tạo 2 nhóm observation (năm 1 có ngưỡng `0.05`, năm 2 có ngưỡng `0.20`), điểm dự báo nằm trong `[0.06, 0.35]` (< `0.50` — giống hệt thực tế XGBoost FinIntel có `max_p = 0.4228`). Assert `result["point"]["f2_score"] > 0.0`, khớp đúng `fbeta_score(y, score >= thr_vec, beta=2)`, `result["ci95"]["f2_score"]` là list 2 số hữu hạn `[lo, hi]` với `0.0 <= lo <= hi <= 1.0`, và kiểm tra trường hợp có `np.nan` trong `score` vẫn căn chỉnh đúng `thr_vec[finite]`.
+
+  > **Ruling R4 (Coordinator, 2026-12-03, T0.3):** (1) Hàm WF thật là `run_expanding_walk_forward_evaluation` (def `train.py:1705`, call sites `:1947`/`:1963`), brief gốc ghi `evaluate_walk_forward` (`:1687-1870`, call sites `:1848`/`:1863`) là tên/số dòng sai do drift sau T0.1 — ý đồ không đổi, không cần NEEDS_CONTEXT. (2) Test 1 PHẢI ghim giá trị CI (`pytest.approx([0.5714, 0.8155])`) — chỉ kiểm tra biên thì revert phần cắt vector trong bootstrap vẫn pass xanh trong khi CI sai (`[0.5707, 0.7759]`); đã chứng minh bằng probe của cả 2 reviewer. (3) `ci95["f2_score"]` bị rớt ở hạ nguồn (card `ci_clean` + `BootstrapCI95Item` không có trường này) là task follow-up riêng, KHÔNG chặn T0.3 COMPLETE — Spec §8 M1 chỉ yêu cầu CI trong output của hàm, và file list của T0.3 không gồm `tables.py`/`serving/`.
   2. `test_cluster_bootstrap_metrics_rejects_mismatched_f2_threshold_length`: Assert truyền `thr_vec` sai độ dài raise `ContractViolationError`.
 
 - [ ] **Step 2 (Verify RED)**
@@ -162,7 +164,7 @@ Expected: **FAIL** (`f2_score` không có trong `ci95`, không hỗ trợ vector
 - [ ] **Step 3 (GREEN): Triển khai sạch, đồng dạng với `reference_prevalence`**
   - Viết helper nhỏ `_resolve_per_row_array(value: float | NDArray[np.floating[Any]], finite: NDArray[np.bool_], name: str) -> float | NDArray[np.float64]` (dùng chung cho cả `f2_threshold` và kiểm tra độ dài trong `_metrics` và `cluster_bootstrap_metrics`, tránh lặp code!).
   - Trong `cluster_bootstrap_metrics` (`train.py:1571-1610`): thêm `"f2_score"` vào `metric_keys`, cắt `thr_fin` theo `finite`, và trong vòng lặp bootstrap truyền `thr_b = thr_fin[idx] if isinstance(thr_fin, np.ndarray) else thr_fin`.
-  - Trong `evaluate_walk_forward` (`train.py:1687-1870`): tích lũy `pooled_f2_thresholds[m]` và `unseen_f2_thresholds[m]` bằng `np.full(n_common, trained.f2_thresholds[m], dtype=np.float64)` cho từng năm `year` (ngưỡng đóng băng OOF của chính năm đó — **0% lookahead**!), rồi truyền `f2_threshold=np.concatenate(pooled_f2_thresholds[m])` vào cả 2 call site `cluster_bootstrap_metrics` (`:1848` và `:1863`).
+  - Trong `run_expanding_walk_forward_evaluation` (brief gốc ghi `evaluate_walk_forward` — tên này KHÔNG tồn tại; xem Ruling R4): tích lũy `pooled_f2_thresholds[m]` và `unseen_f2_thresholds[m]` bằng `np.full(n_common, trained.f2_thresholds[m], dtype=np.float64)` cho từng năm `year` (ngưỡng đóng băng OOF của chính năm đó — **0% lookahead**!), rồi truyền `f2_threshold=np.concatenate(pooled_f2_thresholds[m])` vào cả 2 call site `cluster_bootstrap_metrics` (`:1947` và `:1963`).
 
 - [ ] **Step 4 (Verify GREEN)**
 
