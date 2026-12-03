@@ -116,10 +116,12 @@ MERTON_ABLATION_FEATURES: tuple[str, ...] = (
 BEAVER_INSOLVENCY_ABLATION_FEATURES: tuple[str, ...] = (
     # Beaver (1966) hypothesis: the single strongest univariate failure
     # predictor — cash flow / total debt — adds signal on top of the 23
-    # accounting features. (The other five Beaver ratios are already in
-    # the base: roa ~ net income / assets, liabilities_to_assets ~ total
-    # debt / assets, and current-ratio / cash-flow coverage via
-    # current_ratio and ocf_to_current_liabilities.)
+    # accounting features. (Three of the other five Beaver ratios are
+    # already in the base: roa ~ net income / assets,
+    # liabilities_to_assets ~ total debt / assets, and current_ratio.
+    # Working capital / total assets and the no-credit interval are NOT
+    # base features. ocf_to_current_liabilities is in the base but is a
+    # cash-flow coverage ratio, not one of Beaver's six.)
     *SECTOR_ADJUSTED_FEATURES,
     "ocf_to_total_debt",
 )

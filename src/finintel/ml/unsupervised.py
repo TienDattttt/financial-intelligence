@@ -225,8 +225,14 @@ class CrossSectionalPreprocessor:
         # profitability and must behave exactly like null (median imputation,
         # missing 1.0), not like a positive number (Polars evaluates
         # NaN > 0 as True, so the gate alone cannot exclude them).
+        # T2.5 fix loop round 1 (F1): cast to Float64 BEFORE is_finite —
+        # Polars is_finite() raises InvalidOperationError on bool, so a
+        # Boolean feature (e.g. is_filed_late) crashed _clean. The cast is
+        # behavior-identical for numeric columns (integers are always
+        # finite; Float64 cast is identity before is_finite); Boolean
+        # True/False become 1.0/0.0 with null preserved.
         finite_exprs = [
-            pl.when(pl.col(name).is_finite())
+            pl.when(pl.col(name).cast(pl.Float64).is_finite())
             .then(pl.col(name).cast(pl.Float64))
             .alias(name)
             for name in self.features

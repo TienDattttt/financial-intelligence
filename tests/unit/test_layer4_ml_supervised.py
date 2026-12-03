@@ -287,6 +287,71 @@ def test_paired_cluster_bootstrap_delta_pr_auc() -> None:
     assert degenerate["n_bootstrap_valid"] == 0
 
 
+def _paired_wf_dict(
+    keys: list[tuple[str, str]], y: list[int], scores: list[float]
+) -> dict[str, object]:
+    """T2.5 fix loop round 1 (F2): minimal pooled-WF dicts for
+    _paired_delta_vs_base — 11 unique (issuer, date) keys, both classes."""
+    return {
+        "pooled_oos_row_keys": keys,
+        "pooled_oos_y": y,
+        "pooled_oos_scores": {"XGBoost": scores},
+    }
+
+
+def _paired_f2_keys() -> list[tuple[str, str]]:
+    return [(f"I{i}", "2025-03-31") for i in range(11)]
+
+
+def test_paired_delta_vs_base_fails_closed_on_duplicate_branch_keys() -> None:
+    """T2.5 fix loop round 1 (F2): a duplicated branch key must NOT be
+    aligned (and bootstrap-weighted) twice — the helper must return the
+    duplicate-keys reason instead of a silently doubled alignment
+    (adjudicator probe P4: 12 aligned rows from 11 unique keys)."""
+    import scripts.run_ml_eval_685 as eval_mod
+
+    keys = _paired_f2_keys()
+    y = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    base_scores = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.01]
+    branch_scores = [0.95, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25, 0.15, 0.1, 0.05]
+    base_wf = _paired_wf_dict(keys, y, base_scores)
+    # Branch repeats the first key: 12 rows / 11 unique keys.
+    branch_wf = _paired_wf_dict(
+        keys + [keys[0]], y + [y[0]], branch_scores + [branch_scores[0]]
+    )
+    result = eval_mod._paired_delta_vs_base(base_wf, branch_wf, n_bootstrap=50)
+    assert result["point"] is None
+    assert result["ci95"] is None
+    assert result.get("reason") == (
+        "duplicate (issuer_id, period_end_date) keys in pooled scores"
+    )
+    assert result["n_aligned_rows"] == 11
+
+
+def test_paired_delta_vs_base_fails_closed_on_duplicate_base_keys() -> None:
+    """T2.5 fix loop round 1 (F2): a duplicated base key must NOT silently
+    overwrite the earlier (y, score) pair — one duplicated key with a
+    flipped label corrupted the paired point 0.0 -> -0.29 (adjudicator
+    probe P5). The helper must return the duplicate-keys reason."""
+    import scripts.run_ml_eval_685 as eval_mod
+
+    keys = _paired_f2_keys()
+    y = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+    base_scores = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05, 0.01]
+    branch_scores = [0.95, 0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.25, 0.15, 0.1, 0.05]
+    # Base repeats the first key with a FLIPPED label (y=0 where the
+    # original has y=1): 12 rows / 11 unique keys.
+    base_wf = _paired_wf_dict(keys + [keys[0]], y + [0], base_scores + [base_scores[0]])
+    branch_wf = _paired_wf_dict(keys, y, branch_scores)
+    result = eval_mod._paired_delta_vs_base(base_wf, branch_wf, n_bootstrap=50)
+    assert result["point"] is None
+    assert result["ci95"] is None
+    assert result.get("reason") == (
+        "duplicate (issuer_id, period_end_date) keys in pooled scores"
+    )
+    assert result["n_aligned_rows"] == 11
+
+
 def test_walk_forward_returns_pooled_scores_for_paired_ablation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
