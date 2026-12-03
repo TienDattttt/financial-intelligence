@@ -28,6 +28,12 @@ from finintel.serving._schema_extensions import (
     FeatureDriftItem as FeatureDriftItem,
 )
 from finintel.serving._schema_extensions import (
+    GlobalFeatureImportanceEntryItem as GlobalFeatureImportanceEntryItem,
+)
+from finintel.serving._schema_extensions import (
+    GlobalFeatureImportanceItem as GlobalFeatureImportanceItem,
+)
+from finintel.serving._schema_extensions import (
     HistoricalCaseStudyItem as HistoricalCaseStudyItem,
 )
 from finintel.serving._schema_extensions import (

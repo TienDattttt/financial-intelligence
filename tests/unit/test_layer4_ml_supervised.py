@@ -905,11 +905,11 @@ def test_treeshap_additivity_original_feature_names_and_per_period_peer_medians(
 
 
 def test_export_global_feature_importance_folds_missing_indicators() -> None:
-    """T3.3 (B-11): booster gain/weight shares fold *_missing indicators into
-    their base feature, shares sum to 1.0, and mean_abs_shap matches
-    explain_global_importance. Expected shares are recomputed here from the
-    raw booster get_score dicts (positional f{i} map), not from the
-    function under test."""
+    """T3.3 (B-11, F2/F5): booster gain/weight shares and unique-tree coverage
+    fold *_missing indicators into their base feature (union of tree IDs, never
+    double-counting a tree that splits on both base and *_missing), shares sum
+    to 1.0, mean_abs_shap matches explain_global_importance, and output order
+    is deterministic (-gain_share, feature)."""
     from finintel.ml.supervised.explain import (
         explain_global_importance,
         export_global_feature_importance,
@@ -919,9 +919,26 @@ def test_export_global_feature_importance_folds_missing_indicators() -> None:
 
     features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
     panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
-    train = panel.filter(
+    base_train = panel.filter(
         (pl.col("label_available_at") <= date(2025, 1, 1))
         & pl.col("distress_target").is_not_null()
+    )
+    # Deterministic partial masking on distressed rows ensures XGBoost genuinely
+    # splits on both base features AND *_missing indicators, including trees
+    # where base and *_missing co-occur (exercising tree-ID union semantics).
+    train = (
+        base_train.with_row_index("_row_i")
+        .with_columns(
+            pl.when((pl.col("distress_target") == 1) & ((pl.col("_row_i") % 2) == 0))
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("interest_coverage"))
+            .alias("interest_coverage"),
+            pl.when((pl.col("distress_target") == 1) & ((pl.col("_row_i") % 3) == 0))
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("roa"))
+            .alias("roa"),
+        )
+        .drop("_row_i")
     )
     evaluation = panel.filter(
         (pl.col("period_end_date") >= date(2025, 1, 1))
@@ -929,6 +946,43 @@ def test_export_global_feature_importance_folds_missing_indicators() -> None:
     ).head(12)
     assert evaluation.height == 12
     result = train_distress_model(train, features=features)
+    booster = result.classifier.get_booster()
+    gain = booster.get_score(importance_type="total_gain")
+    weight = booster.get_score(importance_type="weight")
+    missing_keys = [
+        f"f{idx}"
+        for idx, name in enumerate(result.features)
+        if name.endswith("_missing")
+    ]
+    # Anti-mutation-blindness precondition: booster must split on >=1 *_missing indicator.
+    assert any(key in weight for key in missing_keys)
+
+    trees_df = booster.trees_to_dataframe()
+    split_nodes = trees_df[trees_df["Feature"] != "Leaf"]
+    num_rounds = int(booster.num_boosted_rounds())
+    assert num_rounds > 0
+
+    # Precondition: at least one feature has both base and *_missing in the same tree
+    # so naive sum of coverages would strictly exceed true union coverage.
+    overlapping_features: list[str] = []
+    for base_name in features:
+        base_idx = result.features.index(base_name)
+        miss_name = f"{base_name}_missing"
+        if miss_name not in result.features:
+            continue
+        miss_idx = result.features.index(miss_name)
+        base_trees = set(
+            split_nodes.loc[split_nodes["Feature"] == f"f{base_idx}", "Tree"].tolist()
+        )
+        miss_trees = set(
+            split_nodes.loc[split_nodes["Feature"] == f"f{miss_idx}", "Tree"].tolist()
+        )
+        if base_trees & miss_trees:
+            overlapping_features.append(base_name)
+    assert overlapping_features, (
+        "Expected at least one feature with base and *_missing splits in the same tree."
+    )
+
     exported = export_global_feature_importance(result, evaluation)
     entries = exported["features"]
     assert {entry["feature"] for entry in entries} == set(features)
@@ -938,31 +992,55 @@ def test_export_global_feature_importance_folds_missing_indicators() -> None:
     assert exported["total_splits"] > 0
     assert exported["reference_rows"] == 12
 
-    booster = result.classifier.get_booster()
-    gain = booster.get_score(importance_type="total_gain")
-    weight = booster.get_score(importance_type="weight")
+    # Deterministic ordering: gain_share descending, ties by feature name ascending.
+    sort_keys = [(-entry["gain_share"], entry["feature"]) for entry in entries]
+    assert sort_keys == sorted(sort_keys)
+
     total_gain = float(sum(gain.values()))
     total_splits = int(sum(weight.values()))
     assert exported["total_gain"] == pytest.approx(total_gain)
     assert exported["total_splits"] == total_splits
-    shap = explain_global_importance(result, evaluation)
+    shap_values = explain_global_importance(result, evaluation)
     for entry in entries:
-        assert entry["mean_abs_shap"] == pytest.approx(shap[entry["feature"]])
+        assert entry["mean_abs_shap"] == pytest.approx(shap_values[entry["feature"]])
         folded_idx = [
             idx
             for idx, name in enumerate(result.features)
             if name == entry["feature"] or name == f"{entry['feature']}_missing"
         ]
-        expected_gain = sum(gain.get(f"f{idx}", 0.0) for idx in folded_idx)
+        folded_keys = [f"f{idx}" for idx in folded_idx]
+        expected_gain = sum(gain.get(key, 0.0) for key in folded_keys)
         assert entry["gain_share"] == pytest.approx(expected_gain / total_gain)
-        expected_splits = sum(weight.get(f"f{idx}", 0.0) for idx in folded_idx)
+        expected_splits = sum(weight.get(key, 0.0) for key in folded_keys)
         assert entry["split_share"] == pytest.approx(expected_splits / total_splits)
+        expected_tree_ids = set(
+            split_nodes.loc[split_nodes["Feature"].isin(folded_keys), "Tree"].tolist()
+        )
+        expected_coverage = len(expected_tree_ids) / num_rounds
+        assert 0.0 <= entry["tree_coverage"] <= 1.0
+        assert entry["tree_coverage"] == pytest.approx(expected_coverage, abs=1e-12)
+        if entry["feature"] in overlapping_features:
+            naive_sum = sum(
+                len(
+                    set(
+                        split_nodes.loc[
+                            split_nodes["Feature"] == key, "Tree"
+                        ].tolist()
+                    )
+                )
+                for key in folded_keys
+            ) / num_rounds
+            assert entry["tree_coverage"] < naive_sum
 
 
 def test_export_global_feature_importance_fails_closed_on_zero_split_model() -> None:
     """T3.3 (B-11): a model whose booster grew stumps only (constant
-    features -> get_score returns {}) yields an empty feature list, never a
-    fabricated uniform distribution."""
+    features -> get_score returns {}) or 0 boosted rounds yields an empty
+    feature list, never a fabricated uniform distribution."""
+    from dataclasses import replace
+
+    import xgboost as xgb
+
     from finintel.ml.supervised.explain import export_global_feature_importance
     from finintel.ml.supervised.train import train_distress_model
     from tests.real_financial import real_ml_panel
@@ -986,11 +1064,29 @@ def test_export_global_feature_importance_fails_closed_on_zero_split_model() -> 
     assert exported["features"] == []
     assert exported["total_splits"] == 0
     assert exported["total_gain"] == pytest.approx(0.0)
+    assert exported["reference_rows"] == 12
+
+    # 0-round booster also fails closed cleanly without raising on trees_to_dataframe().
+    matrix = const_result.preprocessor.transform(evaluation).select(const_result.features).to_numpy()
+    zero_clf = xgb.XGBClassifier(n_estimators=0, max_depth=2, random_state=42)
+    zero_clf.fit(matrix, np.array([0, 1] * (matrix.shape[0] // 2)))
+    assert zero_clf.get_booster().num_boosted_rounds() == 0
+    zero_result = replace(const_result, classifier=zero_clf)
+    zero_exported = export_global_feature_importance(zero_result, evaluation)
+    assert zero_exported == {
+        "features": [],
+        "total_gain": 0.0,
+        "total_splits": 0,
+        "reference_rows": 12,
+    }
 
 
 def test_export_global_feature_importance_fails_closed_on_empty_frame() -> None:
-    """T3.3 (B-11): an empty reference frame yields an empty feature list
-    (no SHAP claim from zero rows)."""
+    """T3.3 (B-11, F6): an empty reference frame still validates the booster
+    and required columns, preserves the booster's true total_gain and
+    total_splits, and returns an empty feature list with reference_rows == 0."""
+    from dataclasses import replace
+
     from finintel.ml.supervised.explain import export_global_feature_importance
     from finintel.ml.supervised.train import train_distress_model
     from tests.real_financial import real_ml_panel
@@ -1006,9 +1102,111 @@ def test_export_global_feature_importance_fails_closed_on_empty_frame() -> None:
         & pl.col("distress_target").is_not_null()
     ).head(12)
     result = train_distress_model(train, features=features)
-    exported = export_global_feature_importance(result, evaluation.head(0))
+    empty_valid = evaluation.head(0)
+
+    # (a) Invalid classifier must fail closed even on an empty reference frame.
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(
+            replace(result, classifier=object()), empty_valid
+        )
+
+    # (b) Empty frame missing a required preprocessor feature must fail closed.
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(result, empty_valid.drop("roa"))
+
+    # (c) Valid empty frame preserves true booster total_gain and total_splits.
+    booster = result.classifier.get_booster()
+    expected_gain = float(sum(booster.get_score(importance_type="total_gain").values()))
+    expected_splits = int(sum(booster.get_score(importance_type="weight").values()))
+    assert expected_gain > 0.0
+    assert expected_splits > 0
+    exported = export_global_feature_importance(result, empty_valid)
     assert exported["features"] == []
     assert exported["reference_rows"] == 0
+    assert exported["total_gain"] == pytest.approx(expected_gain)
+    assert exported["total_splits"] == expected_splits
+
+
+def test_export_global_feature_importance_supports_named_booster_and_rejects_schema_mismatch() -> (
+    None
+):
+    """T3.3 (B-11, F3): named boosters (booster.feature_names == training.features)
+    produce identical importance to unnamed boosters, while schema mismatches
+    and non-XGBoost classifiers fail closed with ContractViolationError."""
+    from dataclasses import replace
+
+    from finintel.ml.supervised.explain import export_global_feature_importance
+    from finintel.ml.supervised.train import train_distress_model
+    from tests.real_financial import real_ml_panel
+
+    features = ("roa", "interest_coverage", "debt_to_equity", "altman_z_double_prime")
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    )
+    evaluation = panel.filter(
+        (pl.col("period_end_date") >= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    ).head(12)
+    result = train_distress_model(train, features=features)
+
+    # Pure contract check (F4): export_global_feature_importance does NOT implicitly
+    # filter already_distressed_at_t rows — callers decide cohort filtering.
+    with_distressed_flag = evaluation.with_columns(
+        pl.lit(True).alias("already_distressed_at_t")
+    )
+    unnamed_exported = export_global_feature_importance(result, with_distressed_flag)
+    assert unnamed_exported["reference_rows"] == evaluation.height
+    assert sum(e["gain_share"] for e in unnamed_exported["features"]) == pytest.approx(
+        1.0
+    )
+
+    # (a) Named booster produces identical non-zero gain_share / split_share / tree_coverage.
+    booster = result.classifier.get_booster()
+    booster.feature_names = list(result.features)
+    named_exported = export_global_feature_importance(result, with_distressed_flag)
+    assert named_exported["total_gain"] == pytest.approx(unnamed_exported["total_gain"])
+    assert named_exported["total_splits"] == unnamed_exported["total_splits"]
+    assert named_exported["reference_rows"] == unnamed_exported["reference_rows"]
+    assert sum(e["gain_share"] for e in named_exported["features"]) == pytest.approx(
+        1.0
+    )
+    for named_e, unnamed_e in zip(
+        named_exported["features"], unnamed_exported["features"], strict=True
+    ):
+        assert named_e["feature"] == unnamed_e["feature"]
+        assert named_e["gain_share"] == pytest.approx(unnamed_e["gain_share"])
+        assert named_e["split_share"] == pytest.approx(unnamed_e["split_share"])
+        assert named_e["tree_coverage"] == pytest.approx(
+            unnamed_e["tree_coverage"], abs=1e-12
+        )
+        assert named_e["mean_abs_shap"] == pytest.approx(unnamed_e["mean_abs_shap"])
+
+    # (b) Mismatched booster.feature_names raises ContractViolationError.
+    booster.feature_names = list(reversed(result.features))
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(result, evaluation)
+    booster.feature_names = None
+
+    # (c) Mismatched len(training.features) != booster.num_features() raises ContractViolationError.
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(
+            replace(result, features=result.features[:-1]), evaluation
+        )
+
+    # (d) Duplicate feature names in training.features raises ContractViolationError.
+    dup_features = (result.features[0], *result.features[:-1])
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(
+            replace(result, features=dup_features), evaluation
+        )
+
+    # (e) Non-XGBoost classifier raises ContractViolationError on non-empty frame.
+    with pytest.raises(ContractViolationError):
+        export_global_feature_importance(
+            replace(result, classifier=object()), evaluation
+        )
 
 
 def test_pit_splits_prevent_restatement_leakage_and_enforce_exact_filing() -> None:

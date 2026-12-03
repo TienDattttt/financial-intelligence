@@ -36,6 +36,7 @@ __all__ = [
     "compute_shap_contributions",
     "explain_distress",
     "explain_global_importance",
+    "export_global_feature_importance",
     "MLArtifacts",
     "build_ml_artifacts",
 ]
@@ -66,6 +67,7 @@ _OPTIONAL_EXPORTS = {
     "compute_shap_contributions": "finintel.ml.supervised.explain",
     "explain_distress": "finintel.ml.supervised.explain",
     "explain_global_importance": "finintel.ml.supervised.explain",
+    "export_global_feature_importance": "finintel.ml.supervised.explain",
     "MLArtifacts": "finintel.ml.tables",
     "build_ml_artifacts": "finintel.ml.tables",
 }

@@ -414,10 +414,96 @@ def test_build_ml_artifacts_direct_emits_model_card_and_meta() -> None:
     assert artifacts.model_card_meta.height == 1
 
 
+def test_build_model_card_payload_requires_reference_frame_and_all_callers_pass_it() -> (
+    None
+):
+    """T3.3 (B-11, F1): build_model_card_payload requires reference_frame as a
+    required keyword-only argument, rejects None at runtime with
+    ContractViolationError, and every in-repo call site supplies it."""
+    import ast
+    import inspect
+
+    from finintel.exceptions import ContractViolationError
+    from finintel.ml.supervised.train import train_distress_model
+    from finintel.ml.tables import build_model_card_payload
+    from tests.real_financial import real_ml_panel
+
+    param = inspect.signature(build_model_card_payload).parameters["reference_frame"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
+
+    # Runtime guard for untyped callers passing reference_frame=None explicitly.
+    panel = real_ml_panel().filter(pl.col("taxonomy_version") == "VAS_TT200_2014")
+    train = panel.filter(
+        (pl.col("label_available_at") <= date(2025, 1, 1))
+        & pl.col("distress_target").is_not_null()
+    )
+    training = train_distress_model(train, features=("roa", "interest_coverage"))
+    empty = pl.DataFrame()
+    none_frame: object = None
+    with pytest.raises(ContractViolationError, match="reference_frame"):
+        build_model_card_payload(
+            training=training,
+            evaluation_report={},
+            facts=empty,
+            issuers=empty,
+            eligible_scored_quarters=empty,
+            scores_table=empty,
+            as_of=date(2026, 8, 15),
+            run_id="test_missing_ref_frame",
+            feature_set="sector_adjusted",
+            selected_features=SECTOR_ADJUSTED_FEATURES,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+            require_exact_filing=True,
+            reference_frame=none_frame,
+        )
+
+    # AST-verify every in-repo production call site supplies reference_frame.
+    repo_root = Path(__file__).resolve().parents[2]
+    call_sites: dict[str, list[bool]] = {}
+    for directory in (repo_root / "src", repo_root / "scripts"):
+        for py_path in sorted(directory.rglob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            rel = py_path.relative_to(repo_root).as_posix()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                callee = (
+                    func.id
+                    if isinstance(func, ast.Name)
+                    else func.attr
+                    if isinstance(func, ast.Attribute)
+                    else None
+                )
+                if callee != "build_model_card_payload":
+                    continue
+                has_ref = any(kw.arg == "reference_frame" for kw in node.keywords)
+                call_sites.setdefault(rel, []).append(has_ref)
+
+    expected_callers = {
+        "src/finintel/ml/tables.py",
+        "src/finintel/transform/incremental.py",
+        "scripts/run_ml_eval_685.py",
+    }
+    assert expected_callers <= set(call_sites)
+    missing_callers = [
+        rel for rel, flags in call_sites.items() if not all(flags)
+    ]
+    assert missing_callers == [], (
+        f"Call sites omitting reference_frame: {missing_callers}"
+    )
+
+
 def test_model_card_persists_global_booster_gain_and_treeshap() -> None:
-    """T3.3 (B-11): model_card persists global booster gain + exact TreeSHAP
-    importance for the full 23-feature contract, and the meta-table JSON
-    carries the same payload (serialized whole by build_model_card_meta_table)."""
+    """T3.3 (B-11, F2/F4): model_card persists global booster gain + exact
+    TreeSHAP importance for the full 23-feature contract, tree_coverage is a
+    unique-tree fraction in [0, 1], reference_rows excludes already-distressed
+    rows to match evaluation_report['test']['total_sample_count'], and the
+    meta-table JSON carries the exact same payload."""
     from finintel.ml.supervised.train import BASE_FEATURES
 
     facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
@@ -452,19 +538,26 @@ def test_model_card_persists_global_booster_gain_and_treeshap() -> None:
             "mean_abs_shap",
             "tree_coverage",
         } <= set(entry)
-        assert entry["gain_share"] >= 0.0
-        assert entry["split_share"] >= 0.0
+        assert 0.0 <= entry["gain_share"] <= 1.0
+        assert 0.0 <= entry["split_share"] <= 1.0
         assert entry["mean_abs_shap"] >= 0.0
-        assert entry["tree_coverage"] >= 0.0
+        assert 0.0 <= entry["tree_coverage"] <= 1.0
+    sort_keys = [(-entry["gain_share"], entry["feature"]) for entry in features]
+    assert sort_keys == sorted(sort_keys)
     assert sum(entry["gain_share"] for entry in features) == pytest.approx(1.0)
     assert sum(entry["split_share"] for entry in features) == pytest.approx(1.0)
     assert gfi["total_splits"] > 0
+
+    # F4 precondition & contract: raw test split contains already-distressed /
+    # ineligible rows, and global_feature_importance filters to the exact
+    # onset evaluation cohort used by evaluation_report["test"].
+    raw_test_rows = artifacts.run_manifest["split_counts"]["test"]["rows"]
+    eval_test_rows = artifacts.evaluation_report["test"]["total_sample_count"]
+    assert raw_test_rows > eval_test_rows
+    assert gfi["reference_rows"] == eval_test_rows
+
     meta_json = json.loads(artifacts.model_card_meta["model_card_json"][0])
-    meta_features = meta_json["global_feature_importance"]["features"]
-    assert len(meta_features) == 23
-    assert {entry["feature"] for entry in meta_features} == set(
-        SECTOR_ADJUSTED_FEATURES
-    )
+    assert meta_json["global_feature_importance"] == gfi
 
 
 def test_ml08_scores_schema_includes_run_id() -> None:

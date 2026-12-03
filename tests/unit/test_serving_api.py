@@ -146,6 +146,49 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         assert any(
             cs.ticker == "HBC" and cs.top_3_shap_drivers for cs in parsed.case_studies
         )
+        # T3.3 (F7): ModelCardResponse preserves global_feature_importance end-to-end.
+        raw_payload = r1.json()
+        assert "global_feature_importance" in raw_payload
+        assert parsed.global_feature_importance is not None
+        assert len(parsed.global_feature_importance.features) == 23
+        assert parsed.global_feature_importance.total_splits > 0
+        assert parsed.global_feature_importance.total_gain > 0.0
+        assert parsed.global_feature_importance.reference_rows > 0
+        for item in parsed.global_feature_importance.features:
+            assert 0.0 <= item.gain_share <= 1.0
+            assert 0.0 <= item.split_share <= 1.0
+            assert 0.0 <= item.tree_coverage <= 1.0
+            assert item.mean_abs_shap >= 0.0
+
+
+def test_model_card_response_preserves_global_feature_importance_and_legacy_default(
+    ml08_ducklake_root: tuple[Path, str, str],
+) -> None:
+    """T3.3 (F7): ModelCardResponse validates and preserves global_feature_importance
+    while remaining backward-compatible (default None) for legacy snapshots."""
+    from finintel.serving.queries import DashboardQueryService
+    from finintel.serving.schemas import (
+        GlobalFeatureImportanceEntryItem,
+        GlobalFeatureImportanceItem,
+    )
+
+    data_root, snapshot_id, _ = ml08_ducklake_root
+    repo = ParquetRepository(data_root=data_root, backend="ducklake")
+    card_payload = DashboardQueryService(repo).get_model_card()
+
+    parsed = ModelCardResponse(snapshot_id=snapshot_id, **card_payload)
+    assert isinstance(parsed.global_feature_importance, GlobalFeatureImportanceItem)
+    assert len(parsed.global_feature_importance.features) == 23
+    assert all(
+        isinstance(entry, GlobalFeatureImportanceEntryItem)
+        for entry in parsed.global_feature_importance.features
+    )
+
+    legacy_payload = {
+        k: v for k, v in card_payload.items() if k != "global_feature_importance"
+    }
+    legacy_parsed = ModelCardResponse(snapshot_id=snapshot_id, **legacy_payload)
+    assert legacy_parsed.global_feature_importance is None
 
 
 def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> None:
