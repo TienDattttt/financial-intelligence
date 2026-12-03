@@ -83,6 +83,13 @@ ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS: dict[str, int] = {
     # SECTOR_ADJUSTED_FEATURES (23-feature contract stands until T2.5–T2.6).
     "is_negative_equity": 1,
     "is_non_positive_ebitda": 1,
+    # T2.5: Beaver (1966) #1 ratio — higher cash-flow-to-debt = less
+    # distressed. Ablation candidate only, NOT a base feature.
+    "ocf_to_total_debt": -1,
+    # T2.5: CONTROL re-check candidate (Ledger T1.5) — late filing is a
+    # distress signal. Ablation candidate only; its value as a distress
+    # feature is what the ablation must measure, not assume.
+    "is_filed_late": 1,
 }
 BASE_FEATURES: tuple[str, ...] = tuple(
     sorted((NEGATIVE | POSITIVE | UNCONSTRAINED) - set(SECTOR_RAW_TO_Z.values()))
@@ -98,6 +105,69 @@ MERTON_ABLATION_FEATURES: tuple[str, ...] = (
     "merton_dtd",
     "equity_volatility_1y",
     "naive_edf",
+)
+# T2.5: pre-registered ablation feature sets (PLAN_03). Each set is a FULL
+# feature list for run_expanding_walk_forward_evaluation, following the
+# MERTON_ABLATION_FEATURES convention (base 23 + candidate additions) —
+# except the parsimonious core, which is a REDUCED subset of the base.
+# The plan names the four sets but does not spell out their membership, so
+# every member's rationale is documented here; only features that exist as
+# columns in the repo now are included.
+BEAVER_INSOLVENCY_ABLATION_FEATURES: tuple[str, ...] = (
+    # Beaver (1966) hypothesis: the single strongest univariate failure
+    # predictor — cash flow / total debt — adds signal on top of the 23
+    # accounting features. (The other five Beaver ratios are already in
+    # the base: roa ~ net income / assets, liabilities_to_assets ~ total
+    # debt / assets, and current-ratio / cash-flow coverage via
+    # current_ratio and ocf_to_current_liabilities.)
+    *SECTOR_ADJUSTED_FEATURES,
+    "ocf_to_total_debt",
+)
+DELTA_4Q_ABLATION_FEATURES: tuple[str, ...] = (
+    # 4-quarter momentum hypothesis: year-on-year changes in
+    # profitability, leverage and liquidity lead the levels. The three
+    # delta columns are computed by prepare_periods (intermediates.py).
+    *SECTOR_ADJUSTED_FEATURES,
+    "delta_roa_4q",
+    "delta_liabilities_to_assets_4q",
+    "delta_current_ratio_4q",
+)
+# Shumway (2001) hypothesis: market variables — distance-to-default,
+# idiosyncratic volatility, naive EDF — dominate accounting ratios. This
+# is the already-evaluated Merton hybrid set, so the eval script reuses
+# the walk_forward_merton_ablation result instead of re-running the
+# identical evaluation. PLAN_05 adds five more market variables to this
+# set later; they are NOT members now.
+SHUMWAY_MARKET_ABLATION_FEATURES: tuple[str, ...] = MERTON_ABLATION_FEATURES
+PARSIMONIOUS_VN_CORE_FEATURES: tuple[str, ...] = (
+    # Parsimonious VN-core hypothesis: a 10-feature core carries the base
+    # model's signal without the sector-z duplicates and the more exotic
+    # features — profitability (roa), debt-service capacity
+    # (interest_coverage), leverage (liabilities_to_assets), liquidity
+    # (current_ratio), cash-flow coverage (ocf_to_current_liabilities),
+    # the two composite scores (altman_z_double_prime, piotroski_f_score),
+    # sector-relative profitability (sector_z_ebit_margin), and the two
+    # persistence signals (consecutive_loss_quarters,
+    # overdue_or_late_count_4q).
+    "roa",
+    "interest_coverage",
+    "liabilities_to_assets",
+    "current_ratio",
+    "ocf_to_current_liabilities",
+    "altman_z_double_prime",
+    "piotroski_f_score",
+    "sector_z_ebit_margin",
+    "consecutive_loss_quarters",
+    "overdue_or_late_count_4q",
+)
+# CONTROL re-check candidate (Ledger T1.5): late filing as a distress
+# signal. NOT one of the 4 pre-registered sets — a separate branch in the
+# eval script, evaluated on its own so its (non-)value is measured, not
+# assumed (the re-check found it flags 4/14 non-financial CONTROL rows
+# vs 0/16 distressed rows at a_t).
+IS_FILED_LATE_ABLATION_FEATURES: tuple[str, ...] = (
+    *SECTOR_ADJUSTED_FEATURES,
+    "is_filed_late",
 )
 MODEL_VERSION = "xgboost-layer4b-v3"
 
@@ -1913,6 +1983,82 @@ def cluster_bootstrap_metrics(
     }
 
 
+def paired_cluster_bootstrap_delta_pr_auc(
+    y: NDArray[np.int8],
+    score_a: NDArray[np.float64],
+    score_b: NDArray[np.float64],
+    issuer_ids: NDArray[Any],
+    *,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Paired issuer-clustered bootstrap 95% CI for ΔPR-AUC (score_b − score_a).
+
+    Same resampling scheme as cluster_bootstrap_metrics (GATE-ML-4): the
+    same issuer-cluster draws are scored by BOTH models, so the CI is on
+    the paired per-draw difference — not a difference of two independent
+    CIs. A feature change is gated by this CI excluding 0 (PLAN_03 Global
+    Constraints). Rows are aligned by position: ``y``, ``score_a``,
+    ``score_b`` and ``issuer_ids`` must describe the same pooled OOS rows
+    in the same order (the eval script aligns runs by (issuer_id,
+    period_end_date) before calling this).
+    """
+    a = np.asarray(score_a, dtype=np.float64)
+    b = np.asarray(score_b, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.int8)
+    iss = np.asarray(issuer_ids)
+    finite = np.isfinite(a) & np.isfinite(b)
+    y_fin = y_arr[finite]
+    a_fin = a[finite]
+    b_fin = b[finite]
+    iss_fin = iss[finite]
+    point_a = _metrics(y_fin, a_fin)["pr_auc"]
+    point_b = _metrics(y_fin, b_fin)["pr_auc"]
+    point = (
+        float(point_b - point_a)
+        if point_a is not None and point_b is not None
+        else None
+    )
+    if y_fin.size == 0 or np.unique(y_fin).size < 2 or point is None:
+        return {
+            "point": point,
+            "ci95": None,
+            "n_bootstrap_valid": 0,
+            "n_clusters": 0,
+        }
+
+    unique_issuers = np.unique(iss_fin)
+    cluster_indices = [np.flatnonzero(iss_fin == iss) for iss in unique_issuers]
+    n_clusters = len(cluster_indices)
+    rng = np.random.default_rng(seed)
+    deltas: list[float] = []
+    valid_draws = 0
+    for _ in range(n_bootstrap):
+        drawn_clusters = rng.integers(0, n_clusters, size=n_clusters)
+        idx = np.concatenate([cluster_indices[int(c)] for c in drawn_clusters])
+        y_b = y_fin[idx]
+        if np.unique(y_b).size < 2:
+            continue
+        pr_a = _metrics(y_b, a_fin[idx])["pr_auc"]
+        pr_b = _metrics(y_b, b_fin[idx])["pr_auc"]
+        if pr_a is None or pr_b is None:
+            continue
+        valid_draws += 1
+        deltas.append(float(pr_b - pr_a))
+
+    if len(deltas) >= 10:
+        lo, hi = np.percentile(deltas, [2.5, 97.5])
+        ci95: list[float] | None = [float(lo), float(hi)]
+    else:
+        ci95 = None
+    return {
+        "point": point,
+        "ci95": ci95,
+        "n_bootstrap_valid": valid_draws,
+        "n_clusters": n_clusters,
+    }
+
+
 def run_expanding_walk_forward_evaluation(
     facts: pl.DataFrame,
     issuers: pl.DataFrame,
@@ -1933,6 +2079,11 @@ def run_expanding_walk_forward_evaluation(
     tier_cutoffs: tuple[float, float, float, float] | None = None,
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
+    # T2.5: when True, also return the pooled OOS row keys, labels and
+    # per-model scores (JSON-safe plain lists) so the eval script can align
+    # two runs and pair their ΔPR-AUC. Default False: existing callers see
+    # no behavior or payload change.
+    return_pooled_scores: bool = False,
 ) -> dict[str, Any]:
     """Execute 2-Way Purged Expanding Walk-Forward (2021..2025) with Cluster Bootstrap CI & Unseen Issuers."""
     requested_years = [int(y) for y in test_years]
@@ -1977,6 +2128,9 @@ def run_expanding_walk_forward_evaluation(
     pooled_ref_prevs: list[NDArray[np.float64]] = []
     pooled_tiers: list[str | None] = []
     pooled_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
+    # T2.5: row keys for the pooled OOS rows, parallel to pooled_y — only
+    # populated when return_pooled_scores=True.
+    pooled_keys: list[list[str]] = []
     pooled_f2_thresholds: dict[str, list[NDArray[np.float64]]] = {
         m: [] for m in model_names
     }
@@ -2069,6 +2223,23 @@ def run_expanding_walk_forward_evaluation(
                         np.full(n_common, trained.f2_thresholds[m], dtype=np.float64)
                     )
                 pooled_tiers.extend(assign_risk_tiers(xgb_p[common], fold_cutoffs))
+                if return_pooled_scores:
+                    # T2.5: row keys parallel to the pooled rows, so two runs
+                    # can be aligned by (issuer_id, period_end_date) for a
+                    # paired ΔPR-AUC. Same [common] mask as pooled_y.
+                    common_idx = np.flatnonzero(common)
+                    key_iss = te_prepared.get_column("issuer_id").to_numpy()[common_idx]
+                    key_date = (
+                        te_prepared.get_column("period_end_date")
+                        .cast(pl.String)
+                        .to_numpy()[common_idx]
+                    )
+                    pooled_keys.extend(
+                        [
+                            [str(iss), str(d)]
+                            for iss, d in zip(key_iss, key_date, strict=True)
+                        ]
+                    )
 
         if not unseen_df.is_empty():
             y_u, alt_u, log_u, xgb_u, common_u = _score_three_models(
@@ -2185,6 +2356,19 @@ def run_expanding_walk_forward_evaluation(
                 seed=seed,
             )
 
+    # T2.5: JSON-safe pooled OOS payload for paired ablation comparisons.
+    # Only populated when return_pooled_scores=True; otherwise None, so
+    # existing callers and stored summaries are unaffected.
+    pooled_keys_out: list[list[str]] | None = None
+    pooled_y_out: list[int] | None = None
+    pooled_scores_out: dict[str, list[float]] | None = None
+    if return_pooled_scores and pooled_y:
+        pooled_keys_out = pooled_keys
+        pooled_y_out = [int(v) for v in np.concatenate(pooled_y)]
+        pooled_scores_out = {
+            m: [float(v) for v in np.concatenate(pooled_scores[m])] for m in model_names
+        }
+
     return {
         "test_years": requested_years,
         "evaluated_years": evaluated_years,
@@ -2197,6 +2381,9 @@ def run_expanding_walk_forward_evaluation(
         "pooled_true_unseen_cluster_bootstrap": unseen_bootstrap,
         "pooled_oos_risk_tier_reliability": pooled_reliability,
         "pooled_reference_train_prevalence": pooled_ref_prev,
+        "pooled_oos_row_keys": pooled_keys_out,
+        "pooled_oos_y": pooled_y_out,
+        "pooled_oos_scores": pooled_scores_out,
     }
 
 

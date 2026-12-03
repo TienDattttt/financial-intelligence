@@ -368,6 +368,20 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
                 universal=True,
             ),
             *_ratio(
+                # T2.5 (Beaver 1966 #1): OCF / total debt. Point-in-time
+                # denominator (no averaging), same universal pattern as
+                # ocf_to_total_liabilities. total_debt <= 0 yields the
+                # ZERO_OR_NEGATIVE_DENOMINATOR guard from the helper
+                # (PLAN_03 writes NO_FINANCIAL_DEBT, but no such flag
+                # exists — the existing member is used instead).
+                "ocf_to_total_debt",
+                cfo,
+                debt,
+                CFO,
+                *DEBT_INPUTS,
+                universal=True,
+            ),
+            *_ratio(
                 "liabilities_to_assets",
                 c(LIABILITIES),
                 c(ASSETS),

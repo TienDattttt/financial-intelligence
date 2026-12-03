@@ -182,6 +182,267 @@ def test_accruals_to_assets_is_unconstrained_monotone() -> None:
     assert len(SECTOR_ADJUSTED_FEATURES) == 23
 
 
+def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
+    """T2.5: every feature in the 4 pre-registered ablation sets (+ the
+    is_filed_late branch) has a monotone definition, so _constraints never
+    raises ContractViolationError on an ablation feature list."""
+    from finintel.ml.supervised.train import (
+        ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS,
+        BEAVER_INSOLVENCY_ABLATION_FEATURES,
+        DELTA_4Q_ABLATION_FEATURES,
+        IS_FILED_LATE_ABLATION_FEATURES,
+        MERTON_ABLATION_FEATURES,
+        NEGATIVE,
+        PARSIMONIOUS_VN_CORE_FEATURES,
+        POSITIVE,
+        SECTOR_ADJUSTED_FEATURES,
+        SHUMWAY_MARKET_ABLATION_FEATURES,
+        UNCONSTRAINED,
+        _constraints,
+    )
+
+    defined = (
+        NEGATIVE
+        | POSITIVE
+        | UNCONSTRAINED
+        | set(ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS)
+    )
+    sets = {
+        "BEAVER_INSOLVENCY": BEAVER_INSOLVENCY_ABLATION_FEATURES,
+        "DELTA_4Q": DELTA_4Q_ABLATION_FEATURES,
+        "SHUMWAY_MARKET": SHUMWAY_MARKET_ABLATION_FEATURES,
+        "PARSIMONIOUS_VN_CORE": PARSIMONIOUS_VN_CORE_FEATURES,
+        "IS_FILED_LATE": IS_FILED_LATE_ABLATION_FEATURES,
+    }
+    for label, features in sets.items():
+        missing = [f for f in features if f not in defined]
+        assert not missing, f"{label} lacks monotone definitions: {missing}"
+        # _constraints must accept the full list (it raises otherwise).
+        _constraints(tuple(features))
+        # No duplicate features inside a set.
+        assert len(set(features)) == len(features), f"{label} has duplicates"
+    # The Beaver branch's new ratio is its defining addition.
+    assert "ocf_to_total_debt" in BEAVER_INSOLVENCY_ABLATION_FEATURES
+    assert "ocf_to_total_debt" not in SECTOR_ADJUSTED_FEATURES
+    # The Shumway market branch is the already-evaluated Merton hybrid set
+    # (same three market variables); the eval script reuses its result
+    # instead of re-running the identical evaluation.
+    assert SHUMWAY_MARKET_ABLATION_FEATURES == MERTON_ABLATION_FEATURES
+    # The parsimonious core is a strict subset of the 23-feature base.
+    assert set(PARSIMONIOUS_VN_CORE_FEATURES) < set(SECTOR_ADJUSTED_FEATURES)
+    assert len(PARSIMONIOUS_VN_CORE_FEATURES) < len(SECTOR_ADJUSTED_FEATURES)
+    # is_filed_late is a separate CONTROL-motivated branch, not a member of
+    # any of the 4 pre-registered sets.
+    for label in (
+        "BEAVER_INSOLVENCY",
+        "DELTA_4Q",
+        "SHUMWAY_MARKET",
+        "PARSIMONIOUS_VN_CORE",
+    ):
+        assert "is_filed_late" not in sets[label]
+    assert "is_filed_late" in IS_FILED_LATE_ABLATION_FEATURES
+
+
+def test_paired_cluster_bootstrap_delta_pr_auc() -> None:
+    """T2.5: the paired issuer-clustered bootstrap CI on ΔPR-AUC (the
+    PLAN_03 gate for every feature change) — same resampling scheme as
+    cluster_bootstrap_metrics, but on the per-draw difference so the CI is
+    paired, not a difference of two independent CIs."""
+    from finintel.ml.supervised.train import paired_cluster_bootstrap_delta_pr_auc
+
+    # 10 issuers x 2 rows; 4 positive issuers, 6 negative (prevalence 0.4).
+    issuers = np.array([f"I{i}" for i in range(10) for _ in range(2)])
+    y = np.array(
+        [1] * 8 + [0] * 12,
+        dtype=np.int8,
+    )
+    # Base: constant score, no discrimination -> PR-AUC = prevalence = 0.4.
+    score_a = np.full(20, 0.5)
+    # Branch: perfect ranking -> PR-AUC = 1.0.
+    score_b = np.where(y == 1, 0.9, 0.1).astype(np.float64)
+    result = paired_cluster_bootstrap_delta_pr_auc(
+        y, score_a, score_b, issuers, n_bootstrap=200, seed=42
+    )
+    assert result["point"] == pytest.approx(1.0 - 0.4, abs=1e-9)
+    lo, hi = result["ci95"]
+    assert lo > 0.0  # CI excludes 0: the branch is genuinely better.
+    assert hi <= 1.0
+    assert result["n_bootstrap_valid"] > 0
+    assert result["n_clusters"] == 10
+
+    # Identical scores: the delta is exactly zero on every resample.
+    same = paired_cluster_bootstrap_delta_pr_auc(
+        y, score_b, score_b, issuers, n_bootstrap=50, seed=42
+    )
+    assert same["point"] == pytest.approx(0.0, abs=1e-12)
+    assert same["ci95"] == [0.0, 0.0]
+
+    # Degenerate single-class sample: no CI, like cluster_bootstrap_metrics.
+    y_one = np.zeros(20, dtype=np.int8)
+    degenerate = paired_cluster_bootstrap_delta_pr_auc(
+        y_one, score_a, score_b, issuers, n_bootstrap=50, seed=42
+    )
+    assert degenerate["point"] is None
+    assert degenerate["ci95"] is None
+    assert degenerate["n_bootstrap_valid"] == 0
+
+
+def test_walk_forward_returns_pooled_scores_for_paired_ablation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """T2.5: run_expanding_walk_forward_evaluation(return_pooled_scores=True)
+    returns the pooled OOS row keys + per-model scores so the eval script can
+    align two runs and pair their ΔPR-AUC. Same stubbed-WF harness as P1-2."""
+    from finintel.ml.supervised import train as train_mod
+
+    def _mk_df(
+        issuer_ids: list[str], targets: list[int], probs: list[float]
+    ) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": issuer_ids,
+                "accounting_regime": ["CORPORATE"] * len(issuer_ids),
+                "statement_scope": ["CONSOLIDATED"] * len(issuer_ids),
+                "taxonomy_version": ["VAS_TT200_2014"] * len(issuer_ids),
+                "altman_z_double_prime": [2.0] * len(issuer_ids),
+                "period_end_date": [date(2021, 12, 31)] * len(issuer_ids),
+                "_period_available_at": [date(2021, 1, 1)] * len(issuer_ids),
+                "distress_target": targets,
+                "_stub_p": probs,
+            }
+        )
+
+    fake_splits = {
+        2021: {
+            "train": _mk_df(["TR1"], [0], [0.01]),
+            "test": _mk_df(["A1", "A2"], [0, 1], [0.005, 0.015]),
+        },
+        2022: {
+            "train": _mk_df(["TR2"], [0], [0.05]),
+            "test": _mk_df(["B1", "B2", "B3"], [0, 0, 1], [0.015, 0.08, 0.25]),
+        },
+    }
+    cutoffs_by_train = {
+        "TR1": (0.01, 0.02, 0.05, 0.10),
+        "TR2": (0.05, 0.10, 0.20, 0.30),
+    }
+
+    monkeypatch.setattr(
+        train_mod,
+        "build_expanding_walk_forward_splits",
+        lambda *a, **kw: fake_splits,
+    )
+
+    class _FakeTrained:
+        def __init__(self, cutoffs: tuple[float, float, float, float]) -> None:
+            self.risk_tier_cutoffs = cutoffs
+            self.train_prevalence = 0.05
+            self.oof_strategy = "PURGED_TEMPORAL_OOF"
+            self.best_n_estimators = 20
+            self.scale_pos_weight = 1.0
+            self.min_child_weight = 2.0
+            self.platt_slope = 1.0
+            self.platt_intercept = 0.0
+            self.f2_thresholds = {
+                "Baseline_1_AltmanZ": 0.5,
+                "Baseline_2_Logit": 0.5,
+                "XGBoost": 0.5,
+            }
+
+    monkeypatch.setattr(
+        train_mod,
+        "train_distress_model",
+        lambda tr_df, *a, **kw: _FakeTrained(cutoffs_by_train[tr_df["issuer_id"][0]]),
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "evaluate_distress_models",
+        lambda *a, **kw: {
+            "common_sample_count": 2,
+            "positive_count": 1,
+            "unique_positive_issuers": 1,
+            "models": {
+                m: {
+                    "roc_auc": 0.8,
+                    "pr_auc": 0.5,
+                    "brier_score": 0.1,
+                    "brier_skill_score": 0.1,
+                    "recall_at_top_5_percent": 0.5,
+                    "recall_at_top_10_percent": 0.5,
+                }
+                for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+            },
+        },
+    )
+    monkeypatch.setattr(
+        train_mod,
+        "filter_true_unseen_issuers",
+        lambda df, **kw: df,
+    )
+
+    def _fake_score_three(
+        _trained: object, df: pl.DataFrame, *, target: str
+    ) -> tuple[
+        np.ndarray[tuple[int, ...], np.dtype[np.int8]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        np.ndarray[tuple[int, ...], np.dtype[np.bool_]],
+    ]:
+        y = df[target].to_numpy().astype(np.int8)
+        p = df["_stub_p"].to_numpy().astype(np.float64)
+        mask = np.ones(len(y), dtype=bool)
+        return y, p, p, p, mask
+
+    monkeypatch.setattr(train_mod, "_score_three_models", _fake_score_three)
+
+    # Default: no pooled scores (existing callers see no behavior change).
+    wf_plain = train_mod.run_expanding_walk_forward_evaluation(
+        pl.DataFrame(),
+        pl.DataFrame(),
+        as_of=date(2023, 1, 1),
+        test_years=(2021, 2022),
+        n_bootstrap=10,
+    )
+    assert wf_plain["pooled_oos_row_keys"] is None
+    assert wf_plain["pooled_oos_scores"] is None
+    assert wf_plain["pooled_oos_y"] is None
+
+    wf = train_mod.run_expanding_walk_forward_evaluation(
+        pl.DataFrame(),
+        pl.DataFrame(),
+        as_of=date(2023, 1, 1),
+        test_years=(2021, 2022),
+        n_bootstrap=10,
+        return_pooled_scores=True,
+    )
+    # 2 rows from 2021 + 3 rows from 2022, in year order, keyed by
+    # (issuer_id, period_end_date); all three models carry the stub probs.
+    assert wf["pooled_oos_y"] == [0, 1, 0, 0, 1]
+    assert wf["pooled_oos_row_keys"] == [
+        ["A1", "2021-12-31"],
+        ["A2", "2021-12-31"],
+        ["B1", "2021-12-31"],
+        ["B2", "2021-12-31"],
+        ["B3", "2021-12-31"],
+    ]
+    assert wf["pooled_oos_scores"]["XGBoost"] == [0.005, 0.015, 0.015, 0.08, 0.25]
+    assert wf["pooled_oos_scores"]["Baseline_1_AltmanZ"] == [
+        0.005,
+        0.015,
+        0.015,
+        0.08,
+        0.25,
+    ]
+    assert wf["pooled_oos_scores"]["Baseline_2_Logit"] == [
+        0.005,
+        0.015,
+        0.015,
+        0.08,
+        0.25,
+    ]
+
+
 def test_fitted_model_respects_interest_and_roa_monotonicity() -> None:
     from finintel.ml.supervised.train import score_distress_model
     from tests.real_financial import real_ml_panel

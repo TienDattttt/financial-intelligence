@@ -565,6 +565,65 @@ def test_negative_equity_and_non_positive_ebitda_flags_separate_from_direct_cf_m
     assert frame.schema["is_non_positive_ebitda"] == pl.Float64
 
 
+def test_calculate_ratios_computes_ocf_to_total_debt_and_flags_zero_debt() -> None:
+    """Beaver (1966) #1 ratio: OCF / total debt, with a zero-debt guard (T2.5)."""
+    baseline: dict[str, float | None] = {
+        "BS_TOTAL_ASSETS": 100,
+        "BS_TOTAL_EQUITY": 60,
+        "BS_TOTAL_LIABILITIES": 40,
+        "BS_CURRENT_ASSETS": 40,
+        "BS_CURRENT_LIABILITIES": 20,
+        "BS_RETAINED_EARNINGS": 20,
+        "BS_LONG_TERM_BORROWINGS": 20,
+        "BS_TRADE_RECEIVABLES_ST": 10,
+        "BS_TANGIBLE_FIXED_ASSETS": 30,
+        "IS_PROFIT_BEFORE_TAX": 10,
+        "IS_INTEREST_EXPENSE": 0,
+        "IS_NET_REVENUE": 50,
+        "IS_GROSS_PROFIT": 15,
+        "IS_NET_INCOME": 5,
+        "IS_SELLING_EXPENSES": 2,
+        "IS_ADMINISTRATIVE_EXPENSES": 3,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 5,
+        "CF_OPERATING_CASH_FLOW": 8,
+        "CF_DEPRECIATION_AMORTIZATION": 3,
+    }
+    current: dict[str, float | None] = {
+        **baseline,
+        "BS_CURRENT_LIABILITIES": 10,
+        "IS_NET_REVENUE": 100,
+        "IS_NET_INCOME": 10,
+        "IS_CONTINUING_OPERATIONS_NET_INCOME": 10,
+        "CF_OPERATING_CASH_FLOW": 15,
+    }
+
+    def score(updates: dict[str, float | None]) -> dict[str, object]:
+        source = facts(
+            {(2023, None): baseline, (2024, None): baseline, (2025, None): updates}
+        )
+        periods = prepare_periods(
+            source, issuer(), as_of=date(2026, 6, 1), include_ml_inputs=True
+        )
+        return calculate_ratios(periods).row(-1, named=True)
+
+    # CFO 15 / total debt 20 (long-term borrowings; no short-term debt or
+    # bonds in the fixture) = 0.75.
+    healthy = score(current)
+    assert healthy["ocf_to_total_debt"] == pytest.approx(0.75)
+    assert healthy["ocf_to_total_debt_flag"] == "VALID"
+
+    # Zero financial debt: no ratio to compute — the guard flag, not a
+    # fabricated 0.0 and not a division error.
+    zero_debt = score({**current, "BS_LONG_TERM_BORROWINGS": 0})
+    assert zero_debt["ocf_to_total_debt"] is None
+    assert zero_debt["ocf_to_total_debt_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+
+    # Negative debt (a data error, not a real balance): the same guard.
+    negative_debt = score({**current, "BS_LONG_TERM_BORROWINGS": -5})
+    assert negative_debt["ocf_to_total_debt"] is None
+    assert negative_debt["ocf_to_total_debt_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+
+
 def test_preprocessor_uses_only_training_statistics() -> None:
     from finintel.ml.unsupervised import CrossSectionalPreprocessor
 
