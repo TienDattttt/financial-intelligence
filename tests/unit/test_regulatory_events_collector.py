@@ -2230,9 +2230,11 @@ def test_fix2_f2_bare_control_continuation_with_dot_date() -> None:
         "hạn chế gd, duy trì kiểm soát từ 30.10.2025",
     ):
         _t11_assert_event(headline, "CONTROL", is_continuation=True)
-    # Guards: "hết kiểm soát" stays RESOLUTION; board appointments stay None;
-    # the bare "vào diện kiểm soát" duplicate stays None (onset captured
-    # same-day by the decision headline — SPI, probe 3).
+    # Guards: "hết kiểm soát" stays RESOLUTION; board appointments stay None.
+    # Round 3 REVERSAL: the bare "vào diện kiểm soát" form is now a CONTROL
+    # entry (Clark's T1.4 gold: SPI-022 "SPI: Cổ phiếu vào diện kiểm soát
+    # từ 8.4.2024" is EVENT/CONTROL) — the Round 2 deferral (onset
+    # captured same-day by the decision headline) no longer holds.
     _t11_assert_resolution("hết kiểm soát từ 14.9.2026", "CONTROL")
     _t11_assert_resolution("Duy trì cảnh báo, hết kiểm soát từ 6.4.2026", "CONTROL")
     assert (
@@ -2241,7 +2243,9 @@ def test_fix2_f2_bare_control_continuation_with_dot_date() -> None:
         )
         is None
     )
-    assert _t11_classify("Cổ phiếu vào diện kiểm soát từ 8.4.2024") is None
+    _t11_assert_event(
+        "Cổ phiếu vào diện kiểm soát từ 8.4.2024", "CONTROL", is_continuation=False
+    )
 
 
 def test_fix2_f2b_bare_duy_tri_kiem_soat_without_dien() -> None:
@@ -2335,13 +2339,19 @@ def test_fix2_f6a_dual_listing_warning_plus_tr_is_tr_continuation() -> None:
         is_continuation=True,
     )
     # Guard: a suspension entry verb in the same headline wins (ECI) —
-    # and the row carries is_continuation=True because the headline also
-    # maintains the old state ("duy trì ..."), per the F3 Fix Round 1
-    # rule for "duy trì"-containing suspension headlines.
+    # and the row carries is_continuation=False because the suspension
+    # is imposed by a NEW decision in the same headline: the "duy trì"
+    # phrase attaches to TR, not to SUSPENSION.
+    # T1.1 Fix Round 3 REVERSAL: the old expectation (True) encoded the
+    # over-broad "duy trì anywhere" rule. Clark's T1.4 gold row ECI-040
+    # ("duy trì cảnh báo, kiểm soát, hạn chế giao dịch, đình chỉ giao
+    # dịch từ 12.10.2026" → SUSPENSION cont=False) has the same
+    # structure — maintain lower states, enter suspension — and proves
+    # the suspension is a new entry, not a continuation.
     _t11_assert_event(
         "Quyết định duy trì diện cảnh báo, hạn chế giao dịch; Quyết định đình chỉ giao dịch cổ phiếu",
         "SUSPENSION",
-        is_continuation=True,
+        is_continuation=False,
     )
 
 
@@ -2416,4 +2426,564 @@ def test_fix2_f7_bare_ra_khoi_kiem_soat_is_control_resolution() -> None:
         "Đưa cổ phiếu ra khỏi diện bị kiểm soát và chuyển sang diện hạn chế giao dịch",
         "TRADING_RESTRICTION",
         is_continuation=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# T1.1 Fix Loop Round 3 (T1.4 gold): exclusions for remediation / petition /
+# press-question false positives, continuation-attachment fix, dual-form
+# false-negative coverage. Every test below was written FIRST and watched
+# FAIL before any production change (TDD, prompts/05 Part B).
+# ---------------------------------------------------------------------------
+
+
+def test_fix3_remediation_resolution_nghi_quyet_khac_phuc_is_excluded() -> None:
+    """Fix Round 3 (1): AUDIT-007 TOP — a board remediation-plan resolution
+    ("Nghị quyết HĐQT khắc phục tình trạng ... kiểm toán từ chối cho ý kiến")
+    is NOT an audit event. The "nghị quyết … khắc phục" family is excluded.
+
+    Evidence: exactly 1 corpus match for the family (TOP itself); genuine
+    audit-disclaimer headlines carry no "nghị quyết … khắc phục" phrase.
+    """
+    assert (
+        _t11_classify(
+            "TOP: Nghị quyết HĐQT khắc phục tình trạng Tổ chức Kiểm toán "
+            "từ chối cho ý kiến trong Báo cáo tài chính"
+        )
+        is None
+    )
+    # Guard: a genuine audit-disclaimer headline still classifies (QBS,
+    # gold EVENT/ADVERSE_OR_DISCLAIMER_AUDIT — news affirming the fact
+    # that the auditor refused an opinion, per Clark's principle).
+    _t11_assert_event(
+        "Lỗ đã giảm nhưng kiểm toán từ chối đưa ra ý kiến, QBS sẽ bị huỷ "
+        "niêm yết trên HoSE",
+        "ADVERSE_OR_DISCLAIMER_AUDIT",
+        is_continuation=False,
+    )
+
+
+def test_fix3_company_reply_phuc_dap_cong_van_is_excluded() -> None:
+    """Fix Round 3 (1): FORCED_DELISTING-030 SJF — "Phúc đáp công văn về
+    việc hủy niêm yết bắt buộc" is a company REPLY letter, not an exchange
+    decision. Evidence: 10 corpus matches for "phúc đáp công văn", only
+    SJF currently classified."""
+    assert _t11_classify("SJF: Phúc đáp công văn về việc hủy niêm yết bắt buộc") is None
+    # Guard: a genuine official letter still classifies (GMC, gold
+    # EVENT/FORCED_DELISTING — "Công văn về việc hủy bỏ niêm yết bắt buộc").
+    _t11_assert_event(
+        "GMC: Công văn về việc hủy bỏ niêm yết bắt buộc",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+
+
+def test_fix3_petition_don_de_nghi_xem_xet_is_excluded() -> None:
+    """Fix Round 3 (1): RESOLUTION-020 VGP — "Đơn đề nghị xem xét đưa cổ
+    phiếu VGP ra khỏi diện bị đình chỉ giao dịch" is a company PETITION;
+    no exchange decision exists yet. Evidence: exactly 1 corpus match for
+    "đơn đề nghị xem xét" (VGP itself)."""
+    assert (
+        _t11_classify(
+            "VGP: Đơn đề nghị xem xét đưa cổ phiếu VGP ra khỏi diện bị "
+            "đình chỉ giao dịch"
+        )
+        is None
+    )
+    # Guard: a genuine suspension removal (same removal phrase, no
+    # petition) still resolves.
+    _t11_assert_resolution(
+        "đưa cổ phiếu ra khỏi diện bị đình chỉ giao dịch", "SUSPENSION"
+    )
+
+
+def test_fix3_press_questions_are_excluded() -> None:
+    """Fix Round 3 (1): press questions / post-decision commentary are
+    NONE, not events — a question mark, "vì sao", "nói gì", "ra sao", or
+    "sau quyết định" marks press, not a decision.
+
+    Evidence (full corpus): trailing "?" newly excludes 7 headlines, all
+    press (DNM, DRH, PVC, TIE, KPF, TCD, VMD); "vì sao" 4, "nói gì" 3,
+    "ra sao" 1, "sau quyết định" 1 — every one press, zero genuine
+    decisions among them.
+    """
+    for headline in (
+        # DNM: news question about a forced delisting.
+        'Ngành dược "lên đời", vì sao cổ phiếu DNM sẽ bị hủy niêm yết bắt buộc?',
+        # DRH: "nói gì" interview question.
+        "DRH nói gì trước thông tin cổ phiếu bị đình chỉ giao dịch?",
+        # VMD: "ra sao" question about post-decision remediation.
+        "Vimedimex khắc phục tình trạng chứng khoán bị đình chỉ giao dịch ra sao?",
+        # AGM: post-decision commentary ("biến động lãnh đạo sau quyết định").
+        "Angimex (AGM) biến động lãnh đạo sau quyết định đình chỉ giao dịch cổ phiếu",
+        # Extra corpus press rows caught by the same family (probe E1).
+        "Vì sao cổ phiếu PVC bị đưa vào diện kiểm soát?",
+        "Cổ phiếu rơi vào diện kiểm soát, chủ thương hiệu Bút bi Bến Nghé nói gì?",
+        "Vì sao cổ phiếu từng tăng 700% giờ bị đình chỉ giao dịch?",
+        "Long Hậu (LHG) nói gì về quyết định của HoSE chuyển cổ phiếu sang "
+        "diện kiểm soát từ ngày 6/10",
+    ):
+        assert _t11_classify(headline) is None, headline
+    # Guards: genuine decision headlines (no question form) still classify.
+    _t11_assert_event(
+        "Thông báo về việc đình chỉ giao dịch cổ phiếu X",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Quyết định đình chỉ giao dịch cổ phiếu X",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+
+
+def test_fix3_partial_lot_registration_change_halt_is_excluded() -> None:
+    """Fix Round 3 (1): SUSPENSION-004 ALV — "đình chỉ giao dịch … đối với
+    2.500.000 cổ phiếu thay đổi đăng ký giao dịch" is a PARTIAL-LOT
+    technical halt for a registration change, not a full Port-1 suspension.
+
+    Evidence: 370 corpus matches for "thay đổi đăng ký giao dịch", only 2
+    currently classified — ALV 2019-08-22 (this FP) and ALV 2019-11-05 (a
+    TR transfer, unaffected: the tech-halt list is consulted only by the
+    suspension branch).
+    """
+    assert (
+        _t11_classify(
+            "ALV: Thông báo về việc đình chỉ giao dịch trên hệ thống giao "
+            "dịch UPCoM đối với 2.500.000 cổ phiếu thay đổi đăng ký giao dịch"
+        )
+        is None
+    )
+    # Guards: a genuine full suspension still classifies; the ALV
+    # 2019-11-05 transfer (suspension removal + TR entry) stays EVENT/TR.
+    _t11_assert_event(
+        "Thông báo về việc đình chỉ giao dịch trên hệ thống giao dịch UPCoM",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "ALV: Thông báo về việc đưa cổ phiếu ra khỏi diện bị đình chỉ giao "
+        "dịch chuyển sang diện bị hạn chế giao dịch đối với 2.500.000 cổ "
+        "phiếu thay đổi đăng ký giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_fix3_continuation_requires_duy_tri_attachment_to_classified_state() -> None:
+    """Fix Round 3 (2): a "duy trì" / "giữ nguyên" phrase marks a
+    CONTINUATION only when it attaches to the CLASSIFIED event's state.
+    The old rule matched "duy trì" anywhere in the headline.
+
+    False continuations (gold cont=False, pred cont=True):
+    - GKM-033: "duy trì" attaches to "cảnh báo"; the CONTROL clause
+      ("bị kiểm soát từ <date>") is a NEW onset.
+    - GKM-037: the SUSPENSION mention precedes "duy trì" (which governs TR).
+    - ECI-040: "duy trì" governs a list whose first Port-1 state is
+      CONTROL, not the classified SUSPENSION.
+    - HTT-009: the F6B bare TR line carries a trailing reason clause
+      ("đối với cổ phiếu … không công bố thông tin …") — an entry
+      notification, not a bare status listing.
+    """
+    _t11_assert_event(
+        "GKM: Duy trì cảnh báo, bị kiểm soát từ 22.9.2025",
+        "CONTROL",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "GKM: Đình chỉ giao dịch, duy trì hạn chế giao dịch từ 3.9.2026",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "ECI: Duy trì cảnh báo, kiểm soát, hạn chế giao dịch, đình chỉ "
+        "giao dịch từ 12.10.2026",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "HTT: Bị hạn chế giao dịch trên hệ thống giao dịch UPCoM đối với "
+        "cổ phiếu của tổ chức đăng ký giao dịch không công bố thông tin "
+        "hop Đại hội đồng cổ đông thường niên năm 2021",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    # Guards: true continuations are preserved — "duy trì" directly
+    # governing the classified state, or a bare F6B status line.
+    _t11_assert_event(
+        "duy trì diện cảnh báo, hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "duy trì diện cảnh báo, kiểm soát",
+        "CONTROL",
+        is_continuation=True,
+    )
+    _t11_assert_event("duy trì kiểm soát từ 13.5.2026", "CONTROL", is_continuation=True)
+    _t11_assert_event(
+        "duy trì hạn chế giao dịch", "TRADING_RESTRICTION", is_continuation=True
+    )
+    _t11_assert_event(
+        "Hạn chế giao dịch trên hệ thống giao dịch Upcom",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+    _t11_assert_event(
+        "ALV: Bị hạn chế giao dịch trên hệ thống giao dịch UPCoM",
+        "TRADING_RESTRICTION",
+        is_continuation=True,
+    )
+
+
+def test_fix3_entry_dual_listing_control_plus_tr_is_tr() -> None:
+    """Fix Round 3 (3): CONTROL-032 AMV — ENTRY-form dual listing "đưa …
+    vào diện kiểm soát, hạn chế giao dịch" takes the heavier state (TR).
+    Round 2 F6A covered only the "duy trì" dual form; the entry form was
+    missing. Evidence: exactly 1 corpus match (AMV itself)."""
+    _t11_assert_event(
+        "AMV: Thông báo đưa chứng khoán vào diện kiểm soát, hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    # Guard: the single-state entry stays CONTROL.
+    _t11_assert_event(
+        "Thông báo đưa chứng khoán vào diện kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+
+
+def test_fix3_hnx_notice_with_missing_date_is_forced_delisting() -> None:
+    """Fix Round 3 (3): UNMATCHED-015 S74 — the official HNX notice form
+    "Ngày , ngày hủy niêm yết cổ phiếu …" has an EMPTY date slot; the
+    pattern must accept it. Evidence: 2 corpus matches (S74, SD2)."""
+    _t11_assert_event(
+        "S74: Ngày , ngày hủy niêm yết cổ phiếu của Công ty cổ phần Sông Đà 7.04",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "SD2: Ngày , ngày hủy niêm yết cổ phiếu của CTCP Sông Đà 2",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    # Guard: the voluntary-delisting guard is NOT weakened (Clark, T1.4) —
+    # SD8's bare "Hủy niêm yết cổ phiếu SD8" (2013, no "bị", no date,
+    # no exchange) stays unmatched.
+    assert _t11_classify("Hủy niêm yết cổ phiếu SD8") is None
+    assert _t11_classify("Thông báo về việc hủy niêm yết tự nguyện") is None
+
+
+def test_fix3_abbreviated_gd_dual_resolution_is_suspension() -> None:
+    """Fix Round 3 (3): UNMATCHED-035 AMV — dual RESOLUTION in abbreviated
+    "GD" form ("Hết hạn chế GD, hết đình chỉ GD từ 12.2.2026") takes the
+    heavier state (SUSPENSION). Evidence: exactly 1 corpus match (AMV
+    itself) for each "hết … GD" form; zero full-word "hết hạn chế giao
+    dịch" / "hết đình chỉ giao dịch" headlines exist."""
+    _t11_assert_resolution(
+        "AMV: Hết hạn chế GD, hết đình chỉ GD từ 12.2.2026", "SUSPENSION"
+    )
+    # Guards: each "hết" form alone resolves its own state; the heavier
+    # state wins only when both are present.
+    _t11_assert_resolution("Hết hạn chế GD từ 12.2.2026", "TRADING_RESTRICTION")
+    _t11_assert_resolution("Hết đình chỉ GD từ 12.2.2026", "SUSPENSION")
+    _t11_assert_resolution(
+        "Hết hạn chế giao dịch, hết đình chỉ giao dịch", "SUSPENSION"
+    )
+
+
+def test_fix3_dual_resolution_warning_plus_tr_is_tr_resolution() -> None:
+    """Fix Round 3 (3): UNMATCHED-036 TH1 — "đưa ra khỏi diện cảnh báo,
+    hạn chế giao dịch" resolves TR (the dual-resolution form of F6A).
+    Evidence: 2 corpus matches (the same TH1 headline twice)."""
+    _t11_assert_resolution(
+        "TH1: Quyết định đưa ra khỏi diện cảnh báo, hạn chế giao dịch và "
+        "Thông báo về trạng thái chứng khoán",
+        "TRADING_RESTRICTION",
+    )
+    # Guard: removing WARNING alone is not a Port-1 resolution.
+    assert _t11_classify("Quyết định đưa ra khỏi diện cảnh báo") is None
+
+
+def test_fix3_bare_dual_decision_warning_plus_control_is_control_entry() -> None:
+    """Fix Round 3 (3): UNMATCHED-037 GKM — bare dual decision "Quyết định
+    cảnh báo, kiểm soát" is a CONTROL entry. Evidence: 2 corpus matches
+    (the same GKM headline twice)."""
+    _t11_assert_event(
+        "GKM: Quyết định cảnh báo, kiểm soát", "CONTROL", is_continuation=False
+    )
+    # Guard: a WARNING-only decision is not a Port-1 event.
+    assert _t11_classify("Quyết định cảnh báo") is None
+
+
+def test_fix3_bare_vao_dien_kiem_soat_entry() -> None:
+    """Fix Round 3 (3): headline-anchored bare "vào diện kiểm soát" is a
+    CONTROL entry (CDO/HNG/ITA/SPI + LEC/PVX/VPG/AGF/NVT/MAS).
+
+    Evidence: the tight anchored form matches exactly 14 corpus headlines
+    — 11 currently-None (all genuine entries, listed below) and 3 already
+    EVENT/CONTROL. The Round 2 deferral (bare "vào" would pick up
+    news-article duplicates) is reversed by Clark's T1.4 gold (SPI-022 is
+    gold EVENT/CONTROL); mid-headline news mentions stay unmatched
+    (the form is headline-anchored).
+    """
+    for headline in (
+        "CDO vào diện kiểm soát đặc biệt",
+        "Cổ phiếu HNG vào diện kiểm soát, HAG tiếp tục bị cảnh báo",
+        "Cổ phiếu Tân Tạo (ITA) vào diện kiểm soát từ ngày 22/6",
+        "SPI: Cổ phiếu vào diện kiểm soát từ 8.4.2024",
+        "Cổ phiếu LEC của Bất động sản Điện lực miền Trung vào diện kiểm soát từ 9/5",
+        "Cổ phiếu PVX vào diện kiểm soát, chỉ được giao dịch phiên thứ Sáu hàng tuần",
+        "Cổ phiếu VPG của Xuất nhập khẩu Việt Phát vào diện kiểm soát",
+        "AGF vào diện kiểm soát đặc biệt từ ngày 7/3",
+        "NVT vào diện kiểm soát kể từ ngày 03/4",
+        "Cổ phiếu của Dịch vụ hàng không sân bay Đà Nẵng (MAS) vào diện bị kiểm soát",
+        "Cổ phiếu Gỗ Trường Thành (TTF) vào diện kiểm soát do chậm nộp "
+        "Báo cáo tài chính bán niên năm 2026",
+    ):
+        _t11_assert_event(headline, "CONTROL", is_continuation=False)
+    # Guards: mid-headline news mentions stay unmatched; explanations
+    # ("giải trình") stay excluded.
+    assert (
+        _t11_classify(
+            "Lỗ lũy kế vượt vốn chủ sở hữu, cổ phiếu L61 vào diện kiểm soát "
+            "và bị cắt margin"
+        )
+        is None
+    )
+    assert _t11_classify("Giải trình cổ phiếu bị đưa vào diện kiểm soát") is None
+
+
+def test_fix3_dua_tu_sang_transfer_is_control_entry() -> None:
+    """Fix Round 3 (3): UNMATCHED-008 PXT — "đưa … từ … sang" is an entry
+    verb like "chuyển … sang". The _ENTRY_VERB fragment only had "đưa …
+    vào" and "chuyển … (từ …) sang"; "đưa cổ phiếu từ diện cảnh báo sang
+    diện kiểm soát" matched neither."""
+    _t11_assert_event(
+        "PXT: Quyết định về việc đưa cổ phiếu từ diện cảnh báo sang diện kiểm soát",
+        "CONTROL",
+        is_continuation=False,
+    )
+    # Guard: the CONTROL→WARNING transfer still resolves (the "đưa … sang"
+    # extension must not turn a "sang diện cảnh báo" transfer into an
+    # entry — the gate still requires a Port-1 state word after "sang").
+    _t11_assert_resolution(
+        "chuyển cổ phiếu VHL từ diện kiểm soát sang diện bị cảnh báo", "CONTROL"
+    )
+    _t11_assert_event(
+        "đưa cổ phiếu từ diện kiểm soát sang diện hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+
+
+def test_fix3_cbtt_notification_prefix_is_entry() -> None:
+    """Fix Round 3 (3): "CBTT" (công bố thông tin) is a notification prefix
+    like "thông báo"/"TB". Evidence: narrow "CBTT + hạn chế giao dịch"
+    matches exactly 1 corpus headline (DLR-009); narrow "CBTT + hủy niêm
+    yết" matches 3 (APC already FD, PDV-031, VIC bonds)."""
+    _t11_assert_event(
+        "DLR: CBTT Hạn chế giao dịch trên hệ thống UpCom của CP DLR",
+        "TRADING_RESTRICTION",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "PDV: CBTT hủy niêm yết cổ phiếu PDV",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    # Guard: CBTT about bonds stays excluded.
+    assert (
+        _t11_classify("CBTT hủy niêm yết trái phiếu quốc tế năm 2021 trên SGX-ST")
+        is None
+    )
+
+
+def test_fix3_forced_delisting_notice_forms() -> None:
+    """Fix Round 3 (3): forced-delisting notice families the strong pattern
+    missed — "sẽ bị hủy niêm yết trên <exchange> từ ngày" (HNM-012),
+    "hủy niêm yết trên sàn <exchange>" (HHP-014, 16 corpus rows), bare
+    "bị hủy niêm yết" with an exchange/date tail, and headline-final bare
+    "bị hủy niêm yết" (HNM-004).
+
+    The bare-final form is guarded by lookbehinds: a preceding "sẽ"/"sắp"/
+    "có thể"/"không"/"sau khi"/"diện"/"hủy" (future, possibility,
+    negation, post-event recall, warning-status, garbled double-"hủy")
+    defeats it — those are news predictions/recalls, not events.
+    """
+    for headline in (
+        # HNM-012: "sẽ bị … trên HNX từ ngày".
+        "Cổ phiếu HNM của Hanoimilk sẽ bị hủy niêm yết trên HNX từ ngày 12/6",
+        # HHP-014 + family: "Công ty …: TICKER - Hủy niêm yết trên sàn HNX".
+        "Công ty Cổ phần Giấy Hoàng Hà Hải Phòng: HHP - Hủy niêm yết trên sàn HNX",
+        "Công ty Cổ phần An Trường An: ATG - Hủy niêm yết trên sàn HOSE",
+        # Bare "bị hủy niêm yết" + exchange/date tail.
+        "Cổ phiếu AGM bị hủy niêm yết từ ngày 9/5",
+        "15,2 triệu cổ phiếu ATG bị huỷ niêm yết trên HOSE từ ngày 29/4",
+        "DLR, DCS và PVV bị hủy niêm yết trên HNX từ ngày 24/5",
+        "Cổ phiếu Sông Đà 10 (SDT) bị hủy niêm yết trên sàn HNX từ ngày 24/1",
+        "Hơn 78 triệu cổ phiếu TAR bị huỷ niêm yết từ ngày 21/05",
+        "L35 và LM7 cùng bị huỷ niêm yết vào ngày 19/5 tới",
+        # Headline-final bare "bị hủy niêm yết" (factual report, no marker).
+        "Hanoimilk bị hủy niêm yết",
+        "Lỗ 3 năm liên tiếp, HNG bị huỷ niêm yết",
+        "Lỗ 3 năm liên tiếp, KVC bị huỷ niêm yết",
+        "Lỗ lớn liên tiếp, cổ phiếu của công ty Shark Vương bị hủy niêm yết",
+    ):
+        _t11_assert_event(headline, "FORCED_DELISTING", is_continuation=False)
+    # Guards: news predictions / recalls / warnings / negations stay None.
+    for headline in (
+        # PVE-021 (gold NONE): future prediction, no date tail.
+        "Chậm nộp báo cáo 3 năm, PVE sẽ bị hủy niêm yết cổ phiếu",
+        # CTX/TTZ: "sắp bị" prediction (even with an exchange tail).
+        "Không phát sinh giao dịch trong 12 tháng, thêm 1 cổ phiếu sắp bị "
+        "huỷ niêm yết trên HNX",
+        # CDO: "có thể bị" possibility.
+        "Chây ỳ công bố thông tin, cổ phiếu CDO có thể bị huỷ niêm yết",
+        # SD6-024 (gold NONE): recall of a delisting 4 months earlier
+        # ("bị hủy niêm yết do …" — not headline-final).
+        "Một doanh nghiệp nhà nước lại ‘khất’ cổ tức sau hơn 8 năm không "
+        "trả được, bị hủy niêm yết do thua lỗ 3 năm liên tiếp",
+        # HVN: "nguy cơ" warning.
+        "Nguy cơ Vietnam Airlines bị hủy niêm yết trên sàn HoSE rất lớn",
+        # ALV: garbled "chính thức hủy bị hủy niêm yết" (future "Tháng 6 tới").
+        "Tháng 6 tới, cổ phiếu ALV và KHB chính thức hủy bị hủy niêm yết",
+        # TTF: "Sẽ không bị" negation.
+        "Gỗ Trường Thành (TTF): Sẽ không bị huỷ niêm yết, xử lý xong nợ xấu "
+        "ở Đông Á trong năm 2021",
+        # PXS: "thuộc diện bị hủy niêm yết" is a status mention, not an event.
+        "PXS: Tin vắn về việc thuộc diện bị hủy niêm yết",
+    ):
+        assert _t11_classify(headline) is None, headline
+
+
+def test_fix3_suspension_without_official_marker_is_event_when_factual() -> None:
+    """Fix Round 3 (3): UNMATCHED-029 SPI — "Tiếp tục không công bố thông
+    tin, SPI bị đình chỉ giao dịch" is a factual suspension report; the
+    suspension branch's officialness condition was too strict. A bare
+    "bị đình chỉ giao dịch" / "bị tạm ngừng giao dịch" now suffices —
+    guarded by the personal-penalty exclusion (extended: "người nhà",
+    "người liên quan", "công ty liên quan", "vợ"/"chồng") and the
+    "sau khi" / "trước khi" tech-halt guards, so personal bans and
+    post/pre-event mentions still stay out."""
+    _t11_assert_event(
+        "Tiếp tục không công bố thông tin, SPI bị đình chỉ giao dịch",
+        "SUSPENSION",
+        is_continuation=False,
+    )
+    # Guards: personal bans, post-event and pre-event mentions stay None.
+    assert (
+        _t11_classify(
+            "Mua bán không báo cáo, người nhà lãnh đạo DHM bị phạt tiền và "
+            "đình chỉ giao dịch"
+        )
+        is None
+    )
+    assert (
+        _t11_classify(
+            "Mua 'chui', công ty liên quan đến lãnh đạo KOS bị phạt tiền và "
+            "bị đình chỉ giao dịch 4,5 tháng"
+        )
+        is None
+    )
+    assert (
+        _t11_classify(
+            "Đầu tư Hải Phát (HPX) thông qua kế hoạch tái cơ cấu toàn diện "
+            "sau khi bị đình chỉ giao dịch"
+        )
+        is None
+    )
+    assert (
+        _t11_classify(
+            "Chủ tịch và Phó tổng giám đốc Hải Phát bị bán giải chấp hơn "
+            "1,78 triệu cổ phiếu trước khi cổ phiếu HPX bị đình chỉ giao dịch"
+        )
+        is None
+    )
+
+
+def test_fix3_tr_resolution_danh_sach_and_dua_ra_forms() -> None:
+    """Fix Round 3 (3): TR resolution forms — "đưa ra khỏi danh sách hạn
+    chế giao dịch" (PAT-038, Round 2 deferred micro-family) and "đưa ra
+    diện hạn chế giao dịch" without "khỏi" (PLO-025). Evidence: "danh
+    sách hạn chế giao dịch" matches 2 corpus headlines (PAT + 1 already
+    classified); "đưa … ra diện hạn chế giao dịch" matches exactly 1 (PLO)."""
+    _t11_assert_resolution(
+        "Cổ phiếu Apatit Việt Nam (PAT) được đưa ra khỏi danh sách hạn chế giao dịch",
+        "TRADING_RESTRICTION",
+    )
+    _t11_assert_resolution(
+        "PLO: Quyết định về việc đưa vào diện cảnh báo, Quyết định về việc "
+        "đưa ra diện hạn chế giao dịch và Thông báo về trạng thái chứng khoán",
+        "TRADING_RESTRICTION",
+    )
+    # Guard: the standard "ra khỏi" form still resolves.
+    _t11_assert_resolution(
+        "đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch", "TRADING_RESTRICTION"
+    )
+
+
+def test_fix3_sap_bi_bat_buoc_is_forced_delisting() -> None:
+    """Fix Round 3 (3), regression fix: "sắp bị huỷ niêm yết BẮT BUỘC" is a
+    scheduled MANDATORY delisting, not a vague prediction — the "sắp bị"
+    warning must not block it. HOT FD-017 was correct in the T1.4 baseline
+    (EVENT/FORCED_DELISTING) and regressed to NONE when the "sắp bị"
+    warning was added. Evidence: "sắp bị hủy niêm yết" matches 13 corpus
+    headlines; exactly 4 carry "bắt buộc" (HOT, SCJ, DPC — all scheduled
+    forced delistings — plus TCD "Vì sao …?", which stays None via the
+    press-question exclusion)."""
+    _t11_assert_event(
+        "8 triệu cổ phiếu HOT sắp bị huỷ niêm yết bắt buộc trên HoSE",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "SCJ, SDD và CMI sắp bị hủy niêm yết bắt buộc trên HNX",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    _t11_assert_event(
+        "Hơn 2 triệu cổ phiếu DPC của Nhựa Đà Nẵng sắp bị huỷ niêm yết bắt buộc",
+        "FORCED_DELISTING",
+        is_continuation=False,
+    )
+    # Guards: dateless "sắp bị" predictions stay None, and the press
+    # question stays None even with "bắt buộc" in it.
+    assert (
+        _t11_classify(
+            "Không phát sinh giao dịch trong 12 tháng, thêm 1 cổ phiếu sắp bị huỷ niêm yết trên HNX"
+        )
+        is None
+    )
+    assert (
+        _t11_classify("Vừa bị ngừng sử dụng hoá đơn, TTZ sắp bị huỷ niêm yết trên HNX")
+        is None
+    )
+    assert (
+        _t11_classify(
+            "Vì sao 2 cổ phiếu từng gắn với ông Nguyễn Hồ Nam sắp bị huỷ niêm yết bắt buộc?"
+        )
+        is None
+    )
+
+
+def test_fix3_sau_khi_retrospective_is_not_forced_delisting() -> None:
+    """Fix Round 3 (3), regression fix: a headline STARTING with "Sau khi"
+    is a retrospective news narrative, not a delisting event. TCD-039 was
+    correct in the T1.4 baseline (NONE) and regressed to FORCED_DELISTING
+    when the headline-final bare "bị hủy niêm yết" alt was added (the
+    narrative happens to end with the delisting). Evidence: exactly 1
+    corpus headline starts with "Sau khi" and mentions a delisting (TCD
+    itself); 27 headlines start with "Sau khi" at all."""
+    assert (
+        _t11_classify(
+            "Sau khi cựu lãnh đạo bị khởi tố, một công ty điều chỉnh lợi nhuận từ lãi 111 tỷ thành lỗ 1.450 tỷ đồng, cổ phiếu bị hủy niêm yết"
+        )
+        is None
+    )
+    # Guard: a genuine headline-final bare delisting still classifies
+    # (HNM-004, gold EVENT/FORCED_DELISTING).
+    _t11_assert_event(
+        "Hanoimilk bị hủy niêm yết", "FORCED_DELISTING", is_continuation=False
     )
