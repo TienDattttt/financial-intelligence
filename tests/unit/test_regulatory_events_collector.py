@@ -1756,7 +1756,7 @@ def test_dual_annotator_cohen_kappa_and_disagreement_filter(tmp_path: Path) -> N
     labels_a = [
         ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
         ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
-        ("ANNOT-003", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-003", "EVENT", "CONTROL", True, "HIGH"),
         ("ANNOT-004", "EVENT", "SUSPENSION", False, "HIGH"),
         ("ANNOT-005", "RESOLUTION", "CONTROL", False, "HIGH"),
         ("ANNOT-006", "RESOLUTION", "TRADING_RESTRICTION", False, "HIGH"),
@@ -1768,7 +1768,7 @@ def test_dual_annotator_cohen_kappa_and_disagreement_filter(tmp_path: Path) -> N
     labels_b = [
         ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
         ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
-        ("ANNOT-003", "RESOLUTION", "SUSPENSION", True, "HIGH"),
+        ("ANNOT-003", "RESOLUTION", "SUSPENSION", False, "HIGH"),
         ("ANNOT-004", "EVENT", "SUSPENSION", False, "HIGH"),
         ("ANNOT-005", "RESOLUTION", "CONTROL", False, "HIGH"),
         ("ANNOT-006", "EVENT", "CONTROL", False, "LOW"),
@@ -1934,3 +1934,237 @@ def test_cohen_kappa_single_category_perfect_agreement_is_one(
     assert result["exact_agreement_rate"] == pytest.approx(1.0)
     assert result["disagreement_count"] == 0
     assert pl.read_csv(output).height == 0
+
+
+# ---------------------------------------------------------------------------
+# T4.5 Fix Loop Round 1: F1–F5 (debate task-T4.5-debate.md).
+# Each test below was written BEFORE its production fix and watched FAIL
+# (RED) — see task-T4.5-fix1-report.md for the per-fix RED evidence.
+# ---------------------------------------------------------------------------
+
+_T45_ANNOTATOR_STRING_DATE_SCHEMA = pl.Schema(
+    {
+        "row_id": pl.String,
+        "ticker": pl.String,
+        "event_date": pl.String,
+        "raw_headline": pl.String,
+        "gold_kind": pl.String,
+        "gold_event_type": pl.String,
+        "gold_is_continuation": pl.Boolean,
+        "confidence": pl.String,
+    }
+)
+
+
+def _t45_annotator_frame_str_dates(
+    labels: list[tuple[str, str, str, bool, str]],
+    *,
+    event_date: str = "2024-04-01",
+) -> pl.DataFrame:
+    """Same as _t45_annotator_frame but with event_date as pl.String.
+
+    Used by the F2 RED tests: annotator frames carrying string dates must
+    fail closed up front (ContractViolationError) instead of reaching the
+    CSV build (raw Polars ComputeError) or passing silently.
+    """
+    rows = [
+        {
+            "row_id": row_id,
+            "ticker": "ABC",
+            "event_date": event_date,
+            "raw_headline": _T45_HEADLINES[row_id],
+            "gold_kind": kind,
+            "gold_event_type": event_type,
+            "gold_is_continuation": is_continuation,
+            "confidence": confidence,
+        }
+        for row_id, kind, event_type, is_continuation, confidence in labels
+    ]
+    return pl.DataFrame(rows, schema=_T45_ANNOTATOR_STRING_DATE_SCHEMA)
+
+
+def test_fix1_continuation_only_disagreement_is_exported(tmp_path: Path) -> None:
+    """F1 (R8 brief correction): a kind+type agreement with an
+    is_continuation mismatch is triaged for human review.
+
+    ANNOT-001 agrees on kind+type but A says FIRST_ENTRY (False) while B
+    says CONTINUATION (True), both HIGH — it must be exported with
+    disagreement_reason containing is_continuation and counted. ANNOT-002
+    agrees on all three, both HIGH — it must NOT be exported (guard).
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    labels_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "CONTROL", False, "HIGH"),
+    ]
+    labels_b = [
+        ("ANNOT-001", "EVENT", "CONTROL", True, "HIGH"),
+        ("ANNOT-002", "EVENT", "CONTROL", False, "HIGH"),
+    ]
+    output = tmp_path / "disagreements_for_human_review.csv"
+    result = compute_inter_annotator_agreement(
+        _t45_annotator_frame(labels_a),
+        _t45_annotator_frame(labels_b),
+        output_path=output,
+    )
+    assert result["total_rows"] == 2
+    assert result["exact_agreement_rate"] == pytest.approx(1 / 2)
+    assert result["disagreement_count"] == 1
+    disagreements = pl.read_csv(output)
+    assert disagreements.height == 1
+    assert disagreements["row_id"].to_list() == ["ANNOT-001"]
+    assert disagreements["disagreement_reason"].to_list() == ["is_continuation"]
+
+
+def test_fix2_string_event_dates_fail_closed() -> None:
+    """F2: string event_date dtypes raise ContractViolationError up front.
+
+    (a) string dates + kind disagreement — currently raw Polars
+    ComputeError at CSV build, not the module's ContractViolationError;
+    (b) string dates + agreeing labels — currently silent success;
+    (c) mixed Date/string frames — currently silent, A's value wins;
+    (d) garbage string "not-a-date" + disagreement — currently
+    ComputeError. Guards: pl.Date frames behave exactly as before
+    (covered by the 41-test suite).
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    disagree_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    disagree_b = [
+        ("ANNOT-001", "RESOLUTION", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    agree_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    agree_b = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    # (a) string dates + kind disagreement.
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame_str_dates(disagree_a),
+            _t45_annotator_frame_str_dates(disagree_b),
+        )
+    # (b) string dates + agreeing labels.
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame_str_dates(agree_a),
+            _t45_annotator_frame_str_dates(agree_b),
+        )
+    # (c) mixed Date/string frames.
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame(agree_a),
+            _t45_annotator_frame_str_dates(agree_b),
+        )
+    # (d) garbage string dates + disagreement.
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame_str_dates(disagree_a, event_date="not-a-date"),
+            _t45_annotator_frame_str_dates(disagree_b, event_date="not-a-date"),
+        )
+
+
+def test_fix3_any_non_annotator_column_raises() -> None:
+    """F3: the leak check is a whitelist — ANY non-annotator column raises.
+
+    A frame carrying predicted_is_continuation / predicted_probability (no
+    predicted_kind / predicted_event_type) currently passes silently.
+    Guards: the existing leak test (predicted_kind/event_type) still
+    raises; a clean 8-column frame still passes (covered by the suite).
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    labels_a = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    labels_b = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    df_a = _t45_annotator_frame(labels_a).with_columns(
+        pl.lit(False).alias("predicted_is_continuation"),
+        pl.lit(0.9).alias("predicted_probability"),
+    )
+    df_b = _t45_annotator_frame(labels_b)
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, df_b)
+
+
+def test_fix4_resolution_or_none_with_continuation_raises(
+    tmp_path: Path,
+) -> None:
+    """F4: rubric rule RESOLUTION/NONE → is_continuation must be False.
+
+    Both annotators submitting RESOLUTION/CONTROL with
+    is_continuation=True currently passes and counts as agreement.
+    Guards: RESOLUTION/CONTROL with is_continuation=False still passes;
+    NONE/NONE with is_continuation=False still passes.
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame(
+                [("ANNOT-001", "RESOLUTION", "CONTROL", True, "HIGH")]
+            ),
+            _t45_annotator_frame(
+                [("ANNOT-001", "RESOLUTION", "CONTROL", True, "HIGH")]
+            ),
+        )
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(
+            _t45_annotator_frame([("ANNOT-001", "NONE", "NONE", True, "HIGH")]),
+            _t45_annotator_frame([("ANNOT-001", "NONE", "NONE", True, "HIGH")]),
+        )
+    # Guards: the same kinds with is_continuation=False still pass.
+    compute_inter_annotator_agreement(
+        _t45_annotator_frame([("ANNOT-001", "RESOLUTION", "CONTROL", False, "HIGH")]),
+        _t45_annotator_frame([("ANNOT-001", "RESOLUTION", "CONTROL", False, "HIGH")]),
+        output_path=tmp_path / "resolution.csv",
+    )
+    compute_inter_annotator_agreement(
+        _t45_annotator_frame([("ANNOT-001", "NONE", "NONE", False, "HIGH")]),
+        _t45_annotator_frame([("ANNOT-001", "NONE", "NONE", False, "HIGH")]),
+        output_path=tmp_path / "none.csv",
+    )
+
+
+def test_fix5_existing_disagreement_csv_is_not_silently_overwritten(
+    tmp_path: Path,
+) -> None:
+    """F5: refuse to silently overwrite an existing disagreement CSV.
+
+    A pre-existing target file + call without overwrite currently gets
+    overwritten silently. After the fix it raises ContractViolationError
+    and the pre-existing content is byte-identical afterwards.
+    Guards: overwrite=True writes normally; a non-existing target writes
+    normally.
+    """
+    compute_inter_annotator_agreement, _ = _t45_agreement_module()
+    labels = [
+        ("ANNOT-001", "EVENT", "CONTROL", False, "HIGH"),
+        ("ANNOT-002", "EVENT", "TRADING_RESTRICTION", False, "HIGH"),
+    ]
+    df_a = _t45_annotator_frame(labels)
+    df_b = _t45_annotator_frame(labels)
+    target = tmp_path / "disagreements_for_human_review.csv"
+    target.write_bytes(b"PRE-EXISTING HUMAN ADJUDICATION\n")
+    with pytest.raises(ContractViolationError):
+        compute_inter_annotator_agreement(df_a, df_b, output_path=target)
+    assert target.read_bytes() == b"PRE-EXISTING HUMAN ADJUDICATION\n"
+    # Guard: overwrite=True writes normally.
+    result = compute_inter_annotator_agreement(
+        df_a, df_b, output_path=target, overwrite=True
+    )
+    assert result["disagreement_count"] == 0
+    assert target.read_text().startswith("row_id,")
+    # Guard: a non-existing target writes normally.
+    fresh = tmp_path / "fresh.csv"
+    result = compute_inter_annotator_agreement(df_a, df_b, output_path=fresh)
+    assert result["disagreement_count"] == 0
+    assert fresh.is_file()

@@ -646,6 +646,7 @@ def compute_inter_annotator_agreement(
     df_b: pl.DataFrame,
     *,
     output_path: Path | None = None,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Compare two independent annotators' labels (prompt 06, T1.4) and
     triage disagreements for human review (Gilardi et al. 2023, *PNAS*).
@@ -658,14 +659,16 @@ def compute_inter_annotator_agreement(
     the (kind, event_type, is_continuation) triple, the disagreement count,
     and writes ``disagreements_for_human_review.csv`` (default: that name
     in the current working directory, or ``output_path`` when given) with
-    ONLY the rows where A ≠ B on kind or event_type, or where either
-    annotator marked ``confidence == "LOW"``. An is_continuation mismatch
-    alone does not trigger inclusion, but is flagged in
-    ``disagreement_reason`` when the row is exported for another reason.
+    ONLY the rows where A ≠ B on kind, event_type, OR is_continuation, or
+    where either annotator marked ``confidence == "LOW"`` (R8: an
+    is_continuation mismatch changes the stage, hence the Mode B target,
+    so it is triaged like any other disagreement). Refuses to overwrite
+    an existing file unless ``overwrite=True``.
 
     Fail-closed: mismatched row sets, duplicate row_ids, unknown labels,
     NONE kind/type mismatch, non-HIGH/LOW confidence, headline mismatch
-    for a shared row_id, or any classifier prediction column in the
+    for a shared row_id, RESOLUTION/NONE with is_continuation=True,
+    non-``pl.Date`` event_date, or any non-annotator column in the
     inputs all raise ``ContractViolationError``.
     """
     for name, frame in (("A", df_a), ("B", df_b)):
@@ -674,18 +677,21 @@ def compute_inter_annotator_agreement(
             raise ContractViolationError(
                 f"Annotator {name} frame is missing columns: {missing}."
             )
-        leaked = [
-            c for c in ("predicted_kind", "predicted_event_type") if c in frame.columns
-        ]
-        if leaked:
+        extra = [c for c in frame.columns if c not in _ANNOTATOR_REQUIRED_COLUMNS]
+        if extra:
             raise ContractViolationError(
-                f"Annotator {name} frame leaks classifier predictions: {leaked}."
+                f"Annotator {name} frame has non-annotator columns: {extra}."
             )
         if frame.height == 0:
             raise ContractViolationError(f"Annotator {name} frame has no rows.")
         if frame["row_id"].is_duplicated().any():
             raise ContractViolationError(
                 f"Annotator {name} frame has a duplicate row_id."
+            )
+        if frame["event_date"].dtype != pl.Date:
+            raise ContractViolationError(
+                f"Annotator {name} frame event_date must be pl.Date, "
+                f"got {frame['event_date'].dtype}."
             )
 
     ids_a = set(df_a["row_id"].to_list())
@@ -734,9 +740,9 @@ def compute_inter_annotator_agreement(
         )
         conf_a = str(row_a["confidence"])
         conf_b = str(row_b["confidence"])
-        for side, kind, event_type, conf in (
-            ("A", kind_a, type_a, conf_a),
-            ("B", kind_b, type_b, conf_b),
+        for side, kind, event_type, cont, conf in (
+            ("A", kind_a, type_a, cont_a, conf_a),
+            ("B", kind_b, type_b, cont_b, conf_b),
         ):
             if kind not in AUDIT_KINDS:
                 raise ContractViolationError(
@@ -751,6 +757,12 @@ def compute_inter_annotator_agreement(
                 raise ContractViolationError(
                     f"Row {row_id}: annotator {side} NONE kind and NONE "
                     "event_type must agree."
+                )
+            if kind in ("RESOLUTION", "NONE") and cont:
+                raise ContractViolationError(
+                    f"Row {row_id}: annotator {side} {kind} cannot have "
+                    "is_continuation=True (a resolution is not a "
+                    "continuation; NONE has no event)."
                 )
             if conf not in ("HIGH", "LOW"):
                 raise ContractViolationError(
@@ -773,7 +785,13 @@ def compute_inter_annotator_agreement(
             reasons.append("low_confidence_a")
         if conf_b == "LOW":
             reasons.append("low_confidence_b")
-        if kind_a != kind_b or type_a != type_b or conf_a == "LOW" or conf_b == "LOW":
+        if (
+            kind_a != kind_b
+            or type_a != type_b
+            or cont_a != cont_b
+            or conf_a == "LOW"
+            or conf_b == "LOW"
+        ):
             disagreements.append(
                 {
                     "row_id": row_id,
@@ -795,6 +813,11 @@ def compute_inter_annotator_agreement(
     total_rows = len(ids_a)
     target = output_path or Path("disagreements_for_human_review.csv")
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and not overwrite:
+        raise ContractViolationError(
+            f"Refusing to overwrite existing disagreements file: {target}. "
+            "Pass overwrite=True to replace it."
+        )
     pl.DataFrame(
         disagreements,
         schema={
