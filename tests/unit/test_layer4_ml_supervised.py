@@ -2935,3 +2935,106 @@ def test_mode_b_continuation_marks_already_distressed_without_creating_positive_
     ).row(0, named=True)
     assert q2_2022["already_distressed_at_t"] is True
     assert q2_2022["distress_target"] == 0
+
+
+def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
+    """T1.5: per-event-type recall breaks down OOS positive hits by causing event.
+
+    Fixture (real data, no mocks): the 30-issuer real panel, 2-way purged
+    split test_start=2025-01-01, model trained on the pre-2025 train fold
+    (BASE_FEATURES, min_unique_positive_issuers=2 — same fixture as
+    test_ml06). The 2025 test fold holds exactly ONE positive onset:
+    TTF 2025-Q3 (a_t 2025-10-30), a CONTROL FIRST_ENTRY. Its calibrated
+    scores are Altman 0.3164 / Logit 0.2852 / XGBoost 0.0643 against the
+    OOF-frozen F2 thresholds Altman 0.0418 / Logit 0.1092 / XGBoost 0.0981 —
+    so the two baselines catch it and the champion XGBoost misses it. The
+    pinned values below discriminate all three failure modes: a 0.5
+    threshold for every model would give 0.0/0.0/0.0, wrong attribution
+    would move the support, and counting non-common or already-distressed
+    rows would change the totals. (R4 precedent: pin the values, never
+    bounds-only.)
+    """
+    from tests.real_financial import SOURCE, real_ml_panel
+
+    from finintel.ml.supervised.temporal_split import purged_two_way_split
+    from finintel.ml.supervised.train import (
+        BASE_FEATURES,
+        evaluate_per_event_type_recall,
+        train_distress_model,
+    )
+
+    panel = real_ml_panel().filter(
+        (pl.col("taxonomy_version") == "VAS_TT200_2014")
+        & pl.col("distress_target").is_not_null()
+    )
+    two_way = purged_two_way_split(
+        panel,
+        test_start=date(2025, 1, 1),
+        test_end=date(2026, 1, 1),
+        require_exact_filing=True,
+    )
+    trained = train_distress_model(
+        two_way["train"],
+        validation=None,
+        features=BASE_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    regulatory = pl.read_parquet(SOURCE / "regulatory_ledger/regulatory_events.parquet")
+    result = evaluate_per_event_type_recall(trained, two_way["test"], regulatory)
+
+    # Totals pin the fold preparation: 1 positive, all common, attributed.
+    assert result["total_positive_count"] == 1
+    assert result["common_positive_count"] == 1
+    assert result["attributed_positive_count"] == 1
+    assert result["unattributed_positive_count"] == 0
+
+    per_type = result["per_event_type"]
+    assert set(per_type) == {
+        "CONTROL",
+        "TRADING_RESTRICTION",
+        "SUSPENSION",
+        "FORCED_DELISTING",
+        "ADVERSE_OR_DISCLAIMER_AUDIT",
+    }
+    control = per_type["CONTROL"]
+    assert control["support"] == 1
+    assert control["hits"]["Baseline_1_AltmanZ"] == 1
+    assert control["hits"]["Baseline_2_Logit"] == 1
+    assert control["hits"]["XGBoost"] == 0
+    assert control["recall"]["Baseline_1_AltmanZ"] == pytest.approx(1.0)
+    assert control["recall"]["Baseline_2_Logit"] == pytest.approx(1.0)
+    assert control["recall"]["XGBoost"] == pytest.approx(0.0)
+    for event_type in (
+        "TRADING_RESTRICTION",
+        "SUSPENSION",
+        "FORCED_DELISTING",
+        "ADVERSE_OR_DISCLAIMER_AUDIT",
+    ):
+        assert per_type[event_type]["support"] == 0
+        assert per_type[event_type]["hits"] == {
+            "Baseline_1_AltmanZ": 0,
+            "Baseline_2_Logit": 0,
+            "XGBoost": 0,
+        }
+        assert per_type[event_type]["recall"] == {
+            "Baseline_1_AltmanZ": None,
+            "Baseline_2_Logit": None,
+            "XGBoost": None,
+        }
+
+    # Fail-closed edges: no regulatory events, and an empty fold.
+    with pytest.raises(ContractViolationError, match="regulatory_events"):
+        evaluate_per_event_type_recall(trained, two_way["test"], None)
+    empty = evaluate_per_event_type_recall(trained, two_way["test"].head(0), regulatory)
+    assert empty["total_positive_count"] == 0
+    assert empty["common_positive_count"] == 0
+    assert all(
+        entry["support"] == 0
+        and entry["recall"]
+        == {
+            "Baseline_1_AltmanZ": None,
+            "Baseline_2_Logit": None,
+            "XGBoost": None,
+        }
+        for entry in empty["per_event_type"].values()
+    )
