@@ -1211,3 +1211,391 @@ def test_run_ml_eval_685_disclosure_cli_and_markdown_rendering() -> None:
     }
     md_no_disc = eval_mod.render_report_markdown(summary_no_disc)
     assert "### 9.2." not in md_no_disc
+
+
+def test_fix_round1_f1_mode_b_session_limits_and_audit_remediation_excluded() -> None:
+    """Fix Round 1 (F1 / C1 / M2 / M3): reject Mode B session-limit paraphrases, audit remediation & mixed DISCLAIMER/ADVERSE."""
+    blocked_cands = [
+        # 5 real 685-universe C1 Mode B leaks
+        _cand(
+            "VFG",
+            date(2023, 1, 19),
+            "VFG: CBTT về việc khắc phục diện kiểm soát do có ý kiến ngoại trừ",
+        ),
+        _cand(
+            "LHG",
+            date(2022, 10, 18),
+            "Cổ phiếu Long Hậu (LHG) chỉ được giao dịch phiên chiều từ ngày 24/10 do chậm nộp báo cáo tài chính soát xét bán niên năm 2022",
+        ),
+        _cand(
+            "DGC",
+            date(2026, 5, 20),
+            "Cổ phiếu Hoá chất Đức Giang (DGC) chỉ giao dịch phiên chiều do chậm nộp Báo cáo kiểm toán năm 2025",
+        ),
+        _cand(
+            "PAT",
+            date(2026, 6, 9),
+            "Cổ phiếu Apatit Việt Nam (PAT) chỉ được giao dịch phiên thứ Sáu hàng tuần do chậm nộp Báo cáo kiểm toán năm 2025",
+        ),
+        _cand(
+            "HNG",
+            date(2020, 4, 20),
+            "HAGL Agrico (HNG): Cổ phiếu bị đưa vào diện cảnh báo, chỉ được giao dịch nửa phiên từ ngày 23/4",
+        ),
+        # Mixed DISCLAIMER/ADVERSE headlines also carrying audit/non-audit leading triggers (kills deletion of _AUDIT_DISCLAIMER_RE/_AUDIT_ADVERSE_RE)
+        _cand(
+            "MIX1",
+            date(2023, 4, 2),
+            "MIX1: Giải trình việc kiểm toán từ chối đưa ra ý kiến và thay đổi đơn vị kiểm toán năm 2023",
+        ),
+        _cand(
+            "MIX2",
+            date(2023, 4, 3),
+            "MIX2: Giải trình ý kiến kiểm toán trái ngược và đơn từ nhiệm Kế toán trưởng",
+        ),
+        _cand(
+            "MIX3",
+            date(2023, 4, 4),
+            "MIX3: Kiểm toán từ chối cho ý kiến, nêu ý kiến ngoại trừ và nghi ngờ khả năng hoạt động liên tục",
+        ),
+        _cand(
+            "MIX4",
+            date(2023, 4, 5),
+            "MIX4: Ý kiến kiểm toán trái ngược kèm nghi ngờ khả năng hoạt động liên tục",
+        ),
+        # Audit remediation repeat commentary (M3)
+        _cand(
+            "OGC",
+            date(2020, 5, 8),
+            "Ocean Group nêu phuơng án khắc phục ý kiến ngoại trừ và nhấn mạnh của kiểm toán",
+        ),
+        _cand(
+            "OGC",
+            date(2021, 4, 19),
+            "OGC: Phương án khắc phục ý kiến ngoại trừ của kiểm toán",
+        ),
+        _cand(
+            "BNA",
+            date(2024, 9, 4),
+            "BNA: Báo cáo tình hình thực hiện khắc phục ý kiến ngoại trừ báo cáo tài chính kiểm toán năm 2023 hàng quý",
+        ),
+    ]
+    blocked_out = extract_leading_disclosure_events(blocked_cands)
+    assert blocked_out.is_empty(), (
+        f"Expected 0 extracted rows for F1 blocked cases, got: {blocked_out.to_dicts()}"
+    )
+
+    # Genuine going-concern headline mentioning prior loss recovery MUST still match
+    smc_true = _cand(
+        "SMC",
+        date(2026, 4, 1),
+        "SMC đã khắc phục được lỗ lũy kế nhưng vẫn bị kiểm toán nghi ngờ khả năng hoạt động liên tục",
+    )
+    smc_out = extract_leading_disclosure_events([smc_true])
+    assert smc_out.height == 1
+    assert smc_out.row(0, named=True)["signal_type"] == "AUDIT_EXCEPT_FOR_OR_GC"
+
+
+def test_fix_round1_f2_warning_resolution_negation_proposal_and_maintenance() -> None:
+    """Fix Round 1 (F2 / C2): negated/proposal/maintenance warning headlines never falsely close prior_warning_active_at_t."""
+    cands = [
+        # Same-day tie: official maintenance ENTRY + negated press headline -> ENTRY must stay 1.0!
+        _cand(
+            "HNG",
+            date(2019, 9, 11),
+            "HNG: Tiếp tục duy trì diện cảnh báo đối với cổ phiếu HNG",
+        ),
+        _cand(
+            "HNG",
+            date(2019, 9, 11),
+            "Cặp đôi cổ phiếu của bầu Đức vẫn chưa thoát khỏi diện cảnh báo",
+        ),
+        _cand(
+            "LAF",
+            date(2018, 8, 15),
+            "LAF: Giữ nguyên diện bị cảnh báo đối với cổ phiếu LAF",
+        ),
+        _cand(
+            "LAF",
+            date(2018, 8, 15),
+            "Cổ phiếu LAF chưa thoát khỏi diện cảnh báo",
+        ),
+        _cand(
+            "YEG",
+            date(2020, 8, 19),
+            "YEG: Tiếp tục duy trì diện cảnh báo đối với cổ phiếu YEG",
+        ),
+        _cand(
+            "YEG",
+            date(2020, 8, 19),
+            "Cổ phiếu Yeah1 chưa thể ra khỏi diện cảnh báo sau kiểm toán",
+        ),
+        # Composite maintenance + removal clause -> must fall through to ENTRY (NOT RESOLUTION)
+        _cand(
+            "JVC",
+            date(2019, 7, 19),
+            "JVC: Thông báo về việc duy trì diện cảnh báo do lỗ lỹ kế và Quyết định đưa cổ phiếu ra khỏi diện cảnh báo",
+        ),
+        _cand(
+            "JVC",
+            date(2019, 7, 22),
+            "Cổ phiếu JVC vẫn chưa thoát diện cảnh báo sau soát xét",
+        ),
+        # Proposals & solution commentary -> must emit NOTHING
+        _cand(
+            "CKG",
+            date(2024, 9, 20),
+            "CKG: Công văn đề xuất HOSE đưa cổ phiếu ra khỏi diện cảnh báo và kiểm soát",
+        ),
+        _cand(
+            "NVL",
+            date(2023, 10, 30),
+            "NVL: Biện pháp nguyên nhân và đề xuất đưa cổ phiếu NVL ra khỏi diện cảnh báo",
+        ),
+        _cand(
+            "TNI",
+            date(2025, 10, 13),
+            "TNI: Công văn nêu các giải pháp đưa cổ phiếu thoát khỏi tình trạng bị cảnh báo",
+        ),
+    ]
+    extracted = extract_leading_disclosure_events(cands)
+    res_rows = extracted.filter(
+        pl.col("signal_type") == "EXCHANGE_WARNING_RESOLUTION"
+    )
+    assert res_rows.is_empty(), (
+        f"False EXCHANGE_WARNING_RESOLUTION emitted: {res_rows.to_dicts()}"
+    )
+    got_entries = {
+        (r["issuer_id"], r["event_date"])
+        for r in extracted.filter(
+            pl.col("signal_type") == "EXCHANGE_WARNING_ENTRY"
+        ).to_dicts()
+    }
+    assert got_entries == {
+        ("HNG", date(2019, 9, 11)),
+        ("LAF", date(2018, 8, 15)),
+        ("YEG", date(2020, 8, 19)),
+        ("JVC", date(2019, 7, 19)),
+    }
+    # Verify prior_warning_active_at_t stays 1.0 for HNG/LAF/YEG/JVC after those dates
+    periods = pl.DataFrame(
+        {
+            "issuer_id": ["HNG", "LAF", "YEG", "JVC", "CKG", "NVL", "TNI"],
+            "_period_available_at": [
+                date(2019, 10, 30),
+                date(2019, 4, 1),
+                date(2021, 4, 1),
+                date(2019, 10, 30),
+                date(2024, 10, 30),
+                date(2023, 11, 1),
+                date(2025, 11, 1),
+            ],
+        }
+    )
+    attached = attach_pit_disclosure_signals(periods, extracted)
+    assert attached["prior_warning_active_at_t"].to_list() == [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+    ]
+
+
+def test_fix_round1_f4_exec_turnover_and_filing_extension_fp_hardening() -> None:
+    """Fix Round 1 (F4 / I2 / A-M1): block deputy space/dot forms, role-swapped appointments, rejected resignations, branch managers & warning-exit filing FP."""
+    exec_fps = [
+        _cand("PET", date(2024, 6, 18), "P. TGĐ PET xin từ nhiệm"),
+        _cand("PET", date(2024, 6, 19), "P. Tổng Giám đốc PET xin từ nhiệm"),
+        _cand("PET", date(2024, 6, 20), "P. Chủ tịch HĐQT PET xin từ nhiệm"),
+        _cand("AST", date(2020, 12, 31), "AST: Nghị quyết HĐQT về việc miễn nhiệm Phó.TGĐ"),
+        _cand(
+            "SMC",
+            date(2019, 9, 30),
+            "SMC: Nghị quyết HĐQT về việc miễn nhiệm thành viên HĐQT , đồng thời bổ nhiệm TGĐ",
+        ),
+        _cand(
+            "CRE",
+            date(2022, 10, 21),
+            "CRE: Nghị quyết HĐQT về việc bầu Chủ tịch HĐQT và thôi giữ chức vụ Phó TGĐ",
+        ),
+        _cand(
+            "TLH",
+            date(2021, 6, 1),
+            "TLH: Nghị quyết HĐQT về việc không chấp thuận đơn từ nhiệm Tổng Giám đốc",
+        ),
+        _cand(
+            "POM",
+            date(2023, 3, 10),
+            "POM: Quyết định của HĐQT về việc miễn nhiệm Tổng giám đốc chi nhánh",
+        ),
+        _cand(
+            "VNY",
+            date(2023, 1, 19),
+            "VNY: Thông báo miễn nhiệm Kế toán trưởng Chi nhánh Đà Nẵng",
+        ),
+    ]
+    out_exec_fps = extract_leading_disclosure_events(exec_fps)
+    assert out_exec_fps.is_empty(), (
+        f"Unexpected exec-turnover FP: {out_exec_fps.to_dicts()}"
+    )
+
+    # Genuine comma-paired dismissal+appointment of Chief Accountant still matches
+    dgw_true = _cand(
+        "DGW",
+        date(2020, 4, 3),
+        "DGW: Nghị quyết HĐQT về việc miễn nhiệm, bổ nhiệm Kế toán trưởng vả bổ nhiệm Trưởng phòng Kế toán",
+    )
+    dgw_out = extract_leading_disclosure_events([dgw_true])
+    assert dgw_out.height == 1
+    assert dgw_out.row(0, named=True)["signal_type"] == "KEY_EXEC_TURNOVER"
+
+    # VMD warning-exit remediation must emit EXCHANGE_WARNING_RESOLUTION only, NOT FILING_EXTENSION_OR_REMINDER
+    vmd = _cand(
+        "VMD",
+        date(2024, 4, 3),
+        "VMD: Quyết định đưa cổ phiếu ra khỏi diện cảnh báo do khắc phục chậm nộp BCTC",
+    )
+    vmd_out = extract_leading_disclosure_events([vmd])
+    assert vmd_out["signal_type"].to_list() == ["EXCHANGE_WARNING_RESOLUTION"]
+
+
+def test_fix_round1_f5_normalization_null_issuer_temp_col_and_as_of_exact_boundary(
+    tmp_path: Path,
+) -> None:
+    """Fix Round 1 (F5 / I3 / I4a / M1 / M4): whitespace stripping, lowercase map keys, null issuer -> None, temp col collision, unparseable date & exact as_of boundary."""
+    # 1. Unparseable event_date raises ContractViolationError (not raw Polars InvalidOperationError)
+    bad_date_df = pl.DataFrame(
+        {
+            "issuer_id": ["AAA"],
+            "event_date": ["not-a-valid-date"],
+            "signal_type": ["AUDITOR_CHANGE"],
+        }
+    )
+    with pytest.raises(ContractViolationError, match="event_date"):
+        validate_leading_disclosure_events(bad_date_df)
+
+    # 2. Whitespace issuer_id in leading_events & periods matches cleanly; event ON as_of included (kills <= -> <)
+    as_of_exact = date(2024, 4, 29)
+    padded_events = pl.DataFrame(
+        {
+            "issuer_id": [" AAA ", "AAA"],
+            "event_date": [as_of_exact, as_of_exact + timedelta(days=1)],
+            "signal_type": ["AUDITOR_CHANGE", "AUDITOR_CHANGE"],
+        }
+    )
+    validated_padded = validate_leading_disclosure_events(padded_events)
+    assert validated_padded["issuer_id"].to_list() == ["AAA", "AAA"]
+
+    # Include caller column '__disc_row_idx' + null/blank issuer_id rows
+    periods_edge = pl.DataFrame(
+        {
+            "issuer_id": ["  AAA  ", None, "   "],
+            "__disc_row_idx": [999, 888, 777],
+            "_period_available_at": [
+                date(2024, 4, 30),
+                date(2024, 4, 30),
+                date(2024, 4, 30),
+            ],
+        }
+    )
+    attached = attach_pit_disclosure_signals(
+        periods_edge, padded_events, as_of=as_of_exact
+    )
+    assert attached["__disc_row_idx"].to_list() == [999, 888, 777]
+    # Event ON as_of_exact is included (= 1.0); event on as_of_exact + 1d excluded; null/blank issuer -> None
+    assert attached["auditor_change_count_8q"].to_list() == [1.0, None, None]
+    assert attached["prior_warning_active_at_t"].to_list() == [0.0, None, None]
+
+    # Empty events must ALSO emit None (not 0.0) for null/blank issuer_id
+    attached_empty = attach_pit_disclosure_signals(periods_edge, _event_frame([]))
+    assert attached_empty["__disc_row_idx"].to_list() == [999, 888, 777]
+    assert attached_empty["prior_warning_active_at_t"].to_list() == [0.0, None, None]
+
+    # 3. Lowercase/padded issuer_id_by_ticker keys normalize cleanly in raw loader
+    vci_payload = json.dumps(
+        {
+            "successful": True,
+            "data": {
+                "totalPages": 1,
+                "content": [
+                    {
+                        "newsTitle": "AAA: Quyết định đưa cổ phiếu vào diện cảnh báo",
+                        "publicDate": "2023-04-05T10:00:00",
+                    }
+                ],
+            },
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    write_raw_receipt(tmp_path, "vietcap_iq/AAA_news_p0.json", vci_payload)
+    loaded = load_leading_disclosure_events_from_raw_dir(
+        tmp_path, issuer_id_by_ticker={" aaa ": " VN:AAA "}
+    )
+    assert loaded.height == 1
+    assert loaded.row(0, named=True)["issuer_id"] == "VN:AAA"
+
+
+def test_fix_round1_f3_run_ml_eval_685_in_universe_as_of_filter_and_heading() -> None:
+    """Fix Round 1 (F3 / I1 / A-M2 / M4): run_ml_eval_685 builds issuer map, filters in-universe & <= as_of, and titles Section 9."""
+    import scripts.run_ml_eval_685 as eval_mod
+
+    issuers = pl.DataFrame(
+        {
+            "issuer_id": ["VN:AAA", "VN:BBB"],
+            "ticker": ["aaa", "BBB"],
+            "exchange": ["HOSE", "HNX"],
+        }
+    )
+    id_map = eval_mod._build_issuer_id_by_ticker(issuers)
+    assert id_map == {"AAA": "VN:AAA", "BBB": "VN:BBB"}
+
+    events = _event_frame(
+        [
+            {
+                "issuer_id": "VN:AAA",
+                "ticker": "AAA",
+                "event_date": date(2024, 5, 1),
+                "signal_type": "EXCHANGE_WARNING_ENTRY",
+                "source_provider": "vietcap_iq",
+                "source_url": "https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=AAA",
+                "raw_headline": "in-universe <= as_of",
+                "payload_sha256": _SHA_A,
+            },
+            {
+                "issuer_id": "VN:AAA",
+                "ticker": "AAA",
+                "event_date": date(2026, 12, 1),
+                "signal_type": "AUDITOR_CHANGE",
+                "source_provider": "vietcap_iq",
+                "source_url": "https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=AAA",
+                "raw_headline": "in-universe > as_of",
+                "payload_sha256": _SHA_A,
+            },
+            {
+                "issuer_id": "VN:OUTSIDE",
+                "ticker": "OUTSIDE",
+                "event_date": date(2024, 5, 1),
+                "signal_type": "EXCHANGE_WARNING_ENTRY",
+                "source_provider": "vietcap_iq",
+                "source_url": "https://iq.vietcap.com.vn/api/iq-insight-service/v1/news?ticker=OUTSIDE",
+                "raw_headline": "out-of-universe",
+                "payload_sha256": _SHA_A,
+            },
+        ]
+    )
+    filtered = eval_mod._filter_leading_disclosure_events_for_universe(
+        events, issuers, as_of=date(2026, 11, 22)
+    )
+    assert filtered.height == 1
+    assert filtered["issuer_id"].to_list() == ["VN:AAA"]
+    assert filtered["event_date"].to_list() == [date(2024, 5, 1)]
+
+    # Verify Section 9 heading includes DISCLOSURE-LEADING
+    import inspect
+
+    render_src = inspect.getsource(eval_mod.render_report_markdown)
+    assert "DISCLOSURE-LEADING" in render_src
+
