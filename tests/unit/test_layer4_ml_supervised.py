@@ -5998,3 +5998,454 @@ def test_no_src_module_cites_deleted_ml_design_docs() -> None:
                     rel = py_path.relative_to(repo_root).as_posix()
                     offenders.append(f"{rel}: {target}")
     assert offenders == [], f"Found stale deleted ML design doc references: {offenders}"
+
+
+def test_adjust_prior_shift_preserves_ranking_and_reanchors_mean_prob() -> None:
+    """T4.4 (Saerens et al. 2002, Eq. 2.4): exact Bayes-odds shift preserves ROC/PR-AUC
+    to machine precision, re-anchors mean probability toward target_prior, stays exact
+    and finite at boundaries 0.0/1.0 and NaN, and fails closed on invalid inputs."""
+    from sklearn.metrics import average_precision_score, roc_auc_score
+
+    from finintel.ml import adjust_prior_shift_probabilities
+
+    source_prior = 0.0694
+    target_prior = 0.0373
+    rng = np.random.default_rng(42)
+    n_samples = 12_000
+    y = (rng.random(n_samples) < target_prior).astype(np.int8)
+    # Known class-conditional Gaussians N(mu1, 1) vs N(mu0, 1) -> exact Bayes log-likelihood ratio.
+    mu1, mu0 = 1.6, 0.0
+    x = np.where(y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples))
+    log_lr = (mu1 - mu0) * x - 0.5 * (mu1**2 - mu0**2)
+    source_logit = float(np.log(source_prior / (1.0 - source_prior)))
+    z_src = log_lr + source_logit
+    p_raw = np.where(z_src >= 0.0, 1.0 / (1.0 + np.exp(-z_src)), np.exp(z_src) / (1.0 + np.exp(z_src)))
+
+    p_adj = adjust_prior_shift_probabilities(
+        p_raw, source_prior=source_prior, target_prior=target_prior
+    )
+    assert p_adj.dtype == np.float64
+    assert p_adj.shape == p_raw.shape
+    assert np.isfinite(p_adj).all()
+    assert float(np.min(p_adj)) >= 0.0
+    assert float(np.max(p_adj)) <= 1.0
+
+    roc_raw = float(roc_auc_score(y, p_raw))
+    roc_adj = float(roc_auc_score(y, p_adj))
+    pr_raw = float(average_precision_score(y, p_raw))
+    pr_adj = float(average_precision_score(y, p_adj))
+    assert abs(roc_adj - roc_raw) < 1e-12
+    assert abs(pr_adj - pr_raw) < 1e-12
+    assert float(np.mean(p_adj)) < float(np.mean(p_raw))
+    assert abs(float(np.mean(p_adj)) - target_prior) < 0.005
+
+    # Exact boundaries, fixed point p == source_prior -> target_prior, strict ordering, and NaN
+    edge_in = np.array([0.0, 1e-12, source_prior, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64)
+    edge_snapshot = edge_in.copy()
+    edge_adj = adjust_prior_shift_probabilities(
+        edge_in, source_prior=source_prior, target_prior=target_prior
+    )
+    assert edge_adj[0] == 0.0
+    assert edge_adj[4] == 1.0
+    assert np.isnan(edge_adj[5])
+    assert np.isfinite(edge_adj[:5]).all()
+    assert edge_adj[2] == pytest.approx(target_prior, abs=1e-12)
+    assert 0.0 < edge_adj[1] < edge_adj[2] < edge_adj[3] < 1.0
+    # Input array is never mutated
+    assert np.array_equal(edge_in[:5], edge_snapshot[:5])
+
+    # Empty 1-D vector returns empty float64 array
+    empty_out = adjust_prior_shift_probabilities(
+        [], source_prior=source_prior, target_prior=target_prior
+    )
+    assert empty_out.shape == (0,)
+    assert empty_out.dtype == np.float64
+
+    # Extreme subnormal priors where a == 0.0 or b == 0.0 still produce finite [0, 1] outputs
+    subnormal_adj = adjust_prior_shift_probabilities(
+        np.array([0.0, 0.25, 0.75, 1.0], dtype=np.float64),
+        source_prior=1.0 - 1e-15,
+        target_prior=1e-320,
+    )
+    assert np.isfinite(subnormal_adj).all()
+    assert subnormal_adj[0] == 0.0
+    assert subnormal_adj[3] == 1.0
+    assert 0.0 <= subnormal_adj[1] <= subnormal_adj[2] <= 1.0
+
+    # Fail-closed validation on priors
+    bad_priors: list[Any] = [
+        0.0,
+        1.0,
+        -0.1,
+        1.1,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+    ]
+    for bad_prior in bad_priors:
+        with pytest.raises(ContractViolationError):
+            adjust_prior_shift_probabilities(
+                [0.2, 0.5], source_prior=bad_prior, target_prior=0.1
+            )
+        with pytest.raises(ContractViolationError):
+            adjust_prior_shift_probabilities(
+                [0.2, 0.5], source_prior=0.1, target_prior=bad_prior
+            )
+
+    # Fail-closed validation on prob
+    bad_probs: list[Any] = [
+        np.array([-0.01, 0.5], dtype=np.float64),
+        np.array([0.5, 1.01], dtype=np.float64),
+        np.array([0.5, np.inf], dtype=np.float64),
+        np.array([0.5, -np.inf], dtype=np.float64),
+        np.array(0.5, dtype=np.float64),
+        np.array([[0.1, 0.2]], dtype=np.float64),
+        np.array([True, False], dtype=bool),
+        [True, 0.5],
+    ]
+    for bad_prob in bad_probs:
+        with pytest.raises(ContractViolationError):
+            adjust_prior_shift_probabilities(
+                bad_prob, source_prior=source_prior, target_prior=target_prior
+            )
+
+
+def test_adjust_prior_shift_identity_when_priors_equal() -> None:
+    """T4.4: source_prior == target_prior returns exact copy without mutating caller input."""
+    from finintel.ml.supervised.train import adjust_prior_shift_probabilities
+
+    probs = np.array([0.0, 1e-12, 0.0373, 0.5, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64)
+    before = probs.copy()
+    adj = adjust_prior_shift_probabilities(probs, source_prior=0.0694, target_prior=0.0694)
+
+    assert adj.dtype == np.float64
+    assert np.max(np.abs(adj[:-1] - probs[:-1])) < 1e-12
+    assert float(np.max(np.abs(adj[:-1] - probs[:-1]))) == 0.0
+    assert np.isnan(adj[-1])
+    assert adj is not probs
+    adj[2] = 0.99
+    assert probs[2] == before[2]
+
+
+def test_estimate_sld_em_prior_recovers_shifted_unlabeled_prevalence() -> None:
+    """T4.4 (Saerens et al. 2002, Section 2.2): strictly unlabeled EM recovers shifted target
+    prior from source-calibrated posteriors alone and lowers both uniform and quantile ECE."""
+    import inspect
+
+    from finintel.ml import adjust_prior_shift_probabilities, estimate_sld_em_prior
+    from finintel.ml.supervised.train import compute_calibration_ece
+
+    # Signature contract: strictly unlabeled (never accepts labels y)
+    sig_params = set(inspect.signature(estimate_sld_em_prior).parameters)
+    assert sig_params == {"prob", "source_prior", "max_iter", "tol"}
+
+    source_prior = 0.10
+    true_target_prior = 0.03
+    rng = np.random.default_rng(123)
+    n_samples = 12_000
+    y = (rng.random(n_samples) < true_target_prior).astype(np.int8)
+    mu1, mu0 = 2.0, 0.0
+    x = np.where(y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples))
+    log_lr = (mu1 - mu0) * x - 0.5 * (mu1**2 - mu0**2)
+    z_src = log_lr + float(np.log(source_prior / (1.0 - source_prior)))
+    p_raw = np.where(z_src >= 0.0, 1.0 / (1.0 + np.exp(-z_src)), np.exp(z_src) / (1.0 + np.exp(z_src)))
+
+    # Strictly unlabeled call: ONLY p_raw and source_prior, NEVER y!
+    est_prior, p_sld = estimate_sld_em_prior(p_raw, source_prior=source_prior)
+    assert isinstance(est_prior, float)
+    assert abs(est_prior - true_target_prior) < 0.015
+
+    expected_p = adjust_prior_shift_probabilities(
+        p_raw, source_prior=source_prior, target_prior=est_prior
+    )
+    assert np.max(np.abs(p_sld - expected_p)) < 1e-12
+
+    ece_raw = compute_calibration_ece(y, p_raw)
+    ece_sld = compute_calibration_ece(y, p_sld)
+    assert ece_raw["ece_uniform"] is not None and ece_sld["ece_uniform"] is not None
+    assert ece_raw["ece_quantile"] is not None and ece_sld["ece_quantile"] is not None
+    assert ece_sld["ece_uniform"] < ece_raw["ece_uniform"]
+    assert ece_sld["ece_quantile"] < ece_raw["ece_quantile"]
+
+    # Boundary & NaN preservation checks
+    zero_prior, zero_adj = estimate_sld_em_prior(np.zeros(20, dtype=np.float64), source_prior=0.10)
+    assert 0.0 < zero_prior < 1.0
+    assert np.isfinite(zero_adj).all() and np.all(zero_adj == 0.0)
+
+    one_prior, one_adj = estimate_sld_em_prior(np.ones(20, dtype=np.float64), source_prior=0.10)
+    assert 0.0 < one_prior < 1.0
+    assert np.isfinite(one_adj).all() and np.all(one_adj == 1.0)
+
+    p_with_nan = np.concatenate([[np.nan], p_raw[:200], [np.nan]])
+    nan_prior, nan_adj = estimate_sld_em_prior(p_with_nan, source_prior=source_prior)
+    fin_prior, fin_adj = estimate_sld_em_prior(p_raw[:200], source_prior=source_prior)
+    assert nan_prior == pytest.approx(fin_prior, abs=1e-12)
+    assert np.isnan(nan_adj[0]) and np.isnan(nan_adj[-1])
+    assert np.max(np.abs(nan_adj[1:-1] - fin_adj)) < 1e-12
+
+    # Fail-closed checks
+    bad_sld_probs: list[Any] = [
+        [],
+        [np.nan, np.nan],
+        [-0.05, 0.2],
+        [0.2, 1.05],
+        [0.2, np.inf],
+        np.array([[0.1, 0.2]], dtype=np.float64),
+        np.array([True, False], dtype=bool),
+    ]
+    for bad_prob in bad_sld_probs:
+        with pytest.raises(ContractViolationError):
+            estimate_sld_em_prior(bad_prob, source_prior=0.10)
+
+    bad_max_iters: list[Any] = [0, -5, True, False, 1.5]
+    for bad_max_iter in bad_max_iters:
+        with pytest.raises(ContractViolationError):
+            estimate_sld_em_prior([0.1, 0.2], source_prior=0.10, max_iter=bad_max_iter)
+
+    bad_tols: list[Any] = [-1e-6, float("nan"), float("inf"), True]
+    for bad_tol in bad_tols:
+        with pytest.raises(ContractViolationError):
+            estimate_sld_em_prior([0.1, 0.2], source_prior=0.10, tol=bad_tol)
+
+    bad_sld_priors: list[Any] = [0.0, 1.0, -0.1, float("nan"), True]
+    for bad_prior in bad_sld_priors:
+        with pytest.raises(ContractViolationError):
+            estimate_sld_em_prior([0.1, 0.2], source_prior=bad_prior)
+
+
+def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
+    """T4.4 (GATE-ML-1): walk-forward reports strictly PIT recent-8Q prevalence, per-year
+    and pooled parallel prior-shift diagnostics (raw_platt vs recent8q vs sld_em) across all
+    3 models without altering existing production calibration/Model Card metrics."""
+    from finintel.ml.supervised.temporal_split import build_expanding_walk_forward_splits
+    from finintel.ml.supervised.train import (
+        _build_pooled_prior_shift_diagnostics,
+        _metrics,
+        _prepare_eval_fold,
+        compute_calibration_ece,
+        run_expanding_walk_forward_evaluation,
+    )
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    metric_fields = (
+        "ece_raw_platt",
+        "ece_prior_adjusted_recent8q",
+        "ece_sld_em",
+        "ece_quantile_raw_platt",
+        "ece_quantile_prior_adjusted_recent8q",
+        "ece_quantile_sld_em",
+        "brier_raw_platt",
+        "brier_prior_adjusted_recent8q",
+        "brier_sld_em",
+        "bss_raw_platt",
+        "bss_prior_adjusted_recent8q",
+        "bss_sld_em",
+    )
+
+    # 1. Multi-year real-shape walk-forward with both classes present in each test fold
+    wf_multi = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=(2022, 2023),
+        require_exact_filing=False,
+        min_unique_positive_issuers=2,
+        n_bootstrap=20,
+        strict_years=False,
+    )
+    assert wf_multi["evaluated_years"] == [2022, 2023]
+    splits_multi = build_expanding_walk_forward_splits(
+        facts,
+        issuers,
+        test_years=(2022, 2023),
+        as_of=as_of,
+        require_exact_filing=False,
+    )
+
+    for yr in (2022, 2023):
+        yr_block = wf_multi["per_year"][str(yr)]
+        assert yr_block["test"]["positive_count"] > 0
+        tr_prepared = _prepare_eval_fold(splits_multi[yr]["train"], target="distress_target")
+        cutoff = date(yr, 1, 1)
+        tr_hist = tr_prepared.filter(
+            (pl.col("period_end_date").cast(pl.Date) < cutoff)
+            & (pl.col("_period_available_at").cast(pl.Date) < cutoff)
+            & (pl.col("label_available_at").cast(pl.Date) <= cutoff)
+        )
+        distinct_dates = sorted(tr_hist["period_end_date"].cast(pl.Date).unique().to_list())
+        last_8q = distinct_dates[-8:]
+        tr_recent = tr_hist.filter(pl.col("period_end_date").cast(pl.Date).is_in(last_8q))
+        expected_recent_prev = float(tr_recent["distress_target"].to_numpy().mean())
+
+        assert yr_block["recent_train_prevalence"] == pytest.approx(
+            expected_recent_prev, abs=1e-12
+        )
+        diag = yr_block["prior_shift_calibration_diagnostics"]
+        win = diag["recent_8q_window"]
+        assert win["quarters_count"] == len(last_8q)
+        assert 1 <= win["quarters_count"] <= 8
+        assert win["sample_count"] == int(tr_recent.height)
+        assert win["positive_count"] == int((tr_recent["distress_target"] == 1).sum())
+        assert win["window_start"] == last_8q[0].isoformat()
+        assert win["window_end"] == last_8q[-1].isoformat()
+        assert win["window_end"] < cutoff.isoformat()
+        assert set(diag["models"].keys()) == set(model_names)
+
+        for m in model_names:
+            m_diag = diag["models"][m]
+            assert m_diag["source_prior"] == pytest.approx(
+                yr_block["train_prevalence"], abs=1e-12
+            )
+            assert m_diag["recent_train_prevalence"] == pytest.approx(
+                expected_recent_prev, abs=1e-12
+            )
+            assert isinstance(m_diag["sld_em_estimated_prior"], float)
+            assert 0.0 < m_diag["sld_em_estimated_prior"] < 1.0
+            for field in metric_fields:
+                assert isinstance(m_diag[field], float) and np.isfinite(m_diag[field]), (
+                    f"per-year {yr} {m}.{field}={m_diag[field]!r}"
+                )
+            for sub_key in ("raw_platt", "prior_adjusted_recent8q", "sld_em"):
+                sub = m_diag[sub_key]
+                assert isinstance(sub, dict)
+                assert {"ece_uniform", "ece_quantile", "brier_score", "brier_skill_score"} <= set(
+                    sub.keys()
+                )
+            # Zero change to production metrics: raw_platt equals existing test metrics exactly
+            assert m_diag["ece_raw_platt"] == pytest.approx(
+                yr_block["test"]["calibration_ece"][m]["ece_uniform"], abs=1e-12
+            )
+            assert m_diag["ece_quantile_raw_platt"] == pytest.approx(
+                yr_block["test"]["calibration_ece"][m]["ece_quantile"], abs=1e-12
+            )
+            assert m_diag["brier_raw_platt"] == pytest.approx(
+                yr_block["test"]["models"][m]["brier_score"], abs=1e-12
+            )
+            assert m_diag["bss_raw_platt"] == pytest.approx(
+                yr_block["test"]["models"][m]["brier_skill_score"], abs=1e-12
+            )
+
+    pooled_diag = wf_multi["pooled_prior_shift_calibration_diagnostics"]
+    assert set(pooled_diag.keys()) == set(model_names)
+    expected_total_rows = (
+        wf_multi["per_year"]["2022"]["test"]["common_sample_count"]
+        + wf_multi["per_year"]["2023"]["test"]["common_sample_count"]
+    )
+    for m in model_names:
+        p_diag = pooled_diag[m]
+        assert p_diag["n_total_rows"] == expected_total_rows
+        assert p_diag["n_valid_rows"] == {
+            "raw_platt": expected_total_rows,
+            "prior_adjusted_recent8q": expected_total_rows,
+            "sld_em": expected_total_rows,
+        }
+        for field in metric_fields:
+            assert isinstance(p_diag[field], float) and np.isfinite(p_diag[field]), (
+                f"pooled {m}.{field}={p_diag[field]!r}"
+            )
+        assert p_diag["brier_raw_platt"] == pytest.approx(
+            wf_multi["pooled_oos_cluster_bootstrap"][m]["point"]["brier_score"],
+            abs=1e-12,
+        )
+        assert p_diag["bss_raw_platt"] == pytest.approx(
+            wf_multi["pooled_oos_cluster_bootstrap"][m]["point"]["brier_skill_score"],
+            abs=1e-12,
+        )
+
+    # 2. Regulatory Mode B on 2025 (real-shape fixture has single-class 2025 test fold):
+    # strictly PIT recent_train_prevalence & SLD EM prior are computed, while single-class
+    # ECE/Brier/BSS stay fail-closed None matching production test.calibration_ece.
+    wf_reg = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=(2025,),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        n_bootstrap=20,
+        strict_years=False,
+    )
+    assert wf_reg["evaluated_years"] == [2025]
+    yr2025 = wf_reg["per_year"]["2025"]
+    splits_reg = build_expanding_walk_forward_splits(
+        facts,
+        issuers,
+        test_years=(2025,),
+        as_of=as_of,
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+    )
+    tr_reg = _prepare_eval_fold(splits_reg[2025]["train"], target="distress_target")
+    tr_reg_hist = tr_reg.filter(
+        (pl.col("period_end_date").cast(pl.Date) < date(2025, 1, 1))
+        & (pl.col("_period_available_at").cast(pl.Date) < date(2025, 1, 1))
+        & (pl.col("label_available_at").cast(pl.Date) <= date(2025, 1, 1))
+    )
+    reg_last_8q = sorted(tr_reg_hist["period_end_date"].cast(pl.Date).unique().to_list())[-8:]
+    expected_reg_prev = float(
+        tr_reg_hist.filter(pl.col("period_end_date").cast(pl.Date).is_in(reg_last_8q))[
+            "distress_target"
+        ]
+        .to_numpy()
+        .mean()
+    )
+    assert yr2025["recent_train_prevalence"] == pytest.approx(expected_reg_prev, abs=1e-12)
+    assert yr2025["prior_shift_calibration_diagnostics"]["recent_8q_window"]["window_end"] < "2025-01-01"
+    for m in model_names:
+        m_reg = yr2025["prior_shift_calibration_diagnostics"]["models"][m]
+        assert 0.0 < m_reg["sld_em_estimated_prior"] < 1.0
+        assert m_reg["ece_raw_platt"] == yr2025["test"]["calibration_ece"][m]["ece_uniform"]
+
+    # 3. Partial-year degenerate recent-8Q masking aligns y, prob, and pooled_ref_vec identically
+    y_part = np.array([0, 1, 0, 1, 0, 1], dtype=np.int8)
+    ref_part = np.array([0.05, 0.05, 0.10, 0.10, 0.10, 0.10], dtype=np.float64)
+    p_raw_part = np.array([0.04, 0.40, 0.05, 0.60, 0.08, 0.70], dtype=np.float64)
+    p_r8_part = np.array([np.nan, np.nan, 0.04, 0.55, 0.06, 0.65], dtype=np.float64)
+    p_sld_part = np.array([0.03, 0.35, 0.04, 0.52, 0.07, 0.62], dtype=np.float64)
+    partial_diag = _build_pooled_prior_shift_diagnostics(
+        y_part,
+        ref_part,
+        {m: p_raw_part for m in model_names},
+        {m: p_r8_part for m in model_names},
+        {m: p_sld_part for m in model_names},
+        model_names=model_names,
+    )
+    xgb_part = partial_diag["XGBoost"]
+    assert xgb_part["n_total_rows"] == 6
+    assert xgb_part["n_valid_rows"] == {
+        "raw_platt": 6,
+        "prior_adjusted_recent8q": 4,
+        "sld_em": 6,
+    }
+    expected_ece_4 = compute_calibration_ece(y_part[2:], p_r8_part[2:])
+    expected_m_4 = _metrics(y_part[2:], p_r8_part[2:], reference_prevalence=ref_part[2:])
+    assert xgb_part["ece_prior_adjusted_recent8q"] == pytest.approx(
+        expected_ece_4["ece_uniform"], abs=1e-12
+    )
+    assert xgb_part["brier_prior_adjusted_recent8q"] == pytest.approx(
+        expected_m_4["brier_score"], abs=1e-12
+    )
+    assert xgb_part["bss_prior_adjusted_recent8q"] == pytest.approx(
+        expected_m_4["brier_skill_score"], abs=1e-12
+    )
+
+    # 4. Empty pooled_y returns {}
+    empty_wf = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=(2027,),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        n_bootstrap=10,
+        strict_years=False,
+    )
+    assert empty_wf["evaluated_years"] == []
+    assert empty_wf["pooled_prior_shift_calibration_diagnostics"] == {}
