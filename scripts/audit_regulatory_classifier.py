@@ -60,6 +60,7 @@ from finintel.ingestion.regulatory_events_collector import (
     RawHeadlineCandidate,
     _CONTINUATION_RE,
     _EXCLUDE_PATTERNS,
+    _EXECUTIVE_PERSONAL_BAN_RE,
     _NEW_ENTRY_VERB_RE,
     build_regulatory_events_table,
     classify_regulatory_headline,
@@ -105,17 +106,9 @@ AUDIT_EVENT_TYPES: tuple[str, ...] = (
 
 EXAMPLE_CAP = 50
 
-# Mirror of the executive / insider personal-penalty exclusion in
-# regulatory_events_collector.py (_EXCLUDE_PATTERNS). Kept as an explicit
-# mirror (not imported) because the exclusion tuple carries no name for it;
-# test_audit_classified_ledger_catches_ceo_personal_ban_in_first_entry pins
-# the mirror against the real classifier on the PBC headline.
-_CEO_PERSONAL_BAN_RE = re.compile(
-    r"(?:tổng\s+giám\s+đốc|giám\s+đốc|chủ\s+tịch|thành\s+viên\s+hđqt"
-    r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân)"
-    r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
-    flags=re.IGNORECASE,
-)
+# Directly imported from regulatory_events_collector.py (_EXECUTIVE_PERSONAL_BAN_RE)
+# so the audit script stays locked to the exact production exclusion pattern (zero drift).
+_CEO_PERSONAL_BAN_RE = _EXECUTIVE_PERSONAL_BAN_RE
 
 _UPCOM_TR_NOTIFICATION_RE = re.compile(
     r"thông\s+báo(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch",
@@ -612,7 +605,15 @@ def _cohen_kappa(a: list[str], b: list[str]) -> float:
     this implementation defines κ = 1.0 for perfect agreement instead of
     propagating nan into the T1.4 report.
     """
+    if len(a) != len(b):
+        raise ContractViolationError(
+            f"Cohen's kappa requires equal-length label lists, got {len(a)} and {len(b)}."
+        )
     n = len(a)
+    if n == 0:
+        raise ContractViolationError(
+            "Cohen's kappa requires at least one paired label, got empty lists."
+        )
     observed = sum(1 for x, y in zip(a, b, strict=True) if x == y) / n
     counts_a: Counter[str] = Counter(a)
     counts_b: Counter[str] = Counter(b)

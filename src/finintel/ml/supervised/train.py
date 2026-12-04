@@ -1749,22 +1749,33 @@ def evaluate_distress_models(
                     "XGBoost",
                 )
             },
-            "cluster_bootstrap_ci95": {
-                m: cluster_bootstrap_metrics(
-                    empty_y,
-                    empty_p,
-                    empty_iss,
-                    f2_threshold=0.5,
-                    reference_prevalence=ref_prev,
-                    n_bootstrap=n_bootstrap,
-                    seed=seed,
-                )
-                for m in (
-                    "Baseline_1_AltmanZ",
-                    "Baseline_2_Logit",
-                    "XGBoost",
-                )
-            },
+            "cluster_bootstrap_ci95": (
+                {
+                    m: cluster_bootstrap_metrics(
+                        empty_y,
+                        empty_p,
+                        empty_iss,
+                        f2_threshold=0.5,
+                        reference_prevalence=ref_prev,
+                        n_bootstrap=n_bootstrap,
+                        seed=seed,
+                    )
+                    for m in (
+                        "Baseline_1_AltmanZ",
+                        "Baseline_2_Logit",
+                        "XGBoost",
+                    )
+                }
+                if n_bootstrap > 0
+                else {
+                    m: None
+                    for m in (
+                        "Baseline_1_AltmanZ",
+                        "Baseline_2_Logit",
+                        "XGBoost",
+                    )
+                }
+            ),
             "prevalence": None,
             "reference_train_prevalence": ref_prev,
             "models": {
@@ -1857,7 +1868,7 @@ def evaluate_distress_models(
     calibration_ece = {
         m: compute_calibration_ece(y_common, probs) for m, probs in model_probs.items()
     }
-    cluster_bootstrap_ci95 = (
+    cluster_bootstrap_ci95: dict[str, dict[str, Any] | None] = (
         {
             m: cluster_bootstrap_metrics(
                 y_common,
@@ -1870,7 +1881,7 @@ def evaluate_distress_models(
             )
             for m, probs in model_probs.items()
         }
-        if issuers_arr is not None
+        if issuers_arr is not None and n_bootstrap > 0
         else {m: None for m in model_probs}
     )
     return {
@@ -2114,6 +2125,7 @@ def build_evaluation_report(
         prepared_train,
         target=target,
         evaluation_role="IN_SAMPLE_TRAIN_OVERFITTING_DIAGNOSTIC",
+        n_bootstrap=0,
     )
     if validation is not None:
         validation_eval = evaluate_distress_models(
@@ -2242,17 +2254,69 @@ def compute_calibration_ece(
     Fail-closed: empty input or a single-class ``y`` returns ECEs None,
     ratio None and no bins — a calibration claim needs both classes.
     """
-    if n_bins < 1:
-        raise ContractViolationError("compute_calibration_ece requires n_bins >= 1.")
-    y_arr = np.asarray(y, dtype=np.int8).reshape(-1)
-    p_arr = np.asarray(prob, dtype=np.float64).reshape(-1)
-    if y_arr.shape != p_arr.shape:
+    if (
+        isinstance(n_bins, (bool, np.bool_))
+        or not isinstance(n_bins, numbers.Integral)
+        or int(n_bins) < 1
+    ):
+        raise ContractViolationError(
+            f"compute_calibration_ece requires integer n_bins >= 1, got {n_bins!r}."
+        )
+    n_bins_int = int(n_bins)
+    if isinstance(y, (str, bytes, bytearray, memoryview)) or isinstance(
+        prob, (str, bytes, bytearray, memoryview)
+    ):
+        raise ContractViolationError(
+            "compute_calibration_ece requires numeric sequences for y and prob."
+        )
+    if not isinstance(y, np.ndarray) and isinstance(y, Sequence):
+        for item in y:
+            if isinstance(item, (bool, np.bool_)):
+                raise ContractViolationError(
+                    "compute_calibration_ece requires numeric binary y in {0, 1}, not booleans."
+                )
+    if not isinstance(prob, np.ndarray) and isinstance(prob, Sequence):
+        for item in prob:
+            if isinstance(item, (bool, np.bool_)):
+                raise ContractViolationError(
+                    "compute_calibration_ece requires numeric prob in [0.0, 1.0], not booleans."
+                )
+    try:
+        raw_y: NDArray[Any] = np.asarray(y)
+        raw_p: NDArray[Any] = np.asarray(prob)
+    except ValueError as exc:
+        raise ContractViolationError(
+            f"compute_calibration_ece requires regular numeric arrays for y and prob: {exc}"
+        ) from exc
+    if raw_y.dtype == np.bool_ or raw_y.dtype.kind not in ("i", "u", "f"):
+        raise ContractViolationError(
+            f"compute_calibration_ece requires real numeric y, got dtype {raw_y.dtype}."
+        )
+    if raw_p.dtype == np.bool_ or raw_p.dtype.kind not in ("i", "u", "f"):
+        raise ContractViolationError(
+            f"compute_calibration_ece requires real numeric prob, got dtype {raw_p.dtype}."
+        )
+    y_raw_1d = np.asarray(raw_y, dtype=np.float64).reshape(-1)
+    p_arr = np.asarray(raw_p, dtype=np.float64).reshape(-1)
+    if y_raw_1d.shape != p_arr.shape:
         raise ContractViolationError(
             "compute_calibration_ece requires y and prob to have the same length."
         )
     finite = np.isfinite(p_arr)
-    y_fin = y_arr[finite]
+    y_fin_raw = y_raw_1d[finite]
     p_fin = p_arr[finite]
+    if np.any((p_fin < 0.0) | (p_fin > 1.0)):
+        raise ContractViolationError(
+            "compute_calibration_ece requires all finite prob entries in [0.0, 1.0]."
+        )
+    y_finite_mask = np.isfinite(y_raw_1d)
+    if np.any(~np.isfinite(y_fin_raw)) or np.any(
+        (y_raw_1d[y_finite_mask] != 0.0) & (y_raw_1d[y_finite_mask] != 1.0)
+    ):
+        raise ContractViolationError(
+            "compute_calibration_ece requires binary y values in {0, 1}."
+        )
+    y_fin = y_fin_raw.astype(np.int8)
     n = int(y_fin.size)
     mean_pred = float(np.mean(p_fin)) if n > 0 else None
     emp_rate = float(np.mean(y_fin)) if n > 0 else None
@@ -2283,14 +2347,16 @@ def compute_calibration_ece(
             )
         return float(total)
 
-    edges_uniform = np.linspace(0.0, 1.0, n_bins + 1)
+    edges_uniform = np.linspace(0.0, 1.0, n_bins_int + 1)
     # Last bin is closed on the right so a prob of exactly 1.0 lands in it.
     uniform_idx = np.clip(
-        np.searchsorted(edges_uniform, p_fin, side="right") - 1, 0, n_bins - 1
+        np.searchsorted(edges_uniform, p_fin, side="right") - 1, 0, n_bins_int - 1
     )
     ece_uniform = _bin_ece(uniform_idx)
 
-    edges_quantile = np.unique(np.quantile(p_fin, np.linspace(0.0, 1.0, n_bins + 1)))
+    edges_quantile = np.unique(
+        np.quantile(p_fin, np.linspace(0.0, 1.0, n_bins_int + 1))
+    )
     if edges_quantile.size < 2:
         quantile_idx = np.zeros(n, dtype=np.int64)
         n_q_bins = 1
@@ -2376,6 +2442,13 @@ def cluster_bootstrap_metrics(
             "ci95": {k: None for k in metric_keys},
             "n_bootstrap_valid": 0,
             "n_clusters": 0,
+        }
+    if n_bootstrap <= 0:
+        return {
+            "point": point,
+            "ci95": {k: None for k in metric_keys},
+            "n_bootstrap_valid": 0,
+            "n_clusters": int(np.unique(iss_fin).size),
         }
 
     unique_issuers = np.unique(iss_fin)
@@ -3372,7 +3445,7 @@ def run_expanding_walk_forward_evaluation(
             trained,
             tr_prepared,
             evaluation_role="IN_SAMPLE_TRAIN_OVERFITTING_DIAGNOSTIC",
-            n_bootstrap=n_bootstrap,
+            n_bootstrap=0,
             seed=seed,
         )
         test_eval = evaluate_distress_models(
@@ -4261,6 +4334,8 @@ def format_walk_forward_summary_table(
                     "pooled_pr_auc_ci95": m_bt.get("ci95", {}).get("pr_auc"),
                     "pooled_brier": m_bt.get("point", {}).get("brier_score"),
                     "pooled_bss": m_bt.get("point", {}).get("brier_skill_score"),
+                    "pooled_f2_score": m_bt.get("point", {}).get("f2_score"),
+                    "pooled_f2_score_ci95": m_bt.get("ci95", {}).get("f2_score"),
                     "pooled_recall_top5": m_bt.get("point", {}).get(
                         "recall_at_top_5_percent"
                     ),

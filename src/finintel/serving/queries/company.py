@@ -193,6 +193,18 @@ RATIO_LINEAGE_CATALOG: dict[str, RatioLineageSpec] = {
         ("BS_TOTAL_LIABILITIES",),
         "POINT_IN_TIME_STOCK",
     ),
+    "ocf_to_total_debt": RatioLineageSpec(
+        "ocf_to_total_debt",
+        "CFO / Tổng nợ vay tài chính",
+        "CF_OPERATING_CASH_FLOW / TotalDebt",
+        ("CF_OPERATING_CASH_FLOW",),
+        (
+            "BS_SHORT_TERM_BORROWINGS",
+            "BS_LONG_TERM_BORROWINGS",
+            "BS_CONVERTIBLE_BONDS",
+        ),
+        "POINT_IN_TIME_STOCK",
+    ),
     "liabilities_to_assets": RatioLineageSpec(
         "liabilities_to_assets",
         "Nợ phải trả / Tổng tài sản",

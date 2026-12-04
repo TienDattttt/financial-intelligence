@@ -110,6 +110,7 @@ class BootstrapCI95Item(BaseModel):
     pr_auc: list[float] | None = None
     brier_score: list[float] | None = None
     brier_skill_score: list[float] | None = None
+    f2_score: list[float] | None = None
     recall_at_top_5_percent: list[float] | None = None
     recall_at_top_10_percent: list[float] | None = None
 
@@ -130,6 +131,7 @@ class WalkForwardYearItem(BaseModel):
     unseen_unique_positive_issuers: int
     models: dict[str, ModelMetricsItem]
     true_unseen_models: dict[str, ModelMetricsItem]
+    per_event_type_recall: dict[str, Any] | None = None
 
 
 class WalkForwardModelSummaryItem(BaseModel):

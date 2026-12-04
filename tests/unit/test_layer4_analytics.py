@@ -247,7 +247,8 @@ def test_regime_routing_and_ratio_boundary_flags() -> None:
         prepare_periods(facts(history), issuer(), as_of=cut_off)
     )
     row = corporate.row(-1, named=True)
-    assert len(CORE_RATIOS) == 28
+    assert len(CORE_RATIOS) == 29
+    assert "ocf_to_total_debt" in CORE_RATIOS
     assert len(EXTRA_RATIOS) == 7
     assert len(FORENSIC_RATIOS) == 3
     for ratio in ("roe_total", "roe_parent"):

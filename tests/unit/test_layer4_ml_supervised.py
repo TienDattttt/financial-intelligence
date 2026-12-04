@@ -5052,6 +5052,247 @@ def test_compute_calibration_ece_fails_closed_on_degenerate_input() -> None:
         compute_calibration_ece(y_zero, p_any, n_bins=0)
 
 
+def test_compute_calibration_ece_rejects_out_of_domain_inputs() -> None:
+    """Action 7 (T3.2-D5): fail-closed domain validation on prob, y, and n_bins."""
+    from typing import Any
+
+    from finintel.ml.supervised.train import compute_calibration_ece
+
+    valid_y = np.array([0, 1], dtype=np.int8)
+    valid_p = np.array([0.2, 0.8], dtype=np.float64)
+    bad_prob_list: Any = [True, 0.5]
+    bad_float_bins: Any = 2.5
+
+    # Out-of-domain finite probabilities
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(valid_y, np.array([0.1, 1.5], dtype=np.float64))
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(valid_y, np.array([-0.1, 0.5], dtype=np.float64))
+    # Boolean probability inputs
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(valid_y, np.array([True, False], dtype=bool))
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(valid_y, bad_prob_list)
+    # Non-binary / boolean label inputs
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(np.array([0, 2], dtype=np.int8), valid_p)
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(np.array([-1, 1], dtype=np.int8), valid_p)
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(np.array([0.0, 0.5], dtype=np.float64), valid_p)
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(np.array([True, False], dtype=bool), valid_p)
+    # Invalid n_bins (bool, float, <= 0)
+    with pytest.raises(ContractViolationError, match="n_bins"):
+        compute_calibration_ece(valid_y, valid_p, n_bins=True)
+    with pytest.raises(ContractViolationError, match="n_bins"):
+        compute_calibration_ece(valid_y, valid_p, n_bins=bad_float_bins)
+    with pytest.raises(ContractViolationError, match="n_bins"):
+        compute_calibration_ece(valid_y, valid_p, n_bins=-2)
+
+    # Non-finite prob entries continue to drop cleanly with positional y alignment.
+    res_nan = compute_calibration_ece(
+        np.array([1, 0, 1], dtype=np.int8),
+        np.array([np.nan, 0.2, 0.8], dtype=np.float64),
+    )
+    res_clean = compute_calibration_ece(valid_y, valid_p)
+    assert res_nan["ece_uniform"] == pytest.approx(res_clean["ece_uniform"])
+    assert res_nan["ece_quantile"] == pytest.approx(res_clean["ece_quantile"])
+
+
+def test_evaluate_distress_models_n_bootstrap_zero_skips_bootstrap_preserving_metrics() -> (
+    None
+):
+    """Action 3 (T3.2-D7): n_bootstrap=0 skips cluster bootstrap cleanly and preserves point metrics."""
+    from finintel.ml.supervised.train import (
+        cluster_bootstrap_metrics,
+        evaluate_distress_models,
+    )
+
+    trained, test_fold, _regulatory = _t1_5_train_real_fold()
+    eval_zero = evaluate_distress_models(trained, test_fold, n_bootstrap=0)
+    eval_boot = evaluate_distress_models(trained, test_fold, n_bootstrap=20, seed=42)
+
+    assert eval_zero["cluster_bootstrap_ci95"] == {
+        "Baseline_1_AltmanZ": None,
+        "Baseline_2_Logit": None,
+        "XGBoost": None,
+    }
+    assert eval_zero["models"] == eval_boot["models"]
+    assert eval_zero["calibration_ece"] == eval_boot["calibration_ece"]
+    assert eval_zero["unique_issuers"] == eval_boot["unique_issuers"]
+
+    # Empty fold with n_bootstrap=0 also returns None cleanly.
+    eval_empty_zero = evaluate_distress_models(
+        trained, test_fold.head(0), n_bootstrap=0
+    )
+    assert eval_empty_zero["cluster_bootstrap_ci95"] == {
+        "Baseline_1_AltmanZ": None,
+        "Baseline_2_Logit": None,
+        "XGBoost": None,
+    }
+
+    # Direct cluster_bootstrap_metrics(..., n_bootstrap=0) handles 0 draws cleanly.
+    direct_zero = cluster_bootstrap_metrics(
+        np.array([0, 1, 0, 1], dtype=np.int8),
+        np.array([0.1, 0.9, 0.2, 0.8], dtype=np.float64),
+        np.array(["AAA", "BBB", "CCC", "DDD"]),
+        n_bootstrap=0,
+    )
+    assert direct_zero["n_bootstrap_valid"] == 0
+    assert all(v is None for v in direct_zero["ci95"].values())
+    assert direct_zero["point"]["roc_auc"] == pytest.approx(1.0)
+
+
+def test_walk_forward_card_and_dto_preserve_f2_ci95_and_per_event_type_recall() -> None:
+    """Actions 5 & 6: model card, DTO, and summary table preserve ci95['f2_score'] & per_event_type_recall."""
+    from finintel.ml.supervised.train import format_walk_forward_summary_table
+    from finintel.ml.tables import _format_walk_forward_for_card
+    from finintel.serving._schema_extensions import WalkForwardReportItem
+
+    sample_metrics = {
+        "roc_auc": 0.81,
+        "pr_auc": 0.34,
+        "brier_score": 0.04,
+        "brier_skill_score": 0.12,
+        "f2_score": 0.58,
+        "recall_at_top_5_percent": 0.45,
+        "recall_at_top_10_percent": 0.65,
+    }
+    sample_ci = {
+        "roc_auc": [0.75, 0.87],
+        "pr_auc": [0.22, 0.46],
+        "brier_score": [0.03, 0.05],
+        "brier_skill_score": [0.05, 0.19],
+        "f2_score": [0.42, 0.74],
+        "recall_at_top_5_percent": [0.30, 0.60],
+        "recall_at_top_10_percent": [0.50, 0.80],
+    }
+    sample_per_event = {
+        "total_positive_count": 3,
+        "common_positive_count": 3,
+        "attributed_positive_count": 3,
+        "unattributed_positive_count": 0,
+        "per_event_type": {
+            "CONTROL": {
+                "support": 2,
+                "hits": {
+                    "Baseline_1_AltmanZ": 1,
+                    "Baseline_2_Logit": 1,
+                    "XGBoost": 2,
+                },
+                "recall": {
+                    "Baseline_1_AltmanZ": 0.5,
+                    "Baseline_2_Logit": 0.5,
+                    "XGBoost": 1.0,
+                },
+            },
+            "TRADING_RESTRICTION": {
+                "support": 1,
+                "hits": {
+                    "Baseline_1_AltmanZ": 0,
+                    "Baseline_2_Logit": 1,
+                    "XGBoost": 1,
+                },
+                "recall": {
+                    "Baseline_1_AltmanZ": 0.0,
+                    "Baseline_2_Logit": 1.0,
+                    "XGBoost": 1.0,
+                },
+            },
+        },
+    }
+    models_block = {
+        m: dict(sample_metrics)
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+    boot_block = {
+        m: {
+            "point": dict(sample_metrics),
+            "ci95": dict(sample_ci),
+            "n_bootstrap_valid": 100,
+            "n_clusters": 50,
+        }
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+    wf_raw = {
+        "evaluated_years": [2025],
+        "skipped_years": [],
+        "skipped_year_reasons": {},
+        "per_year": {
+            "2025": {
+                "train_rows": 500,
+                "train_positive_rows": 25,
+                "train_unique_positive_issuers": 10,
+                "train_prevalence": 0.05,
+                "test": {
+                    "common_sample_count": 100,
+                    "positive_count": 3,
+                    "unique_positive_issuers": 3,
+                    "models": models_block,
+                },
+                "true_unseen_issuers": {
+                    "common_sample_count": 80,
+                    "positive_count": 2,
+                    "unique_positive_issuers": 2,
+                    "models": models_block,
+                },
+                "per_event_type_recall": sample_per_event,
+            }
+        },
+        "yearly_summary_all_oos": {},
+        "yearly_summary_true_unseen": {},
+        "pooled_oos_cluster_bootstrap": boot_block,
+        "pooled_true_unseen_cluster_bootstrap": boot_block,
+    }
+
+    card_wf = _format_walk_forward_for_card(wf_raw)
+    xgb_all = next(
+        s for s in card_wf["summary_all_oos"] if s["model"] == "XGBoost"
+    )
+    assert xgb_all["pooled_ci95"]["f2_score"] == [0.42, 0.74]
+    assert card_wf["per_year"][0]["per_event_type_recall"] == sample_per_event
+
+    parsed = WalkForwardReportItem(**card_wf)
+    parsed_xgb = next(
+        s for s in parsed.summary_all_oos if s.model == "XGBoost"
+    )
+    assert parsed_xgb.pooled_ci95.f2_score == [0.42, 0.74]
+    assert parsed.per_year[0].per_event_type_recall == sample_per_event
+
+    # Legacy snapshots lacking f2_score in pooled_ci95 or per_event_type_recall default cleanly to None.
+    legacy_wf = {
+        **card_wf,
+        "per_year": [
+            {
+                k: v
+                for k, v in card_wf["per_year"][0].items()
+                if k != "per_event_type_recall"
+            }
+        ],
+        "summary_all_oos": [
+            {
+                **row,
+                "pooled_ci95": {
+                    k: v for k, v in row["pooled_ci95"].items() if k != "f2_score"
+                },
+            }
+            for row in card_wf["summary_all_oos"]
+        ],
+    }
+    parsed_legacy = WalkForwardReportItem(**legacy_wf)
+    assert parsed_legacy.per_year[0].per_event_type_recall is None
+    assert parsed_legacy.summary_all_oos[0].pooled_ci95.f2_score is None
+
+    # Flat summary table also surfaces pooled_f2_score & pooled_f2_score_ci95.
+    flat_rows = format_walk_forward_summary_table(wf_raw)
+    xgb_flat = next(
+        r for r in flat_rows if r["scope"] == "ALL_OOS" and r["model"] == "XGBoost"
+    )
+    assert xgb_flat["pooled_f2_score"] == pytest.approx(0.58)
+    assert xgb_flat["pooled_f2_score_ci95"] == [0.42, 0.74]
+
+
 def test_fold_emits_unique_issuers_and_ci() -> None:
     """T3.2 (B-10): the test-fold eval emits unique_issuers, calibration_ece
     and cluster_bootstrap_ci95.
