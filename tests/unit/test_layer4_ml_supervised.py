@@ -1,7 +1,7 @@
 """Layer 4B acceptance tests for screening models and leakage controls.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 5.3 and 7.2.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     docs/v2_specs/06_STREAM_A4_LAYER4B_ML_REMEDIATION_SECTOR_ADJ_AND_REGULATORY_TARGET.md.
 """
 
@@ -5705,3 +5705,161 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
         flagged["active_regulatory_distress"].to_list()
         == targets["already_distressed_at_t"].to_list()
     )
+
+
+def test_walk_forward_records_skipped_year_reasons_when_not_strict(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """T4.3 (O9): strict_years=False records sorted non-empty skipped_year_reasons + warns;
+    strict_years=True still raises; model card & WalkForwardReportItem roundtrip cleanly."""
+    import logging
+
+    from finintel.ml.supervised.train import run_expanding_walk_forward_evaluation
+    from finintel.ml.tables import _format_walk_forward_for_card
+    from finintel.ml.unsupervised import InsufficientModelData
+    from finintel.serving.schemas import WalkForwardReportItem
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+
+    # Deliberately unsorted test_years spanning every skip path on real data:
+    # - 2027: test_start > as_of
+    # - 2011: empty train fold
+    # - 2021: insufficient positive issuers / untrainable fold
+    # - 2025: valid evaluated year
+    # - 2026: non-empty train fold, empty test fold (right-censored at as_of)
+    with caplog.at_level(logging.WARNING, logger="finintel.ml.supervised.train"):
+        report = run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2027, 2011, 2021, 2025, 2026),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=20,
+            strict_years=False,
+        )
+
+    assert report["evaluated_years"] == [2025]
+    assert report["skipped_years"] == [2011, 2021, 2026, 2027]
+    assert "skipped_year_reasons" in report
+    reasons = report["skipped_year_reasons"]
+    assert isinstance(reasons, dict)
+    assert list(reasons.keys()) == [str(y) for y in report["skipped_years"]]
+    assert set(reasons.keys()) == {str(y) for y in report["skipped_years"]}
+    assert all(isinstance(v, str) and v.strip() for v in reasons.values())
+
+    assert "empty" in reasons["2011"].lower()
+    assert (
+        "InsufficientModelData" in reasons["2021"]
+        or "ContractViolationError" in reasons["2021"]
+    )
+    assert "empty" in reasons["2026"].lower() and "test" in reasons["2026"].lower()
+    assert "2027-01-01" in reasons["2027"] or "as_of" in reasons["2027"]
+
+    warning_messages = [
+        rec.getMessage()
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING
+        and rec.name == "finintel.ml.supervised.train"
+    ]
+    for yr in report["skipped_years"]:
+        expected_prefix = f"Skipping walk-forward year {yr} (strict_years=False):"
+        assert any(
+            expected_prefix in msg and reasons[str(yr)] in msg
+            for msg in warning_messages
+        ), f"Expected warning for skipped year {yr}, got: {warning_messages}"
+
+    # No-skip run returns empty dict
+    clean_report = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=(2025,),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        n_bootstrap=20,
+        strict_years=True,
+    )
+    assert clean_report["skipped_years"] == []
+    assert clean_report["skipped_year_reasons"] == {}
+
+    # strict_years=True continues raising immediately on failed/empty/future years
+    with pytest.raises((InsufficientModelData, ContractViolationError)):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2021,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=20,
+            strict_years=True,
+        )
+    with pytest.raises((InsufficientModelData, ContractViolationError)):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2026,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=20,
+            strict_years=True,
+        )
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2027,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=20,
+            strict_years=True,
+        )
+
+    # _format_walk_forward_for_card & WalkForwardReportItem roundtrip + legacy default {}
+    card_wf = _format_walk_forward_for_card(report)
+    assert card_wf["skipped_year_reasons"] == reasons
+    assert list(card_wf["skipped_year_reasons"].keys()) == [
+        str(y) for y in card_wf["skipped_years"]
+    ]
+    parsed = WalkForwardReportItem(**card_wf)
+    assert parsed.skipped_year_reasons == reasons
+
+    raw_without_reasons = {
+        k: v for k, v in report.items() if k != "skipped_year_reasons"
+    }
+    card_wf_legacy_raw = _format_walk_forward_for_card(raw_without_reasons)
+    assert card_wf_legacy_raw["skipped_year_reasons"] == {}
+
+    card_wf_legacy_dto = {
+        k: v for k, v in card_wf.items() if k != "skipped_year_reasons"
+    }
+    parsed_legacy = WalkForwardReportItem(**card_wf_legacy_dto)
+    assert parsed_legacy.skipped_year_reasons == {}
+
+
+def test_no_src_module_cites_deleted_ml_design_docs() -> None:
+    """T4.3 (B-11): zero src/finintel modules or tests/unit files cite deleted ML design docs."""
+    repo_root = Path(__file__).resolve().parents[2]
+    deleted_docs = (
+        "LAYER_4_ANALYTICS_" + "AND_ML.md",
+        "02_ML_DATASET_" + "AND_LABELING_PLAN.md",
+    )
+    offenders: list[str] = []
+    for scan_dir in (repo_root / "src" / "finintel", repo_root / "tests" / "unit"):
+        for py_path in sorted(scan_dir.rglob("*.py")):
+            text = py_path.read_text(encoding="utf-8")
+            for target in deleted_docs:
+                if target in text:
+                    rel = py_path.relative_to(repo_root).as_posix()
+                    offenders.append(f"{rel}: {target}")
+    assert offenders == [], f"Found stale deleted ML design doc references: {offenders}"

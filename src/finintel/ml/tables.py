@@ -1,7 +1,7 @@
 """Assemble Layer 4B ML scores, explanations, evaluation report and run manifest.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 2.1 (G1-G5), 5.3.4 and 6.4.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     Shumway, T. (2001). "Forecasting Bankruptcy More Accurately: A Simple Hazard Model."
         The Journal of Business, Vol. 74, No. 1, pp. 101-124.
     Platt, J. C. (1999) & Niculescu-Mizil, A., & Caruana, R. (2005) (ICML 2005, pp. 625-632).
@@ -556,12 +556,25 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
             )
         return out
 
+    raw_skip_reasons = wf_raw.get("skipped_year_reasons")
+    skipped_year_reasons: dict[str, str] = (
+        {
+            str(int(yr_key)): str(reason)
+            for yr_key, reason in sorted(
+                raw_skip_reasons.items(), key=lambda item: int(item[0])
+            )
+        }
+        if isinstance(raw_skip_reasons, Mapping)
+        else {}
+    )
+
     return {
         "test_years": [
             int(y)
             for y in wf_raw.get("evaluated_years") or wf_raw.get("test_years") or []
         ],
         "skipped_years": [int(y) for y in wf_raw.get("skipped_years") or []],
+        "skipped_year_reasons": skipped_year_reasons,
         "pooled_reference_train_prevalence": _finite_or_none(
             wf_raw.get("pooled_reference_train_prevalence")
         ),

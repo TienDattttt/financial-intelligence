@@ -1,7 +1,7 @@
 """Layer 4B surface API.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 5.1–5.3 and 6.4.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
 """
 
 from importlib import import_module

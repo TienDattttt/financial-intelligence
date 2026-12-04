@@ -221,6 +221,13 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
         2024,
         2025,
     ]
+    assert list(wf["skipped_year_reasons"].keys()) == [
+        str(y) for y in wf["skipped_years"]
+    ]
+    assert all(
+        isinstance(reason, str) and reason.strip()
+        for reason in wf["skipped_year_reasons"].values()
+    )
     assert [row["year"] for row in wf["per_year"]] == wf["test_years"]
     assert {s["model"] for s in wf["summary_all_oos"]} == {
         "Baseline_1_AltmanZ",
@@ -385,6 +392,10 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
     assert (
         served_card["walk_forward"]["skipped_years"]
         == card["walk_forward"]["skipped_years"]
+    )
+    assert (
+        served_card["walk_forward"]["skipped_year_reasons"]
+        == card["walk_forward"]["skipped_year_reasons"]
     )
     assert len(served_card["case_studies"]) >= 6
 

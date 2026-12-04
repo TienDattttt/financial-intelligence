@@ -124,6 +124,19 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         assert sorted(
             [*walk_forward["test_years"], *walk_forward["skipped_years"]]
         ) == [2021, 2022, 2023, 2024, 2025]
+        assert list(walk_forward["skipped_year_reasons"].keys()) == [
+            str(y) for y in walk_forward["skipped_years"]
+        ]
+        assert (
+            parsed.walk_forward.skipped_year_reasons
+            == walk_forward["skipped_year_reasons"]
+        )
+        # Legacy snapshot compatibility: walk_forward without skipped_year_reasons defaults to {}
+        legacy_card_json = dict(r1.json())
+        legacy_card_json["walk_forward"] = {
+            k: v for k, v in walk_forward.items() if k != "skipped_year_reasons"
+        }
+        assert ModelCardResponse(**legacy_card_json).walk_forward.skipped_year_reasons == {}
         assert [item["year"] for item in walk_forward["per_year"]] == (
             parsed.walk_forward.test_years
         )

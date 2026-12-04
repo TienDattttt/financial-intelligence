@@ -2,7 +2,7 @@
 
 Verified Sources:
     tasks/todo.md, T3.1: authorized VAS blank NCI/deferred-tax conventions.
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md: per-filing accounting intermediates.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md: per-filing accounting intermediates.
 """
 
 import polars as pl
