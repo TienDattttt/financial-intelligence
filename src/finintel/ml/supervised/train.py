@@ -44,6 +44,7 @@ from sklearn.metrics import (  # type: ignore[import-untyped]
     roc_auc_score,
 )
 from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
 from finintel.exceptions import ContractViolationError
 from finintel.ml.mrm_tt99 import (
@@ -115,6 +116,10 @@ ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS: dict[str, int] = {
     "filing_extension_notice_count_4q": 1,
     "auditor_change_count_8q": 1,
     "key_exec_turnover_count_4q": 1,
+    # T5.3: PIT Q4 audit-adjustment downward gap & Dechow et al. (2011) Model 1
+    # F-Score forensic proxies (ablation candidates only; monotone +1).
+    "q4_audit_ni_downward_gap_to_assets": 1,
+    "dechow_f_score_proxy": 1,
 }
 BASE_FEATURES: tuple[str, ...] = tuple(
     sorted((NEGATIVE | POSITIVE | UNCONSTRAINED) - set(SECTOR_RAW_TO_Z.values()))
@@ -172,6 +177,13 @@ SHUMWAY_MARKET_ABLATION_FEATURES: tuple[str, ...] = (
 DISCLOSURE_LEADING_ABLATION_FEATURES: tuple[str, ...] = (
     *SECTOR_ADJUSTED_FEATURES,
     *DISCLOSURE_SIGNAL_FEATURES,
+)
+# Forensic accounting proxy hypothesis (T5.3): PIT Q4 post-audit net-income
+# downward adjustment gap + Dechow et al. (2011) Model 1 F-Score augment the
+# 23 accounting ratios (25 features total; ablation candidate only).
+FORENSIC_PROXY_ABLATION_FEATURES: tuple[str, ...] = (
+    *SECTOR_ADJUSTED_FEATURES,
+    *FORENSIC_PROXY_FEATURES,
 )
 PARSIMONIOUS_VN_CORE_FEATURES: tuple[str, ...] = (
     # Parsimonious VN-core hypothesis: a 10-feature core carries the base
@@ -3518,6 +3530,7 @@ def run_expanding_walk_forward_evaluation(
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
+    include_forensic_proxies: bool | None = None,
     # T2.5: when True, also return the pooled OOS row keys, labels and
     # per-model scores (JSON-safe plain lists) so the eval script can align
     # two runs and pair their ΔPR-AUC. Default False: existing callers see
@@ -3557,6 +3570,11 @@ def run_expanding_walk_forward_evaluation(
 
     # Split construction stays strictly fail-closed regardless of strict_years:
     # global schema, parameter, and PIT contract errors must never be swallowed.
+    effective_include_forensic = (
+        any(f in FORENSIC_PROXY_FEATURES for f in features)
+        if include_forensic_proxies is None
+        else bool(include_forensic_proxies)
+    )
     splits_by_year = (
         build_expanding_walk_forward_splits(
             facts,
@@ -3572,6 +3590,7 @@ def run_expanding_walk_forward_evaluation(
             statutory_delay_days=statutory_delay_days,
             market_prices=market_prices,
             leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=effective_include_forensic,
         )
         if candidate_years
         else {}
