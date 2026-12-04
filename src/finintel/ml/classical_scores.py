@@ -104,24 +104,70 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
     """Sum nine known signals using same-regime annual comparisons and filing evidence."""
     if "_prior_end" in frame.columns:
         frame = frame.drop("_prior_end")
+    has_pit = "_period_available_at" in frame.columns
+    temp_cols: list[str] = []
+    if has_pit:
+        avail_expr = (
+            c("_period_available_at").cast(pl.Date)
+            if frame.schema["_period_available_at"] == pl.Null
+            else c("_period_available_at")
+        )
+        frame = with_prior_year(
+            frame.with_columns(avail_expr.alias("_piotroski_avail")),
+            "_piotroski_avail",
+        )
+        frame = frame.drop("_prior_end").with_columns(
+            pl.when(
+                c("_piotroski_avail").is_not_null()
+                & c("_piotroski_avail_prior").is_not_null()
+            )
+            .then(pl.max_horizontal("_piotroski_avail", "_piotroski_avail_prior"))
+            .otherwise(None)
+            .alias("_lt_leverage_avail")
+        )
+        temp_cols = [
+            "_piotroski_avail",
+            "_piotroski_avail_prior",
+            "_lt_leverage_avail",
+            "_lt_leverage_avail_prior",
+        ]
     leverage = pl.when(
         (c(ASSETS) > 0)
         & (c(f"{ASSETS}_prior") > 0)
         & ~cross_taxonomy(ASSETS)
         & ~input_has("mixed", ASSETS, LT_DEBT, f"{ASSETS}_prior", f"{LT_DEBT}_prior")
     ).then(_divide(c(LT_DEBT), average(ASSETS)))
-    frame = with_prior_year(
-        frame.with_columns(leverage.alias("_lt_leverage")),
+    prior_cols = [
         "roa",
         "_lt_leverage",
         "current_ratio",
         "gross_margin",
         "asset_turnover",
+        *(("_lt_leverage_avail",) if has_pit else ()),
+    ]
+    frame = with_prior_year(
+        frame.with_columns(leverage.alias("_lt_leverage")),
+        *prior_cols,
+    )
+    prior_pit_ok = (
+        (c("_piotroski_avail_prior") <= c("_piotroski_avail")).fill_null(False)
+        if has_pit
+        else pl.lit(True)
+    )
+    leverage_pit_ok = (
+        (
+            prior_pit_ok
+            & (c("_lt_leverage_avail") <= c("_piotroski_avail")).fill_null(False)
+            & (c("_lt_leverage_avail_prior") <= c("_piotroski_avail")).fill_null(False)
+        )
+        if has_pit
+        else pl.lit(True)
     )
     proceeds, noncash = c(EQUITY_PROCEEDS), c(NONCASH_ISSUANCE)
     shares, shares_prior = c(SHARES), c(f"{SHARES}_prior")
     unchanged_charter_shares = (
-        (shares > 0)
+        prior_pit_ok
+        & (shares > 0)
         & (shares_prior > 0)
         & (shares <= shares_prior)
         & ~cross_taxonomy(SHARES)
@@ -130,14 +176,16 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
     signals = (
         pl.when(c("roa_flag") != "MIXED_TAXONOMY").then(c("roa") > 0),
         pl.when(~input_has("mixed", CFO)).then(c(CFO) > 0),
-        pl.when(~cross_taxonomy(ASSETS, EARNINGS)).then(c("roa") > c("roa_prior")),
+        pl.when(~cross_taxonomy(ASSETS, EARNINGS) & prior_pit_ok).then(
+            c("roa") > c("roa_prior")
+        ),
         pl.when(~input_has("mixed", CFO, EARNINGS)).then(c(CFO) > c(EARNINGS)),
-        pl.when(~cross_taxonomy(ASSETS, LT_DEBT)).then(
+        pl.when(~cross_taxonomy(ASSETS, LT_DEBT) & leverage_pit_ok).then(
             c("_lt_leverage") <= c("_lt_leverage_prior")
         ),
-        pl.when(~cross_taxonomy(CURRENT_ASSETS, CURRENT_LIABILITIES)).then(
-            c("current_ratio") > c("current_ratio_prior")
-        ),
+        pl.when(
+            ~cross_taxonomy(CURRENT_ASSETS, CURRENT_LIABILITIES) & prior_pit_ok
+        ).then(c("current_ratio") > c("current_ratio_prior")),
         pl.when(input_has("mixed", EQUITY_PROCEEDS, NONCASH_ISSUANCE))
         .then(None)
         .when((proceeds > 0) | (noncash > 0))
@@ -147,10 +195,10 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
             & ((noncash == 0).fill_null(False) | unchanged_charter_shares)
         )
         .then(True),
-        pl.when(~cross_taxonomy(GROSS_PROFIT, REVENUE)).then(
+        pl.when(~cross_taxonomy(GROSS_PROFIT, REVENUE) & prior_pit_ok).then(
             c("gross_margin") > c("gross_margin_prior")
         ),
-        pl.when(~input_has("mixed", REVENUE)).then(
+        pl.when(~input_has("mixed", REVENUE) & prior_pit_ok).then(
             c("asset_turnover") > c("asset_turnover_prior")
         ),
     )
@@ -188,7 +236,7 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
             .cast(pl.Int8)
             .alias("piotroski_f_score"),
         )
-        .drop(names)
+        .drop([*names, *temp_cols])
     )
 
 
