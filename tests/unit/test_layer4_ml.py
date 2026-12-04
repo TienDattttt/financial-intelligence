@@ -1556,6 +1556,510 @@ def test_consecutive_loss_quarters_survives_later_restatement_of_prior_quarter()
     assert _latest_visible_ni(revs, date(2022, 4, 15)) == pytest.approx(5e9)
 
 
+def test_consecutive_loss_quarters_retractions_semiannual_and_mutation_edges() -> None:
+    """T4.2 Fix Round 1 (F1, F2, F5): retraction tombstones, mixed SEMI_ANNUAL/ANNUAL slots, and edge mutants."""
+    from finintel.analytics.intermediates import (
+        _compute_consecutive_loss_quarters,
+        _latest_visible_ni,
+    )
+    from finintel.normalization.mapper import FACT_SCHEMA
+
+    def _set_avail(
+        frame: pl.DataFrame,
+        avail_map: dict[tuple[int, int | None], date],
+    ) -> pl.DataFrame:
+        expr = pl.col("effective_available_at")
+        pub_expr = pl.col("published_at")
+        for (yr, q), dt in avail_map.items():
+            cond = (
+                (pl.col("fiscal_year") == yr) & pl.col("fiscal_quarter").is_null()
+                if q is None
+                else (pl.col("fiscal_year") == yr) & (pl.col("fiscal_quarter") == q)
+            )
+            expr = pl.when(cond).then(pl.lit(dt)).otherwise(expr)
+            pub_expr = pl.when(cond).then(pl.lit(dt)).otherwise(pub_expr)
+        return frame.with_columns(
+            expr.alias("effective_available_at"),
+            pub_expr.alias("published_at"),
+            pl.lit("EXACT_FILING").alias("published_at_basis"),
+        )
+
+    def _probe(
+        issuer_id: str,
+        rows: list[tuple[int | None, int | None, date | None]],
+    ) -> pl.DataFrame:
+        return pl.DataFrame(
+            {
+                "issuer_id": [issuer_id] * len(rows),
+                "statement_scope": ["CONSOLIDATED"] * len(rows),
+                "accounting_regime": ["CORPORATE"] * len(rows),
+                "period_type": ["QUARTER"] * len(rows),
+                "fiscal_year": [r[0] for r in rows],
+                "fiscal_quarter": [r[1] for r in rows],
+                "_period_available_at": [r[2] for r in rows],
+            },
+            schema={
+                "issuer_id": pl.String,
+                "statement_scope": pl.String,
+                "accounting_regime": pl.String,
+                "period_type": pl.String,
+                "fiscal_year": pl.Int32,
+                "fiscal_quarter": pl.Int32,
+                "_period_available_at": pl.Date,
+            },
+        )
+
+    # F1a: Single-provider null restatement (tombstone must prevent resurrecting rev1 loss).
+    f1a_base = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -10e9},
+                (2021, 2): {"IS_NET_INCOME": -12e9},
+            },
+            issuer_id="F1A",
+        ),
+        {(2021, 1): date(2021, 4, 20), (2021, 2): date(2021, 7, 25)},
+    )
+    f1a_retract = f1a_base.filter(pl.col("fiscal_quarter") == 1).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F1A-2021-1-R2").alias("filing_id"),
+        pl.lit(["F1A-2021-1-R2"]).alias("source_filing_ids"),
+        pl.lit(date(2022, 4, 15)).alias("published_at"),
+        pl.lit(date(2022, 4, 15)).alias("effective_available_at"),
+        pl.lit("AUDITED_UPDATE").alias("revision_reason"),
+    )
+    f1a_out = _compute_consecutive_loss_quarters(
+        pl.concat([f1a_base, f1a_retract]),
+        _probe(
+            "F1A",
+            [
+                (2021, 2, date(2021, 7, 25)),
+                (2021, 2, date(2022, 7, 25)),
+                (2021, 1, date(2022, 7, 25)),
+            ],
+        ),
+    )
+    assert f1a_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(2.0),
+        pytest.approx(1.0),
+        None,
+    ]
+    assert _latest_visible_ni(
+        [(-10e9, date(2021, 4, 20)), (None, date(2022, 4, 15))],
+        date(2021, 7, 25),
+    ) == pytest.approx(-10e9)
+    assert (
+        _latest_visible_ni(
+            [(-10e9, date(2021, 4, 20)), (None, date(2022, 4, 15))],
+            date(2022, 4, 15),
+        )
+        is None
+    )
+
+    # F1b: Retracted ANNUAL behind derived Q4 must emit None post-retraction.
+    f1b_base = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 2): {"IS_NET_INCOME": -5e9},
+                (2021, 3): {"IS_NET_INCOME": -5e9},
+                (2021, None): {"IS_NET_INCOME": -20e9},
+            },
+            issuer_id="F1B",
+        ),
+        {
+            (2021, 1): date(2021, 4, 20),
+            (2021, 2): date(2021, 7, 20),
+            (2021, 3): date(2021, 10, 20),
+            (2021, None): date(2022, 3, 25),
+        },
+    )
+    f1b_retract = f1b_base.filter(pl.col("period_type") == "ANNUAL").with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F1B-2021-ANN-R2").alias("filing_id"),
+        pl.lit(["F1B-2021-ANN-R2"]).alias("source_filing_ids"),
+        pl.lit(date(2022, 6, 1)).alias("published_at"),
+        pl.lit(date(2022, 6, 1)).alias("effective_available_at"),
+        pl.lit("AUDITED_UPDATE").alias("revision_reason"),
+    )
+    f1b_out = _compute_consecutive_loss_quarters(
+        pl.concat([f1b_base, f1b_retract]),
+        _probe(
+            "F1B",
+            [
+                (2021, 4, date(2022, 4, 1)),
+                (2021, 4, date(2022, 7, 1)),
+            ],
+        ),
+    )
+    assert f1b_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(4.0),
+        None,
+    ]
+
+    # F1c: Cross-provider fallback when higher-priority provider retracts to null.
+    f1c_vc = _set_avail(
+        facts({(2021, 1): {"IS_NET_INCOME": 5e9}}, issuer_id="F1C"),
+        {(2021, 1): date(2021, 4, 18)},
+    ).with_columns(
+        pl.lit("vietcap_iq").alias("source_provider"),
+        pl.lit("F1C-VC-1").alias("filing_id"),
+        pl.lit(["F1C-VC-1"]).alias("source_filing_ids"),
+    )
+    f1c_fhsc_r1 = _set_avail(
+        facts({(2021, 1): {"IS_NET_INCOME": -10e9}}, issuer_id="F1C"),
+        {(2021, 1): date(2021, 4, 20)},
+    ).with_columns(
+        pl.lit("fhsc").alias("source_provider"),
+        pl.lit("F1C-FHSC-1").alias("filing_id"),
+        pl.lit(["F1C-FHSC-1"]).alias("source_filing_ids"),
+    )
+    f1c_fhsc_r2 = f1c_fhsc_r1.with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F1C-FHSC-2").alias("filing_id"),
+        pl.lit(["F1C-FHSC-2"]).alias("source_filing_ids"),
+        pl.lit(date(2022, 4, 15)).alias("published_at"),
+        pl.lit(date(2022, 4, 15)).alias("effective_available_at"),
+    )
+    f1c_out = _compute_consecutive_loss_quarters(
+        pl.concat([f1c_vc, f1c_fhsc_r1, f1c_fhsc_r2]),
+        _probe(
+            "F1C",
+            [
+                (2021, 1, date(2021, 4, 18)),
+                (2021, 1, date(2021, 4, 20)),
+                (2021, 1, date(2022, 4, 14)),
+                (2021, 1, date(2022, 7, 25)),
+            ],
+        ),
+    )
+    assert f1c_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(0.0),
+        pytest.approx(1.0),
+        pytest.approx(1.0),
+        pytest.approx(0.0),
+    ]
+
+    # F1d (A-M2): Null-erasure of direct Q4 unmasks earlier audited ANNUAL only at retraction date.
+    f1d_base = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 2): {"IS_NET_INCOME": -5e9},
+                (2021, 3): {"IS_NET_INCOME": -5e9},
+                (2021, 4): {"IS_NET_INCOME": 5e9},
+                (2021, None): {"IS_NET_INCOME": -20e9},
+            },
+            issuer_id="F1D",
+        ),
+        {
+            (2021, 1): date(2021, 4, 20),
+            (2021, 2): date(2021, 7, 20),
+            (2021, 3): date(2021, 10, 20),
+            (2021, 4): date(2022, 1, 25),
+            (2021, None): date(2022, 3, 25),
+        },
+    )
+    f1d_q4_retract = f1d_base.filter(pl.col("fiscal_quarter") == 4).with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F1D-Q4-R2").alias("filing_id"),
+        pl.lit(["F1D-Q4-R2"]).alias("source_filing_ids"),
+        pl.lit(date(2022, 4, 15)).alias("published_at"),
+        pl.lit(date(2022, 4, 15)).alias("effective_available_at"),
+        pl.lit("AUDITED_UPDATE").alias("revision_reason"),
+    )
+    f1d_out = _compute_consecutive_loss_quarters(
+        pl.concat([f1d_base, f1d_q4_retract]),
+        _probe(
+            "F1D",
+            [
+                (2021, 4, date(2022, 4, 1)),
+                (2021, 4, date(2022, 4, 15)),
+            ],
+        ),
+    )
+    assert f1d_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(0.0),
+        pytest.approx(4.0),
+    ]
+
+    # F2a: Multi-revision SEMI_ANNUAL with mixed fiscal_quarter (None vs 2).
+    f2a_q = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 3): {"IS_NET_INCOME": -4e9},
+            },
+            issuer_id="F2A",
+        ),
+        {(2021, 1): date(2021, 4, 20), (2021, 3): date(2021, 10, 20)},
+    )
+    sa_rows = pl.DataFrame(
+        [
+            {
+                "issuer_id": "F2A",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "SEMI_ANNUAL",
+                "fiscal_year": 2021,
+                "fiscal_quarter": None,
+                "fiscal_year_start_date": date(2021, 1, 1),
+                "period_start_date": date(2021, 1, 1),
+                "period_end_date": date(2021, 6, 30),
+                "period_days": 181,
+                "effective_available_at": date(2021, 8, 15),
+                "published_at": date(2021, 8, 15),
+                "published_at_basis": "EXACT_FILING",
+                "revision_no": 1,
+                "filing_id": "F2A-SA-R1",
+                "source_filing_ids": ["F2A-SA-R1"],
+                "source_provider": "file",
+                "taxonomy_version": "VAS_TT200_2014",
+                "revision_reason": "ORIGINAL",
+                "audit_status": "UNAUDITED",
+                "audit_opinion": "UNMODIFIED",
+                "derivation_method": "REPORTED_DIRECTLY",
+                "metric_id": "IS_NET_INCOME",
+                "value": -15e9,
+                "value_type": "FLOW",
+                "comparable_across_taxonomy": True,
+                "is_filed_late": False,
+            },
+            {
+                "issuer_id": "F2A",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "SEMI_ANNUAL",
+                "fiscal_year": 2021,
+                "fiscal_quarter": 2,
+                "fiscal_year_start_date": date(2021, 1, 1),
+                "period_start_date": date(2021, 1, 1),
+                "period_end_date": date(2021, 6, 30),
+                "period_days": 181,
+                "effective_available_at": date(2022, 3, 25),
+                "published_at": date(2022, 3, 25),
+                "published_at_basis": "EXACT_FILING",
+                "revision_no": 2,
+                "filing_id": "F2A-SA-R2",
+                "source_filing_ids": ["F2A-SA-R2"],
+                "source_provider": "file",
+                "taxonomy_version": "VAS_TT200_2014",
+                "revision_reason": "AUDITED_UPDATE",
+                "audit_status": "UNAUDITED",
+                "audit_opinion": "UNMODIFIED",
+                "derivation_method": "REPORTED_DIRECTLY",
+                "metric_id": "IS_NET_INCOME",
+                "value": 20e9,
+                "value_type": "FLOW",
+                "comparable_across_taxonomy": True,
+                "is_filed_late": False,
+            },
+        ],
+        schema=FACT_SCHEMA,
+    )
+    f2a_out = _compute_consecutive_loss_quarters(
+        pl.concat([f2a_q, sa_rows]),
+        _probe(
+            "F2A",
+            [
+                (2021, 3, date(2021, 10, 20)),
+                (2021, 3, date(2022, 4, 1)),
+            ],
+        ),
+    )
+    assert f2a_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(3.0),
+        pytest.approx(1.0),
+    ]
+
+    # F2b: Multi-revision ANNUAL with mixed fiscal_quarter (None vs 4).
+    f2b_base = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 2): {"IS_NET_INCOME": -5e9},
+                (2021, 3): {"IS_NET_INCOME": -5e9},
+                (2021, None): {"IS_NET_INCOME": -20e9},
+                (2022, 1): {"IS_NET_INCOME": -4e9},
+            },
+            issuer_id="F2B",
+        ),
+        {
+            (2021, 1): date(2021, 4, 20),
+            (2021, 2): date(2021, 7, 20),
+            (2021, 3): date(2021, 10, 20),
+            (2021, None): date(2022, 3, 25),
+            (2022, 1): date(2022, 4, 25),
+        },
+    )
+    f2b_ann_r2 = f2b_base.filter(pl.col("period_type") == "ANNUAL").with_columns(
+        pl.lit(4, dtype=pl.Int32).alias("fiscal_quarter"),
+        pl.lit(20e9, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F2B-ANN-R2").alias("filing_id"),
+        pl.lit(["F2B-ANN-R2"]).alias("source_filing_ids"),
+        pl.lit(date(2023, 3, 25)).alias("published_at"),
+        pl.lit(date(2023, 3, 25)).alias("effective_available_at"),
+        pl.lit("AUDITED_UPDATE").alias("revision_reason"),
+    )
+    f2b_out = _compute_consecutive_loss_quarters(
+        pl.concat([f2b_base, f2b_ann_r2]),
+        _probe(
+            "F2B",
+            [
+                (2022, 1, date(2022, 4, 25)),
+                (2022, 1, date(2023, 4, 25)),
+            ],
+        ),
+    )
+    assert f2b_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(5.0),
+        pytest.approx(1.0),
+    ]
+
+    # F5: Mutation killers & edge guards:
+    # (1) fiscal_year=None -> None without TypeError
+    # (2) RESTATED_REGIME_CHANGE ignored (does not break loss streak)
+    # (3) exact 0.0 NI is not a loss (both current and prior)
+    # (4) quarter gap breaks streak (Q1 loss, Q2 missing, Q3 loss -> 1.0)
+    # (5) +inf / -inf NI ignored cleanly
+    # (6) rev2 with earlier effective_available_at than rev1
+    # (7) single ANNUAL arriving before direct Q4
+    f5_facts = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 2): {"IS_NET_INCOME": 0.0},
+                (2021, 3): {"IS_NET_INCOME": -3e9},
+                # 2021Q4 missing -> gap before 2022Q1
+                (2022, 1): {"IS_NET_INCOME": -4e9},
+                (2022, 2): {"IS_NET_INCOME": -6e9},
+            },
+            issuer_id="F5_EDGE",
+        ),
+        {
+            (2021, 1): date(2021, 4, 20),
+            (2021, 2): date(2021, 7, 20),
+            (2021, 3): date(2021, 10, 20),
+            (2022, 1): date(2022, 4, 20),
+            (2022, 2): date(2022, 7, 20),
+        },
+    )
+    f5_regime_change = f5_facts.filter(
+        (pl.col("fiscal_year") == 2022) & (pl.col("fiscal_quarter") == 1)
+    ).with_columns(
+        pl.lit(99e9, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F5-REGIME-CHG").alias("filing_id"),
+        pl.lit(["F5-REGIME-CHG"]).alias("source_filing_ids"),
+        pl.lit(date(2022, 5, 1)).alias("effective_available_at"),
+        pl.lit("RESTATED_REGIME_CHANGE").alias("revision_reason"),
+    )
+    f5_infs = pl.concat(
+        [
+            f5_facts.head(1).with_columns(
+                pl.lit(float("inf")).alias("value"),
+                pl.lit(3, dtype=pl.Int64).alias("revision_no"),
+                pl.lit("F5-POS-INF").alias("filing_id"),
+                pl.lit(date(2021, 5, 1)).alias("effective_available_at"),
+            ),
+            f5_facts.head(1).with_columns(
+                pl.lit(float("-inf")).alias("value"),
+                pl.lit(4, dtype=pl.Int64).alias("revision_no"),
+                pl.lit("F5-NEG-INF").alias("filing_id"),
+                pl.lit(date(2021, 5, 2)).alias("effective_available_at"),
+            ),
+        ]
+    )
+    f5_out = _compute_consecutive_loss_quarters(
+        pl.concat([f5_facts, f5_regime_change, f5_infs]),
+        _probe(
+            "F5_EDGE",
+            [
+                (None, 1, date(2021, 4, 20)),
+                (2021, 2, date(2021, 7, 20)),
+                (2021, 3, date(2021, 10, 20)),
+                (2022, 1, date(2022, 4, 20)),
+                (2022, 2, date(2022, 7, 20)),
+            ],
+        ),
+    )
+    assert f5_out["consecutive_loss_quarters"].to_list() == [
+        None,
+        pytest.approx(0.0),
+        pytest.approx(1.0),
+        pytest.approx(1.0),
+        pytest.approx(2.0),
+    ]
+
+    # rev2 with earlier effective_available_at than rev1:
+    f5_ooo_r1 = _set_avail(
+        facts({(2021, 1): {"IS_NET_INCOME": 5e9}}, issuer_id="F5_OOO"),
+        {(2021, 1): date(2022, 4, 15)},
+    )
+    f5_ooo_r2 = f5_ooo_r1.with_columns(
+        pl.lit(-10e9, dtype=pl.Float64).alias("value"),
+        pl.lit(2, dtype=pl.Int64).alias("revision_no"),
+        pl.lit("F5_OOO-R2").alias("filing_id"),
+        pl.lit(["F5_OOO-R2"]).alias("source_filing_ids"),
+        pl.lit(date(2021, 4, 20)).alias("published_at"),
+        pl.lit(date(2021, 4, 20)).alias("effective_available_at"),
+    )
+    f5_ooo_out = _compute_consecutive_loss_quarters(
+        pl.concat([f5_ooo_r1, f5_ooo_r2]),
+        _probe(
+            "F5_OOO",
+            [
+                (2021, 1, date(2021, 7, 25)),
+                (2021, 1, date(2022, 4, 15)),
+            ],
+        ),
+    )
+    assert f5_ooo_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(1.0),
+        pytest.approx(0.0),
+    ]
+
+    # Single ANNUAL arriving BEFORE direct Q4 (tests branch 3 without _slot_count > 1):
+    f5_ann_first = _set_avail(
+        facts(
+            {
+                (2021, 1): {"IS_NET_INCOME": -5e9},
+                (2021, 2): {"IS_NET_INCOME": -5e9},
+                (2021, 3): {"IS_NET_INCOME": -5e9},
+                (2021, None): {"IS_NET_INCOME": -20e9},
+                (2021, 4): {"IS_NET_INCOME": 5e9},
+                (2022, 1): {"IS_NET_INCOME": -4e9},
+            },
+            issuer_id="F5_ANN_Q4",
+        ),
+        {
+            (2021, 1): date(2021, 4, 20),
+            (2021, 2): date(2021, 7, 20),
+            (2021, 3): date(2021, 10, 20),
+            (2021, None): date(2022, 3, 25),
+            (2021, 4): date(2022, 6, 1),
+            (2022, 1): date(2022, 4, 25),
+        },
+    )
+    f5_ann_q4_out = _compute_consecutive_loss_quarters(
+        f5_ann_first,
+        _probe(
+            "F5_ANN_Q4",
+            [
+                (2022, 1, date(2022, 4, 25)),
+                (2022, 1, date(2022, 7, 1)),
+            ],
+        ),
+    )
+    assert f5_ann_q4_out["consecutive_loss_quarters"].to_list() == [
+        pytest.approx(5.0),
+        pytest.approx(1.0),
+    ]
+
+
 def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() -> None:
     """T4.2: Piotroski guards t-4 and t-8 prior-period availability against future restatements."""
 
@@ -1673,6 +2177,9 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
     clean_scored = add_classical_scores(ratios_clean)
     for stray in (
         "_piotroski_avail",
+        "_piotroski_own_avail",
+        "_piotroski_t4_avail",
+        "_piotroski_t4_avail_prior",
         "_piotroski_avail_prior",
         "_lt_leverage_avail",
         "_lt_leverage_avail_prior",
@@ -1683,16 +2190,18 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
     assert _q1_row(clean_scored, 2023)["piotroski_valid_components_count"] == 9
     assert _q1_row(clean_scored, 2023)["piotroski_f_score"] == 9
 
-    # Sub-case A (t-4 late restatement): 2021Q1 avail = 2022-08-01 > 2022Q1 avail = 2022-04-20.
-    # All 5 prior-year delta signals are nulled -> count drops from 9 to 4 (< 6 -> f_score None).
+    # Sub-case A (t-4 late restatement, Ruling R13 / F3): 2021Q1 avail = 2022-08-01 > 2022Q1 avail = 2022-04-20.
+    # _f_signal_1 (roa > 0 uses average(ASSETS) -> t-4) plus all 5 prior-year delta signals
+    # (_f_signal_3, 5, 6, 8, 9) are nulled -> count drops from 9 to 3 (< 6 -> f_score None).
     ratios_t4_late = _override_q1_avail(
         ratios_clean, {2021: date(2022, 8, 1), 2022: date(2022, 4, 20)}
     )
     t4_late_2022 = _q1_row(add_classical_scores(ratios_t4_late), 2022)
-    assert t4_late_2022["piotroski_valid_components_count"] == 4
+    assert t4_late_2022["piotroski_valid_components_count"] == 3
     assert t4_late_2022["piotroski_f_score"] is None
 
     # Signal 7 (unchanged_charter_shares) guard when noncash note is absent:
+    # count drops to 2 (only CFO > 0 and CFO > NI remain valid).
     ratios_charter_clean = _override_q1_avail(
         _build_ratios(noncash=None),
         {
@@ -1712,14 +2221,15 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
         ratios_charter_clean, {2021: date(2022, 8, 1), 2022: date(2022, 4, 20)}
     )
     charter_t4_row = _q1_row(add_classical_scores(ratios_charter_t4_late), 2022)
-    assert charter_t4_row["piotroski_valid_components_count"] == 3
+    assert charter_t4_row["piotroski_valid_components_count"] == 2
     assert charter_t4_row["piotroski_f_score"] is None
 
-    # Sub-case B (t-8 late restatement):
+    # Sub-case B (t-8 late restatement, Ruling R13 / F3):
     # t = 2023Q1 (2023-04-20), t-4 = 2022Q1 (2022-04-20 <= 2023-04-20),
     # t-8 = 2021Q1 (2023-09-01 > 2023-04-20).
-    # Only _f_signal_5 (_lt_leverage <= _lt_leverage_prior) is nulled -> count drops from 9 to 8,
-    # while t-4-only delta signals (roa, current_ratio, gross_margin, asset_turnover) remain valid.
+    # All 3 signals using average(ASSETS) at t-4 (_f_signal_3 roa_prior, _f_signal_5 _lt_leverage_prior,
+    # _f_signal_9 asset_turnover_prior) are nulled -> count drops from 9 to 6, while t-4-only signals
+    # (_f_signal_1, _f_signal_6 current_ratio, _f_signal_7, _f_signal_8 gross_margin) remain valid.
     ratios_t8_late = _override_q1_avail(
         ratios_clean,
         {
@@ -1729,40 +2239,99 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
         },
     )
     t8_late_2023 = _q1_row(add_classical_scores(ratios_t8_late), 2023)
-    assert t8_late_2023["piotroski_valid_components_count"] == 8
+    assert t8_late_2023["piotroski_valid_components_count"] == 6
     assert t8_late_2023["piotroski_f_score"] == 9
 
-    # Pin that _f_signal_5 specifically (and not a t-4 signal) is nulled when t-8 is late:
-    # increase 2023Q1 LT_DEBT above 2022Q1 so _f_signal_5 is False on clean data (f_score == 8,
-    # count == 9), then verify late t-8 nulls _f_signal_5 (count == 8, f_score == 9 — identical
-    # regardless of t-8's leverage).
-    ratios_rising_debt = ratios_clean.with_columns(
-        pl.when((pl.col("fiscal_year") == 2023) & (pl.col("fiscal_quarter") == 1))
-        .then(pl.lit(30.0))
-        .otherwise(pl.col("BS_LONG_TERM_BORROWINGS"))
-        .alias("BS_LONG_TERM_BORROWINGS")
-    )
-    rising_clean_2023 = _q1_row(add_classical_scores(ratios_rising_debt), 2023)
-    assert rising_clean_2023["piotroski_valid_components_count"] == 9
-    assert rising_clean_2023["piotroski_f_score"] == 8
-    rising_t8_late_2023 = _q1_row(
-        add_classical_scores(
-            _override_q1_avail(
-                ratios_rising_debt,
-                {
-                    2021: date(2023, 9, 1),
-                    2022: date(2022, 4, 20),
-                    2023: date(2023, 4, 20),
-                },
+    # Adversarial F3 probe: weaker 2023Q1 vs 2022Q1 (ni_ttm 8 vs 10, rev_ttm 80 vs 100);
+    # mutating ONLY BS_TOTAL_ASSETS(2021Q1) (t-8, avail 2023-09-01 > 2023-04-20) from 100 to 400
+    # flips roa_prior & asset_turnover_prior on clean data (f_score 7 -> 9), but MUST NOT affect
+    # 2023Q1 when t-8 is late (both assets=100 and assets=400 yield count == 6 and identical f_score == 9).
+    def _weaker_2023_ratios(assets_2021: float) -> pl.DataFrame:
+        t20_21 = _quarter_vals(
+            assets=assets_2021,
+            curr_liab=20.0,
+            lt_debt=20.0,
+            rev_ttm=50.0,
+            gp_ttm=15.0,
+            ni_ttm=5.0,
+            cfo_ttm=8.0,
+        )
+        t22 = _quarter_vals(
+            assets=100.0,
+            curr_liab=15.0,
+            lt_debt=18.0,
+            rev_ttm=100.0,
+            gp_ttm=28.0,
+            ni_ttm=10.0,
+            cfo_ttm=12.0,
+        )
+        t23 = _quarter_vals(
+            assets=100.0,
+            curr_liab=10.0,
+            lt_debt=5.0,
+            rev_ttm=80.0,
+            gp_ttm=40.0,
+            ni_ttm=8.0,
+            cfo_ttm=15.0,
+        )
+        src = facts(
+            {
+                (2020, 1): t20_21,
+                (2020, 2): t20_21,
+                (2020, 3): t20_21,
+                (2020, 4): t20_21,
+                (2021, 1): t20_21,
+                (2021, 2): t22,
+                (2021, 3): t22,
+                (2021, 4): t22,
+                (2022, 1): t22,
+                (2022, 2): t23,
+                (2022, 3): t23,
+                (2022, 4): t23,
+                (2023, 1): t23,
+            },
+            issuer_id="PIO_F3",
+        )
+        return calculate_ratios(
+            prepare_periods(
+                src, issuer("PIO_F3"), as_of=date(2024, 1, 1), include_ml_inputs=True
             )
-        ),
+        )
+
+    w100_clean = _override_q1_avail(
+        _weaker_2023_ratios(100.0),
+        {
+            2020: date(2020, 4, 20),
+            2021: date(2021, 4, 20),
+            2022: date(2022, 4, 20),
+            2023: date(2023, 4, 20),
+        },
+    )
+    w400_clean = _override_q1_avail(
+        _weaker_2023_ratios(400.0),
+        {
+            2020: date(2020, 4, 20),
+            2021: date(2021, 4, 20),
+            2022: date(2022, 4, 20),
+            2023: date(2023, 4, 20),
+        },
+    )
+    assert _q1_row(add_classical_scores(w100_clean), 2023)["piotroski_f_score"] == 7
+    assert _q1_row(add_classical_scores(w400_clean), 2023)["piotroski_f_score"] == 9
+    w100_late = _q1_row(
+        add_classical_scores(_override_q1_avail(w100_clean, {2021: date(2023, 9, 1)})),
         2023,
     )
-    assert rising_t8_late_2023["piotroski_valid_components_count"] == 8
-    assert rising_t8_late_2023["piotroski_f_score"] == 9
+    w400_late = _q1_row(
+        add_classical_scores(_override_q1_avail(w400_clean, {2021: date(2023, 9, 1)})),
+        2023,
+    )
+    assert w100_late["piotroski_valid_components_count"] == 6
+    assert w400_late["piotroski_valid_components_count"] == 6
+    assert w100_late["piotroski_f_score"] == w400_late["piotroski_f_score"] == 9
 
     # t-8 late vs t-4 (2023-01-01 > 2022-04-20) but already available by t (2023-01-01 <= 2023-04-20):
-    # 2022Q1 nulls prior signals (4 valid), while 2023Q1 keeps all 9 signals valid!
+    # 2022Q1 nulls prior signals (3 valid), while 2023Q1 keeps all 9 signals valid!
     ratios_t8_resolved_by_t = _override_q1_avail(
         ratios_clean,
         {
@@ -1772,7 +2341,7 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
         },
     )
     resolved_scored = add_classical_scores(ratios_t8_resolved_by_t)
-    assert _q1_row(resolved_scored, 2022)["piotroski_valid_components_count"] == 4
+    assert _q1_row(resolved_scored, 2022)["piotroski_valid_components_count"] == 3
     assert _q1_row(resolved_scored, 2023)["piotroski_valid_components_count"] == 9
     assert _q1_row(resolved_scored, 2023)["piotroski_f_score"] == 9
 
@@ -1794,16 +2363,16 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
     t8_null_2023 = _q1_row(
         add_classical_scores(_override_q1_avail(ratios_clean, {2021: None})), 2023
     )
-    assert t8_null_2023["piotroski_valid_components_count"] == 8
+    assert t8_null_2023["piotroski_valid_components_count"] == 6
     t4_null_2023 = _q1_row(
         add_classical_scores(_override_q1_avail(ratios_clean, {2022: None})), 2023
     )
-    assert t4_null_2023["piotroski_valid_components_count"] == 4
+    assert t4_null_2023["piotroski_valid_components_count"] == 3
     assert t4_null_2023["piotroski_f_score"] is None
     t_null_2023 = _q1_row(
         add_classical_scores(_override_q1_avail(ratios_clean, {2023: None})), 2023
     )
-    assert t_null_2023["piotroski_valid_components_count"] == 4
+    assert t_null_2023["piotroski_valid_components_count"] == 3
     assert t_null_2023["piotroski_f_score"] is None
     all_null_pit_2023 = _q1_row(
         add_classical_scores(
@@ -1811,16 +2380,18 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
         ),
         2023,
     )
-    assert all_null_pit_2023["piotroski_valid_components_count"] == 4
+    assert all_null_pit_2023["piotroski_valid_components_count"] == 3
     assert all_null_pit_2023["piotroski_f_score"] is None
 
     no_pit_scored = add_classical_scores(ratios_clean.drop("_period_available_at"))
     assert _q1_row(no_pit_scored, 2023)["piotroski_valid_components_count"] == 9
     assert _q1_row(no_pit_scored, 2023)["piotroski_f_score"] == 9
 
-    # Sub-case E: End-to-end prepare_periods -> calculate_ratios -> add_classical_scores
-    # when prepare_periods already carries _period_available_at_prior and t-8 has a late
-    # restatement in raw facts (must not collide with _period_available_at_prior!).
+    # Sub-case E (F4): End-to-end prepare_periods -> calculate_ratios -> add_classical_scores:
+    # (1) Late t-12 (ONLY 2020Q1 = 2023-09-01) MUST NOT falsely poison 2023Q1 (9/9 valid!),
+    #     while 2022Q1 (for which 2020Q1 IS t-8) drops only the 3 average(ASSETS) signals (6/9).
+    # (2) Late t-8 (ONLY 2021Q1 = 2023-09-01) drops ONLY the 3 average(ASSETS) signals on 2023Q1
+    #     (count == 6, preserving current_ratio & gross_margin, with zero _period_available_at_prior collision).
     tier_base = _quarter_vals(
         assets=100.0,
         curr_liab=20.0,
@@ -1848,7 +2419,7 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
         ni_ttm=10.0,
         cfo_ttm=15.0,
     )
-    e2e_facts = facts(
+    e2e_base = facts(
         {
             (2020, 1): tier_base,
             (2020, 2): tier_base,
@@ -1865,19 +2436,45 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
             (2023, 1): tier_hi,
         },
         issuer_id="PIO_E2E",
-    ).with_columns(
+    )
+
+    e2e_t12_facts = e2e_base.with_columns(
+        pl.when((pl.col("fiscal_year") == 2020) & (pl.col("fiscal_quarter") == 1))
+        .then(pl.lit(date(2023, 9, 1)))
+        .otherwise(pl.col("effective_available_at"))
+        .alias("effective_available_at")
+    )
+    e2e_t12_scored = add_classical_scores(
+        calculate_ratios(
+            prepare_periods(
+                e2e_t12_facts,
+                issuer("PIO_E2E"),
+                as_of=date(2023, 12, 31),
+                include_ml_inputs=True,
+            )
+        )
+    )
+    assert _q1_row(e2e_t12_scored, 2023)["_period_available_at"] == date(2023, 5, 15)
+    assert _q1_row(e2e_t12_scored, 2023)["piotroski_valid_components_count"] == 9
+    assert _q1_row(e2e_t12_scored, 2023)["piotroski_f_score"] == 9
+    assert _q1_row(e2e_t12_scored, 2022)["piotroski_valid_components_count"] == 6
+
+    e2e_t8_facts = e2e_base.with_columns(
         pl.when((pl.col("fiscal_year") == 2021) & (pl.col("fiscal_quarter") == 1))
         .then(pl.lit(date(2023, 9, 1)))
         .otherwise(pl.col("effective_available_at"))
         .alias("effective_available_at")
     )
-    e2e_periods = prepare_periods(
-        e2e_facts, issuer("PIO_E2E"), as_of=date(2023, 12, 31), include_ml_inputs=True
+    e2e_t8_periods = prepare_periods(
+        e2e_t8_facts,
+        issuer("PIO_E2E"),
+        as_of=date(2023, 12, 31),
+        include_ml_inputs=True,
     )
-    assert "_period_available_at_prior" in e2e_periods.columns
-    e2e_scored = add_classical_scores(calculate_ratios(e2e_periods))
-    e2e_2023 = _q1_row(e2e_scored, 2023)
+    assert "_period_available_at_prior" in e2e_t8_periods.columns
+    e2e_t8_scored = add_classical_scores(calculate_ratios(e2e_t8_periods))
+    e2e_2023 = _q1_row(e2e_t8_scored, 2023)
     assert e2e_2023["_period_available_at"] == date(2023, 5, 15)
-    assert e2e_2023["piotroski_valid_components_count"] == 4
-    assert e2e_2023["piotroski_f_score"] is None
-    assert set(e2e_scored.columns) == set(clean_scored.columns)
+    assert e2e_2023["piotroski_valid_components_count"] == 6
+    assert e2e_2023["piotroski_f_score"] == 9
+    assert set(e2e_t8_scored.columns) == set(clean_scored.columns)

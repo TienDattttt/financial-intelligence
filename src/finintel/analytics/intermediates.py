@@ -872,13 +872,15 @@ def _compute_overdue_or_late_count_4q(
 
 
 def _latest_visible_ni(
-    revisions: Sequence[tuple[float, date]],
+    revisions: Sequence[tuple[float | None, date]],
     a_t: date,
 ) -> float | None:
     """Return the latest net-income revision available at or before ``a_t``.
 
-    ``revisions`` must be ordered ascending by ``REVISION_ORDER``, so scanning
-    in reverse yields the highest-priority revision with ``avail <= a_t``.
+    ``revisions`` must be ordered ascending by effective availability /
+    ``REVISION_ORDER``, so scanning in reverse yields the highest-priority
+    entry with ``avail <= a_t``. A ``(None, avail)`` tombstone stops the scan
+    and returns ``None`` so retracted filings cannot be resurrected.
     """
     for value, avail in reversed(revisions):
         if avail <= a_t:
@@ -886,33 +888,43 @@ def _latest_visible_ni(
     return None
 
 
-def _derive_historical_quarter_revisions(ni_facts: pl.DataFrame) -> pl.DataFrame:
-    """Derive all historical discrete-quarter NI revisions without dropping earlier filings.
+def _build_ni_revisions(
+    ni_facts: pl.DataFrame,
+) -> dict[tuple[str, str, int], list[tuple[float | None, date]]]:
+    """Build per-quarter PIT net-income revision timelines preserving retractions.
 
     ``derive_quarters`` deduplicates to the latest revision per fiscal quarter.
+    For single-revision fiscal years, one ``derive_quarters`` pass suffices.
     For any ``(issuer_id, statement_scope, fiscal_year_start_date)`` group with
-    multiple candidate filings for a slot, non-direct / non-discrete quarterly
-    rows, or annual/semi-annual arrivals preceding direct Q4/Q2 rows, replay
-    ``derive_quarters`` across strictly earlier per-group availability ranks so
-    historical revisions of both direct and derived quarters remain visible.
+    multiple candidate filings for a normalized period slot (including mixed
+    ``SEMI_ANNUAL``/``ANNUAL`` ``fiscal_quarter`` tags), non-direct or
+    non-discrete quarterly rows, or annual/semi-annual arrivals preceding direct
+    Q4/Q2 rows, replays ``derive_quarters`` across each per-group availability
+    rank ``1..max_rank`` and records state transitions stamped at the snapshot
+    cutoff date—including ``(None, snapshot_date)`` tombstones whenever a
+    quarter is retracted to null or disappears from derived output.
     """
+    revisions: dict[tuple[str, str, int], list[tuple[float | None, date]]] = {}
     clean = ni_facts.filter(
         pl.col("effective_available_at").is_not_null()
         & (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
         & (pl.col("value").is_null() | pl.col("value").is_finite())
     )
     if clean.is_empty():
-        return clean.head(0)
-
-    snapshots: list[pl.DataFrame] = []
+        return revisions
 
     series_year = ["issuer_id", "statement_scope", "fiscal_year_start_date"]
     is_quarter = pl.col("period_type") == "QUARTER"
+    slot_q = (
+        pl.when(pl.col("period_type") == "SEMI_ANNUAL")
+        .then(pl.lit(2, dtype=pl.Int32))
+        .when(pl.col("period_type") == "ANNUAL")
+        .then(pl.lit(4, dtype=pl.Int32))
+        .otherwise(pl.col("fiscal_quarter"))
+    )
     flagged_groups = (
         clean.with_columns(
-            pl.len()
-            .over([*series_year, "period_type", "fiscal_quarter"])
-            .alias("_slot_count")
+            pl.len().over([*series_year, "period_type", slot_q]).alias("_slot_count")
         )
         .group_by(series_year)
         .agg(
@@ -952,63 +964,33 @@ def _derive_historical_quarter_revisions(ni_facts: pl.DataFrame) -> pl.DataFrame
         .select(series_year)
     )
 
-    if not flagged_groups.is_empty():
-        multi = clean.join(
-            flagged_groups, on=series_year, how="semi", nulls_equal=True
-        ).with_columns(
-            pl.col("effective_available_at")
-            .rank("dense")
-            .over(series_year)
-            .cast(pl.Int32)
-            .alias("_avail_rank")
-        )
-        multi = multi.with_columns(
-            pl.col("_avail_rank").max().over(series_year).alias("_max_rank")
-        )
-        max_rank_val = multi["_max_rank"].max()
-        max_rank = int(max_rank_val) if isinstance(max_rank_val, int) else 0
-        for rank in range(1, max_rank):
-            sub = multi.filter(
-                (pl.col("_max_rank") > rank) & (pl.col("_avail_rank") <= rank)
-            ).drop("_avail_rank", "_max_rank")
-            if not sub.is_empty():
-                snapshots.append(derive_quarters(sub))
-
-    snapshots.append(derive_quarters(clean))
-
-    return (
-        pl.concat(snapshots, how="vertical")
-        .filter(
-            (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
-            & pl.col("value").is_not_null()
-            & pl.col("value").is_finite()
-            & pl.col("effective_available_at").is_not_null()
-        )
-        .sort(REVISION_ORDER, maintain_order=True)
-        .unique(subset=[*PERIOD, *REVISION_ORDER], keep="last")
-        .sort(REVISION_ORDER, maintain_order=True)
+    unflagged = (
+        clean
+        if flagged_groups.is_empty()
+        else clean.join(flagged_groups, on=series_year, how="anti", nulls_equal=True)
     )
-
-
-def _compute_consecutive_loss_quarters(
-    visible_facts: pl.DataFrame,
-    frame: pl.DataFrame,
-) -> pl.DataFrame:
-    """Count consecutive discrete-quarter net losses up to ``t`` without future lookahead."""
-    if frame.is_empty():
-        return frame.with_columns(
-            pl.lit(None, dtype=pl.Float64).alias("consecutive_loss_quarters")
+    if not unflagged.is_empty():
+        single_ni = (
+            derive_quarters(unflagged)
+            .filter(
+                (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
+                & pl.col("value").is_not_null()
+                & pl.col("value").is_finite()
+                & pl.col("effective_available_at").is_not_null()
+            )
+            .sort(REVISION_ORDER)
+            .unique(
+                subset=[
+                    "issuer_id",
+                    "statement_scope",
+                    "fiscal_year",
+                    "fiscal_quarter",
+                ],
+                keep="last",
+                maintain_order=True,
+            )
         )
-    ni_facts = visible_facts.filter(METRIC == EARNINGS).select(
-        pl.col(name).cast(dtype)
-        if name in visible_facts.columns
-        else pl.lit(None, dtype=dtype).alias(name)
-        for name, dtype in FACT_SCHEMA.items()
-    )
-    ni_revisions: dict[tuple[str, str, int], list[tuple[float, date]]] = {}
-    if not ni_facts.is_empty():
-        discrete_ni = _derive_historical_quarter_revisions(ni_facts)
-        for row in discrete_ni.select(
+        for row in single_ni.select(
             "issuer_id",
             "statement_scope",
             "fiscal_year",
@@ -1026,9 +1008,138 @@ def _compute_consecutive_loss_quarters(
             if not math.isfinite(val):
                 continue
             q_idx = int(fy) * 4 + int(fq)
-            ni_revisions.setdefault(
-                (str(row["issuer_id"]), str(row["statement_scope"]), q_idx), []
-            ).append((val, avail))
+            revisions[(str(row["issuer_id"]), str(row["statement_scope"]), q_idx)] = [
+                (val, avail)
+            ]
+
+    if flagged_groups.is_empty():
+        return revisions
+
+    multi = clean.join(
+        flagged_groups, on=series_year, how="semi", nulls_equal=True
+    ).with_columns(
+        pl.col("effective_available_at")
+        .rank("dense")
+        .over(series_year)
+        .cast(pl.Int32)
+        .alias("_avail_rank")
+    )
+    multi = multi.with_columns(
+        pl.col("_avail_rank").max().over(series_year).alias("_max_rank")
+    )
+    max_rank_val = multi["_max_rank"].max()
+    max_rank = int(max_rank_val) if isinstance(max_rank_val, int) else 0
+
+    group_active_quarters: dict[tuple[str, str, date], set[int]] = {}
+    last_state: dict[tuple[str, str, int], float | None] = {}
+
+    for rank in range(1, max_rank + 1):
+        cutoff_df = (
+            multi.filter(pl.col("_avail_rank") == rank)
+            .group_by(series_year)
+            .agg(pl.col("effective_available_at").first().alias("_snapshot_as_of"))
+        )
+        if cutoff_df.is_empty():
+            continue
+        cutoffs: dict[tuple[str, str, date], date] = {}
+        for c_row in cutoff_df.iter_rows(named=True):
+            fy_start = c_row["fiscal_year_start_date"]
+            snap_dt = c_row["_snapshot_as_of"]
+            if fy_start is not None and snap_dt is not None:
+                cutoffs[
+                    (str(c_row["issuer_id"]), str(c_row["statement_scope"]), fy_start)
+                ] = snap_dt
+
+        sub = multi.filter(
+            (pl.col("_max_rank") >= rank) & (pl.col("_avail_rank") <= rank)
+        ).drop("_avail_rank", "_max_rank")
+        derived = (
+            derive_quarters(sub)
+            .filter(
+                (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
+                & pl.col("effective_available_at").is_not_null()
+            )
+            .sort(REVISION_ORDER)
+            .unique(
+                subset=[
+                    "issuer_id",
+                    "statement_scope",
+                    "fiscal_year_start_date",
+                    "fiscal_year",
+                    "fiscal_quarter",
+                ],
+                keep="last",
+                maintain_order=True,
+            )
+        )
+
+        emitted: dict[tuple[str, str, date], dict[int, tuple[float | None, date]]] = {}
+        for row in derived.select(
+            "issuer_id",
+            "statement_scope",
+            "fiscal_year_start_date",
+            "fiscal_year",
+            "fiscal_quarter",
+            "value",
+            "effective_available_at",
+        ).iter_rows(named=True):
+            fy_start = row["fiscal_year_start_date"]
+            fy = row["fiscal_year"]
+            fq = row["fiscal_quarter"]
+            row_avail = row["effective_available_at"]
+            if fy_start is None or fy is None or fq is None or row_avail is None:
+                continue
+            gkey = (str(row["issuer_id"]), str(row["statement_scope"]), fy_start)
+            snap_dt = cutoffs.get(gkey)
+            if snap_dt is None:
+                continue
+            raw_val = row["value"]
+            val_or_none: float | None = None
+            if raw_val is not None:
+                fval = float(raw_val)
+                if math.isfinite(fval):
+                    val_or_none = fval
+            q_idx = int(fy) * 4 + int(fq)
+            eff_avail = row_avail if row_avail >= snap_dt else snap_dt
+            emitted.setdefault(gkey, {})[q_idx] = (val_or_none, eff_avail)
+
+        for gkey, snap_dt in cutoffs.items():
+            iss, scope, _ = gkey
+            prev_qs = group_active_quarters.setdefault(gkey, set())
+            cur_map = emitted.get(gkey, {})
+            for q_idx in sorted(prev_qs | cur_map.keys()):
+                qkey = (iss, scope, q_idx)
+                new_val, eff_avail = cur_map.get(q_idx, (None, snap_dt))
+                if qkey not in last_state:
+                    if new_val is not None:
+                        revisions.setdefault(qkey, []).append((new_val, eff_avail))
+                        last_state[qkey] = new_val
+                        prev_qs.add(q_idx)
+                elif new_val != last_state[qkey]:
+                    revisions.setdefault(qkey, []).append((new_val, eff_avail))
+                    last_state[qkey] = new_val
+                    if new_val is not None:
+                        prev_qs.add(q_idx)
+
+    return revisions
+
+
+def _compute_consecutive_loss_quarters(
+    visible_facts: pl.DataFrame,
+    frame: pl.DataFrame,
+) -> pl.DataFrame:
+    """Count consecutive discrete-quarter net losses up to ``t`` without future lookahead."""
+    if frame.is_empty():
+        return frame.with_columns(
+            pl.lit(None, dtype=pl.Float64).alias("consecutive_loss_quarters")
+        )
+    ni_facts = visible_facts.filter(METRIC == EARNINGS).select(
+        pl.col(name).cast(dtype)
+        if name in visible_facts.columns
+        else pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in FACT_SCHEMA.items()
+    )
+    ni_revisions = _build_ni_revisions(ni_facts) if not ni_facts.is_empty() else {}
 
     streaks: list[float | None] = []
     for row in frame.select(
@@ -1041,10 +1152,12 @@ def _compute_consecutive_loss_quarters(
         "_period_available_at",
     ).iter_rows(named=True):
         a_t = row["_period_available_at"]
+        fy = row["fiscal_year"]
         fq = row["fiscal_quarter"]
         if (
             row["accounting_regime"] != "CORPORATE"
             or row["period_type"] != "QUARTER"
+            or fy is None
             or fq is None
             or a_t is None
         ):
@@ -1052,7 +1165,7 @@ def _compute_consecutive_loss_quarters(
             continue
         iss = str(row["issuer_id"])
         scope = str(row["statement_scope"])
-        q_idx = int(row["fiscal_year"]) * 4 + int(fq)
+        q_idx = int(fy) * 4 + int(fq)
         cur_val = _latest_visible_ni(ni_revisions.get((iss, scope, q_idx), ()), a_t)
         if cur_val is None:
             streaks.append(None)
