@@ -43,6 +43,7 @@ from sklearn.metrics import (  # type: ignore[import-untyped]
     precision_recall_curve,
     roc_auc_score,
 )
+from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
 from finintel.exceptions import ContractViolationError
 from finintel.ml.mrm_tt99 import (
     evaluate_tt99_gate_from_psi_report,
@@ -98,6 +99,14 @@ ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS: dict[str, int] = {
     # distress signal. Ablation candidate only; its value as a distress
     # feature is what the ablation must measure, not assume.
     "is_filed_late": 1,
+    # T5.1: Shumway (2001) / Campbell et al. (2008) PIT market & VN liquidity
+    # signals (ablation candidates only — NOT added to BASE_FEATURES /
+    # SECTOR_ADJUSTED_FEATURES until paired cluster bootstrap gate passes).
+    "excess_return_12m": -1,
+    "idiosyncratic_volatility_1y": 1,
+    "drawdown_from_52w_high": 1,
+    "zero_volume_day_ratio_6m": 1,
+    "relative_market_cap_pct": 0,
 }
 BASE_FEATURES: tuple[str, ...] = tuple(
     sorted((NEGATIVE | POSITIVE | UNCONSTRAINED) - set(SECTOR_RAW_TO_Z.values()))
@@ -142,13 +151,13 @@ DELTA_4Q_ABLATION_FEATURES: tuple[str, ...] = (
     "delta_liabilities_to_assets_4q",
     "delta_current_ratio_4q",
 )
-# Shumway (2001) hypothesis: market variables — distance-to-default,
-# idiosyncratic volatility, naive EDF — dominate accounting ratios. This
-# is the already-evaluated Merton hybrid set, so the eval script reuses
-# the walk_forward_merton_ablation result instead of re-running the
-# identical evaluation. PLAN_05 adds five more market variables to this
-# set later; they are NOT members now.
-SHUMWAY_MARKET_ABLATION_FEATURES: tuple[str, ...] = MERTON_ABLATION_FEATURES
+# Shumway (2001) / Campbell et al. (2008) hypothesis (T5.1): market & VN
+# liquidity variables — Merton hybrid (3) + 5 PIT market/liquidity signals —
+# augment the 23 accounting ratios (31 features total; ablation candidate only).
+SHUMWAY_MARKET_ABLATION_FEATURES: tuple[str, ...] = (
+    *MERTON_ABLATION_FEATURES,
+    *MARKET_SIGNAL_FEATURES,
+)
 PARSIMONIOUS_VN_CORE_FEATURES: tuple[str, ...] = (
     # Parsimonious VN-core hypothesis: a 10-feature core carries the base
     # model's signal without the sector-z duplicates and the more exotic
