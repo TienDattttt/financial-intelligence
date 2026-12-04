@@ -7185,3 +7185,250 @@ def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year
         assert p_diag["bss_sld_em"] == pytest.approx(
             met_sld_p["brier_skill_score"], abs=1e-12
         )
+
+
+def test_has_observed_feature_medians_handles_boolean_numeric_null_and_rejects_strings() -> (
+    None
+):
+    """Pre-T3.6 hotfix: _has_observed_feature_medians supports Boolean & numeric dtypes,
+    returns False for all-null / non-finite / pl.Null / missing / empty inputs, and fails
+    closed with ContractViolationError on string or other non-numeric/non-boolean dtypes."""
+    from decimal import Decimal
+
+    from finintel.ml.supervised.train import _has_observed_feature_medians
+
+    # 1. pl.Boolean mixed (True, False, None) -> True
+    bool_mixed = pl.DataFrame(
+        {"is_filed_late": pl.Series([True, False, None], dtype=pl.Boolean)}
+    )
+    assert _has_observed_feature_medians(bool_mixed, ("is_filed_late",)) is True
+
+    # 2. pl.Boolean all-False and all-True -> True
+    bool_all_false = pl.DataFrame(
+        {"is_filed_late": pl.Series([False, False], dtype=pl.Boolean)}
+    )
+    bool_all_true = pl.DataFrame(
+        {"is_filed_late": pl.Series([True, True], dtype=pl.Boolean)}
+    )
+    assert _has_observed_feature_medians(bool_all_false, ("is_filed_late",)) is True
+    assert _has_observed_feature_medians(bool_all_true, ("is_filed_late",)) is True
+
+    # 3. pl.Boolean all-None -> False
+    bool_all_none = pl.DataFrame(
+        {"is_filed_late": pl.Series([None, None], dtype=pl.Boolean)}
+    )
+    assert _has_observed_feature_medians(bool_all_none, ("is_filed_late",)) is False
+
+    # 4. pl.Null column -> False
+    null_col = pl.DataFrame({"x": pl.Series([None, None], dtype=pl.Null)})
+    assert _has_observed_feature_medians(null_col, ("x",)) is False
+
+    # 5. pl.String (including numeric strings like "1.0") and non-numeric dtypes -> fail closed
+    for bad_frame in (
+        pl.DataFrame({"x": pl.Series(["1.0", "2.5"], dtype=pl.String)}),
+        pl.DataFrame({"x": pl.Series(["true", "false"], dtype=pl.String)}),
+        pl.DataFrame({"x": pl.Series([date(2022, 3, 31)], dtype=pl.Date)}),
+    ):
+        with pytest.raises(
+            ContractViolationError,
+            match=r"Feature column 'x' must be numeric or boolean",
+        ):
+            _has_observed_feature_medians(bad_frame, ("x",))
+
+    # 6. Numeric Float64 with only NaN / +inf / -inf / None -> False; >= 1 finite -> True
+    non_finite_only = pl.DataFrame(
+        {
+            "x": pl.Series(
+                [float("nan"), float("inf"), float("-inf"), None],
+                dtype=pl.Float64,
+            )
+        }
+    )
+    assert _has_observed_feature_medians(non_finite_only, ("x",)) is False
+
+    with_one_finite = pl.DataFrame(
+        {
+            "x": pl.Series(
+                [float("nan"), float("inf"), float("-inf"), None, 0.0],
+                dtype=pl.Float64,
+            )
+        }
+    )
+    assert _has_observed_feature_medians(with_one_finite, ("x",)) is True
+
+    # 7. Int*, UInt*, and Decimal dtypes
+    numeric_types_ok = pl.DataFrame(
+        {
+            "i": pl.Series([None, -3], dtype=pl.Int64),
+            "u": pl.Series([None, 2], dtype=pl.UInt16),
+            "d": pl.Series([None, Decimal("1.25")], dtype=pl.Decimal(10, 2)),
+            "b": pl.Series([None, False], dtype=pl.Boolean),
+        }
+    )
+    assert _has_observed_feature_medians(numeric_types_ok, ("i", "u", "d", "b")) is True
+
+    decimal_all_null = pl.DataFrame(
+        {"d": pl.Series([None, None], dtype=pl.Decimal(10, 2))}
+    )
+    assert _has_observed_feature_medians(decimal_all_null, ("d",)) is False
+
+    # 8. Multi-feature tuple fails when any single feature lacks observed finite values
+    mixed_multi = pl.DataFrame(
+        {
+            "ok_bool": pl.Series([True, False], dtype=pl.Boolean),
+            "bad_float": pl.Series([float("nan"), float("inf")], dtype=pl.Float64),
+            "null_bool": pl.Series([None, None], dtype=pl.Boolean),
+        }
+    )
+    assert (
+        _has_observed_feature_medians(mixed_multi, ("ok_bool", "bad_float")) is False
+    )
+    assert (
+        _has_observed_feature_medians(mixed_multi, ("ok_bool", "null_bool")) is False
+    )
+
+    # 9. Missing column and empty frame -> False
+    assert (
+        _has_observed_feature_medians(bool_mixed, ("is_filed_late", "missing_col"))
+        is False
+    )
+    empty_frame = pl.DataFrame(
+        schema={"roa": pl.Float64, "is_filed_late": pl.Boolean}
+    )
+    assert (
+        _has_observed_feature_medians(empty_frame, ("roa", "is_filed_late")) is False
+    )
+
+
+def test_is_filed_late_ablation_trains_and_scores_with_boolean_feature_end_to_end() -> (
+    None
+):
+    """Pre-T3.6 hotfix E2E: train_distress_model(..., features=IS_FILED_LATE_ABLATION_FEATURES)
+    and score_distress_model(...) succeed cleanly on a synthetic PIT panel whose is_filed_late
+    column has genuine pl.Boolean dtype containing True, False, and None."""
+    from finintel.ml.supervised.train import (
+        IS_FILED_LATE_ABLATION_FEATURES,
+        NEGATIVE,
+        POSITIVE,
+        SECTOR_ADJUSTED_FEATURES,
+        score_distress_model,
+        train_distress_model,
+    )
+
+    quarter_ends = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+    rng = np.random.default_rng(2026)
+
+    def _build_panel(years: tuple[int, ...]) -> pl.DataFrame:
+        rows: list[dict[str, Any]] = []
+        for year in years:
+            for quarter in range(1, 5):
+                month, day = quarter_ends[quarter]
+                pend = date(year, month, day)
+                avail = pend + timedelta(days=30)
+                label_avail = pend + timedelta(days=365)
+                for idx in range(12):
+                    distressed = idx < 4
+                    row: dict[str, Any] = {
+                        "issuer_id": f"SYN{idx:02d}",
+                        "statement_scope": "CONSOLIDATED",
+                        "period_type": "QUARTER",
+                        "fiscal_year": year,
+                        "fiscal_quarter": quarter,
+                        "period_end_date": pend,
+                        "_period_available_at": avail,
+                        "label_available_at": label_avail,
+                        "accounting_regime": "CORPORATE",
+                        "taxonomy_version": "VAS_TT200_2014",
+                        "industry_level2": "MANUFACTURING" if idx % 2 == 0 else "RETAIL",
+                        "already_distressed_at_t": False,
+                        "distress_target": 1 if distressed else 0,
+                    }
+                    for feat in SECTOR_ADJUSTED_FEATURES:
+                        noise = float(rng.normal(0.0, 0.15))
+                        if feat in NEGATIVE:
+                            row[feat] = (-1.2 if distressed else 1.4) + noise
+                        elif feat in POSITIVE:
+                            row[feat] = (1.5 if distressed else 0.2) + noise
+                        else:
+                            row[feat] = 0.5 + noise
+                    if idx % 4 == 0:
+                        late_val: bool | None = None
+                    elif distressed:
+                        late_val = True
+                    else:
+                        late_val = idx == 5
+                    row["is_filed_late"] = late_val
+                    rows.append(row)
+        return pl.DataFrame(rows).with_columns(
+            pl.col("is_filed_late").cast(pl.Boolean),
+            pl.col("distress_target").cast(pl.Int8),
+        )
+
+    train_df = _build_panel((2018, 2019, 2020, 2021))
+    score_df = _build_panel((2023,)).filter(pl.col("fiscal_quarter") <= 2)
+
+    assert train_df.schema["is_filed_late"] == pl.Boolean
+    assert score_df.schema["is_filed_late"] == pl.Boolean
+    assert {True, False, None} <= set(train_df["is_filed_late"].to_list())
+    assert {True, False, None} <= set(score_df["is_filed_late"].to_list())
+
+    trained = train_distress_model(
+        train_df,
+        validation=None,
+        features=IS_FILED_LATE_ABLATION_FEATURES,
+        min_unique_positive_issuers=3,
+    )
+    assert trained.preprocessor.features == IS_FILED_LATE_ABLATION_FEATURES
+    assert "is_filed_late" in trained.features
+    assert "is_filed_late_missing" in trained.features
+    assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert (
+        trained.temporal_validation_windows["early_stopping_mode"]
+        == "PURGED_TEMPORAL_EARLY_STOPPING"
+    )
+    stop_dates = trained.temporal_validation_windows["early_stopping"]
+    stop_avail = trained.temporal_validation_windows[
+        "early_stopping_labels_available_at"
+    ]
+    cal_dates = trained.temporal_validation_windows["calibration"]
+    assert isinstance(stop_dates, list) and len(stop_dates) > 0
+    assert isinstance(stop_avail, list) and len(stop_avail) > 0
+    assert isinstance(cal_dates, list) and len(cal_dates) > 0
+    assert max(stop_avail) <= min(cal_dates)
+
+    scored = score_distress_model(trained, score_df)
+    assert scored.height == score_df.height
+    probs = scored["calibrated_distress_prob"].to_numpy()
+    margins = scored["distress_risk_score"].to_numpy()
+    assert np.all(np.isfinite(probs))
+    assert np.all((probs > 0.0) & (probs < 1.0))
+    assert np.all(np.isfinite(margins))
+    assert scored["risk_tier"].null_count() == 0
+    assert set(scored["risk_tier"].to_list()) <= {"R1", "R2", "R3", "R4", "R5"}
+
+    # All-None pl.Boolean in early training quarters (2018-Q1..Q2) must be skipped by
+    # _select_valid_stopping_folds without crashing and still fit cleanly on later folds.
+    early_null_bool_train = train_df.with_columns(
+        pl.when((pl.col("fiscal_year") == 2018) & (pl.col("fiscal_quarter") <= 2))
+        .then(pl.lit(None, dtype=pl.Boolean))
+        .otherwise(pl.col("is_filed_late"))
+        .alias("is_filed_late")
+    )
+    assert early_null_bool_train.schema["is_filed_late"] == pl.Boolean
+    trained_skip = train_distress_model(
+        early_null_bool_train,
+        validation=None,
+        features=IS_FILED_LATE_ABLATION_FEATURES,
+        min_unique_positive_issuers=3,
+    )
+    assert trained_skip.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert (
+        trained_skip.temporal_validation_windows["early_stopping_mode"]
+        == "PURGED_TEMPORAL_EARLY_STOPPING"
+    )
+    skip_stop_dates = trained_skip.temporal_validation_windows["early_stopping"]
+    assert isinstance(skip_stop_dates, list) and len(skip_stop_dates) > 0
+    assert min(skip_stop_dates) > min(stop_dates)
+    scored_skip = score_distress_model(trained_skip, score_df)
+    assert scored_skip.height == score_df.height
+    assert np.all(np.isfinite(scored_skip["calibrated_distress_prob"].to_numpy()))

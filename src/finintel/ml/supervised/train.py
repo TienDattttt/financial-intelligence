@@ -1018,17 +1018,26 @@ def _has_observed_feature_medians(
 ) -> bool:
     """Return True only when every feature has at least one finite observed value.
 
-    Mirrors the ``CrossSectionalPreprocessor.fit`` requirement that every feature
-    median is observed (``unsupervised.py`` raises ``InsufficientModelData`` when
-    any median is ``None``). A frame whose training rows are all null for even
-    one feature can never be fitted, so it is not a valid stopping fold.
+    Mirrors ``CrossSectionalPreprocessor.fit`` / ``_clean`` (which casts numeric
+    and ``pl.Boolean`` features to ``pl.Float64`` before checking ``is_finite``,
+    raising ``InsufficientModelData`` when any median is ``None``) and fails
+    closed on non-numeric, non-boolean dtypes (matching ``_extract_feature_float64``).
+    A frame whose training rows lack finite observed values for even one feature
+    can never be fitted, so it is not a valid stopping fold.
     """
     if frame.is_empty():
         return False
     for name in features:
         if name not in frame.columns:
             return False
-        if frame.filter(pl.col(name).is_finite()).height == 0:
+        dtype = frame.schema[name]
+        if dtype == pl.Null:
+            return False
+        if not (dtype.is_numeric() or dtype == pl.Boolean):
+            raise ContractViolationError(
+                f"Feature column {name!r} must be numeric or boolean, got {dtype}."
+            )
+        if frame.filter(pl.col(name).cast(pl.Float64).is_finite()).height == 0:
             return False
     return True
 
