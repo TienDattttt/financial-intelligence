@@ -192,6 +192,7 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
         BEAVER_INSOLVENCY_ABLATION_FEATURES,
         DELTA_4Q_ABLATION_FEATURES,
         DISCLOSURE_LEADING_ABLATION_FEATURES,
+        FORENSIC_PROXY_ABLATION_FEATURES,
         IS_FILED_LATE_ABLATION_FEATURES,
         MERTON_ABLATION_FEATURES,
         NEGATIVE,
@@ -214,6 +215,7 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
         "DELTA_4Q": DELTA_4Q_ABLATION_FEATURES,
         "SHUMWAY_MARKET": SHUMWAY_MARKET_ABLATION_FEATURES,
         "DISCLOSURE_LEADING": DISCLOSURE_LEADING_ABLATION_FEATURES,
+        "FORENSIC_PROXIES": FORENSIC_PROXY_ABLATION_FEATURES,
         "PARSIMONIOUS_VN_CORE": PARSIMONIOUS_VN_CORE_FEATURES,
         "IS_FILED_LATE": IS_FILED_LATE_ABLATION_FEATURES,
     }
@@ -271,6 +273,29 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
     )
     for feat in DISCLOSURE_SIGNAL_FEATURES:
         assert disclosure_cmap[feat] == 1
+        assert feat not in BASE_FEATURES
+        assert feat not in SECTOR_ADJUSTED_FEATURES
+    # T5.3: Forensic proxy branch expands the 23-feature base with 2 strictly
+    # PIT forensic accounting features (25 features total, both monotone +1),
+    # while keeping BASE_FEATURES / SECTOR_ADJUSTED_FEATURES untouched at 23.
+    from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
+
+    assert FORENSIC_PROXY_ABLATION_FEATURES == (
+        *SECTOR_ADJUSTED_FEATURES,
+        *FORENSIC_PROXY_FEATURES,
+    )
+    assert len(FORENSIC_PROXY_ABLATION_FEATURES) == 25
+    assert len(BASE_FEATURES) == 23
+    assert len(SECTOR_ADJUSTED_FEATURES) == 23
+    forensic_cmap = dict(
+        zip(
+            FORENSIC_PROXY_ABLATION_FEATURES,
+            _constraints(FORENSIC_PROXY_ABLATION_FEATURES),
+            strict=True,
+        )
+    )
+    for feat in FORENSIC_PROXY_FEATURES:
+        assert forensic_cmap[feat] == 1
         assert feat not in BASE_FEATURES
         assert feat not in SECTOR_ADJUSTED_FEATURES
     # The parsimonious core is a strict subset of the 23-feature base.

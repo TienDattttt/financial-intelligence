@@ -75,6 +75,7 @@ from finintel.ml.supervised.train import (
     BEAVER_INSOLVENCY_ABLATION_FEATURES,
     DELTA_4Q_ABLATION_FEATURES,
     DISCLOSURE_LEADING_ABLATION_FEATURES,
+    FORENSIC_PROXY_ABLATION_FEATURES,
     IS_FILED_LATE_ABLATION_FEATURES,
     MERTON_ABLATION_FEATURES,
     MODEL_VERSION,
@@ -2617,7 +2618,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
                 "---",
                 "",
-                f"## 9. T2.5 / T5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / DISCLOSURE-LEADING / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`{t25_span}`)",
+                f"## 9. T2.5 / T5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / DISCLOSURE-LEADING / FORENSIC-PROXIES / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`{t25_span}`)",
                 "",
                 "Each branch runs the identical strict `EXACT_FILING` expanding Walk-Forward on its feature list; the paired ΔPR-AUC (XGBoost) vs the base 23-feature run is an issuer-clustered bootstrap 95% CI on the pooled OOS rows both runs share. PLAN_03 gate: the CI excludes 0.",
                 "",
@@ -3544,12 +3545,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Shumway market branch runs its own 31-feature evaluation
     # (MERTON_ABLATION_FEATURES + 5 PIT market/VN liquidity signals).
     logger.info(
-        "Running T2.5/T5.1 ablation branches (Beaver / Delta-4Q / Parsimonious-VN-Core / is_filed_late / Shumway-31) Walk-Forward 2021..2025..."
+        "Running T2.5/T5 ablation branches (Beaver / Delta-4Q / Forensic-Proxies / Parsimonious-VN-Core / is_filed_late / Shumway-31) Walk-Forward 2021..2025..."
     )
     wf_t25_ablations: dict[str, dict[str, Any]] = {}
     for branch_label, branch_features in (
         ("beaver_insolvency", BEAVER_INSOLVENCY_ABLATION_FEATURES),
         ("delta_4q", DELTA_4Q_ABLATION_FEATURES),
+        ("forensic_proxies", FORENSIC_PROXY_ABLATION_FEATURES),
         ("parsimonious_vn_core", PARSIMONIOUS_VN_CORE_FEATURES),
         ("is_filed_late", IS_FILED_LATE_ABLATION_FEATURES),
     ):
@@ -3664,6 +3666,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ablation_features_map: dict[str, tuple[str, ...]] = {
         "beaver_insolvency": BEAVER_INSOLVENCY_ABLATION_FEATURES,
         "delta_4q": DELTA_4Q_ABLATION_FEATURES,
+        "forensic_proxies": FORENSIC_PROXY_ABLATION_FEATURES,
         "parsimonious_vn_core": PARSIMONIOUS_VN_CORE_FEATURES,
         "is_filed_late": IS_FILED_LATE_ABLATION_FEATURES,
         "shumway_market": SHUMWAY_MARKET_ABLATION_FEATURES,
