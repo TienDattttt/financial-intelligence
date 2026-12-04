@@ -2239,3 +2239,281 @@ def test_render_report_markdown_degenerate_inputs_gfm_pipes_sec14_escaping_and_2
     assert "## 15." not in md_degen
 
 
+def test_extension_ports_preservation_fresh_and_existing_catalogs() -> None:
+    """T3.6 Hotfix #2 (B-03): preserve core + pre-existing optional extension ports only."""
+    import duckdb
+
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.storage.ducklake_store import EXTENSION_PORT_CATALOG_TABLES
+
+    assert {
+        "regulatory_events",
+        "market_prices",
+        "corporate_bond_signals",
+        "fx_debt_exposure",
+    } <= set(EXTENSION_PORT_CATALOG_TABLES)
+
+    # 1. Fresh/sandbox catalog with only core ports (+ non-extension tables) PASSES
+    #    and does NOT falsely demand absent V3 bond/FX tables.
+    fresh_pre = {"issuers", "_snapshot_audit", "regulatory_events", "market_prices"}
+    fresh_expected = eval_mod._expected_extension_ports_after_publish(fresh_pre)
+    assert fresh_expected == frozenset({"regulatory_events", "market_prices"})
+    eval_mod._verify_preserved_extension_ports(
+        fresh_pre,
+        {"issuers", "financial_facts", "regulatory_events", "market_prices"},
+    )
+
+    # 2. Production catalog with V3 optional bond/FX ports requires ALL pre-existing
+    #    optional ports to survive publish_snapshot (B-03 invariant 100% preserved).
+    prod_pre = {
+        "issuers",
+        "regulatory_events",
+        "market_prices",
+        "corporate_bond_signals",
+        "fx_debt_exposure",
+    }
+    prod_expected = eval_mod._expected_extension_ports_after_publish(prod_pre)
+    assert prod_expected == frozenset(
+        {
+            "regulatory_events",
+            "market_prices",
+            "corporate_bond_signals",
+            "fx_debt_exposure",
+        }
+    )
+    eval_mod._verify_preserved_extension_ports(prod_pre, set(prod_pre))
+
+    with pytest.raises(ContractViolationError, match="corporate_bond_signals") as exc_bond:
+        eval_mod._verify_preserved_extension_ports(
+            prod_pre,
+            {"issuers", "regulatory_events", "market_prices", "fx_debt_exposure"},
+        )
+    assert "fx_debt_exposure" not in str(exc_bond.value)
+
+    with pytest.raises(ContractViolationError, match="fx_debt_exposure"):
+        eval_mod._verify_preserved_extension_ports(
+            prod_pre,
+            {"issuers", "regulatory_events", "market_prices", "corporate_bond_signals"},
+        )
+
+    # Partial optional port catalog: only the pre-existing optional port is required.
+    partial_pre = {"regulatory_events", "market_prices", "corporate_bond_signals"}
+    assert eval_mod._expected_extension_ports_after_publish(partial_pre) == frozenset(
+        {"regulatory_events", "market_prices", "corporate_bond_signals"}
+    )
+    eval_mod._verify_preserved_extension_ports(partial_pre, set(partial_pre))
+    with pytest.raises(ContractViolationError, match="corporate_bond_signals"):
+        eval_mod._verify_preserved_extension_ports(
+            partial_pre,
+            {"regulatory_events", "market_prices"},
+        )
+
+    # 3. Missing core port(s) post-publish MUST fail closed even when absent pre-publish.
+    with pytest.raises(ContractViolationError, match="regulatory_events"):
+        eval_mod._verify_preserved_extension_ports(set(), {"market_prices"})
+    with pytest.raises(ContractViolationError, match="market_prices"):
+        eval_mod._verify_preserved_extension_ports(set(), {"regulatory_events"})
+    with pytest.raises(ContractViolationError) as exc_both:
+        eval_mod._verify_preserved_extension_ports(set(), set())
+    assert "market_prices" in str(exc_both.value)
+    assert "regulatory_events" in str(exc_both.value)
+
+    # 4. Non-extension table dropped post-publish does not trigger extension-port error.
+    eval_mod._verify_preserved_extension_ports(
+        {"regulatory_events", "market_prices", "ephemeral_staging"},
+        {"regulatory_events", "market_prices"},
+    )
+
+    # 5. Real DuckDB catalog inspection via _list_ducklake_main_tables.
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE regulatory_events (id INTEGER);")
+        con.execute("CREATE TABLE market_prices (id INTEGER);")
+        fresh_dl = eval_mod._list_ducklake_main_tables(con, "memory")
+        assert fresh_dl == {"regulatory_events", "market_prices"}
+        eval_mod._verify_preserved_extension_ports(fresh_dl, fresh_dl)
+
+        con.execute("CREATE TABLE corporate_bond_signals (id INTEGER);")
+        pre_dl = eval_mod._list_ducklake_main_tables(con, "memory")
+        assert pre_dl == {
+            "regulatory_events",
+            "market_prices",
+            "corporate_bond_signals",
+        }
+        con.execute("DROP TABLE corporate_bond_signals;")
+        post_dl = eval_mod._list_ducklake_main_tables(con, "memory")
+        with pytest.raises(ContractViolationError, match="corporate_bond_signals"):
+            eval_mod._verify_preserved_extension_ports(pre_dl, post_dl)
+    finally:
+        con.close()
+
+
+def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
+    """T3.6 Hotfix #2: verify publish helper wiring & dead-frame gc.collect() hygiene."""
+    import ast
+    import inspect
+    import textwrap
+
+    import scripts.run_ml_eval_685 as eval_mod
+
+    def _find_name_calls(node: ast.AST, func_name: str) -> list[ast.Call]:
+        return [
+            call
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == func_name
+        ]
+
+    def _find_attr_calls(node: ast.AST, attr_name: str) -> list[ast.Call]:
+        return [
+            call
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == attr_name
+        ]
+
+    def _find_gc_collect_calls(node: ast.AST) -> list[ast.Call]:
+        return [
+            call
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "gc"
+            and call.func.attr == "collect"
+        ]
+
+    def _deleted_names_in_range(
+        node: ast.AST, *, after_line: int, before_line: int
+    ) -> dict[str, int]:
+        deleted: dict[str, int] = {}
+        for stmt in ast.walk(node):
+            if isinstance(stmt, ast.Delete) and after_line < stmt.lineno < before_line:
+                for target in stmt.targets:
+                    for sub in ast.walk(target):
+                        if isinstance(sub, ast.Name):
+                            deleted[sub.id] = stmt.lineno
+        return deleted
+
+    def _loaded_names_after(node: ast.AST, *, after_line: int) -> set[str]:
+        return {
+            sub.id
+            for sub in ast.walk(node)
+            if isinstance(sub, ast.Name)
+            and isinstance(sub.ctx, ast.Load)
+            and sub.lineno > after_line
+        }
+
+    # --- 1. publish_production_685_snapshot ---
+    pub_src = inspect.getsource(eval_mod.publish_production_685_snapshot)
+    pub_ast = ast.parse(textwrap.dedent(pub_src))
+
+    # Must NOT subtract raw EXTENSION_PORT_CATALOG_TABLES - ... inside publish function.
+    raw_sub = [
+        node
+        for node in ast.walk(pub_ast)
+        if isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Sub)
+        and isinstance(node.left, ast.Name)
+        and node.left.id == "EXTENSION_PORT_CATALOG_TABLES"
+    ]
+    assert raw_sub == []
+    assert "EXTENSION_PORT_CATALOG_TABLES - dl_tables" not in pub_src
+
+    publish_snap_calls = _find_attr_calls(pub_ast, "publish_snapshot")
+    assert len(publish_snap_calls) == 1
+    pub_snap_line = publish_snap_calls[0].lineno
+
+    list_table_calls = _find_name_calls(pub_ast, "_list_ducklake_main_tables")
+    assert any(c.lineno < pub_snap_line for c in list_table_calls)
+    assert any(c.lineno > pub_snap_line for c in list_table_calls)
+
+    verify_calls = _find_name_calls(pub_ast, "_verify_preserved_extension_ports")
+    assert len(verify_calls) == 1
+    assert verify_calls[0].lineno > pub_snap_line
+
+    audit_calls = _find_name_calls(pub_ast, "run_blocking_publish_audits")
+    latest_calls = _find_name_calls(pub_ast, "build_latest_facts_table")
+    assert len(audit_calls) == 1 and len(latest_calls) == 1
+    audit_line = audit_calls[0].lineno
+    latest_line = latest_calls[0].lineno
+
+    required_pub_freed = {
+        "periods",
+        "ratios_calc",
+        "ratios_rich",
+        "classical_as_of",
+        "eligible_quarters",
+        "eligible_with_z",
+        "eligible",
+        "unsupervised_out",
+        "supervised_out",
+        "shap_out",
+        "supervised_join",
+        "classical_flagged",
+        "bundle",
+    }
+    pub_deleted = _deleted_names_in_range(
+        pub_ast, after_line=audit_line, before_line=latest_line
+    )
+    assert required_pub_freed <= set(pub_deleted)
+    max_pub_del_line = max(pub_deleted[name] for name in required_pub_freed)
+    pub_gc_lines = [c.lineno for c in _find_gc_collect_calls(pub_ast)]
+    assert any(max_pub_del_line <= line < latest_line for line in pub_gc_lines)
+    # None of the freed dead frames may be loaded after build_latest_facts_table.
+    assert (set(pub_deleted) & _loaded_names_after(pub_ast, after_line=latest_line)) == set()
+
+    # --- 2. main() ---
+    main_src = inspect.getsource(eval_mod.main)
+    main_ast = ast.parse(textwrap.dedent(main_src))
+
+    pub_call_nodes = _find_name_calls(main_ast, "publish_production_685_snapshot")
+    assert len(pub_call_nodes) == 1
+    main_pub_line = pub_call_nodes[0].lineno
+
+    gfi_calls = _find_name_calls(main_ast, "export_global_feature_importance")
+    assert len(gfi_calls) == 1
+    assert gfi_calls[0].lineno < main_pub_line
+
+    required_main_freed = {
+        "base_facts",
+        "raw_facts",
+        "qg1",
+        "periods",
+        "ratios_calc",
+        "scored_as_of",
+        "benchmarks_as_of",
+        "px_for_merton",
+        "scored_with_merton",
+        "q_all",
+        "q_exact",
+        "prod_splits_exp",
+        "prod_tr_exp",
+        "prod_splits_ex",
+        "prod_tr_ex",
+    }
+    main_deleted = _deleted_names_in_range(
+        main_ast, after_line=0, before_line=main_pub_line
+    )
+    assert required_main_freed <= set(main_deleted)
+    max_main_del_line = max(main_deleted[name] for name in required_main_freed)
+    main_gc_lines = [c.lineno for c in _find_gc_collect_calls(main_ast)]
+    assert any(max_main_del_line <= line < main_pub_line for line in main_gc_lines)
+
+    skip_if_nodes = [
+        stmt
+        for stmt in ast.walk(main_ast)
+        if isinstance(stmt, ast.If) and "skip_publish" in ast.unparse(stmt.test)
+    ]
+    assert len(skip_if_nodes) == 1
+    skip_if_end = skip_if_nodes[0].end_lineno
+    assert skip_if_end is not None
+    # None of the freed dead frames may be loaded after the publish / --skip-publish branch.
+    assert (
+        required_main_freed & _loaded_names_after(main_ast, after_line=skip_if_end)
+    ) == set()
+
+
+
