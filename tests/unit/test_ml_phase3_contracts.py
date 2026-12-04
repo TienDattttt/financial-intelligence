@@ -395,3 +395,165 @@ def test_stopping_fold_raises_when_no_valid_stopping_fold_exists() -> None:
             features=SECTOR_ADJUSTED_FEATURES,
             min_unique_positive_issuers=2,
         )
+
+
+def test_stopping_fold_filters_late_filing_outlier_without_lookahead() -> None:
+    """Ruling R16 Part 1: single late-filing outlier must not poison stop_label_cutoff or leak."""
+    from finintel.ml.supervised.train import _select_valid_stopping_folds
+
+    # 11 quarterly dates (2018-Q1..2020-Q3) with realistic Mode B maturity
+    # label_available_at = _period_available_at + 365d (= period_end_date + 410d).
+    # fold[0] (2019-06-30) normally matures 2020-08-13 <= 2020-09-30 (leaving 2020-Q3
+    # as post-maturity calibration fold), while 2019-09-30 matures 2020-11-13 > 2020-09-30.
+    # Push ONE row in 2019-06-30 +12 months late (2021-08-13 > 2020-09-30), poisoning
+    # max(label_available_at) across every later fold.
+    base = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=(),
+        n_early_dates=0,
+        n_valid_dates=11,
+    ).with_columns(
+        (pl.col("_period_available_at") + pl.duration(days=365)).alias(
+            "label_available_at"
+        )
+    )
+    poisoned = base.with_columns(
+        pl.when(
+            (pl.col("period_end_date") == date(2019, 6, 30))
+            & (pl.col("issuer_id") == "HHH")
+        )
+        .then(pl.lit(date(2021, 8, 13)))
+        .otherwise(pl.col("label_available_at"))
+        .alias("label_available_at")
+    )
+    y_train = poisoned["distress_target"].to_numpy().astype(np.int8)
+    oof_strategy, inner_folds = _build_inner_oof_folds(poisoned, y_train)
+    assert oof_strategy == "PURGED_TEMPORAL_OOF"
+
+    selected = _select_valid_stopping_folds(
+        poisoned,
+        y_train,
+        inner_folds,
+        features=SECTOR_ADJUSTED_FEATURES,
+    )
+    assert len(selected) == 1
+    _, stop_va_idx = selected[0]
+    stop_frame = poisoned[stop_va_idx.tolist()]
+    assert stop_frame["period_end_date"].unique().to_list() == [date(2019, 6, 30)]
+    # The poisoned outlier HHH on 2019-06-30 must be excluded from the stopping eval_set.
+    assert stop_frame.filter(pl.col("issuer_id") == "HHH").height == 0
+    stop_cutoff = stop_frame["label_available_at"].max()
+    assert isinstance(stop_cutoff, date)
+    later_cal_folds = [
+        (tr, va)
+        for tr, va in inner_folds
+        if poisoned[va.tolist()].filter(pl.col("period_end_date") < stop_cutoff).height
+        == 0
+    ]
+    assert len(later_cal_folds) >= 1
+    earliest_cal_date = min(
+        poisoned[va.tolist()]["period_end_date"].min() for _, va in later_cal_folds
+    )
+    assert isinstance(earliest_cal_date, date)
+    assert stop_cutoff <= earliest_cal_date
+
+    trained = train_distress_model(
+        poisoned,
+        validation=None,
+        features=SECTOR_ADJUSTED_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert trained.temporal_validation_windows["early_stop_fold_count"] == 1
+    assert trained.temporal_validation_windows["early_stopping"] == ["2019-06-30"]
+    assert trained.temporal_validation_windows["calibration_fold_count"] >= 1
+    assert (
+        trained.temporal_validation_windows["early_stopping_mode"]
+        == "PURGED_TEMPORAL_EARLY_STOPPING"
+    )
+    stop_avail = trained.temporal_validation_windows[
+        "early_stopping_labels_available_at"
+    ]
+    cal_dates = trained.temporal_validation_windows["calibration"]
+    assert isinstance(stop_avail, list) and isinstance(cal_dates, list)
+    assert max(stop_avail) <= min(cal_dates)
+    assert np.isfinite(trained.oof_calibrated_probs).all()
+
+
+def test_short_calibration_window_already_purged_oof_platt_and_standalone_fail_closed() -> None:
+    """Ruling R16 Part 2: default fit_margins stays fail-closed; already_purged_oof=True calibrates short 2Q windows."""
+    from finintel.ml.supervised.train import PLATT_MAX_SLOPE, PLATT_MIN_SLOPE
+
+    short_2q = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=(),
+        n_early_dates=0,
+        n_valid_dates=2,
+    )
+    y_short = short_2q["distress_target"].to_numpy().astype(np.int8)
+    margins = np.where(y_short == 1, 1.4, -1.6) + np.linspace(
+        -0.25, 0.25, num=y_short.size, dtype=np.float64
+    )
+
+    # Default standalone caller (already_purged_oof=False) MUST fail closed on 2Q window.
+    with pytest.raises(InsufficientModelData, match="temporal"):
+        MarginPlattCalibrator(None).fit_margins(
+            margins, y_short, temporal_frame=short_2q
+        )
+    with pytest.raises(InsufficientModelData, match="temporal"):
+        MarginPlattCalibrator(None).fit_margins(
+            margins, y_short, temporal_frame=short_2q, already_purged_oof=False
+        )
+
+    # Already-365d-purged OOF margins calibrate cleanly without redundant nested purge.
+    cal = MarginPlattCalibrator(None).fit_margins(
+        margins, y_short, temporal_frame=short_2q, already_purged_oof=True
+    )
+    assert PLATT_MIN_SLOPE <= cal.slope <= PLATT_MAX_SLOPE
+    assert np.isfinite(cal.intercept)
+    assert cal.oof_probabilities.shape == (y_short.size,)
+    assert np.isfinite(cal.oof_probabilities).all()
+    assert bool(np.all((cal.oof_probabilities > 0.0) & (cal.oof_probabilities < 1.0)))
+
+
+def test_short_history_uses_fixed_baseline_trees_without_tuning_when_purged_oof_exists() -> None:
+    """Ruling R16 Part 3: EXACT-2022-shaped short history skips Pass 1 tuning cleanly with fixed 60 trees."""
+    from finintel.ml.supervised.train import XGB_DEFAULT_N_ESTIMATORS
+
+    # 11 quarterly dates (2018-Q1..2020-Q3) with 3 leading all-null TTM quarters
+    # (2018-Q1..Q3): only 2020-Q1..Q3 folds have observed feature medians in `tr`,
+    # and 2020-Q1 + 365d = 2021-Q1 > 2020-Q3 so no stopping fold can leave a
+    # post-maturity calibration fold, while 3 valid 365d-purged OOF folds exist.
+    short_history = _make_temporal_training_frame_with_early_null_block(
+        early_null_features=("roa", "roic", "interest_coverage"),
+        n_early_dates=3,
+        n_valid_dates=8,
+    ).with_columns(
+        (pl.col("_period_available_at") + pl.duration(days=365)).alias(
+            "label_available_at"
+        )
+    )
+    result = train_distress_model(
+        short_history,
+        validation=None,
+        features=SECTOR_ADJUSTED_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    assert XGB_DEFAULT_N_ESTIMATORS == 60
+    assert result.oof_strategy == "PURGED_TEMPORAL_OOF"
+    assert result.best_n_estimators == 60
+    assert result.temporal_validation_windows["early_stop_fold_count"] == 0
+    assert result.temporal_validation_windows["early_stopping"] == []
+    assert result.temporal_validation_windows["early_stopping_labels_available_at"] == []
+    assert (
+        result.temporal_validation_windows["early_stopping_mode"]
+        == "FIXED_BASELINE_NO_TUNING"
+    )
+    cal_count = result.temporal_validation_windows["calibration_fold_count"]
+    assert isinstance(cal_count, int) and cal_count == 3
+    assert result.temporal_validation_windows["calibration"] == [
+        "2020-03-31",
+        "2020-06-30",
+        "2020-09-30",
+    ]
+    assert np.isfinite(result.oof_calibrated_probs).all()
+    assert result.oof_calibrated_probs.size > 0
+

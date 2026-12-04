@@ -2618,18 +2618,42 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     assert "tgt_r4_r5_share" in shift_psi["score_drift"]
 
     # 7. Regression guard: when earliest temporal inner block has an all-null feature
-    #    missing early YoY evidence must never enable shuffled/grouped OOF.
+    #    missing early YoY evidence must never enable shuffled/grouped OOF:
+    #    (a) when later inner blocks retain valid purged history (fiscal_year <= 2020 nulled),
+    #        Ruling R16 keeps strictly PURGED_TEMPORAL_OOF with zero lookahead;
+    #    (b) when no inner training block has observed YoY evidence (fiscal_year <= 2022 nulled),
+    #        training fails closed with InsufficientModelData (never shuffled/grouped CV).
     early_null_train = two_way["train"].with_columns(
         pl.when(pl.col("fiscal_year") <= 2020)
         .then(pl.lit(None, dtype=pl.Float64))
         .otherwise(pl.col("revenue_growth_yoy"))
         .alias("revenue_growth_yoy")
     )
+    trained_early_null = train_distress_model(
+        early_null_train,
+        validation=None,
+        features=BASE_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    assert trained_early_null.oof_strategy == "PURGED_TEMPORAL_OOF"
+    stop_avail = trained_early_null.temporal_validation_windows[
+        "early_stopping_labels_available_at"
+    ]
+    cal_dates = trained_early_null.temporal_validation_windows["calibration"]
+    assert isinstance(stop_avail, list) and isinstance(cal_dates, list)
+    assert stop_avail and cal_dates and max(stop_avail) <= min(cal_dates)
+
+    no_inner_tr_yoy_train = two_way["train"].with_columns(
+        pl.when(pl.col("fiscal_year") <= 2022)
+        .then(pl.lit(None, dtype=pl.Float64))
+        .otherwise(pl.col("revenue_growth_yoy"))
+        .alias("revenue_growth_yoy")
+    )
     from finintel.ml.unsupervised import InsufficientModelData
 
-    with pytest.raises(InsufficientModelData, match="purged temporal"):
+    with pytest.raises(InsufficientModelData, match="temporal"):
         train_distress_model(
-            early_null_train,
+            no_inner_tr_yoy_train,
             validation=None,
             features=BASE_FEATURES,
             min_unique_positive_issuers=2,
