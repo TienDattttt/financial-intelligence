@@ -857,6 +857,10 @@ def test_train_test_feature_drift_summary_23_features_and_artifact_persistence(
         "overdue_or_late_count_4q",
         "revenue_growth_yoy",
     ]
+    assert summary["features_above_threshold"] == [
+        "overdue_or_late_count_4q",
+        "revenue_growth_yoy",
+    ]
     assert summary["features"]["overdue_or_late_count_4q"]["psi"] > 0.10
     assert summary["features"]["revenue_growth_yoy"]["psi"] > 0.10
     assert summary["features"]["roa"]["psi"] < 0.01
@@ -870,14 +874,19 @@ def test_train_test_feature_drift_summary_23_features_and_artifact_persistence(
     assert nd_entry["test_missing_rate"] == pytest.approx(0.25)
     assert nd_entry["missing_rate_delta"] == pytest.approx(0.15)
 
-    # Boundary check: alert_threshold comparison is strictly greater (>), not >=.
+    # Boundary check (Ruling R11): alert_threshold comparison is strictly greater (>),
+    # while features_above_0_10 always stays anchored to PSI_MODERATE_DRIFT_THRESHOLD (0.10).
     boundary_summary = compute_train_test_feature_drift_summary(
         train_df,
         test_df,
         features=SECTOR_ADJUSTED_FEATURES,
         alert_threshold=summary["max_psi"],
     )
-    assert boundary_summary["features_above_0_10"] == []
+    assert boundary_summary["features_above_threshold"] == []
+    assert boundary_summary["features_above_0_10"] == [
+        "overdue_or_late_count_4q",
+        "revenue_growth_yoy",
+    ]
 
     # Feature deciles check (exact p00..p100 quantiles and missing rates).
     expected_decile_keys = [f"p{pct:02d}" for pct in range(0, 101, 10)]
@@ -985,6 +994,7 @@ def test_feature_deciles_and_drift_edge_cases_and_fail_closed(tmp_path: Path) ->
         edge_test,
         features=("bool_flag", "sparse_feat", "all_null_feat", "const_feat"),
     )
+    assert drift_edge["features"]["bool_flag"]["psi"] == pytest.approx(0.0)
     assert drift_edge["features"]["sparse_feat"]["psi"] is None
     assert drift_edge["features"]["all_null_feat"]["psi"] is None
     assert drift_edge["features"]["const_feat"]["psi"] == pytest.approx(0.0)
@@ -1158,52 +1168,308 @@ def test_run_ml_eval_685_onset_alignment_and_both_artifact_paths() -> None:
     assert eval_mod._align_onset_cohort(plain).height == 3
 
     # 3. AST-verify BOTH publish_production_685_snapshot and main() (including --skip-publish)
-    #    wrap BOTH train and test arguments in _align_onset_cohort(...) and record
-    #    train_vs_test_23feat_psi in eval_summary_685.json.
+    #    invoke _assert_safe_publish_root, wrap exact train/test splits in _align_onset_cohort(...),
+    #    keep publish_info compact, and record full train_vs_test_23feat_psi in eval_summary_685.json.
     import ast
     import textwrap
 
-    def _find_persist_calls(node: ast.AST) -> list[ast.Call]:
+    def _find_calls(node: ast.AST, func_name: str) -> list[ast.Call]:
         return [
             call
             for call in ast.walk(node)
             if isinstance(call, ast.Call)
             and isinstance(call.func, ast.Name)
-            and call.func.id == "persist_train_test_feature_drift_artifacts"
+            and call.func.id == func_name
         ]
 
-    def _is_onset_aligned_arg(arg: ast.expr) -> bool:
-        return (
-            isinstance(arg, ast.Call)
-            and isinstance(arg.func, ast.Name)
-            and arg.func.id == "_align_onset_cohort"
-        )
-
-    pub_ast = ast.parse(textwrap.dedent(inspect.getsource(eval_mod.publish_production_685_snapshot)))
-    pub_calls = _find_persist_calls(pub_ast)
+    pub_src = inspect.getsource(eval_mod.publish_production_685_snapshot)
+    pub_ast = ast.parse(textwrap.dedent(pub_src))
+    pub_calls = _find_calls(pub_ast, "persist_train_test_feature_drift_artifacts")
     assert len(pub_calls) == 1
     assert len(pub_calls[0].args) >= 3
-    assert _is_onset_aligned_arg(pub_calls[0].args[1])
-    assert _is_onset_aligned_arg(pub_calls[0].args[2])
-    assert '"train_vs_test_23feat_psi"' in inspect.getsource(
-        eval_mod.publish_production_685_snapshot
-    )
+    assert ast.unparse(pub_calls[0].args[1]) == "_align_onset_cohort(splits['train'])"
+    assert ast.unparse(pub_calls[0].args[2]) == "_align_onset_cohort(splits['test'])"
+    assert len(_find_calls(pub_ast, "_assert_safe_publish_root")) >= 1
+    assert '"artifacts_dir"' in pub_src
 
     main_src = inspect.getsource(eval_mod.main)
     main_ast = ast.parse(textwrap.dedent(main_src))
+    safe_calls = _find_calls(main_ast, "_assert_safe_publish_root")
+    assert len(safe_calls) >= 1
     skip_if_nodes = [
         stmt
         for stmt in ast.walk(main_ast)
         if isinstance(stmt, ast.If) and "skip_publish" in ast.unparse(stmt.test)
     ]
     assert len(skip_if_nodes) == 1
-    skip_else_calls = [
+    skip_if = skip_if_nodes[0]
+    assert safe_calls[0].lineno < skip_if.lineno
+    # Polarity-agnostic selection of the skip_publish=True branch (works for `if not args.skip_publish`
+    # and `if args.skip_publish` alike).
+    is_negated = isinstance(skip_if.test, ast.UnaryOp) and isinstance(
+        skip_if.test.op, ast.Not
+    )
+    skip_branch = skip_if.orelse if is_negated else skip_if.body
+    skip_branch_calls = [
         call
-        for branch_stmt in skip_if_nodes[0].orelse
-        for call in _find_persist_calls(branch_stmt)
+        for branch_stmt in skip_branch
+        for call in _find_calls(branch_stmt, "persist_train_test_feature_drift_artifacts")
     ]
-    assert len(skip_else_calls) == 1
-    assert len(skip_else_calls[0].args) >= 3
-    assert _is_onset_aligned_arg(skip_else_calls[0].args[1])
-    assert _is_onset_aligned_arg(skip_else_calls[0].args[2])
+    assert len(skip_branch_calls) == 1
+    assert len(skip_branch_calls[0].args) >= 3
+    assert (
+        ast.unparse(skip_branch_calls[0].args[1])
+        == "_align_onset_cohort(prod_splits_ex['train'])"
+    )
+    assert (
+        ast.unparse(skip_branch_calls[0].args[2])
+        == "_align_onset_cohort(prod_splits_ex['test'])"
+    )
     assert '"train_vs_test_23feat_psi": train_vs_test_23feat_psi' in main_src
+
+
+def test_t35_fix_round1_discrete_point_mass_overflow_safety_threshold_and_mutants(
+    tmp_path: Path,
+) -> None:
+    """T3.5 Fix Round 1 (F1-F5 & R11): discrete/point-mass/constant-shift PSI, overflow-safe
+    quantiles, --skip-publish safety guard, decoupled threshold keys, and mutation killers."""
+    import warnings
+
+    import numpy as np
+
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import (
+        compute_feature_deciles,
+        compute_train_test_feature_drift_summary,
+    )
+
+    # F1a: Shifted boolean (95% False -> 5% False) produces PSI > 0.10 (no silent 0.0),
+    # and n0=49,50,51 out of 100 progresses smoothly without cliff discontinuity.
+    bool_tr = pl.DataFrame(
+        {"is_filed_late": pl.Series([False] * 95 + [True] * 5, dtype=pl.Boolean)}
+    )
+    bool_te = pl.DataFrame(
+        {"is_filed_late": pl.Series([False] * 5 + [True] * 95, dtype=pl.Boolean)}
+    )
+    bool_drift = compute_train_test_feature_drift_summary(
+        bool_tr, bool_te, features=("is_filed_late",)
+    )
+    assert bool_drift["features"]["is_filed_late"]["psi"] is not None
+    assert bool_drift["features"]["is_filed_late"]["psi"] > 0.10
+    assert bool_drift["features_above_0_10"] == ["is_filed_late"]
+    assert bool_drift["features_above_threshold"] == ["is_filed_late"]
+
+    cliff_psis: list[float] = []
+    for n0 in (49, 50, 51):
+        tr_c = pl.DataFrame(
+            {"b": pl.Series([False] * n0 + [True] * (100 - n0), dtype=pl.Boolean)}
+        )
+        te_c = pl.DataFrame(
+            {"b": pl.Series([False] * 5 + [True] * 95, dtype=pl.Boolean)}
+        )
+        res_c = compute_train_test_feature_drift_summary(tr_c, te_c, features=("b",))
+        psi_c = res_c["features"]["b"]["psi"]
+        assert psi_c is not None and psi_c > 1.0
+        cliff_psis.append(psi_c)
+    assert cliff_psis[0] < cliff_psis[1] < cliff_psis[2]
+
+    # F1b: >90%-zero discrete count feature AND >90% continuous point-mass (both low-end and
+    # high-end point masses with >n_bins unique tail values) shifted to 50% yield PSI > 0.10.
+    count_tr = pl.DataFrame(
+        {"overdue": [0.0] * 905 + [1.0] * 60 + [2.0] * 35}
+    )
+    count_te = pl.DataFrame({"overdue": [0.0] * 500 + [2.0] * 500})
+    count_drift = compute_train_test_feature_drift_summary(
+        count_tr, count_te, features=("overdue",)
+    )
+    assert count_drift["features"]["overdue"]["psi"] is not None
+    assert count_drift["features"]["overdue"]["psi"] > 0.10
+
+    lo_mass_tr = pl.DataFrame(
+        {
+            "tail_lo": [0.0] * 905 + [float((i % 15) + 1) for i in range(95)],
+            "tail_hi": [100.0] * 905 + [float(-((i % 15) + 1)) for i in range(95)],
+        }
+    )
+    lo_mass_te = pl.DataFrame(
+        {
+            "tail_lo": [0.0] * 500 + [float((i % 15) + 1) for i in range(500)],
+            "tail_hi": [100.0] * 500 + [float(-((i % 15) + 1)) for i in range(500)],
+        }
+    )
+    mass_drift = compute_train_test_feature_drift_summary(
+        lo_mass_tr, lo_mass_te, features=("tail_lo", "tail_hi")
+    )
+    assert mass_drift["features"]["tail_lo"]["psi"] > 0.10
+    assert mass_drift["features"]["tail_hi"]["psi"] > 0.10
+
+    # F1c: Constant train vs shifted test triggers PSI > 0.10, while identical constant stays 0.0.
+    const_tr = pl.DataFrame({"c": [0.0] * 50})
+    const_te_same = pl.DataFrame({"c": [0.0] * 50})
+    const_te_shift = pl.DataFrame({"c": [100.0] * 50})
+    assert (
+        compute_train_test_feature_drift_summary(
+            const_tr, const_te_same, features=("c",)
+        )["features"]["c"]["psi"]
+        == pytest.approx(0.0)
+    )
+    const_shift_res = compute_train_test_feature_drift_summary(
+        const_tr, const_te_shift, features=("c",)
+    )
+    assert const_shift_res["features"]["c"]["psi"] is not None
+    assert const_shift_res["features"]["c"]["psi"] > 0.10
+
+    # F2: Extreme finite float64 [-1e308, 1e308] never overflows into NaN/Inf or emits
+    # RuntimeWarning, persists all 3 valid JSON files; -0.0 normalizes to +0.0;
+    # non-Sequence features (None, set) raise ContractViolationError.
+    normal_tr = pl.DataFrame({"roa": [float(i) for i in range(20)]})
+    extreme_te = pl.DataFrame({"roa": [-1e308, 1e308]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        ext_dec = compute_feature_deciles(extreme_te, features=("roa",))
+        ext_dir = tmp_path / "extreme_run"
+        eval_mod.persist_train_test_feature_drift_artifacts(
+            ext_dir, normal_tr, extreme_te, features=("roa",)
+        )
+    assert all(
+        v is not None and math.isfinite(v)
+        for v in ext_dec["features"]["roa"]["deciles"].values()
+    )
+    assert ext_dec["features"]["roa"]["deciles"]["p00"] == -1e308
+    assert ext_dec["features"]["roa"]["deciles"]["p50"] == 0.0
+    assert ext_dec["features"]["roa"]["deciles"]["p100"] == 1e308
+    for fname in (
+        "train_feature_deciles.json",
+        "test_feature_deciles.json",
+        "train_vs_test_23feat_psi.json",
+    ):
+        assert (ext_dir / fname).is_file()
+        json.loads((ext_dir / fname).read_text(encoding="utf-8"))
+
+    neg_zero_df = pl.DataFrame({"roa": [-0.0] * 20})
+    neg_zero_dec = compute_feature_deciles(neg_zero_df, features=("roa",))
+    for val in neg_zero_dec["features"]["roa"]["deciles"].values():
+        assert val == 0.0
+        assert math.copysign(1.0, val) == 1.0
+
+    bad_feature_containers: tuple[Any, ...] = (None, {"roa"})
+    for bad_feats in bad_feature_containers:
+        with pytest.raises(ContractViolationError, match="features"):
+            compute_feature_deciles(normal_tr, features=bad_feats)
+        with pytest.raises(ContractViolationError, match="features"):
+            compute_train_test_feature_drift_summary(
+                normal_tr, normal_tr, features=bad_feats
+            )
+
+    # F3: _assert_safe_publish_root blocks frozen source archive roots (live & go-live).
+    for protected in (
+        eval_mod.DEFAULT_MAIN_REPO / "data" / "live_fhsc_universe",
+        eval_mod.DEFAULT_MAIN_REPO / "data" / "live_fhsc_universe" / "nested",
+        eval_mod.DEFAULT_MAIN_REPO / "data" / "go_live_nfr_run",
+    ):
+        with pytest.raises(ContractViolationError, match="protected"):
+            eval_mod._assert_safe_publish_root(protected)
+    assert eval_mod._assert_safe_publish_root(tmp_path / "safe_run") == (
+        tmp_path / "safe_run"
+    ).resolve()
+
+    # F4 (Ruling R11): Decouple features_above_0_10 (strictly > 0.10) from
+    # features_above_threshold (strictly > alert_threshold).
+    grid_100 = [float(i) for i in range(100)]
+    r11_tr = pl.DataFrame({"mod_feat": grid_100, "big_feat": grid_100})
+    r11_te = pl.DataFrame(
+        {
+            "mod_feat": [float(i) + 8.0 for i in range(100)],
+            "big_feat": [float(i) + 35.0 for i in range(100)],
+        }
+    )
+    r11_res = compute_train_test_feature_drift_summary(
+        r11_tr,
+        r11_te,
+        features=("mod_feat", "big_feat"),
+        alert_threshold=0.25,
+    )
+    mod_psi = r11_res["features"]["mod_feat"]["psi"]
+    big_psi = r11_res["features"]["big_feat"]["psi"]
+    assert mod_psi is not None and 0.10 < mod_psi < 0.25
+    assert big_psi is not None and big_psi > 0.25
+    assert r11_res["features_above_0_10"] == ["big_feat", "mod_feat"]
+    assert r11_res["features_above_threshold"] == ["big_feat"]
+
+    # F5 mutation killers:
+    # (a) n_bins=2 vs n_bins=10 produce distinct PSI on shifted data.
+    shift_tr = pl.DataFrame({"x": grid_100})
+    shift_te = pl.DataFrame({"x": [float(i) + 15.0 for i in range(100)]})
+    psi_2 = compute_train_test_feature_drift_summary(
+        shift_tr, shift_te, features=("x",), n_bins=2
+    )["features"]["x"]["psi"]
+    psi_10 = compute_train_test_feature_drift_summary(
+        shift_tr, shift_te, features=("x",), n_bins=10
+    )["features"]["x"]["psi"]
+    assert psi_2 is not None and psi_10 is not None
+    assert abs(psi_10 - psi_2) > 0.20
+
+    # (b) Unsorted features=("z_feat", "a_feat") both above threshold return sorted lists.
+    unsorted_tr = pl.DataFrame({"z_feat": grid_100, "a_feat": grid_100})
+    unsorted_te = pl.DataFrame(
+        {
+            "z_feat": [float(i) + 40.0 for i in range(100)],
+            "a_feat": [float(i) + 40.0 for i in range(100)],
+        }
+    )
+    unsorted_res = compute_train_test_feature_drift_summary(
+        unsorted_tr, unsorted_te, features=("z_feat", "a_feat")
+    )
+    assert unsorted_res["features_above_0_10"] == ["a_feat", "z_feat"]
+    assert unsorted_res["features_above_threshold"] == ["a_feat", "z_feat"]
+
+    # (c) (non_empty, empty) and (empty, empty) DataFrame pairs.
+    empty_x = pl.DataFrame(schema={"x": pl.Float64})
+    ne_empty = compute_train_test_feature_drift_summary(
+        shift_tr, empty_x, features=("x",)
+    )
+    assert ne_empty["train_rows"] == 100
+    assert ne_empty["test_rows"] == 0
+    assert ne_empty["features"]["x"]["train_missing_rate"] == pytest.approx(0.0)
+    assert ne_empty["features"]["x"]["test_missing_rate"] is None
+    assert ne_empty["features"]["x"]["missing_rate_delta"] is None
+    assert ne_empty["features"]["x"]["psi"] is None
+    assert ne_empty["mean_psi"] is None
+    assert ne_empty["max_psi"] is None
+    assert ne_empty["features_above_0_10"] == []
+    assert ne_empty["features_above_threshold"] == []
+
+    ee = compute_train_test_feature_drift_summary(empty_x, empty_x, features=("x",))
+    assert ee["train_rows"] == 0
+    assert ee["test_rows"] == 0
+    assert ee["features"]["x"]["train_missing_rate"] is None
+    assert ee["features"]["x"]["test_missing_rate"] is None
+    assert ee["features"]["x"]["missing_rate_delta"] is None
+    assert ee["mean_psi"] is None
+
+    # (e) Valid NumPy scalar n_bins=np.int64(10), alert_threshold=np.float32(0.10), and -inf values.
+    neginf_tr = pl.DataFrame(
+        {"x": [float("-inf"), float("inf"), float("nan"), None, *grid_100[:16]]}
+    )
+    neginf_te = pl.DataFrame(
+        {"x": [float("-inf"), None, *(v + 0.5 for v in grid_100[:18])]}
+    )
+    n_bins_np: Any = np.int64(10)
+    thresh_np: Any = np.float32(0.10)
+    np_scalar_res = compute_train_test_feature_drift_summary(
+        neginf_tr,
+        neginf_te,
+        features=("x",),
+        n_bins=n_bins_np,
+        alert_threshold=thresh_np,
+    )
+    assert type(np_scalar_res["n_bins"]) is int
+    assert np_scalar_res["n_bins"] == 10
+    assert type(np_scalar_res["alert_threshold"]) is float
+    assert np_scalar_res["alert_threshold"] == pytest.approx(0.10, abs=1e-6)
+    assert np_scalar_res["features"]["x"]["train_finite_count"] == 16
+    assert np_scalar_res["features"]["x"]["test_finite_count"] == 18
+    assert np_scalar_res["features"]["x"]["train_missing_rate"] == pytest.approx(4 / 20)
+    assert np_scalar_res["features"]["x"]["test_missing_rate"] == pytest.approx(2 / 20)
+    assert np_scalar_res["features"]["x"]["psi"] is not None
+    json.dumps(np_scalar_res, allow_nan=False)
