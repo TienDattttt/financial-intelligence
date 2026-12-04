@@ -1710,6 +1710,19 @@ def train_distress_model(
         )
 
 
+def _validate_n_bootstrap(n_bootstrap: int, *, caller: str) -> int:
+    """Validate non-negative non-bool integer n_bootstrap fail-closed."""
+    if (
+        isinstance(n_bootstrap, (bool, np.bool_))
+        or not isinstance(n_bootstrap, numbers.Integral)
+        or int(n_bootstrap) < 0
+    ):
+        raise ContractViolationError(
+            f"{caller} requires non-negative integer n_bootstrap, got {n_bootstrap!r}."
+        )
+    return int(n_bootstrap)
+
+
 def evaluate_distress_models(
     result: TrainingResult,
     fold: pl.DataFrame,
@@ -1720,6 +1733,9 @@ def evaluate_distress_models(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Evaluate calibrated Altman Z'', Shumway Logit and Monotone XGBoost on a common sample."""
+    n_bootstrap_int = _validate_n_bootstrap(
+        n_bootstrap, caller="evaluate_distress_models"
+    )
     prepared = _prepare_eval_fold(fold, target=target)
     ref_prev = result.train_prevalence if result.train_prevalence > 0.0 else None
     if prepared.is_empty():
@@ -1757,7 +1773,7 @@ def evaluate_distress_models(
                         empty_iss,
                         f2_threshold=0.5,
                         reference_prevalence=ref_prev,
-                        n_bootstrap=n_bootstrap,
+                        n_bootstrap=n_bootstrap_int,
                         seed=seed,
                     )
                     for m in (
@@ -1766,7 +1782,7 @@ def evaluate_distress_models(
                         "XGBoost",
                     )
                 }
-                if n_bootstrap > 0
+                if n_bootstrap_int > 0
                 else {
                     m: None
                     for m in (
@@ -1876,12 +1892,12 @@ def evaluate_distress_models(
                 issuers_arr[common],
                 f2_threshold=model_thresholds[m],
                 reference_prevalence=ref_prev,
-                n_bootstrap=n_bootstrap,
+                n_bootstrap=n_bootstrap_int,
                 seed=seed,
             )
             for m, probs in model_probs.items()
         }
-        if issuers_arr is not None and n_bootstrap > 0
+        if issuers_arr is not None and n_bootstrap_int > 0
         else {m: None for m in model_probs}
     )
     return {
@@ -2248,8 +2264,9 @@ def compute_calibration_ece(
     "count", "mean_predicted_prob", "empirical_rate"}``.
 
     ``pred_to_emp_ratio = mean_predicted_prob / empirical_rate``; it is
-    None (never inf/nan) when ``empirical_rate == 0``. Non-finite probs
-    are dropped before binning (labels stay positionally aligned).
+    None (never inf/nan) when ``empirical_rate == 0``. NaN probs
+    are dropped before binning (labels stay positionally aligned);
+    +/-inf and out-of-[0, 1] probs fail closed.
 
     Fail-closed: empty input or a single-class ``y`` returns ECEs None,
     ratio None and no bins — a calibration claim needs both classes.
@@ -2288,6 +2305,14 @@ def compute_calibration_ece(
         raise ContractViolationError(
             f"compute_calibration_ece requires regular numeric arrays for y and prob: {exc}"
         ) from exc
+    if raw_y.ndim != 1:
+        raise ContractViolationError(
+            f"compute_calibration_ece requires 1-D y, got {raw_y.ndim}-D array with shape {raw_y.shape}."
+        )
+    if raw_p.ndim != 1:
+        raise ContractViolationError(
+            f"compute_calibration_ece requires 1-D prob, got {raw_p.ndim}-D array with shape {raw_p.shape}."
+        )
     if raw_y.dtype == np.bool_ or raw_y.dtype.kind not in ("i", "u", "f"):
         raise ContractViolationError(
             f"compute_calibration_ece requires real numeric y, got dtype {raw_y.dtype}."
@@ -2296,27 +2321,29 @@ def compute_calibration_ece(
         raise ContractViolationError(
             f"compute_calibration_ece requires real numeric prob, got dtype {raw_p.dtype}."
         )
-    y_raw_1d = np.asarray(raw_y, dtype=np.float64).reshape(-1)
-    p_arr = np.asarray(raw_p, dtype=np.float64).reshape(-1)
+    y_raw_1d = np.asarray(raw_y, dtype=np.float64)
+    p_arr = np.asarray(raw_p, dtype=np.float64)
     if y_raw_1d.shape != p_arr.shape:
         raise ContractViolationError(
             "compute_calibration_ece requires y and prob to have the same length."
         )
-    finite = np.isfinite(p_arr)
-    y_fin_raw = y_raw_1d[finite]
-    p_fin = p_arr[finite]
-    if np.any((p_fin < 0.0) | (p_fin > 1.0)):
+    if np.any(np.isinf(p_arr)):
         raise ContractViolationError(
-            "compute_calibration_ece requires all finite prob entries in [0.0, 1.0]."
+            "compute_calibration_ece prob must not contain +/-inf values."
         )
-    y_finite_mask = np.isfinite(y_raw_1d)
-    if np.any(~np.isfinite(y_fin_raw)) or np.any(
-        (y_raw_1d[y_finite_mask] != 0.0) & (y_raw_1d[y_finite_mask] != 1.0)
+    if np.any(~np.isfinite(y_raw_1d)) or np.any(
+        (y_raw_1d != 0.0) & (y_raw_1d != 1.0)
     ):
         raise ContractViolationError(
             "compute_calibration_ece requires binary y values in {0, 1}."
         )
-    y_fin = y_fin_raw.astype(np.int8)
+    valid_p = ~np.isnan(p_arr)
+    p_fin = p_arr[valid_p]
+    if np.any((p_fin < 0.0) | (p_fin > 1.0)):
+        raise ContractViolationError(
+            "compute_calibration_ece requires all finite prob entries in [0.0, 1.0]."
+        )
+    y_fin = y_raw_1d[valid_p].astype(np.int8)
     n = int(y_fin.size)
     mean_pred = float(np.mean(p_fin)) if n > 0 else None
     emp_rate = float(np.mean(y_fin)) if n > 0 else None
@@ -2411,6 +2438,9 @@ def cluster_bootstrap_metrics(
     seed: int = 42,
 ) -> dict[str, Any]:
     """Compute issuer-clustered bootstrap 95% confidence intervals for OOS metrics (GATE-ML-4)."""
+    n_bootstrap_int = _validate_n_bootstrap(
+        n_bootstrap, caller="cluster_bootstrap_metrics"
+    )
     finite = np.isfinite(score)
     y_fin = np.asarray(y, dtype=np.int8)[finite]
     s_fin = np.asarray(score, dtype=np.float64)[finite]
@@ -2443,7 +2473,7 @@ def cluster_bootstrap_metrics(
             "n_bootstrap_valid": 0,
             "n_clusters": 0,
         }
-    if n_bootstrap <= 0:
+    if n_bootstrap_int == 0:
         return {
             "point": point,
             "ci95": {k: None for k in metric_keys},
@@ -2457,7 +2487,7 @@ def cluster_bootstrap_metrics(
     rng = np.random.default_rng(seed)
     samples: dict[str, list[float]] = {k: [] for k in metric_keys}
     valid_draws = 0
-    for _ in range(n_bootstrap):
+    for _ in range(n_bootstrap_int):
         drawn_clusters = rng.integers(0, n_clusters, size=n_clusters)
         idx = np.concatenate([cluster_indices[int(c)] for c in drawn_clusters])
         y_b = y_fin[idx]
