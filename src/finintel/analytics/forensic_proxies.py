@@ -198,6 +198,8 @@ def _replay_slot_revisions(
     """Replay chronologically sorted observations for one slot preserving tombstones and priorities."""
     # Map (prov_rank) -> {deriv_prio: (is_audited, value_or_none, comparable)}.
     by_provider: dict[int, dict[int, tuple[bool, float | None, bool]]] = {}
+    # Providers where direct derivation (d_prio == 0) has held a non-null value (I1).
+    direct_seen_non_null: set[int] = set()
     out_entries: list[_TimelineEntry] = []
     idx = 0
     total = len(slot_rows)
@@ -209,15 +211,17 @@ def _replay_slot_revisions(
             eff_d = d_prio if prefer_direct_derivation else 0
             prov_map = by_provider.setdefault(p_rank, {})
             prev = prov_map.get(eff_d)
+            # I2: never let an UNAUDITED/UNKNOWN null erase an AUDITED non-null when prefer_audited=True.
             if (
                 prev is None
-                or val is None
                 or not prefer_audited
                 or is_aud
                 or not prev[0]
                 or prev[1] is None
             ):
                 prov_map[eff_d] = (is_aud, val, comp)
+                if prefer_direct_derivation and eff_d == 0 and val is not None:
+                    direct_seen_non_null.add(p_rank)
             idx += 1
 
         # Resolve each provider's current state (direct derivation supersedes derived methods),
@@ -227,9 +231,14 @@ def _replay_slot_revisions(
         chosen_comp = False
 
         for p_rank, prov_map in by_provider.items():
-            # Within one provider, if direct derivation (d_prio == 0) exists, its state governs
-            # (preserving explicit direct null retractions rather than reviving a derived Q4).
-            if prefer_direct_derivation and 0 in prov_map:
+            # Within one provider, direct derivation (d_prio == 0) governs when it holds a non-null
+            # value OR explicitly retracted a prior non-null direct value (I1). An initial missing
+            # REPORTED_DIRECTLY=None never blocks a valid DERIVED_* fallback from the same provider.
+            if (
+                prefer_direct_derivation
+                and 0 in prov_map
+                and (prov_map[0][1] is not None or p_rank in direct_seen_non_null)
+            ):
                 eff_d = 0
                 is_aud, val, comp = prov_map[0]
             else:
@@ -531,9 +540,18 @@ def _prepare_clean_forensic_facts(
 
 def _extract_period_keys(
     periods: pl.DataFrame, *, available_date_col: str
-) -> tuple[list[tuple[str | None, str | None, str | None, int | None, int | None, str]], bool]:
+) -> list[tuple[str | None, str | None, str | None, int | None, int | None, str | None]]:
     """Cast and extract period key tuples, wrapping any Polars cast error in ``ContractViolationError`` (M1)."""
     has_tax_col = "taxonomy_version" in periods.columns
+    if has_tax_col:
+        tax_stripped = pl.col("taxonomy_version").cast(pl.String).str.strip_chars()
+        tax_expr = (
+            pl.when(tax_stripped != "")
+            .then(tax_stripped)
+            .otherwise(pl.lit(None, dtype=pl.String))
+        )
+    else:
+        tax_expr = pl.lit(None, dtype=pl.String)
     try:
         projected = periods.select(
             pl.col("issuer_id").cast(pl.String).str.strip_chars().alias("_iss"),
@@ -549,29 +567,36 @@ def _extract_period_keys(
             .to_physical()
             .cast(pl.Int64)
             .alias("_avail_d"),
-            (
-                pl.col("taxonomy_version").cast(pl.String).fill_null("DEFAULT")
-                if has_tax_col
-                else pl.lit("DEFAULT", dtype=pl.String)
-            ).alias("_tax"),
+            tax_expr.alias("_tax"),
         )
     except pl.exceptions.PolarsError as exc:
         raise ContractViolationError(
             f"periods failed schema coercion for forensic proxies: {exc}"
         ) from exc
 
-    rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]] = [
+    return [
         (
             str(iss) if iss is not None else None,
             str(scope) if scope is not None else None,
             str(ptype) if ptype is not None else None,
             int(end_d) if end_d is not None else None,
             int(avail_d) if avail_d is not None else None,
-            str(tax) if tax is not None else "DEFAULT",
+            str(tax) if tax is not None else None,
         )
         for iss, scope, ptype, end_d, avail_d, tax in projected.iter_rows()
     ]
-    return rows, has_tax_col
+
+
+def _lookup_pit_days(
+    entries: list[tuple[int, int]] | None, cutoff: int
+) -> int | None:
+    """Return latest non-null quarter ``period_days`` observed at ``<= cutoff`` (C1 PIT)."""
+    if not entries:
+        return None
+    for av, pd_v in reversed(entries):
+        if av <= cutoff:
+            return pd_v
+    return None
 
 
 def _find_closest_visible_date(
@@ -599,7 +624,7 @@ def _find_closest_visible_date(
 def _match_four_pre_audit_quarters(
     q_dates: list[int],
     q_tl: dict[tuple[Any, ...], _Timeline],
-    q_days_map: dict[tuple[str, str, str, int], int],
+    q_days_by_slot: dict[tuple[str, str, str, int], list[tuple[int, int]]],
     *,
     iss: str,
     scope: str,
@@ -636,7 +661,10 @@ def _match_four_pre_audit_quarters(
     if len(set(q_ends)) != 4:
         return None
 
-    days_list = [q_days_map.get((iss, scope, tax, qd)) for qd in q_ends]
+    days_list = [
+        _lookup_pit_days(q_days_by_slot.get((iss, scope, tax, qd)), pre_audit_cutoff)
+        for qd in q_ends
+    ]
     if all(d is not None for d in days_list):
         total_days = sum(d for d in days_list if d is not None)
         if not (350 <= total_days <= 380):
@@ -652,7 +680,7 @@ def _match_four_pre_audit_quarters(
 
 
 def _compute_q4_audit_gap_values(
-    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]],
+    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str | None]],
     clean_facts: pl.DataFrame,
 ) -> list[float | None]:
     """Compute strictly PIT ``q4_audit_ni_downward_gap_to_assets`` for every period row."""
@@ -697,15 +725,22 @@ def _compute_q4_audit_gap_values(
     for dlist in q_dates_by_key.values():
         dlist.sort()
 
-    q_days_map: dict[tuple[str, str, str, int], int] = {}
+    # C1 PIT: keep sorted (avail_day, period_days) per slot so period_days resolves strictly <= pre_audit_cutoff.
+    q_days_by_slot: dict[tuple[str, str, str, int], list[tuple[int, int]]] = {}
     if not pre_audit_q_raw.is_empty():
         q_days_df = (
             pre_audit_q_raw.filter(pl.col("_period_days").is_not_null())
-            .group_by(["issuer_id", "statement_scope", "_tax", "_end_day"], maintain_order=False)
+            .group_by(
+                ["issuer_id", "statement_scope", "_tax", "_end_day", "_avail_day"],
+                maintain_order=False,
+            )
             .agg(pl.col("_period_days").max().alias("_pd"))
+            .sort("_avail_day")
         )
-        for iss_d, scope_d, tax_d, end_d, pd_v in q_days_df.iter_rows():
-            q_days_map[(str(iss_d), str(scope_d), str(tax_d), int(end_d))] = int(pd_v)
+        for iss_d, scope_d, tax_d, end_d, av_d, pd_v in q_days_df.iter_rows():
+            q_days_by_slot.setdefault(
+                (str(iss_d), str(scope_d), str(tax_d), int(end_d)), []
+            ).append((int(av_d), int(pd_v)))
 
     # First annual availability per (iss, scope, tax, ann_end) among non-null annual filings (I3b).
     first_ann_df = (
@@ -742,7 +777,7 @@ def _compute_q4_audit_gap_values(
         sum_4q = _match_four_pre_audit_quarters(
             q_dates_by_key.get((iss, scope, tax), []),
             q_tl,
-            q_days_map,
+            q_days_by_slot,
             iss=iss,
             scope=scope,
             tax=tax,
@@ -862,7 +897,12 @@ def _compute_q4_audit_gap_values(
             ):
                 continue
             # C2: taxonomy match strictly outranks ann_avail; rec_tax breaks ties deterministically.
-            cand_rank = (ann_end, 1 if rec_tax == r_tax else 0, ann_avail, rec_tax)
+            cand_rank = (
+                ann_end,
+                1 if (r_tax is not None and rec_tax == r_tax) else 0,
+                ann_avail,
+                rec_tax,
+            )
             if best_rank is None or cand_rank > best_rank:
                 best_rank = cand_rank
                 best_rec = (ann_end, rec_tax, ann_ni, sum_4q)
@@ -994,11 +1034,10 @@ class _DechowPitStore:
         ptype: str,
         end_d: int,
         avail_d: int,
-        explicit_tax: str,
-        has_tax_col: bool,
+        explicit_tax: str | None,
     ) -> str | None:
-        """Resolve exact taxonomy for a period row (deterministic when ``periods`` omits it)."""
-        if has_tax_col:
+        """Resolve exact taxonomy for a period row (falls back to visible taxonomy when unset or null)."""
+        if explicit_tax is not None:
             return explicit_tax
         taxes = self.taxes_by_series.get((iss, scope, ptype))
         if not taxes:
@@ -1324,12 +1363,11 @@ class _DechowPitStore:
         ptype: str,
         end_d: int,
         avail_d: int,
-        explicit_tax: str,
-        has_tax_col: bool,
+        explicit_tax: str | None,
     ) -> float | None:
         """Compute strictly PIT ``dechow_f_score_proxy`` for one period row."""
         row_tax = self.resolve_row_taxonomy(
-            iss, scope, ptype, end_d, avail_d, explicit_tax, has_tax_col
+            iss, scope, ptype, end_d, avail_d, explicit_tax
         )
         if row_tax is None:
             return None
@@ -1606,8 +1644,7 @@ class _DechowPitStore:
 
 
 def _compute_dechow_f_score_values(
-    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]],
-    has_tax_col: bool,
+    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str | None]],
     clean_facts: pl.DataFrame,
 ) -> list[float | None]:
     """Compute strictly PIT ``dechow_f_score_proxy`` (Dechow 2011 Model 1) for every row."""
@@ -1627,7 +1664,7 @@ def _compute_dechow_f_score_values(
             or avail_d is None
         ):
             continue
-        out[idx] = store.compute_row(iss, scope, ptype, end_d, avail_d, r_tax, has_tax_col)
+        out[idx] = store.compute_row(iss, scope, ptype, end_d, avail_d, r_tax)
 
     return out
 
@@ -1672,9 +1709,7 @@ def attach_pit_q4_audit_adjustment_and_fscore(
         return _with_null_forensic_cols(base)
 
     # Validate & extract period keys up front so malformed period dates always fail closed (M1).
-    period_rows, has_tax_col = _extract_period_keys(
-        base, available_date_col=available_date_col
-    )
+    period_rows = _extract_period_keys(base, available_date_col=available_date_col)
     issuer_ids = sorted({r[0] for r in period_rows if r[0]})
     if not issuer_ids:
         return _with_null_forensic_cols(base)
@@ -1689,7 +1724,7 @@ def attach_pit_q4_audit_adjustment_and_fscore(
         return _with_null_forensic_cols(base)
 
     q4_gap_vals = _compute_q4_audit_gap_values(period_rows, clean_facts)
-    dechow_vals = _compute_dechow_f_score_values(period_rows, has_tax_col, clean_facts)
+    dechow_vals = _compute_dechow_f_score_values(period_rows, clean_facts)
 
     return base.with_columns(
         pl.Series("q4_audit_ni_downward_gap_to_assets", q4_gap_vals, dtype=pl.Float64),
