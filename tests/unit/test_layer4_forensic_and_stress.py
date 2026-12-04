@@ -681,6 +681,77 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
     assert flags_mismatch.is_empty()
 
 
+def test_rf09_frozen_cip_fires_under_tiny_denominator_and_ignores_revenue_ramp_up() -> (
+    None
+):
+    """T4.1 F1: RF_09 preserves detection under TINY_DENOMINATOR (<1B VND prior revenue) while excluding genuine ramp-ups."""
+
+    def build_frozen_cip_ratios(prior_rev: float, current_rev: float) -> pl.DataFrame:
+        source = _build_facts(
+            {
+                (2025, None): {
+                    "BS_TOTAL_ASSETS": 500_000_000_000.0,
+                    "BS_CIP_LONG_TERM": 200_000_000_000.0,
+                    "BS_TANGIBLE_FIXED_ASSETS": 0.0,
+                    "IS_NET_REVENUE": prior_rev,
+                },
+                (2026, None): {
+                    "BS_TOTAL_ASSETS": 510_000_000_000.0,
+                    "BS_CIP_LONG_TERM": 210_000_000_000.0,
+                    "BS_TANGIBLE_FIXED_ASSETS": 0.0,
+                    "IS_NET_REVENUE": current_rev,
+                },
+            }
+        )
+        return calculate_ratios(
+            prepare_periods(source, _issuer(), as_of=date(2027, 6, 1))
+        )
+
+    # 1. Collapsing sub-1B revenue (500M -> 400M VND): revenue_growth_yoy is
+    # TINY_DENOMINATOR (None), yet frozen CIP MUST still fire RF_09.
+    collapsing_ratios = build_frozen_cip_ratios(500_000_000.0, 400_000_000.0)
+    latest = collapsing_ratios.row(-1, named=True)
+    assert latest["revenue_growth_yoy"] is None
+    assert latest["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
+    flags_collapse = detect_red_flags(collapsing_ratios).filter(
+        pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+    )
+    assert flags_collapse.height == 1
+    row = flags_collapse.row(0, named=True)
+    assert row["severity"] == "MEDIUM"
+    ev = json.loads(row["evidence_json"])
+    assert ev["revenue_growth_yoy"] is None
+    assert ev["cip_to_assets_t"] == pytest.approx(210.0 / 510.0)
+    assert ev["cip_to_assets_prior"] == pytest.approx(200.0 / 500.0)
+
+    # 2. Total collapse (500M -> 0) and exact 1.05x stagnant boundary (500M -> 525M) also fire RF_09.
+    for current_rev in (0.0, 525_000_000.0):
+        flags_stagnant = detect_red_flags(
+            build_frozen_cip_ratios(500_000_000.0, current_rev)
+        ).filter(pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION")
+        assert flags_stagnant.height == 1
+
+    # 3. Genuine revenue ramp-up (500M -> 10B VND) and just-above-1.05x (500M -> 526M) do NOT fire RF_09.
+    for current_rev in (10_000_000_000.0, 526_000_000.0):
+        ramp_ratios = build_frozen_cip_ratios(500_000_000.0, current_rev)
+        assert ramp_ratios.row(-1, named=True)["revenue_growth_yoy_flag"] == (
+            "TINY_DENOMINATOR"
+        )
+        flags_ramp = detect_red_flags(ramp_ratios).filter(
+            pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+        )
+        assert flags_ramp.is_empty()
+
+    # 4. Non-finite revenue injected on a TINY_DENOMINATOR row must NOT fire RF_09.
+    nan_rev = collapsing_ratios.with_columns(
+        pl.lit(float("nan")).alias("IS_NET_REVENUE")
+    )
+    flags_nan = detect_red_flags(nan_rev).filter(
+        pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+    )
+    assert flags_nan.is_empty()
+
+
 def test_stress_test_zero_shock_identity_monotonicity_and_edge_cases() -> None:
     """Verify IMF WP/15/216 stress test zero-shock identity, monotonicity, tax-shield cap, and 3-valued NULL handling."""
     issuers = pl.concat(
