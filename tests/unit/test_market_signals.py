@@ -1047,3 +1047,348 @@ def test_run_ml_eval_685_renders_market_signal_coverage_and_section15_shumway_ru
     }
     md_legacy = eval_mod.render_report_markdown(summary_legacy)
     assert "T2.5 `shumway_market`" not in md_legacy
+
+
+def test_market_signals_boundary_mutants_span_count_gap_zero_vol_and_ties() -> None:
+    """Fix Round 1 (F4): kill boundary mutants for span/count AND, _mkt_ret_any fallback, 15d vs 16d gap, and tied mcap."""
+    # 1. Independent span >= 180 & cnt < 60 -> None, AND span < 180 & cnt >= 60 -> None (kills & -> | mutant).
+    # SPARSE_LONG: 30 dates spaced 8 days apart (span = 232d >= 180d, count = 30 < 60).
+    sparse_long_days = [date(2024, 1, 2) + timedelta(days=8 * i) for i in range(30)]
+    # DENSE_SHORT: 65 consecutive calendar days (span = 64d < 180d, count = 65 >= 60).
+    dense_short_days = [date(2024, 6, 1) + timedelta(days=i) for i in range(65)]
+    rows_sc: list[
+        tuple[str, str, date, float | None, float | None, float | None, float | None]
+    ] = []
+    for i, d in enumerate(sparse_long_days):
+        px = 10_000.0 * (1.0 + 0.01 * i)
+        rows_sc.append(("SLONG", "SLONG", d, px, px, 10_000.0, 10_000_000.0))
+    for i, d in enumerate(dense_short_days):
+        px = 10_000.0 * (1.0 + 0.005 * i)
+        rows_sc.append(("DSHORT", "DSHORT", d, px, px, 10_000.0, 10_000_000.0))
+    ser_sc = compute_pit_market_signals_series(_make_prices(rows_sc))
+    slong_last = (
+        ser_sc.filter(pl.col("issuer_id") == "SLONG")
+        .sort("trade_date")
+        .row(-1, named=True)
+    )
+    dshort_last = (
+        ser_sc.filter(pl.col("issuer_id") == "DSHORT")
+        .sort("trade_date")
+        .row(-1, named=True)
+    )
+    assert (sparse_long_days[-1] - sparse_long_days[0]).days >= 180
+    assert len(sparse_long_days) < MIN_IDIO_VOL_SESSIONS
+    assert slong_last["excess_return_12m"] is None
+    assert (dense_short_days[-1] - dense_short_days[0]).days < 180
+    assert len(dense_short_days) >= MIN_IDIO_VOL_SESSIONS
+    assert dshort_last["excess_return_12m"] is None
+
+    # 2. All-zero-volume days must hit _mkt_ret_any fallback (not 0.0):
+    # All 3 issuers trade with volume == 0.0 and identical alternating +4% / -2% returns.
+    # Under _mkt_ret_any fallback, r_mkt == r_i on every day so e_{i,t} == 0.0 and idio_vol == 0.0.
+    # If _mkt_ret_any were dropped (r_mkt == 0.0), idio_vol would be ~sqrt(252)*0.03 > 0.45!
+    zv_days = _weekdays(date(2024, 1, 2), 65)
+    zv_rows: list[
+        tuple[str, str, date, float | None, float | None, float | None, float | None]
+    ] = []
+    px_zv = 10_000.0
+    for i, d in enumerate(zv_days):
+        if i > 0:
+            px_zv *= 1.04 if i % 2 == 1 else 0.98
+        for iss_id in ("ZV1", "ZV2", "ZV3"):
+            zv_rows.append((iss_id, iss_id, d, px_zv, px_zv, 0.0, 10_000_000.0))
+    zv_ser = compute_pit_market_signals_series(_make_prices(zv_rows))
+    zv1_last = (
+        zv_ser.filter(pl.col("issuer_id") == "ZV1")
+        .sort("trade_date")
+        .row(-1, named=True)
+    )
+    assert zv1_last["idiosyncratic_volatility_1y"] == pytest.approx(0.0, abs=1e-12)
+    assert zv1_last["zero_volume_day_ratio_6m"] == pytest.approx(1.0, abs=1e-12)
+
+    # 3. Exact 15d vs 16d gap boundary (MAX_RETURN_GAP_DAYS = 15):
+    # 60 consecutive weekdays give 59 return pairs; adding one more date at +15d gives 60 pairs (non-null idio_vol),
+    # while adding one more date at +16d gives 59 pairs (idio_vol MUST be None!).
+    gap_base = _weekdays(date(2024, 1, 2), 60)
+    d_gap15 = gap_base[-1] + timedelta(days=15)
+    d_gap16 = gap_base[-1] + timedelta(days=16)
+    gap_rows: list[
+        tuple[str, str, date, float | None, float | None, float | None, float | None]
+    ] = []
+    px_g15 = 10_000.0
+    px_g16 = 10_000.0
+    for i, d in enumerate(gap_base):
+        if i > 0:
+            step = 1.02 if i % 2 == 1 else 0.99
+            px_g15 *= step
+            px_g16 *= step
+        gap_rows.append(("G15", "G15", d, px_g15, px_g15, 10_000.0, 10_000_000.0))
+        gap_rows.append(("G16", "G16", d, px_g16, px_g16, 10_000.0, 10_000_000.0))
+    gap_rows.append(
+        ("G15", "G15", d_gap15, px_g15 * 1.01, px_g15 * 1.01, 10_000.0, 10_000_000.0)
+    )
+    gap_rows.append(
+        ("G16", "G16", d_gap16, px_g16 * 1.01, px_g16 * 1.01, 10_000.0, 10_000_000.0)
+    )
+    gap_ser = compute_pit_market_signals_series(_make_prices(gap_rows))
+    g15_last = gap_ser.filter(
+        (pl.col("issuer_id") == "G15") & (pl.col("trade_date") == d_gap15)
+    ).row(0, named=True)
+    g16_last = gap_ser.filter(
+        (pl.col("issuer_id") == "G16") & (pl.col("trade_date") == d_gap16)
+    ).row(0, named=True)
+    assert g15_last["idiosyncratic_volatility_1y"] is not None
+    assert g16_last["idiosyncratic_volatility_1y"] is None
+
+    # 4. Tied market_cap must yield exact 50.0 for both issuers (method="average", kills "ordinal"/"min"/"max").
+    tie_date = date(2024, 5, 2)
+    tie_px = _make_prices(
+        [
+            ("TIE_A", "TIE_A", tie_date, 10_000.0, 10_000.0, 5_000.0, 20_000_000.0),
+            ("TIE_B", "TIE_B", tie_date, 20_000.0, 20_000.0, 5_000.0, 10_000_000.0),
+        ]
+    )
+    tie_ser = compute_pit_market_signals_series(tie_px)
+    tie_map = {r["issuer_id"]: r["relative_market_cap_pct"] for r in tie_ser.to_dicts()}
+    assert tie_map["TIE_A"] == pytest.approx(50.0, abs=1e-12)
+    assert tie_map["TIE_B"] == pytest.approx(50.0, abs=1e-12)
+
+
+def test_merton_dtd_period_type_tiebreak_prefers_annual_in_both_row_orders() -> None:
+    """Fix Round 1 (F2): on tied (issuer_id, disclosure_available_at, period_end_date), audited ANNUAL must deterministically win over QUARTER regardless of input row order."""
+    days = _weekdays(date(2024, 1, 2), 230)
+    disc_date = days[195]
+    px = _make_prices(
+        [
+            (
+                "TIEP",
+                "TIEP",
+                d,
+                20_000.0 * (1.0 + 0.0005 * i + 0.01 * math.sin(i)),
+                20_000.0 * (1.0 + 0.0005 * i + 0.01 * math.sin(i)),
+                100_000.0,
+                100_000_000.0,
+            )
+            for i, d in enumerate(days)
+        ]
+    )
+
+    q_row = {
+        "issuer_id": "TIEP",
+        "statement_scope": "CONSOLIDATED",
+        "period_type": "QUARTER",
+        "period_end_date": date(2024, 12, 31),
+        "_period_available_at": disc_date,
+        "BS_TOTAL_ASSETS": 2_000e9,
+        "BS_TOTAL_LIABILITIES": 800e9,
+        "BS_SHORT_TERM_BORROWINGS": 150e9,
+        "BS_LONG_TERM_BORROWINGS": 100e9,  # F = 200e9
+        "BS_CONVERTIBLE_BONDS": 0.0,
+        "estimated_shares_outstanding": 100_000_000.0,
+    }
+    a_row = {
+        **q_row,
+        "period_type": "ANNUAL",
+        "BS_SHORT_TERM_BORROWINGS": 500e9,
+        "BS_LONG_TERM_BORROWINGS": 200e9,  # F = 600e9
+    }
+
+    res_qa = compute_merton_dtd_series(px, pl.DataFrame([q_row, a_row]))
+    res_aq = compute_merton_dtd_series(px, pl.DataFrame([a_row, q_row]))
+    assert_frame_equal(res_qa, res_aq)
+
+    post = res_qa.filter(pl.col("trade_date") >= disc_date)
+    assert post.height > 10
+    assert post["default_point_vnd"].drop_nulls().unique().to_list() == [600e9]
+
+    # Also verify large multi-issuer interleaved wide frame (50 issuers x QUARTER/ANNUAL) is 100% deterministic.
+    interleaved_wide: list[dict[str, Any]] = []
+    interleaved_px_rows: list[
+        tuple[str, str, date, float | None, float | None, float | None, float | None]
+    ] = []
+    short_days = _weekdays(date(2024, 1, 2), 205)
+    d_ref = short_days[195]
+    for idx in range(50):
+        iss = f"ISS{idx:03d}"
+        for k, d in enumerate(short_days):
+            p = 15_000.0 * (1.0 + 0.0005 * k + 0.008 * math.sin(k + idx))
+            interleaved_px_rows.append((iss, iss, d, p, p, 50_000.0, 50_000_000.0))
+        qr = {**q_row, "issuer_id": iss, "_period_available_at": d_ref}
+        ar = {**a_row, "issuer_id": iss, "_period_available_at": d_ref}
+        if idx % 2 == 0:
+            interleaved_wide.extend([qr, ar])
+        else:
+            interleaved_wide.extend([ar, qr])
+    res_multi = compute_merton_dtd_series(
+        _make_prices(interleaved_px_rows), pl.DataFrame(interleaved_wide)
+    )
+    post_multi = res_multi.filter(pl.col("trade_date") >= d_ref)
+    assert post_multi["default_point_vnd"].drop_nulls().unique().to_list() == [600e9]
+
+
+def test_temporal_split_precomputed_merton_only_weekend_parity() -> None:
+    """Fix Round 1 (F1): precomputed Merton-only frame must match fresh weekend backward snap."""
+    import finintel.ml.supervised.temporal_split as ts_mod
+    from finintel.analytics.intermediates import prepare_periods
+    from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
+    from finintel.analytics.ratios import calculate_ratios
+    from finintel.ml.classical_scores import add_classical_scores
+    from tests.real_financial import AS_OF, SOURCE
+
+    # Pick tickers known to include weekend/holiday filings in 2024 (e.g., HAG, HVN, FPT, VNM)
+    tickers = ("FPT", "VNM", "HAG", "HVN", "HBC", "HPG")
+    facts = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(pl.col("issuer_id").is_in(tickers) & (pl.col("fiscal_year") >= 2022))
+        .collect()
+    )
+    issuers = pl.read_parquet(SOURCE / "curated/issuers.parquet").filter(
+        pl.col("issuer_id").is_in(tickers)
+    )
+    reg_events = pl.read_parquet(SOURCE / "regulatory_ledger/regulatory_events.parquet")
+    prices = (
+        pl.scan_parquet(SOURCE / "market_prices/market_prices.parquet")
+        .filter(pl.col("issuer_id").is_in(tickers))
+        .collect()
+    )
+
+    # F1: Precompute Merton-only scored frame at AS_OF (advances weekend/holiday _period_available_at forward!)
+    scored_as_of = add_classical_scores(
+        calculate_ratios(
+            prepare_periods(facts, issuers, as_of=AS_OF, include_ml_inputs=True)
+        )
+    )
+    scored_merton_only = attach_merton_dtd_to_periods(
+        scored_as_of, prices, financial_facts=facts, as_of=AS_OF
+    )
+    assert "merton_dtd" in scored_merton_only.columns
+    assert not set(MARKET_SIGNAL_FEATURES).issubset(scored_merton_only.columns)
+
+    fresh = ts_mod.build_pit_two_way_split(
+        facts,
+        issuers,
+        test_start=date(2024, 1, 1),
+        test_end=None,
+        as_of=AS_OF,
+        require_exact_filing=False,
+        regulatory_events=reg_events,
+        precomputed_as_of_scored=None,
+        market_prices=prices,
+    )
+    with_pre = ts_mod.build_pit_two_way_split(
+        facts,
+        issuers,
+        test_start=date(2024, 1, 1),
+        test_end=None,
+        as_of=AS_OF,
+        require_exact_filing=False,
+        regulatory_events=reg_events,
+        precomputed_as_of_scored=scored_merton_only,
+        market_prices=prices,
+    )
+    key_and_sigs = ("issuer_id", "period_end_date", *MARKET_SIGNAL_FEATURES)
+    assert_frame_equal(
+        fresh["test"].select(*key_and_sigs).sort(["issuer_id", "period_end_date"]),
+        with_pre["test"].select(*key_and_sigs).sort(["issuer_id", "period_end_date"]),
+    )
+
+
+def test_expanding_walk_forward_splits_skips_wasted_as_of_market_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fix Round 1 (F3): build_expanding_walk_forward_splits must not run a wasted as_of market/Merton pass."""
+    import finintel.ml.supervised.temporal_split as ts_mod
+    from tests.real_financial import AS_OF, SOURCE
+
+    tickers = ("FPT", "VNM", "HAG", "HVN")
+    facts = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(pl.col("issuer_id").is_in(tickers) & (pl.col("fiscal_year") >= 2022))
+        .collect()
+    )
+    issuers = pl.read_parquet(SOURCE / "curated/issuers.parquet").filter(
+        pl.col("issuer_id").is_in(tickers)
+    )
+    reg_events = pl.read_parquet(SOURCE / "regulatory_ledger/regulatory_events.parquet")
+    prices = (
+        pl.scan_parquet(SOURCE / "market_prices/market_prices.parquet")
+        .filter(pl.col("issuer_id").is_in(tickers))
+        .collect()
+    )
+
+    from finintel.analytics.merton_dtd import (
+        attach_merton_dtd_to_periods as real_attach_merton,
+    )
+
+    sig_calls = 0
+    merton_calls = 0
+    real_attach_sig = attach_pit_market_signals
+
+    def _count_sig(*args: Any, **kwargs: Any) -> pl.DataFrame:
+        nonlocal sig_calls
+        sig_calls += 1
+        return real_attach_sig(*args, **kwargs)
+
+    def _count_merton(*args: Any, **kwargs: Any) -> pl.DataFrame:
+        nonlocal merton_calls
+        merton_calls += 1
+        return real_attach_merton(*args, **kwargs)
+
+    monkeypatch.setattr(ts_mod, "attach_pit_market_signals", _count_sig)
+    monkeypatch.setattr(ts_mod, "attach_merton_dtd_to_periods", _count_merton)
+
+    wf_folds = ts_mod.build_expanding_walk_forward_splits(
+        facts,
+        issuers,
+        test_years=(2024, 2025),
+        as_of=AS_OF,
+        require_exact_filing=False,
+        regulatory_events=reg_events,
+        precomputed_as_of_scored=None,
+        market_prices=prices,
+    )
+    assert set(wf_folds.keys()) == {2024, 2025}
+    for yr in (2024, 2025):
+        for col in MARKET_SIGNAL_FEATURES:
+            assert col in wf_folds[yr]["test"].columns
+    assert sig_calls == 4
+    assert merton_calls == 4
+
+
+def test_coverage_by_exchange_handles_caller_exchange_norm_col_and_null_issuer_id() -> (
+    None
+):
+    """Fix Round 1 (F4): caller '_exchange_norm' column must not collide and null issuer_id must not inflate issuer count."""
+    issuers = pl.DataFrame(
+        {
+            "issuer_id": ["H1", "U1"],
+            "exchange": ["HOSE", "UPCOM"],
+        }
+    )
+    periods = pl.DataFrame(
+        {
+            "issuer_id": ["H1", "U1", None],
+            "_exchange_norm": ["HOSE", "HOSE", "HOSE"],
+            "excess_return_12m": [0.1, 0.2, None],
+            "idiosyncratic_volatility_1y": [0.3, 0.4, None],
+            "drawdown_from_52w_high": [0.1, 0.2, None],
+            "zero_volume_day_ratio_6m": [0.0, 0.5, None],
+            "relative_market_cap_pct": [80.0, 20.0, None],
+        },
+        schema={
+            "issuer_id": pl.String,
+            "_exchange_norm": pl.String,
+            **dict.fromkeys(MARKET_SIGNAL_FEATURES, pl.Float64),
+        },
+    )
+    cov = compute_market_signals_coverage_by_exchange(periods, issuers)
+    assert cov["HOSE"]["rows"] == 1
+    assert cov["HOSE"]["issuers"] == 1
+    assert cov["UPCOM"]["rows"] == 1
+    assert cov["UPCOM"]["issuers"] == 1
+    assert cov["ALL"]["rows"] == 3
+    assert cov["ALL"]["issuers"] == 2

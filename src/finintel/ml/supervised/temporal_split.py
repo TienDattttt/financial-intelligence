@@ -547,7 +547,16 @@ def build_pit_two_way_split(
         precomputed_scored: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
         """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
-        if precomputed_scored is not None:
+        # F1: a precomputed frame that already ran attach_merton_dtd_to_periods has
+        # forward-advanced weekend/holiday _period_available_at dates; re-materialize
+        # cleanly from facts so attach_pit_market_signals runs BEFORE Merton DTD.
+        merton_without_market = (
+            precomputed_scored is not None
+            and market_prices is not None
+            and "merton_dtd" in precomputed_scored.columns
+            and not set(MARKET_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
+        )
+        if precomputed_scored is not None and not merton_without_market:
             scored = precomputed_scored
         else:
             periods = prepare_periods(
@@ -642,33 +651,10 @@ def build_expanding_walk_forward_splits(
     """Build 2-way Purged Expanding Walk-Forward PIT splits across ``test_years`` (B-02)."""
     if not test_years:
         raise ContractViolationError("test_years must be a nonempty sequence of years.")
-    if precomputed_as_of_scored is None:
-        periods_as_of = prepare_periods(
-            facts,
-            issuers,
-            as_of=as_of,
-            include_ml_inputs=True,
-            statutory_delay_days=statutory_delay_days,
-        )
-        scored_as_of = add_classical_scores(calculate_ratios(periods_as_of))
-    else:
-        scored_as_of = precomputed_as_of_scored
-    if market_prices is not None:
-        if not set(MARKET_SIGNAL_FEATURES).issubset(scored_as_of.columns):
-            scored_as_of = attach_pit_market_signals(
-                scored_as_of,
-                market_prices,
-                as_of=as_of,
-            )
-        if "merton_dtd" not in scored_as_of.columns:
-            scored_as_of = attach_merton_dtd_to_periods(
-                scored_as_of,
-                market_prices,
-                financial_facts=facts,
-                statement_scope=statement_scope,
-                as_of=as_of,
-            )
-
+    # B-06: every walk-forward fold has an explicit test_end, so build_pit_two_way_split
+    # always re-materializes features at train/test PIT cutoffs without reading
+    # precomputed_as_of_scored. Avoid running a wasted as_of prepare/market/Merton pass.
+    _ = precomputed_as_of_scored
     folds: dict[int, dict[str, pl.DataFrame]] = {}
     for year in test_years:
         test_start = date(int(year), 1, 1)
@@ -684,7 +670,7 @@ def build_expanding_walk_forward_splits(
             taxonomy_version=taxonomy_version,
             target_mode=target_mode,
             regulatory_events=regulatory_events,
-            precomputed_as_of_scored=scored_as_of,
+            precomputed_as_of_scored=None,
             statutory_delay_days=statutory_delay_days,
             market_prices=market_prices,
         )
