@@ -844,6 +844,7 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
                     float("-inf"),
                     0.005,
                     4.0,
+                    4.0,
                 ],
                 "inventory_turnover_flag": [
                     "MIXED_TAXONOMY",
@@ -854,11 +855,12 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
                     "VALID",
                     "DERIVED_Q4_INPUT",
                     None,
+                    "DERIVED_Q4_INPUT",
                 ],
-                "receivables_turnover": [4.0] * 8,
-                "receivables_turnover_flag": ["VALID"] * 8,
-                "payables_turnover": [5.0] * 8,
-                "payables_turnover_flag": ["VALID"] * 8,
+                "receivables_turnover": [4.0] * 8 + [0.005],
+                "receivables_turnover_flag": ["VALID"] * 9,
+                "payables_turnover": [5.0] * 9,
+                "payables_turnover_flag": ["VALID"] * 9,
             }
         )
     )
@@ -871,6 +873,7 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
         None,
         None,
         None,
+        pytest.approx(91.25),
     ]
     assert direct_probe["dio_flag"].to_list() == [
         "MIXED_TAXONOMY",
@@ -881,7 +884,11 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
         "NUMERIC_OVERFLOW",
         "TINY_DENOMINATOR",
         "MISSING_INPUT",
+        "DERIVED_Q4_INPUT",
     ]
+    assert direct_probe["dso"][8] is None
+    assert direct_probe["dso_flag"][8] == "TINY_DENOMINATOR"
+    assert direct_probe["cash_conversion_cycle"][8] is None
     assert direct_probe["cash_conversion_cycle_flag"].to_list() == [
         "MIXED_TAXONOMY",
         "DERIVED_Q4_INPUT",
@@ -891,11 +898,12 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
         "NUMERIC_OVERFLOW",
         "TINY_DENOMINATOR",
         "MISSING_INPUT",
+        "TINY_DENOMINATOR",
     ]
     for col in ("dio", "dso", "dpo", "cash_conversion_cycle"):
         assert direct_probe.schema[col] == pl.Float64
 
-    # 5. revenue_growth_yoy outlier & exact boundaries (prior = 500, 0, -100, 1e9).
+    # 5. revenue_growth_yoy outlier & exact boundaries (prior = 500, 999_999_999, 0, -500, 1e9).
     rev_outlier = run_pair(
         {**healthy_base, "IS_NET_REVENUE": 500.0},
         {**healthy_current, "IS_NET_REVENUE": 1_300_000_000_000.0},
@@ -903,6 +911,13 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
     assert rev_outlier["revenue_growth_yoy"] is None
     assert rev_outlier["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
     assert rev_outlier["fcf_to_revenue_flag"] == "VALID"
+
+    rev_below_floor = run_pair(
+        {**healthy_base, "IS_NET_REVENUE": 999_999_999.0},
+        {**healthy_current, "IS_NET_REVENUE": 1_500_000_000.0},
+    ).row(-1, named=True)
+    assert rev_below_floor["revenue_growth_yoy"] is None
+    assert rev_below_floor["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
 
     rev_zero_base = run_pair(
         {**healthy_base, "IS_NET_REVENUE": 0.0},
@@ -924,6 +939,35 @@ def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> N
     ).row(-1, named=True)
     assert rev_exact_floor["revenue_growth_yoy"] == pytest.approx(0.5, rel=1e-9)
     assert rev_exact_floor["revenue_growth_yoy_flag"] == "VALID"
+
+    # Derived-Q4 provenance must NOT override TINY_DENOMINATOR in _ratio for
+    # fcf_to_revenue or revenue_growth_yoy (while healthy derived rows retain DERIVED_Q4_INPUT).
+    lcm_periods = prepare_periods(
+        facts({(2024, None): lcm_prior, (2025, None): lcm_current}),
+        issuer(),
+        as_of=date(2026, 6, 1),
+    )
+    derived_tiny = calculate_ratios(
+        lcm_periods.with_columns(
+            pl.lit(True).alias("_derived_IS_NET_REVENUE"),
+            pl.lit(True).alias("_derived_IS_NET_REVENUE_prior"),
+        )
+    ).row(-1, named=True)
+    assert derived_tiny["fcf_to_revenue"] is None
+    assert derived_tiny["fcf_to_revenue_flag"] == "TINY_DENOMINATOR"
+    assert derived_tiny["revenue_growth_yoy"] is None
+    assert derived_tiny["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
+
+    derived_healthy = calculate_ratios(
+        healthy_periods.with_columns(
+            pl.lit(True).alias("_derived_IS_NET_REVENUE"),
+            pl.lit(True).alias("_derived_IS_NET_REVENUE_prior"),
+        )
+    ).row(-1, named=True)
+    assert derived_healthy["fcf_to_revenue"] == pytest.approx(0.1, rel=1e-9)
+    assert derived_healthy["fcf_to_revenue_flag"] == "DERIVED_Q4_INPUT"
+    assert derived_healthy["revenue_growth_yoy"] == pytest.approx(0.25, rel=1e-9)
+    assert derived_healthy["revenue_growth_yoy_flag"] == "DERIVED_Q4_INPUT"
 
     # 6. fcf_to_revenue exact boundary at revenue == 1e9 VND vs < 1e9 VND.
     fcf_below_floor = run_pair(
