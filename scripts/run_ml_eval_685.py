@@ -1032,11 +1032,13 @@ def _expected_extension_ports_after_publish(
 
     Always requires core ports (``regulatory_events``, ``market_prices``) plus any
     optional V3 extension ports (e.g. bond/FX tables) already present pre-publish.
+    Table names are normalized to lowercase because DuckDB ``information_schema.tables``
+    preserves creation case while SQL identifiers resolve case-insensitively.
     """
-    return frozenset(
-        (set(pre_publish_tables) & set(EXTENSION_PORT_CATALOG_TABLES))
-        | set(CORE_EXTENSION_PORT_CATALOG_TABLES)
-    )
+    normalized_pre = {name.lower() for name in pre_publish_tables}
+    return (
+        EXTENSION_PORT_CATALOG_TABLES & normalized_pre
+    ) | CORE_EXTENSION_PORT_CATALOG_TABLES
 
 
 def _verify_preserved_extension_ports(
@@ -1045,7 +1047,8 @@ def _verify_preserved_extension_ports(
 ) -> None:
     """Fail closed if any required or pre-existing Extension Port table was dropped."""
     expected_ports = _expected_extension_ports_after_publish(pre_publish_tables)
-    missing_ports = sorted(expected_ports - set(post_publish_tables))
+    normalized_post = {name.lower() for name in post_publish_tables}
+    missing_ports = sorted(expected_ports - normalized_post)
     if missing_ports:
         raise ContractViolationError(
             f"Extension Port tables dropped during DuckLake publish: {missing_ports}"
@@ -1221,12 +1224,12 @@ def publish_production_685_snapshot(
         regulatory_events=regulatory_events,
         min_unique_positive_issuers=3,
     )
-    _, shap_max_residual = compute_shap_explanations_float32_safe(
+    shap_max_residual = compute_shap_explanations_float32_safe(
         training,
         eligible,
         peer_medians=industry_benchmarks,
         peer_standardization_mode=peer_mode,
-    )
+    )[1]
 
     join_keys = list(ML_SCORES_KEY)
     supervised_join = supervised_out.rename({"model_role": "_supervised_model_role"})
@@ -1426,27 +1429,6 @@ def publish_production_685_snapshot(
         min_snapshot_age_seconds=3600,
     )
 
-    # Ensure Extension Port tables exist in the DuckLake catalog BEFORE snapshot publish
-    # inside pipeline_write_lock so DuckLake catalog writes never race (P2-7 / B-03).
-    with pipeline_write_lock(state_store):
-        con = store._open_rw_connection()
-        try:
-            con.register("_port_reg", regulatory_events)
-            con.register("_port_px", px_df)
-            con.execute(
-                f'CREATE OR REPLACE TABLE "{store.catalog_alias}"."regulatory_events" '
-                'AS SELECT * FROM "_port_reg";'
-            )
-            con.execute(
-                f'CREATE OR REPLACE TABLE "{store.catalog_alias}"."market_prices" '
-                'AS SELECT * FROM "_port_px";'
-            )
-            pre_publish_tables = _list_ducklake_main_tables(con, store.catalog_alias)
-        finally:
-            con.close()
-    del px_df
-    gc.collect()
-
     git_sha = _resolve_git_sha(WORKTREE_ROOT)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     snapshot_id = f"snap_{stamp}_{run_id[:16]}_{hashlib.sha256(run_id.encode('utf-8')).hexdigest()[:8]}"
@@ -1472,18 +1454,67 @@ def publish_production_685_snapshot(
         git_sha,
     )
     try:
-        ducklake_ver = store.publish_snapshot(
-            snapshot_id,
-            tables,
-            run_id=run_id,
-            metadata={
-                "run_id": run_id,
-                "git_commit_sha": git_sha,
-                "source": "fhsc",
-                "as_of": as_of.isoformat(),
-                "universe_size": issuers.height,
-            },
-        )
+        # Hold ONE reentrant pipeline_write_lock across Extension Port writes,
+        # pre-publish table snapshot, DuckLake snapshot publish, and post-publish
+        # B-03 verification so concurrent writers cannot race and B-03 failures
+        # mark the run FAILED before metadata promotion (P2-7 / B-03).
+        with pipeline_write_lock(state_store):
+            con = store._open_rw_connection()
+            try:
+                con.register("_port_reg", regulatory_events)
+                con.register("_port_px", px_df)
+                con.execute(
+                    f'CREATE OR REPLACE TABLE "{store.catalog_alias}"."regulatory_events" '
+                    'AS SELECT * FROM "_port_reg";'
+                )
+                con.execute(
+                    f'CREATE OR REPLACE TABLE "{store.catalog_alias}"."market_prices" '
+                    'AS SELECT * FROM "_port_px";'
+                )
+                pre_publish_tables = _list_ducklake_main_tables(
+                    con, store.catalog_alias
+                )
+            finally:
+                con.close()
+            del px_df
+            gc.collect()
+
+            ducklake_ver = store.publish_snapshot(
+                snapshot_id,
+                tables,
+                run_id=run_id,
+                metadata={
+                    "run_id": run_id,
+                    "git_commit_sha": git_sha,
+                    "source": "fhsc",
+                    "as_of": as_of.isoformat(),
+                    "universe_size": issuers.height,
+                },
+            )
+
+            # Verify Extension Port tables survived DuckLake publish_snapshot (B-03)
+            con_check = store._open_ro_connection()
+            try:
+                post_publish_tables = _list_ducklake_main_tables(
+                    con_check, store.catalog_alias
+                )
+                _verify_preserved_extension_ports(
+                    pre_publish_tables, post_publish_tables
+                )
+                reg_row = con_check.execute(
+                    f'SELECT COUNT(*) FROM "{store.catalog_alias}"."regulatory_events"'
+                ).fetchone()
+                px_row = con_check.execute(
+                    f'SELECT COUNT(*) FROM "{store.catalog_alias}"."market_prices"'
+                ).fetchone()
+                if reg_row is None or px_row is None:
+                    raise ContractViolationError(
+                        "Failed to read post-publish Extension Port row counts from DuckLake."
+                    )
+                reg_dl_count = int(reg_row[0])
+                px_dl_count = int(px_row[0])
+            finally:
+                con_check.close()
         state_store.finish_run(run_id, "SUCCEEDED", snapshot_id)
     except BaseException:
         state_store.finish_run(run_id, "FAILED")
@@ -1539,26 +1570,6 @@ def publish_production_685_snapshot(
         train_vs_test_23feat_psi["alert_threshold"],
         len(train_vs_test_23feat_psi["features_above_0_10"]),
     )
-
-    # Verify Extension Port tables survived DuckLake publish_snapshot (B-03)
-    con_check = store._open_rw_connection()
-    try:
-        post_publish_tables = _list_ducklake_main_tables(
-            con_check, store.catalog_alias
-        )
-        _verify_preserved_extension_ports(pre_publish_tables, post_publish_tables)
-        reg_dl_count = int(
-            con_check.execute(
-                f'SELECT COUNT(*) FROM "{store.catalog_alias}"."regulatory_events"'
-            ).fetchone()[0]  # type: ignore[index]
-        )
-        px_dl_count = int(
-            con_check.execute(
-                f'SELECT COUNT(*) FROM "{store.catalog_alias}"."market_prices"'
-            ).fetchone()[0]  # type: ignore[index]
-        )
-    finally:
-        con_check.close()
 
     # Verify direct read-back via ParquetRepository + DashboardQueryService
     queries_mod = importlib.import_module("finintel.serving.queries")
@@ -3224,7 +3235,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     issuers_path = universe_dir / "curated" / "issuers.parquet"
 
     base_facts = canonicalize_financial_facts(pl.read_parquet(facts_path))
-    _, stub_rows = harmonize_stub_fiscal_year_start_dates(base_facts)
+    stub_rows = harmonize_stub_fiscal_year_start_dates(base_facts)[1]
     facts = merge_vietcap_supplement_facts(
         base_facts,
         curated_root=universe_dir / "curated",
