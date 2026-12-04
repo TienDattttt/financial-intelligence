@@ -28,6 +28,7 @@ Verified Sources:
 
 from bisect import bisect_left, bisect_right
 import calendar
+from collections.abc import Sequence
 import math
 from datetime import date, timedelta
 
@@ -870,6 +871,125 @@ def _compute_overdue_or_late_count_4q(
     )
 
 
+def _latest_visible_ni(
+    revisions: Sequence[tuple[float, date]],
+    a_t: date,
+) -> float | None:
+    """Return the latest net-income revision available at or before ``a_t``.
+
+    ``revisions`` must be ordered ascending by ``REVISION_ORDER``, so scanning
+    in reverse yields the highest-priority revision with ``avail <= a_t``.
+    """
+    for value, avail in reversed(revisions):
+        if avail <= a_t:
+            return value
+    return None
+
+
+def _derive_historical_quarter_revisions(ni_facts: pl.DataFrame) -> pl.DataFrame:
+    """Derive all historical discrete-quarter NI revisions without dropping earlier filings.
+
+    ``derive_quarters`` deduplicates to the latest revision per fiscal quarter.
+    For any ``(issuer_id, statement_scope, fiscal_year_start_date)`` group with
+    multiple candidate filings for a slot, non-direct / non-discrete quarterly
+    rows, or annual/semi-annual arrivals preceding direct Q4/Q2 rows, replay
+    ``derive_quarters`` across strictly earlier per-group availability ranks so
+    historical revisions of both direct and derived quarters remain visible.
+    """
+    clean = ni_facts.filter(
+        pl.col("effective_available_at").is_not_null()
+        & (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
+        & (pl.col("value").is_null() | pl.col("value").is_finite())
+    )
+    if clean.is_empty():
+        return clean.head(0)
+
+    snapshots: list[pl.DataFrame] = []
+
+    series_year = ["issuer_id", "statement_scope", "fiscal_year_start_date"]
+    is_quarter = pl.col("period_type") == "QUARTER"
+    flagged_groups = (
+        clean.with_columns(
+            pl.len()
+            .over([*series_year, "period_type", "fiscal_quarter"])
+            .alias("_slot_count")
+        )
+        .group_by(series_year)
+        .agg(
+            (
+                (pl.col("_slot_count") > 1).any()
+                | (
+                    is_quarter
+                    & (
+                        (
+                            pl.col("derivation_method").fill_null("")
+                            != "REPORTED_DIRECTLY"
+                        )
+                        | ~pl.col("period_days").is_between(80, 100).fill_null(False)
+                    )
+                ).any()
+                | (
+                    pl.col("effective_available_at")
+                    .filter(pl.col("period_type") == "ANNUAL")
+                    .min()
+                    < pl.col("effective_available_at")
+                    .filter(is_quarter & (pl.col("fiscal_quarter") == 4))
+                    .max()
+                ).fill_null(False)
+                | (
+                    pl.col("effective_available_at")
+                    .filter(pl.col("period_type") == "SEMI_ANNUAL")
+                    .min()
+                    < pl.col("effective_available_at")
+                    .filter(is_quarter & (pl.col("fiscal_quarter") == 2))
+                    .max()
+                ).fill_null(False)
+            )
+            .fill_null(False)
+            .alias("_has_revisions")
+        )
+        .filter(pl.col("_has_revisions"))
+        .select(series_year)
+    )
+
+    if not flagged_groups.is_empty():
+        multi = clean.join(
+            flagged_groups, on=series_year, how="semi", nulls_equal=True
+        ).with_columns(
+            pl.col("effective_available_at")
+            .rank("dense")
+            .over(series_year)
+            .cast(pl.Int32)
+            .alias("_avail_rank")
+        )
+        multi = multi.with_columns(
+            pl.col("_avail_rank").max().over(series_year).alias("_max_rank")
+        )
+        max_rank_val = multi["_max_rank"].max()
+        max_rank = int(max_rank_val) if isinstance(max_rank_val, int) else 0
+        for rank in range(1, max_rank):
+            sub = multi.filter(
+                (pl.col("_max_rank") > rank) & (pl.col("_avail_rank") <= rank)
+            ).drop("_avail_rank", "_max_rank")
+            if not sub.is_empty():
+                snapshots.append(derive_quarters(sub))
+
+    snapshots.append(derive_quarters(clean))
+
+    return (
+        pl.concat(snapshots, how="vertical")
+        .filter(
+            (pl.col("revision_reason").fill_null("") != "RESTATED_REGIME_CHANGE")
+            & pl.col("value").is_not_null()
+            & pl.col("value").is_finite()
+            & pl.col("effective_available_at").is_not_null()
+        )
+        .sort(REVISION_ORDER, maintain_order=True)
+        .unique(subset=[*PERIOD, *REVISION_ORDER], keep="last")
+        .sort(REVISION_ORDER, maintain_order=True)
+    )
+
+
 def _compute_consecutive_loss_quarters(
     visible_facts: pl.DataFrame,
     frame: pl.DataFrame,
@@ -880,22 +1000,14 @@ def _compute_consecutive_loss_quarters(
             pl.lit(None, dtype=pl.Float64).alias("consecutive_loss_quarters")
         )
     ni_facts = visible_facts.filter(METRIC == EARNINGS).select(
-        pl.col(name)
+        pl.col(name).cast(dtype)
         if name in visible_facts.columns
         else pl.lit(None, dtype=dtype).alias(name)
         for name, dtype in FACT_SCHEMA.items()
     )
-    ni_map: dict[tuple[str, str, int], tuple[float, date]] = {}
+    ni_revisions: dict[tuple[str, str, int], list[tuple[float, date]]] = {}
     if not ni_facts.is_empty():
-        discrete_ni = (
-            derive_quarters(ni_facts)
-            .filter(
-                (pl.col("revision_reason") != "RESTATED_REGIME_CHANGE")
-                & pl.col("value").is_not_null()
-            )
-            .sort(REVISION_ORDER)
-            .unique(subset=PERIOD, keep="last")
-        )
+        discrete_ni = _derive_historical_quarter_revisions(ni_facts)
         for row in discrete_ni.select(
             "issuer_id",
             "statement_scope",
@@ -904,14 +1016,19 @@ def _compute_consecutive_loss_quarters(
             "value",
             "effective_available_at",
         ).iter_rows(named=True):
-            val = float(row["value"])
+            avail = row["effective_available_at"]
+            raw_val = row["value"]
+            fy = row["fiscal_year"]
+            fq = row["fiscal_quarter"]
+            if avail is None or raw_val is None or fy is None or fq is None:
+                continue
+            val = float(raw_val)
             if not math.isfinite(val):
                 continue
-            q_idx = int(row["fiscal_year"]) * 4 + int(row["fiscal_quarter"])
-            ni_map[(str(row["issuer_id"]), str(row["statement_scope"]), q_idx)] = (
-                val,
-                row["effective_available_at"],
-            )
+            q_idx = int(fy) * 4 + int(fq)
+            ni_revisions.setdefault(
+                (str(row["issuer_id"]), str(row["statement_scope"]), q_idx), []
+            ).append((val, avail))
 
     streaks: list[float | None] = []
     for row in frame.select(
@@ -936,18 +1053,20 @@ def _compute_consecutive_loss_quarters(
         iss = str(row["issuer_id"])
         scope = str(row["statement_scope"])
         q_idx = int(row["fiscal_year"]) * 4 + int(fq)
-        cur = ni_map.get((iss, scope, q_idx))
-        if cur is None or cur[1] > a_t:
+        cur_val = _latest_visible_ni(ni_revisions.get((iss, scope, q_idx), ()), a_t)
+        if cur_val is None:
             streaks.append(None)
             continue
-        if cur[0] >= 0.0:
+        if cur_val >= 0.0:
             streaks.append(0.0)
             continue
         streak = 1
         prev_q = q_idx - 1
         while True:
-            prev = ni_map.get((iss, scope, prev_q))
-            if prev is None or prev[1] > a_t or prev[0] >= 0.0:
+            prev_val = _latest_visible_ni(
+                ni_revisions.get((iss, scope, prev_q), ()), a_t
+            )
+            if prev_val is None or prev_val >= 0.0:
                 break
             streak += 1
             prev_q -= 1
