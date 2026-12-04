@@ -100,6 +100,16 @@ def _altman(frame: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _safe_avail_expr(
+    frame: pl.DataFrame, col_name: str, fallback_dtype: pl.DataType
+) -> pl.Expr:
+    return (
+        c(col_name).cast(fallback_dtype)
+        if frame.schema[col_name] == pl.Null
+        else c(col_name)
+    )
+
+
 def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
     """Sum nine known signals using same-regime annual comparisons and filing evidence."""
     if "_prior_end" in frame.columns:
@@ -107,29 +117,45 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
     has_pit = "_period_available_at" in frame.columns
     temp_cols: list[str] = []
     if has_pit:
-        avail_expr = (
-            c("_period_available_at").cast(pl.Date)
-            if frame.schema["_period_available_at"] == pl.Null
-            else c("_period_available_at")
-        )
-        frame = with_prior_year(
-            frame.with_columns(avail_expr.alias("_piotroski_avail")),
-            "_piotroski_avail",
-        )
-        frame = frame.drop("_prior_end").with_columns(
-            pl.when(
-                c("_piotroski_avail").is_not_null()
-                & c("_piotroski_avail_prior").is_not_null()
+        raw_dtype = frame.schema["_period_available_at"]
+        avail_dtype: pl.DataType = pl.Date() if raw_dtype == pl.Null else raw_dtype
+        cur_avail = _safe_avail_expr(frame, "_period_available_at", avail_dtype)
+        if (
+            "_amounts_available_at" in frame.columns
+            and "_period_available_at_prior" in frame.columns
+        ):
+            amt_avail = _safe_avail_expr(frame, "_amounts_available_at", avail_dtype)
+            prior_amt_avail = _safe_avail_expr(
+                frame, "_period_available_at_prior", avail_dtype
             )
-            .then(pl.max_horizontal("_piotroski_avail", "_piotroski_avail_prior"))
-            .otherwise(None)
-            .alias("_lt_leverage_avail")
+            expected_prepared = (
+                pl.when(amt_avail.is_not_null())
+                .then(pl.max_horizontal(amt_avail, prior_amt_avail))
+                .otherwise(None)
+            )
+            own_avail = (
+                pl.when(cur_avail.eq_missing(expected_prepared))
+                .then(amt_avail)
+                .otherwise(cur_avail)
+            )
+        else:
+            own_avail = cur_avail
+        frame = (
+            with_prior_year(
+                frame.with_columns(
+                    cur_avail.alias("_piotroski_avail"),
+                    own_avail.alias("_piotroski_own_avail"),
+                ),
+                "_piotroski_own_avail",
+            )
+            .drop("_prior_end")
+            .rename({"_piotroski_own_avail_prior": "_piotroski_t4_avail"})
         )
         temp_cols = [
             "_piotroski_avail",
-            "_piotroski_avail_prior",
-            "_lt_leverage_avail",
-            "_lt_leverage_avail_prior",
+            "_piotroski_own_avail",
+            "_piotroski_t4_avail",
+            "_piotroski_t4_avail_prior",
         ]
     leverage = pl.when(
         (c(ASSETS) > 0)
@@ -143,22 +169,21 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
         "current_ratio",
         "gross_margin",
         "asset_turnover",
-        *(("_lt_leverage_avail",) if has_pit else ()),
+        *(("_piotroski_t4_avail",) if has_pit else ()),
     ]
     frame = with_prior_year(
         frame.with_columns(leverage.alias("_lt_leverage")),
         *prior_cols,
     )
     prior_pit_ok = (
-        (c("_piotroski_avail_prior") <= c("_piotroski_avail")).fill_null(False)
+        (c("_piotroski_t4_avail") <= c("_piotroski_avail")).fill_null(False)
         if has_pit
         else pl.lit(True)
     )
-    leverage_pit_ok = (
+    avg_assets_prior_pit_ok = (
         (
             prior_pit_ok
-            & (c("_lt_leverage_avail") <= c("_piotroski_avail")).fill_null(False)
-            & (c("_lt_leverage_avail_prior") <= c("_piotroski_avail")).fill_null(False)
+            & (c("_piotroski_t4_avail_prior") <= c("_piotroski_avail")).fill_null(False)
         )
         if has_pit
         else pl.lit(True)
@@ -174,13 +199,13 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
         & ~input_has("mixed", SHARES, f"{SHARES}_prior")
     ).fill_null(False)
     signals = (
-        pl.when(c("roa_flag") != "MIXED_TAXONOMY").then(c("roa") > 0),
+        pl.when((c("roa_flag") != "MIXED_TAXONOMY") & prior_pit_ok).then(c("roa") > 0),
         pl.when(~input_has("mixed", CFO)).then(c(CFO) > 0),
-        pl.when(~cross_taxonomy(ASSETS, EARNINGS) & prior_pit_ok).then(
+        pl.when(~cross_taxonomy(ASSETS, EARNINGS) & avg_assets_prior_pit_ok).then(
             c("roa") > c("roa_prior")
         ),
         pl.when(~input_has("mixed", CFO, EARNINGS)).then(c(CFO) > c(EARNINGS)),
-        pl.when(~cross_taxonomy(ASSETS, LT_DEBT) & leverage_pit_ok).then(
+        pl.when(~cross_taxonomy(ASSETS, LT_DEBT) & avg_assets_prior_pit_ok).then(
             c("_lt_leverage") <= c("_lt_leverage_prior")
         ),
         pl.when(
@@ -198,7 +223,7 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
         pl.when(~cross_taxonomy(GROSS_PROFIT, REVENUE) & prior_pit_ok).then(
             c("gross_margin") > c("gross_margin_prior")
         ),
-        pl.when(~input_has("mixed", REVENUE) & prior_pit_ok).then(
+        pl.when(~input_has("mixed", REVENUE) & avg_assets_prior_pit_ok).then(
             c("asset_turnover") > c("asset_turnover_prior")
         ),
     )
