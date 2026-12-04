@@ -858,11 +858,11 @@ def test_dechow_f_score_proxy_exact_model1_formula_and_monotonicity() -> None:
     f_high_roa = _eval_with({(2023, 4, "IS_NET_INCOME"): 125.0 * BILLION})
     assert f_high_roa is not None and f_high_roa < f_2023
 
-    # All 4 ISSUE = 1 triggers strictly increase F-Score by exact exp(1.029) ratio in odds!
+    # All 3 Ruling R17 ISSUE = 1 triggers strictly increase F-Score by exact exp(1.029) ratio in odds,
+    # whereas VAS B03-DN Code 33 (CF_PROCEEDS_FROM_BORROWINGS) ST working-capital rollover keeps issue = 0.0!
     for trigger_ov in (
         {(2023, 4, "BS_ORDINARY_SHARES_CAPITAL"): 305.0 * BILLION},
         {(2023, 4, "CF_EQUITY_ISSUANCE_PROCEEDS"): 10.0 * BILLION},
-        {(2023, 4, "CF_PROCEEDS_FROM_BORROWINGS"): 10.0 * BILLION},
         {(2023, 4, "BS_LONG_TERM_BORROWINGS"): 220.0 * BILLION},
     ):
         f_iss = _eval_with(trigger_ov)
@@ -877,6 +877,9 @@ def test_dechow_f_score_proxy_exact_model1_formula_and_monotonicity() -> None:
             issue=1.0,
         )
         assert f_iss == pytest.approx(expected_iss, rel=1e-9, abs=1e-12)
+
+    f_st_rollover = _eval_with({(2023, 4, "CF_PROCEEDS_FROM_BORROWINGS"): 500.0 * BILLION})
+    assert f_st_rollover == pytest.approx(f_2023, rel=1e-12, abs=1e-15)
 
     # --- 4. Service-company inventory fallback & ch_cs clip + tiny floor ---
     f_service = _eval_with(omit={"BS_INVENTORIES"})
@@ -1406,3 +1409,1034 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
     assert "FORENSIC-PROXIES" in md
     assert "`forensic_proxies`" in md
     assert "25" in md
+
+
+# ---------------------------------------------------------------------------
+# Fix Round 1 Regression & Mutation-Killer Tests (C1-C3, I1-I7, M1-M4)
+# ---------------------------------------------------------------------------
+
+
+def test_fix_round1_c1_pit_future_date_shadowing() -> None:
+    """C1: future-filed period_end_date closer to ideal lag must NEVER shadow an earlier visible date."""
+    # (a) Q4 gap: FY2021 BS at 2021-12-30 (avail 2022-03-30, assets=400B) + FY2022 BS at 2022-12-31 (600B)
+    # -> avg_assets = 500B, gap = (50 - 10) / 500 = 0.08.
+    # Add future-filed 2021-12-31 BS (avail 2024-03-30, assets=900B) closer to 2022-12-31 - 365:
+    # must NOT shadow 2021-12-30 when evaluating 2023-Q1 (a_t = 2023-04-20) even at as_of=2025-12-31!
+    q4_rows: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_SH1",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2022,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+            filing_id=f"SH1_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_SH1",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            filing_id="SH1_FY22_NI",
+        ),
+        _fact_row(
+            "VN_SH1",
+            "BS_TOTAL_ASSETS",
+            600.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            filing_id="SH1_FY22_BS",
+        ),
+        _fact_row(
+            "VN_SH1",
+            "BS_TOTAL_ASSETS",
+            400.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2021,
+            period_end_date=date(2021, 12, 30),
+            effective_available_at=date(2022, 3, 30),
+            filing_id="SH1_FY21_BS_VIS",
+        ),
+        # Future-filed closer date 2021-12-31 (avail 2024-03-30 > a_t 2023-04-20)
+        _fact_row(
+            "VN_SH1",
+            "BS_TOTAL_ASSETS",
+            900.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2021,
+            period_end_date=date(2021, 12, 31),
+            effective_available_at=date(2024, 3, 30),
+            filing_id="SH1_FY21_BS_FUTURE",
+        ),
+    ]
+    p_q4 = pl.DataFrame(
+        [("VN_SH1", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014")],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+            "taxonomy_version": pl.String,
+        },
+        orient="row",
+    )
+    g_early = attach_pit_q4_audit_adjustment_and_fscore(
+        p_q4, _facts_df(q4_rows), as_of=date(2023, 6, 30)
+    )["q4_audit_ni_downward_gap_to_assets"][0]
+    g_late = attach_pit_q4_audit_adjustment_and_fscore(
+        p_q4, _facts_df(q4_rows), as_of=date(2025, 12, 31)
+    )["q4_audit_ni_downward_gap_to_assets"][0]
+    assert g_early == pytest.approx(0.08, rel=1e-12)
+    assert g_late == pytest.approx(0.08, rel=1e-12)
+
+    # (b) Dechow: shift 2023-Q3 end date to 2023-09-29 and add a future-filed 2023-09-30
+    # CF_EQUITY_ISSUANCE_PROCEEDS (avail 2025-06-01) — must NOT shadow 2023-09-29 at a_t=2024-01-25!
+    dechow_rows = _build_quarterly_dechow_facts("VN_SH2")
+    for r in dechow_rows:
+        if r["period_end_date"] == date(2023, 9, 30):
+            r["period_end_date"] = date(2023, 9, 29)
+            r["period_days"] = (date(2023, 9, 29) - r["period_start_date"]).days + 1
+    dechow_rows.append(
+        _fact_row(
+            "VN_SH2",
+            "CF_EQUITY_ISSUANCE_PROCEEDS",
+            0.0,
+            period_type="QUARTER",
+            fiscal_year=2023,
+            fiscal_quarter=3,
+            period_start_date=date(2023, 7, 1),
+            period_end_date=date(2023, 9, 30),
+            effective_available_at=date(2025, 6, 1),
+            filing_id="SH2_FUTURE_CF",
+        )
+    )
+    p_d = pl.DataFrame(
+        [("VN_SH2", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25), "VAS_TT200_2014")],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+            "taxonomy_version": pl.String,
+        },
+        orient="row",
+    )
+    f_early = attach_pit_q4_audit_adjustment_and_fscore(
+        p_d, _facts_df(dechow_rows), as_of=date(2024, 6, 30)
+    )["dechow_f_score_proxy"][0]
+    f_late = attach_pit_q4_audit_adjustment_and_fscore(
+        p_d, _facts_df(dechow_rows), as_of=date(2026, 1, 1)
+    )["dechow_f_score_proxy"][0]
+    assert f_early is not None and math.isfinite(f_early)
+    assert f_late == pytest.approx(f_early, rel=1e-12)
+
+
+def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> None:
+    """C2: matching taxonomy beats later mismatched taxonomy; Dechow isolates taxonomies & respects comparability."""
+    # (a) Q4 gap: TT200 FY2022 (gap=0.08, avail 2023-03-30) + later TT99 FY2022 (gap=None, avail 2023-05-01)
+    q4_rows: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_TX",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2022,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+            taxonomy_version="VAS_TT200_2014",
+            filing_id=f"TX_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_TX",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            taxonomy_version="VAS_TT200_2014",
+            filing_id="TX_FY22_TT200",
+        ),
+        _fact_row(
+            "VN_TX",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            taxonomy_version="VAS_TT200_2014",
+            filing_id="TX_BS22_TT200",
+        ),
+        # Later TT99 annual comparative on the same ann_end with no TT99 quarters -> gap=None
+        _fact_row(
+            "VN_TX",
+            "IS_NET_INCOME",
+            5.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 5, 1),
+            taxonomy_version="VAS_TT99_2025",
+            filing_id="TX_FY22_TT99",
+        ),
+    ]
+    p_tt200 = pl.DataFrame(
+        [("VN_TX", "CONSOLIDATED", "QUARTER", date(2023, 6, 30), date(2023, 7, 25), "VAS_TT200_2014")],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+            "taxonomy_version": pl.String,
+        },
+        orient="row",
+    )
+    out_tt200 = attach_pit_q4_audit_adjustment_and_fscore(p_tt200, _facts_df(q4_rows))
+    assert out_tt200["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+
+    # (b) Deterministic tie-break when periods omits taxonomy_version and two taxonomies share (ann_end, ann_avail)
+    tie_rows: list[dict[str, Any]] = []
+    for tax, ann_ni in (("VAS_TT200_2014", 10.0 * BILLION), ("VAS_TT99_2025", 0.0)):
+        for q in (1, 2, 3, 4):
+            tie_rows.append(
+                _fact_row(
+                    "VN_TIE",
+                    "IS_NET_INCOME",
+                    12.5 * BILLION,
+                    period_type="QUARTER",
+                    fiscal_year=2022,
+                    fiscal_quarter=q,
+                    effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+                    taxonomy_version=tax,
+                    filing_id=f"TIE_{tax}_Q{q}",
+                )
+            )
+        tie_rows.append(
+            _fact_row(
+                "VN_TIE",
+                "IS_NET_INCOME",
+                ann_ni,
+                period_type="ANNUAL",
+                fiscal_year=2022,
+                effective_available_at=date(2023, 3, 30),
+                taxonomy_version=tax,
+                filing_id=f"TIE_{tax}_FY",
+            )
+        )
+        tie_rows.append(
+            _fact_row(
+                "VN_TIE",
+                "BS_TOTAL_ASSETS",
+                500.0 * BILLION,
+                period_type="ANNUAL",
+                fiscal_year=2022,
+                effective_available_at=date(2023, 3, 30),
+                taxonomy_version=tax,
+                filing_id=f"TIE_{tax}_BS",
+            )
+        )
+    p_notax = pl.DataFrame(
+        [("VN_TIE", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    g_fwd = attach_pit_q4_audit_adjustment_and_fscore(p_notax, _facts_df(tie_rows))[
+        "q4_audit_ni_downward_gap_to_assets"
+    ][0]
+    g_rev = attach_pit_q4_audit_adjustment_and_fscore(
+        p_notax, _facts_df(list(reversed(tie_rows)))
+    )["q4_audit_ni_downward_gap_to_assets"][0]
+    assert g_fwd is not None and g_fwd == g_rev
+
+    # (c) Dechow: TT99 fact on same period_end_date must NEVER overwrite TT200 period row
+    d_rows = _build_quarterly_dechow_facts("VN_DTX")
+    p_d = pl.DataFrame(
+        [("VN_DTX", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25), "VAS_TT200_2014")],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+            "taxonomy_version": pl.String,
+        },
+        orient="row",
+    )
+    f_clean = attach_pit_q4_audit_adjustment_and_fscore(p_d, _facts_df(d_rows))[
+        "dechow_f_score_proxy"
+    ][0]
+    d_with_tt99 = list(d_rows) + [
+        _fact_row(
+            "VN_DTX",
+            "BS_TRADE_RECEIVABLES_ST",
+            950.0 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2023,
+            fiscal_quarter=4,
+            effective_available_at=date(2024, 1, 25),
+            taxonomy_version="VAS_TT99_2025",
+            revision_no=5,
+            filing_id="DTX_TT99_COLLISION",
+        )
+    ]
+    f_with_tt99 = attach_pit_q4_audit_adjustment_and_fscore(p_d, _facts_df(d_with_tt99))[
+        "dechow_f_score_proxy"
+    ][0]
+    assert f_clean is not None and f_with_tt99 == pytest.approx(f_clean, rel=1e-12)
+
+    # (d) Dechow cross-taxonomy YoY: 2023-Q4 in TT99 vs 2022/2021 in TT200 respects comparable_across_taxonomy
+    d_bridge_ok = [dict(r) for r in d_rows]
+    for r in d_bridge_ok:
+        if r["period_end_date"] == date(2023, 12, 31):
+            r["taxonomy_version"] = "VAS_TT99_2025"
+            r["comparable_across_taxonomy"] = True
+    p_d_tt99 = p_d.with_columns(pl.lit("VAS_TT99_2025").alias("taxonomy_version"))
+    f_bridged = attach_pit_q4_audit_adjustment_and_fscore(
+        p_d_tt99, _facts_df(d_bridge_ok)
+    )["dechow_f_score_proxy"][0]
+    assert f_bridged == pytest.approx(f_clean, rel=1e-12)
+
+    d_bridge_blocked = [dict(r) for r in d_bridge_ok]
+    for r in d_bridge_blocked:
+        if r["period_end_date"] == date(2023, 12, 31) and r["metric_id"] == "BS_TOTAL_ASSETS":
+            r["comparable_across_taxonomy"] = False
+    f_blocked = attach_pit_q4_audit_adjustment_and_fscore(
+        p_d_tt99, _facts_df(d_bridge_blocked)
+    )["dechow_f_score_proxy"][0]
+    assert f_blocked is None
+
+
+def test_fix_round1_c3_null_fy_start_and_null_fiscal_year_no_crash() -> None:
+    """C3: null fiscal_year_start_date + null fiscal_year (and null statement_scope) never crashes with TypeError."""
+    rows: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_NUL",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2022,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+            filing_id=f"NUL_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_NUL",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            filing_id="NUL_FY",
+        ),
+        _fact_row(
+            "VN_NUL",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            filing_id="NUL_BS",
+        ),
+    ]
+    for r in rows:
+        r["fiscal_year_start_date"] = None
+        r["fiscal_year"] = None
+    # Add a corrupt null-statement_scope row to verify clean filtering
+    corrupt = dict(rows[-1])
+    corrupt["statement_scope"] = None
+    rows.append(corrupt)
+
+    p = pl.DataFrame(
+        [("VN_NUL", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))
+    assert out["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+
+
+def test_fix_round1_i1_unknown_audit_status_annual_rejected() -> None:
+    """I1: audit_status='UNKNOWN' / 'REVIEWED' / 'UNAUDITED' annuals are rejected; omitted audit_status still works."""
+    rows: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_UNK",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2022,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+            filing_id=f"UNK_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_UNK",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            audit_status="UNKNOWN",
+            published_at_basis="STATUTORY_LAG",
+            effective_available_at=date(2023, 3, 30),
+            filing_id="UNK_FY",
+        ),
+        _fact_row(
+            "VN_UNK",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            audit_status="UNKNOWN",
+            effective_available_at=date(2023, 3, 30),
+            filing_id="UNK_BS",
+        ),
+    ]
+    p = pl.DataFrame(
+        [("VN_UNK", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out_unk = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))
+    assert out_unk["q4_audit_ni_downward_gap_to_assets"][0] is None
+
+    # Synthetic facts omitting audit_status column entirely still compute cleanly
+    out_no_col = attach_pit_q4_audit_adjustment_and_fscore(
+        p, _facts_df(rows).drop("audit_status")
+    )
+    assert out_no_col["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+
+
+def test_fix_round1_i2_non_calendar_fy_matches_four_contiguous_quarters() -> None:
+    """I2: non-calendar Sep-30 FY (HSG-style) matches 4 contiguous pre-audit quarters despite YYYY-01-01 quarter stamps."""
+    # FY2023 runs 2022-10-01 -> 2023-09-30 (annual avail 2023-12-20).
+    # FHSC stamps each quarter with calendar fiscal_year_start_date YYYY-01-01!
+    q_specs = (
+        (2022, 4, date(2022, 10, 1), date(2022, 12, 31), date(2022, 1, 1), date(2023, 1, 25)),
+        (2023, 1, date(2023, 1, 1), date(2023, 3, 31), date(2023, 1, 1), date(2023, 4, 25)),
+        (2023, 2, date(2023, 4, 1), date(2023, 6, 30), date(2023, 1, 1), date(2023, 7, 25)),
+        (2023, 3, date(2023, 7, 1), date(2023, 9, 30), date(2023, 1, 1), date(2023, 10, 25)),
+    )
+    rows: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_HSG",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=fy,
+            fiscal_quarter=fq,
+            period_start_date=p_s,
+            period_end_date=p_e,
+            fiscal_year_start_date=fy_s,
+            effective_available_at=av,
+            filing_id=f"HSG_{fy}Q{fq}",
+        )
+        for fy, fq, p_s, p_e, fy_s, av in q_specs
+    ] + [
+        _fact_row(
+            "VN_HSG",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2023,
+            period_start_date=date(2022, 10, 1),
+            period_end_date=date(2023, 9, 30),
+            fiscal_year_start_date=date(2022, 10, 1),
+            effective_available_at=date(2023, 12, 20),
+            filing_id="HSG_FY23",
+        ),
+        _fact_row(
+            "VN_HSG",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2023,
+            period_start_date=date(2022, 10, 1),
+            period_end_date=date(2023, 9, 30),
+            fiscal_year_start_date=date(2022, 10, 1),
+            effective_available_at=date(2023, 12, 20),
+            filing_id="HSG_FY23_BS",
+        ),
+    ]
+    p = pl.DataFrame(
+        [
+            ("VN_HSG", "CONSOLIDATED", "QUARTER", date(2023, 9, 30), date(2023, 10, 25)),
+            ("VN_HSG", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25)),
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))
+    assert out["q4_audit_ni_downward_gap_to_assets"][0] is None  # before 2023-12-20 annual
+    assert out["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(0.08, rel=1e-12)
+
+
+def test_fix_round1_i3_assets_at_row_avail_and_comparative_staleness_guard() -> None:
+    """I3: (a) BS arriving +1d after IS is visible at a_t; (b) 2024 comparative restatement of FY2019 blocked."""
+    # (a) IS annual on Mar 30, BS annual on Mar 31 (1 day later!)
+    rows_a: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_BS1",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2022,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2022, q)[1] + timedelta(days=25),
+            filing_id=f"BS1_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_BS1",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+            filing_id="BS1_FY_IS",
+        ),
+        _fact_row(
+            "VN_BS1",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 31),  # +1 day after IS
+            filing_id="BS1_FY_BS",
+        ),
+    ]
+    p_a = pl.DataFrame(
+        [
+            ("VN_BS1", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 30)),  # BS not yet public
+            ("VN_BS1", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),  # BS public!
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out_a = attach_pit_q4_audit_adjustment_and_fscore(p_a, _facts_df(rows_a))
+    assert out_a["q4_audit_ni_downward_gap_to_assets"][0] is None
+    assert out_a["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(0.08, rel=1e-12)
+
+    # (b) 2024 comparative restatement of FY2019 MUST NOT reset staleness onto 2024-Q1!
+    rows_b: list[dict[str, Any]] = [
+        _fact_row(
+            "VN_OLD",
+            "IS_NET_INCOME",
+            12.5 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2019,
+            fiscal_quarter=q,
+            effective_available_at=_q_dates(2019, q)[1] + timedelta(days=25),
+            filing_id=f"OLD_Q{q}",
+        )
+        for q in (1, 2, 3, 4)
+    ] + [
+        _fact_row(
+            "VN_OLD",
+            "IS_NET_INCOME",
+            10.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2019,
+            effective_available_at=date(2020, 3, 30),
+            revision_no=1,
+            filing_id="OLD_FY19_R1",
+        ),
+        _fact_row(
+            "VN_OLD",
+            "IS_NET_INCOME",
+            5.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2019,
+            effective_available_at=date(2024, 3, 30),
+            revision_no=2,
+            filing_id="OLD_FY19_R2_COMP",
+        ),
+        _fact_row(
+            "VN_OLD",
+            "BS_TOTAL_ASSETS",
+            500.0 * BILLION,
+            period_type="ANNUAL",
+            fiscal_year=2019,
+            effective_available_at=date(2020, 3, 30),
+            filing_id="OLD_FY19_BS",
+        ),
+    ]
+    p_b = pl.DataFrame(
+        [("VN_OLD", "CONSOLIDATED", "QUARTER", date(2024, 3, 31), date(2024, 4, 20))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out_b = attach_pit_q4_audit_adjustment_and_fscore(p_b, _facts_df(rows_b))
+    assert out_b["q4_audit_ni_downward_gap_to_assets"][0] is None
+
+
+def test_fix_round1_i4_flow_derivation_priority_and_null_tombstones() -> None:
+    """I4: DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX never overwrites REPORTED_DIRECTLY; same-provider null tombstones retract."""
+    base_rows = _build_quarterly_dechow_facts("VN_DRV")
+    p = pl.DataFrame(
+        [
+            ("VN_DRV", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 28)),
+            ("VN_DRV", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5)),
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    f_ref = attach_pit_q4_audit_adjustment_and_fscore(p.head(1), _facts_df(base_rows))[
+        "dechow_f_score_proxy"
+    ][0]
+    assert f_ref is not None
+
+    # (a) Add a later DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX row on 2024-03-30 for 2023-Q4 IS_NET_INCOME
+    with_derived = list(base_rows) + [
+        _fact_row(
+            "VN_DRV",
+            "IS_NET_INCOME",
+            -900.0 * BILLION,
+            period_type="QUARTER",
+            fiscal_year=2023,
+            fiscal_quarter=4,
+            effective_available_at=date(2024, 3, 30),
+            derivation_method="DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX",
+            revision_no=2,
+            filing_id="DRV_DERIVED_Q4",
+        )
+    ]
+    out_drv = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(with_derived))
+    assert out_drv["dechow_f_score_proxy"][0] == pytest.approx(f_ref, rel=1e-12)
+    assert out_drv["dechow_f_score_proxy"][1] == pytest.approx(f_ref, rel=1e-12)
+
+    # (b) Same-provider null tombstone retraction on 2024-02-15 retracts 2023-Q4 IS_NET_INCOME
+    with_tombstone = list(base_rows) + [
+        _fact_row(
+            "VN_DRV",
+            "IS_NET_INCOME",
+            None,
+            period_type="QUARTER",
+            fiscal_year=2023,
+            fiscal_quarter=4,
+            effective_available_at=date(2024, 2, 15),
+            derivation_method="REPORTED_DIRECTLY",
+            revision_no=2,
+            filing_id="DRV_RETRACT_Q4",
+        )
+    ]
+    out_tomb = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(with_tombstone))
+    assert out_tomb["dechow_f_score_proxy"][0] == pytest.approx(f_ref, rel=1e-12)
+    assert out_tomb["dechow_f_score_proxy"][1] is None
+
+
+def test_fix_round1_i5_consistent_receivables_metric_pair() -> None:
+    """I5: never mix code 131 (BS_TRADE_RECEIVABLES_ST) with code 130 (BS_SHORT_TERM_RECEIVABLES)."""
+    rows = _build_quarterly_dechow_facts("VN_REC")
+    # Add BS_SHORT_TERM_RECEIVABLES (code 130) everywhere = code 131 + 100B
+    for yr, st_val in ((2021, 250.0 * BILLION), (2022, 270.0 * BILLION), (2023, 330.0 * BILLION)):
+        for q in (1, 2, 3, 4):
+            _, q_end = _q_dates(yr, q)
+            rows.append(
+                _fact_row(
+                    "VN_REC",
+                    "BS_SHORT_TERM_RECEIVABLES",
+                    st_val,
+                    period_type="QUARTER",
+                    fiscal_year=yr,
+                    fiscal_quarter=q,
+                    effective_available_at=q_end + timedelta(days=25),
+                    filing_id=f"REC_{yr}Q{q}_ST",
+                )
+            )
+    # Remove code 131 ONLY at t-4 (2022-Q4) so naive per-endpoint fallback would subtract 270B from 230B (-40B)!
+    # Consistent pair MUST fall back to code 130 at BOTH t (330B) and t-4 (270B) -> exact +60B change!
+    rows_drop_t4_131 = [
+        r
+        for r in rows
+        if not (
+            r["metric_id"] == "BS_TRADE_RECEIVABLES_ST"
+            and r["period_end_date"] == date(2022, 12, 31)
+        )
+    ]
+    p = pl.DataFrame(
+        [("VN_REC", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    f_all_131 = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))[
+        "dechow_f_score_proxy"
+    ][0]
+    f_consistent_130 = attach_pit_q4_audit_adjustment_and_fscore(
+        p, _facts_df(rows_drop_t4_131)
+    )["dechow_f_score_proxy"][0]
+    # Because code 130 has the exact same deltas (330-270=60B and 270-250=20B), F-Score MUST match exactly!
+    assert f_all_131 is not None
+    assert f_consistent_130 == pytest.approx(f_all_131, rel=1e-12)
+
+    # If code 130 is ALSO removed at t (2023-Q4), neither code 131 nor code 130 has both endpoints -> None!
+    rows_no_pair = [
+        r
+        for r in rows_drop_t4_131
+        if not (
+            r["metric_id"] == "BS_SHORT_TERM_RECEIVABLES"
+            and r["period_end_date"] == date(2023, 12, 31)
+        )
+    ]
+    assert (
+        attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows_no_pair))[
+            "dechow_f_score_proxy"
+        ][0]
+        is None
+    )
+
+
+def test_fix_round1_i7_boundaries_decoupled_guards_and_minor_polish() -> None:
+    """I7 & M1-M3: decouple Q4 guards, test exact boundaries, ANNUAL Dechow, delay, ch_inv, -5 ch_cs clip & polish."""
+    # --- M3: DECHOW_MODEL1_COEFFS is immutable MappingProxyType ---
+    from types import MappingProxyType
+
+    assert isinstance(DECHOW_MODEL1_COEFFS, MappingProxyType)
+    mutable_view: Any = DECHOW_MODEL1_COEFFS
+    with pytest.raises(TypeError):
+        mutable_view["intercept"] = 0.0
+
+    # --- 1. Decoupled Q4 pre-audit guards ---
+    # (a) AUDITED quarter with avail STRICTLY BEFORE first_ann_avail -> MUST be excluded!
+    # (b) UNAUDITED quarter with avail == first_ann_avail (exact boundary) -> MUST be excluded!
+    def _q4_case(
+        iss: str,
+        *,
+        q4_audit: str = "UNAUDITED",
+        q4_avail: date = date(2023, 1, 25),
+        ann_avail: date = date(2023, 3, 30),
+        extra: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        out_r = [
+            _fact_row(
+                iss,
+                "IS_NET_INCOME",
+                12.5 * BILLION,
+                period_type="QUARTER",
+                fiscal_year=2022,
+                fiscal_quarter=q,
+                audit_status=(q4_audit if q == 4 else "UNAUDITED"),
+                effective_available_at=(
+                    q4_avail if q == 4 else _q_dates(2022, q)[1] + timedelta(days=25)
+                ),
+                filing_id=f"{iss}_Q{q}",
+            )
+            for q in (1, 2, 3, 4)
+        ] + [
+            _fact_row(
+                iss,
+                "IS_NET_INCOME",
+                10.0 * BILLION,
+                period_type="ANNUAL",
+                fiscal_year=2022,
+                effective_available_at=ann_avail,
+                filing_id=f"{iss}_FY",
+            ),
+            _fact_row(
+                iss,
+                "BS_TOTAL_ASSETS",
+                500.0 * BILLION,
+                period_type="ANNUAL",
+                fiscal_year=2022,
+                effective_available_at=ann_avail,
+                filing_id=f"{iss}_BS",
+            ),
+        ]
+        if extra:
+            out_r.extend(extra)
+        return out_r
+
+    guard_rows = (
+        _q4_case("VN_G_AUD", q4_audit="AUDITED", q4_avail=date(2023, 1, 25))
+        + _q4_case("VN_G_EQ", q4_audit="UNAUDITED", q4_avail=date(2023, 3, 30))
+        + _q4_case(
+            "VN_G_OK",
+            extra=[
+                # RESTATED_REGIME_CHANGE annual with NI=-999B must be ignored!
+                _fact_row(
+                    "VN_G_OK",
+                    "IS_NET_INCOME",
+                    -999.0 * BILLION,
+                    period_type="ANNUAL",
+                    fiscal_year=2022,
+                    effective_available_at=date(2023, 4, 1),
+                    revision_reason="RESTATED_REGIME_CHANGE",
+                    revision_no=9,
+                    filing_id="G_OK_REGIME",
+                )
+            ],
+        )
+    )
+    p_guards = pl.DataFrame(
+        [
+            # Decoupled AUDITED quarter before first_ann_avail -> None
+            ("VN_G_AUD", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),
+            # Decoupled UNAUDITED quarter at exact avail == first_ann_avail -> None
+            ("VN_G_EQ", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),
+            # Exact boundary: ann_avail == a_t (2023-03-30) -> VISIBLE (0.08)
+            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 30)),
+            # Exact boundary: ann_avail == a_t + 1d (a_t=2023-03-29) -> INVISIBLE (None)
+            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 29)),
+            # ann_end > period_end_date (2022-12-31 > 2022-09-30) even though ann_avail <= a_t -> None
+            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 9, 30), date(2023, 4, 20)),
+            # Exact staleness boundary: 540d -> VISIBLE, 541d -> None (keep end_d - ann_end <= 540!)
+            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=540)),
+            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=541)),
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    out_g = attach_pit_q4_audit_adjustment_and_fscore(p_guards, _facts_df(guard_rows))
+    gv = out_g["q4_audit_ni_downward_gap_to_assets"].to_list()
+    assert gv[0] is None
+    assert gv[1] is None
+    assert gv[2] == pytest.approx(0.08, rel=1e-12)
+    assert gv[3] is None
+    assert gv[4] is None
+    assert gv[5] == pytest.approx(0.08, rel=1e-12)
+    assert gv[6] is None
+
+    # as_of censoring on q4_audit_ni_downward_gap_to_assets (as_of=2023-03-29 hides 2023-03-30 annual!)
+    out_asof = attach_pit_q4_audit_adjustment_and_fscore(
+        p_guards.slice(2, 1), _facts_df(guard_rows), as_of=date(2023, 3, 29)
+    )
+    assert out_asof["q4_audit_ni_downward_gap_to_assets"][0] is None
+
+    # statutory_delay_days > 0 shifts STATUTORY_LAG availability cleanly
+    stat_rows = _q4_case("VN_STAT", ann_avail=date(2023, 3, 30))
+    for r in stat_rows:
+        r["published_at_basis"] = "STATUTORY_LAG"
+    p_stat = pl.DataFrame(
+        [("VN_STAT", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    assert (
+        attach_pit_q4_audit_adjustment_and_fscore(
+            p_stat, _facts_df(stat_rows), statutory_delay_days=0
+        )["q4_audit_ni_downward_gap_to_assets"][0]
+        == pytest.approx(0.08, rel=1e-12)
+    )
+    # +30d delay pushes annual avail from Mar 30 to Apr 29 > a_t (Apr 20) -> None!
+    assert (
+        attach_pit_q4_audit_adjustment_and_fscore(
+            p_stat, _facts_df(stat_rows), statutory_delay_days=30
+        )["q4_audit_ni_downward_gap_to_assets"][0]
+        is None
+    )
+
+    # --- 2. Dechow ANNUAL period_type exact calculation + ch_inv monotonicity + negative -5.0 ch_cs clip + M2 soft_assets < 0 ---
+    ann_rows: list[dict[str, Any]] = []
+    for yr, vals in (
+        (
+            2021,
+            {
+                "BS_TOTAL_ASSETS": 1000.0 * BILLION,
+                "BS_CASH_AND_EQUIVALENTS": 100.0 * BILLION,
+                "BS_TOTAL_LIABILITIES": 500.0 * BILLION,
+                "BS_CURRENT_ASSETS": 450.0 * BILLION,
+                "BS_TRADE_RECEIVABLES_ST": 150.0 * BILLION,
+                "BS_INVENTORIES": 100.0 * BILLION,
+                "BS_FIXED_ASSETS": 300.0 * BILLION,
+                "BS_ORDINARY_SHARES_CAPITAL": 300.0 * BILLION,
+                "BS_LONG_TERM_BORROWINGS": 200.0 * BILLION,
+                "IS_NET_REVENUE": 800.0 * BILLION,
+                "IS_NET_INCOME": 80.0 * BILLION,
+                "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
+            },
+        ),
+        (
+            2022,
+            {
+                "BS_TOTAL_ASSETS": 1200.0 * BILLION,
+                "BS_CASH_AND_EQUIVALENTS": 120.0 * BILLION,
+                "BS_TOTAL_LIABILITIES": 580.0 * BILLION,
+                "BS_CURRENT_ASSETS": 550.0 * BILLION,
+                "BS_TRADE_RECEIVABLES_ST": 190.0 * BILLION,
+                "BS_INVENTORIES": 140.0 * BILLION,
+                "BS_FIXED_ASSETS": 320.0 * BILLION,
+                "BS_ORDINARY_SHARES_CAPITAL": 300.0 * BILLION,
+                "BS_LONG_TERM_BORROWINGS": 200.0 * BILLION,
+                "IS_NET_REVENUE": 960.0 * BILLION,
+                "IS_NET_INCOME": 96.0 * BILLION,
+                "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
+            },
+        ),
+    ):
+        for m, v in vals.items():
+            ann_rows.append(
+                _fact_row(
+                    "VN_ANN",
+                    m,
+                    v,
+                    period_type="ANNUAL",
+                    fiscal_year=yr,
+                    effective_available_at=date(yr + 1, 3, 30),
+                    filing_id=f"ANN_{yr}_{m}",
+                )
+            )
+    p_ann = pl.DataFrame(
+        [("VN_ANN", "CONSOLIDATED", "ANNUAL", date(2022, 12, 31), date(2023, 3, 30))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.Date,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    f_ann = attach_pit_q4_audit_adjustment_and_fscore(p_ann, _facts_df(ann_rows))[
+        "dechow_f_score_proxy"
+    ][0]
+    avg_a = 1100.0 * BILLION
+    exp_ann = _dechow_manual(
+        rsst_acc=((1200 - 120 - 580) - (1000 - 100 - 500)) * BILLION / avg_a,
+        ch_rec=(190 - 150) * BILLION / avg_a,
+        ch_inv=(140 - 100) * BILLION / avg_a,
+        soft_assets=(1200 - 320 - 120) / 1200.0,
+        ch_cs=((960 - 40) - 800) / 800.0,
+        ch_roa=(96 * BILLION / avg_a) - (80 * BILLION / (1000 * BILLION)),
+        issue=0.0,
+    )
+    assert f_ann == pytest.approx(exp_ann, rel=1e-9, abs=1e-12)
+
+    # ch_inv monotonicity: higher inventory_t -> strictly higher F-Score
+    ann_hi_inv = [
+        (
+            {**r, "value": 240.0 * BILLION}
+            if (r["fiscal_year"] == 2022 and r["metric_id"] == "BS_INVENTORIES")
+            else r
+        )
+        for r in ann_rows
+    ]
+    f_hi_inv = attach_pit_q4_audit_adjustment_and_fscore(p_ann, _facts_df(ann_hi_inv))[
+        "dechow_f_score_proxy"
+    ][0]
+    assert f_hi_inv is not None and f_ann is not None and f_hi_inv > f_ann
+
+    # Negative ch_cs -5.0 clip (massive revenue plunge -> cash_sales_t = -8000B vs +800B -> raw -11 -> clipped -5.0)
+    ann_neg_cs = [
+        (
+            {**r, "value": -7960.0 * BILLION}
+            if (r["fiscal_year"] == 2022 and r["metric_id"] == "IS_NET_REVENUE")
+            else r
+        )
+        for r in ann_rows
+    ]
+    f_neg_cs = attach_pit_q4_audit_adjustment_and_fscore(p_ann, _facts_df(ann_neg_cs))[
+        "dechow_f_score_proxy"
+    ][0]
+    exp_neg_cs = _dechow_manual(
+        rsst_acc=((1200 - 120 - 580) - (1000 - 100 - 500)) * BILLION / avg_a,
+        ch_rec=(190 - 150) * BILLION / avg_a,
+        ch_inv=(140 - 100) * BILLION / avg_a,
+        soft_assets=(1200 - 320 - 120) / 1200.0,
+        ch_cs=-5.0,
+        ch_roa=(96 * BILLION / avg_a) - (80 * BILLION / (1000 * BILLION)),
+        issue=0.0,
+    )
+    assert f_neg_cs == pytest.approx(exp_neg_cs, rel=1e-9, abs=1e-12)
+
+    # M2: corrupt BS with ppe + cash > assets (soft_assets < 0) returns None
+    ann_bad_soft = [
+        (
+            {**r, "value": 1150.0 * BILLION}
+            if (r["fiscal_year"] == 2022 and r["metric_id"] == "BS_FIXED_ASSETS")
+            else r
+        )
+        for r in ann_rows
+    ]
+    assert (
+        attach_pit_q4_audit_adjustment_and_fscore(p_ann, _facts_df(ann_bad_soft))[
+            "dechow_f_score_proxy"
+        ][0]
+        is None
+    )
+
+    # M1: unparseable period date column raises ContractViolationError (not raw Polars InvalidOperationError)
+    bad_p = pl.DataFrame(
+        [("VN_ANN", "CONSOLIDATED", "ANNUAL", "not-a-date", date(2023, 3, 30))],
+        schema={
+            "issuer_id": pl.String,
+            "statement_scope": pl.String,
+            "period_type": pl.String,
+            "period_end_date": pl.String,
+            "_period_available_at": pl.Date,
+        },
+        orient="row",
+    )
+    with pytest.raises(ContractViolationError):
+        attach_pit_q4_audit_adjustment_and_fscore(bad_p, _facts_df(ann_rows))

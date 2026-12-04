@@ -12,23 +12,30 @@ Verified Sources:
     - ``improve_ML_docs/plans/PLAN_05_NEW_SIGNAL_AND_COVERAGE_V2.md`` (Task T5.3 & Review Focus #3).
 
 Strict PIT Causality Invariants:
-    1. ``q4_audit_ni_downward_gap_to_assets`` ONLY reads ``ANNUAL`` net-income and asset
-       facts with ``effective_available_at <= _period_available_at`` (and ``<= as_of`` when
-       provided) and ``ann_end <= period_end_date``, pairing against strictly pre-audit
-       quarterly filings (``effective_available_at < first_ann_avail``, excluding
-       ``DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX`` and post-audit ``AUDITED`` quarters).
+    1. ``q4_audit_ni_downward_gap_to_assets`` ONLY reads audited ``ANNUAL`` net-income facts
+       (``audit_status in {"AUDITED", ""}``) with ``effective_available_at <= _period_available_at``
+       (and ``<= as_of`` when provided), ``ann_end <= period_end_date``, and staleness bounded
+       against both ``first_ann_avail`` and ``ann_end`` (``<= 540d``). Pre-audit 4-quarter sums
+       match the 4 contiguous trailing quarters ending within ``[ann_end - 15d, ann_end]``
+       (supporting both calendar and non-calendar fiscal years), strictly visible before
+       ``first_ann_avail`` and excluding ``DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX`` and ``AUDITED``
+       quarters. Denominator assets resolve PIT at the target period's ``_period_available_at``.
     2. ``dechow_f_score_proxy`` resolves every current (``t``), 1-year-prior (``t-4``),
        2-year-prior (``t-8``), and trailing-4-quarter flow input strictly from revisions
-       visible at ``<= _period_available_at`` (and ``<= as_of`` when provided), with zero
-       lookahead from post-``a_t`` restatements or regime-change restatements.
+       visible at ``<= _period_available_at`` (and ``<= as_of`` when provided), isolating
+       taxonomies unless ``comparable_across_taxonomy=True``, preserving same-provider null
+       tombstones, prioritizing ``REPORTED_DIRECTLY`` over derived Q4 flows, enforcing
+       consistent receivables metric pairs, and following Ruling R17 for VAS ``ISSUE``
+       (equity issuance or long-term debt increase only; excluding ST working-capital rollovers).
 """
 
 from __future__ import annotations
 
 import math
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
+from types import MappingProxyType
 from typing import Any
 
 import polars as pl
@@ -51,18 +58,20 @@ CH_CS_CLIP_ABS: float = 5.0
 _SIGMOID_PV_CLAMP: float = 700.0
 _NI_ROUNDING_TOLERANCE_VND: float = 1.0
 
-DECHOW_MODEL1_COEFFS: dict[str, float] = {
-    "intercept": -7.893,
-    "rsst_acc": 0.790,
-    "ch_rec": 2.518,
-    "ch_inv": 1.191,
-    "soft_assets": 1.979,
-    "ch_cs": 0.171,
-    "ch_roa": -0.932,
-    "issue": 1.029,
-}
+DECHOW_MODEL1_COEFFS: Mapping[str, float] = MappingProxyType(
+    {
+        "intercept": -7.893,
+        "rsst_acc": 0.790,
+        "ch_rec": 2.518,
+        "ch_inv": 1.191,
+        "soft_assets": 1.979,
+        "ch_cs": 0.171,
+        "ch_roa": -0.932,
+        "issue": 1.029,
+    }
+)
 
-# Canonical metric IDs consumed by T5.3 forensic proxies.
+# Canonical metric IDs consumed by T5.3 forensic proxies (Ruling R17 drops CF_PROCEEDS_FROM_BORROWINGS).
 _M_ASSETS = "BS_TOTAL_ASSETS"
 _M_CASH = "BS_CASH_AND_EQUIVALENTS"
 _M_LIAB = "BS_TOTAL_LIABILITIES"
@@ -77,7 +86,6 @@ _M_LT_DEBT = "BS_LONG_TERM_BORROWINGS"
 _M_REV = "IS_NET_REVENUE"
 _M_NI = "IS_NET_INCOME"
 _M_CF_EQ = "CF_EQUITY_ISSUANCE_PROCEEDS"
-_M_CF_DEBT = "CF_PROCEEDS_FROM_BORROWINGS"
 
 _STOCK_METRICS: tuple[str, ...] = (
     _M_ASSETS,
@@ -96,13 +104,19 @@ _FLOW_METRICS: tuple[str, ...] = (
     _M_REV,
     _M_NI,
     _M_CF_EQ,
-    _M_CF_DEBT,
 )
 _ALL_FORENSIC_METRICS: tuple[str, ...] = (*_STOCK_METRICS, *_FLOW_METRICS)
 _FORENSIC_RAW_METRICS: tuple[str, ...] = (
     *_ALL_FORENSIC_METRICS,
     *(raw for raw, canon in ALIASES.items() if canon in _ALL_FORENSIC_METRICS),
 )
+
+_DERIV_PRIORITY: dict[str, int] = {
+    "REPORTED_DIRECTLY": 0,
+    "": 0,
+    "DERIVED_YTD_DIFF": 1,
+    DERIVED_Q4_MIX: 2,
+}
 
 _REQUIRED_PERIOD_COLS: frozenset[str] = frozenset(
     {"issuer_id", "statement_scope", "period_type", "period_end_date"}
@@ -119,9 +133,32 @@ _REQUIRED_FACT_COLS: frozenset[str] = frozenset(
     }
 )
 
-# Single-observation slots store a direct (avail_day, value) 2-tuple (fast path for >98%
-# of real rows); multi-observation slots store a chronologically sorted list of 2-tuples.
-_Timeline = tuple[int, float] | list[tuple[int, float]]
+_CLEAN_FACTS_SCHEMA: dict[str, pl.DataType] = {
+    "issuer_id": pl.String(),
+    "statement_scope": pl.String(),
+    "period_type": pl.String(),
+    "metric_id": pl.String(),
+    "value": pl.Float64(),
+    "_avail_day": pl.Int64(),
+    "_end_day": pl.Int64(),
+    "_fy_start_day": pl.Int64(),
+    "_period_days": pl.Int32(),
+    "_tax": pl.String(),
+    "_prov_rank": pl.Int32(),
+    "_deriv_prio": pl.Int32(),
+    "_rev_no": pl.Int64(),
+    "_filing_id": pl.String(),
+    "_audit_status": pl.String(),
+    "_is_audited": pl.Boolean(),
+    "_derivation_method": pl.String(),
+    "_comparable": pl.Boolean(),
+}
+
+# Single-observation slots store a direct (avail_day, value, comparable) 3-tuple (fast path for
+# >98% of real rows); multi-observation slots store a chronologically sorted list of
+# (avail_day, value_or_none_tombstone, comparable) 3-tuples.
+_TimelineEntry = tuple[int, float | None, bool]
+_Timeline = tuple[int, float, bool] | list[_TimelineEntry]
 
 
 def _with_null_forensic_cols(frame: pl.DataFrame) -> pl.DataFrame:
@@ -131,17 +168,100 @@ def _with_null_forensic_cols(frame: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _lookup_pit(timeline: _Timeline | None, avail_day: int) -> float | None:
-    """Return latest resolved value in ``timeline`` with ``obs_avail <= avail_day``."""
+def _lookup_pit_entry(
+    timeline: _Timeline | None, avail_day: int
+) -> tuple[float, bool] | None:
+    """Return ``(value, comparable)`` for latest revision ``<= avail_day``; tombstones return ``None``."""
     if timeline is None:
         return None
     if isinstance(timeline, tuple):
-        av0, v0 = timeline
-        return v0 if av0 <= avail_day else None
-    for av, val in reversed(timeline):
+        av0, v0, comp0 = timeline
+        return (v0, comp0) if av0 <= avail_day else None
+    for av, val, comp in reversed(timeline):
         if av <= avail_day:
-            return val
+            return None if val is None else (val, comp)
     return None
+
+
+def _lookup_pit(timeline: _Timeline | None, avail_day: int) -> float | None:
+    """Return latest non-retracted value in ``timeline`` with ``obs_avail <= avail_day``."""
+    entry = _lookup_pit_entry(timeline, avail_day)
+    return entry[0] if entry is not None else None
+
+
+def _replay_slot_revisions(
+    slot_rows: list[tuple[int, int, int, bool, float | None, bool]],
+    *,
+    prefer_audited: bool,
+    prefer_direct_derivation: bool,
+) -> _Timeline | None:
+    """Replay chronologically sorted observations for one slot preserving tombstones and priorities."""
+    # Map (prov_rank) -> {deriv_prio: (is_audited, value_or_none, comparable)}.
+    by_provider: dict[int, dict[int, tuple[bool, float | None, bool]]] = {}
+    out_entries: list[_TimelineEntry] = []
+    idx = 0
+    total = len(slot_rows)
+
+    while idx < total:
+        day = slot_rows[idx][0]
+        while idx < total and slot_rows[idx][0] == day:
+            _, p_rank, d_prio, is_aud, val, comp = slot_rows[idx]
+            eff_d = d_prio if prefer_direct_derivation else 0
+            prov_map = by_provider.setdefault(p_rank, {})
+            prev = prov_map.get(eff_d)
+            if (
+                prev is None
+                or val is None
+                or not prefer_audited
+                or is_aud
+                or not prev[0]
+                or prev[1] is None
+            ):
+                prov_map[eff_d] = (is_aud, val, comp)
+            idx += 1
+
+        # Resolve each provider's current state (direct derivation supersedes derived methods),
+        # then coalesce across providers (non-null beats null, then audited, derivation, provider).
+        best_rank_key: tuple[int, int, int] | None = None
+        chosen_val: float | None = None
+        chosen_comp = False
+
+        for p_rank, prov_map in by_provider.items():
+            # Within one provider, if direct derivation (d_prio == 0) exists, its state governs
+            # (preserving explicit direct null retractions rather than reviving a derived Q4).
+            if prefer_direct_derivation and 0 in prov_map:
+                eff_d = 0
+                is_aud, val, comp = prov_map[0]
+            else:
+                non_null_ds = [d for d, rec in prov_map.items() if rec[1] is not None]
+                if not non_null_ds:
+                    continue
+                eff_d = min(non_null_ds)
+                is_aud, val, comp = prov_map[eff_d]
+            if val is None:
+                continue
+            cand_rank = (
+                0 if (prefer_audited and is_aud) else 1,
+                eff_d if prefer_direct_derivation else 0,
+                p_rank,
+            )
+            if best_rank_key is None or cand_rank < best_rank_key:
+                best_rank_key = cand_rank
+                chosen_val = val
+                chosen_comp = comp
+
+        if not out_entries:
+            if chosen_val is not None:
+                out_entries.append((day, chosen_val, chosen_comp))
+        elif out_entries[-1][1] != chosen_val or out_entries[-1][2] != chosen_comp:
+            out_entries.append((day, chosen_val, chosen_comp))
+
+    if not out_entries:
+        return None
+    if len(out_entries) == 1:
+        av0, v0, c0 = out_entries[0]
+        return (av0, v0, c0) if v0 is not None else None
+    return out_entries
 
 
 def _build_slot_timelines(
@@ -149,21 +269,20 @@ def _build_slot_timelines(
     key_cols: Sequence[str],
     *,
     prefer_audited: bool = False,
+    prefer_direct_derivation: bool = False,
 ) -> dict[tuple[Any, ...], _Timeline]:
     """Build exact chronological PIT state timelines per ``key_cols`` slot.
 
-    Single-observation slots (>98% on real panels) fast-path directly into ``(avail_day, val)``
-    2-tuples via columnar list extraction. Multi-observation slots replay chronologically by
-    ascending ``_avail_day`` while respecting provider priority (``_prov_rank`` smaller wins,
-    optionally preferring ``_is_audited`` first) and within-provider revision order so
-    lower-priority late providers never overwrite higher-priority facts.
+    Single-observation slots (>98% on real panels) fast-path into ``(avail_day, val, comp)``
+    3-tuples via columnar list extraction. Multi-observation slots replay chronologically
+    preserving provider priority, derivation-method priority, and same-provider null tombstones.
     """
     if frame.is_empty():
         return {}
 
     key_list = list(key_cols)
     is_dup = frame.select(key_list).is_duplicated()
-    singles = frame.filter(~is_dup)
+    singles = frame.filter(~is_dup & pl.col("value").is_not_null())
     multis = frame.filter(is_dup)
 
     timelines: dict[tuple[Any, ...], _Timeline] = {}
@@ -171,63 +290,39 @@ def _build_slot_timelines(
         key_lists = [singles.get_column(col).to_list() for col in key_list]
         av_list = singles.get_column("_avail_day").to_list()
         val_list = singles.get_column("value").to_list()
-        for key, av_day, val in zip(
-            zip(*key_lists, strict=True), av_list, val_list, strict=True
+        comp_list = singles.get_column("_comparable").to_list()
+        for key, av_day, val, comp in zip(
+            zip(*key_lists, strict=True), av_list, val_list, comp_list, strict=True
         ):
-            timelines[key] = (av_day, val)
+            timelines[key] = (av_day, val, bool(comp))
 
     if not multis.is_empty():
         n_keys = len(key_list)
         ordered = multis.sort(
-            [*key_list, "_avail_day", "_rev_no", "_filing_id"]
+            [*key_list, "_avail_day", "_rev_no", "_filing_id"],
+            maintain_order=True,
         ).select(
             *key_list,
             "_avail_day",
             "_prov_rank",
+            "_deriv_prio",
             "_is_audited",
             "value",
+            "_comparable",
         )
         cur_key: tuple[Any, ...] | None = None
-        cur_rows: list[tuple[int, int, bool, float]] = []
-
-        def _flush(
-            slot_key: tuple[Any, ...], slot_rows: list[tuple[int, int, bool, float]]
-        ) -> None:
-            # Map prov_rank -> (is_audited, value) updated chronologically per distinct avail_day.
-            by_provider: dict[int, tuple[bool, float]] = {}
-            out_entries: list[tuple[int, float]] = []
-            idx = 0
-            total = len(slot_rows)
-            while idx < total:
-                day = slot_rows[idx][0]
-                while idx < total and slot_rows[idx][0] == day:
-                    _, p_rank, is_aud, val = slot_rows[idx]
-                    prev = by_provider.get(p_rank)
-                    if prev is None or not prefer_audited or is_aud or not prev[0]:
-                        by_provider[p_rank] = (is_aud, val)
-                    idx += 1
-                best_rank = min(
-                    by_provider.keys(),
-                    key=lambda rk: (
-                        0 if (prefer_audited and by_provider[rk][0]) else 1,
-                        rk,
-                    ),
-                )
-                chosen_val = by_provider[best_rank][1]
-                if not out_entries or out_entries[-1][1] != chosen_val:
-                    out_entries.append((day, chosen_val))
-            if len(out_entries) == 1:
-                timelines[slot_key] = out_entries[0]
-            elif out_entries:
-                timelines[slot_key] = out_entries
+        cur_rows: list[tuple[int, int, int, bool, float | None, bool]] = []
 
         for row in ordered.iter_rows():
             key = row[:n_keys]
+            raw_v = row[n_keys + 4]
             item = (
                 int(row[n_keys]),
                 int(row[n_keys + 1]),
-                bool(row[n_keys + 2]),
-                float(row[n_keys + 3]),
+                int(row[n_keys + 2]),
+                bool(row[n_keys + 3]),
+                float(raw_v) if raw_v is not None else None,
+                bool(row[n_keys + 5]),
             )
             if cur_key is None:
                 cur_key = key
@@ -235,11 +330,23 @@ def _build_slot_timelines(
             elif key == cur_key:
                 cur_rows.append(item)
             else:
-                _flush(cur_key, cur_rows)
+                replayed = _replay_slot_revisions(
+                    cur_rows,
+                    prefer_audited=prefer_audited,
+                    prefer_direct_derivation=prefer_direct_derivation,
+                )
+                if replayed is not None:
+                    timelines[cur_key] = replayed
                 cur_key = key
                 cur_rows = [item]
         if cur_key is not None:
-            _flush(cur_key, cur_rows)
+            replayed = _replay_slot_revisions(
+                cur_rows,
+                prefer_audited=prefer_audited,
+                prefer_direct_derivation=prefer_direct_derivation,
+            )
+            if replayed is not None:
+                timelines[cur_key] = replayed
 
     return timelines
 
@@ -251,7 +358,7 @@ def _prepare_clean_forensic_facts(
     as_of: date | None,
     statutory_delay_days: int,
 ) -> pl.DataFrame:
-    """Validate, canonicalize, and strictly PIT-filter the 15 forensic metric facts."""
+    """Validate, canonicalize, and strictly PIT-filter the forensic metric facts."""
     missing = _REQUIRED_FACT_COLS - set(facts.columns)
     if missing:
         raise ContractViolationError(
@@ -259,8 +366,7 @@ def _prepare_clean_forensic_facts(
         )
 
     try:
-        # Early predicate pushdown: drop ~75% of unrelated metrics and non-Q/A rows
-        # BEFORE evaluating any date casts or enrichment expressions.
+        # Early predicate pushdown: drop ~75% of unrelated metrics and non-Q/A rows first.
         pre_filtered = facts.filter(
             pl.col("metric_id").cast(pl.String).is_in(_FORENSIC_RAW_METRICS)
             & pl.col("period_type")
@@ -269,28 +375,9 @@ def _prepare_clean_forensic_facts(
             .is_in(["QUARTER", "ANNUAL"])
         )
         if pre_filtered.is_empty():
-            return pl.DataFrame(
-                schema={
-                    "issuer_id": pl.String,
-                    "statement_scope": pl.String,
-                    "period_type": pl.String,
-                    "metric_id": pl.String,
-                    "value": pl.Float64,
-                    "_avail_day": pl.Int64,
-                    "_end_day": pl.Int64,
-                    "_fy_start_day": pl.Int64,
-                    "_fq": pl.Int32,
-                    "_period_days": pl.Int32,
-                    "_tax": pl.String,
-                    "_prov_rank": pl.Int32,
-                    "_rev_no": pl.Int64,
-                    "_filing_id": pl.String,
-                    "_audit_status": pl.String,
-                    "_is_audited": pl.Boolean,
-                    "_derivation_method": pl.String,
-                }
-            )
+            return pl.DataFrame(schema=_CLEAN_FACTS_SCHEMA)
 
+        cols = set(pre_filtered.columns)
         stat_avail = (
             pl.col("effective_available_at")
             .cast(pl.Date)
@@ -298,36 +385,27 @@ def _prepare_clean_forensic_facts(
             if statutory_delay_days > 0
             else pl.col("effective_available_at").cast(pl.Date)
         )
-        if (
-            "published_at_basis" in pre_filtered.columns
-            and "published_at" in pre_filtered.columns
-        ):
-            avail_expr = (
-                pl.when(
-                    (pl.col("published_at_basis").cast(pl.String) == "EXACT_FILING")
-                    & pl.col("published_at").is_not_null()
-                )
-                .then(pl.col("published_at").cast(pl.Date))
-                .otherwise(stat_avail)
+        avail_expr = (
+            pl.when(
+                (pl.col("published_at_basis").cast(pl.String) == "EXACT_FILING")
+                & pl.col("published_at").is_not_null()
             )
-        else:
-            avail_expr = stat_avail
+            .then(pl.col("published_at").cast(pl.Date))
+            .otherwise(stat_avail)
+            if ("published_at_basis" in cols and "published_at" in cols)
+            else stat_avail
+        )
 
         period_end_expr = pl.col("period_end_date").cast(pl.Date)
-        if (
-            "period_days" in pre_filtered.columns
-            and "period_start_date" in pre_filtered.columns
-        ):
+        if "period_days" in cols and "period_start_date" in cols:
             derived_days = (
                 (period_end_expr - pl.col("period_start_date").cast(pl.Date)).dt.total_days()
                 + 1
             ).cast(pl.Int32)
-            period_days_expr = pl.coalesce(
-                pl.col("period_days").cast(pl.Int32), derived_days
-            )
-        elif "period_days" in pre_filtered.columns:
+            period_days_expr = pl.coalesce(pl.col("period_days").cast(pl.Int32), derived_days)
+        elif "period_days" in cols:
             period_days_expr = pl.col("period_days").cast(pl.Int32)
-        elif "period_start_date" in pre_filtered.columns:
+        elif "period_start_date" in cols:
             period_days_expr = (
                 (period_end_expr - pl.col("period_start_date").cast(pl.Date)).dt.total_days()
                 + 1
@@ -335,142 +413,175 @@ def _prepare_clean_forensic_facts(
         else:
             period_days_expr = pl.lit(None, dtype=pl.Int32)
 
-        if "fiscal_year_start_date" in pre_filtered.columns:
-            fy_fallback = (
-                pl.date(pl.col("fiscal_year").cast(pl.Int32), 1, 1)
-                if "fiscal_year" in pre_filtered.columns
-                else pl.date(period_end_expr.dt.year(), 1, 1)
-            )
-            fy_start_expr = pl.coalesce(
-                pl.col("fiscal_year_start_date").cast(pl.Date), fy_fallback
-            )
-        elif "fiscal_year" in pre_filtered.columns:
-            fy_start_expr = pl.date(pl.col("fiscal_year").cast(pl.Int32), 1, 1)
-        else:
-            fy_start_expr = pl.date(period_end_expr.dt.year(), 1, 1)
+        # C3: always coalesce down to period_end_date Jan-1 so dual-null fy_start/fiscal_year never crashes.
+        fy_year_fallback = pl.date(period_end_expr.dt.year(), 1, 1)
+        fy_candidates: list[pl.Expr] = []
+        if "fiscal_year_start_date" in cols:
+            fy_candidates.append(pl.col("fiscal_year_start_date").cast(pl.Date))
+        if "fiscal_year" in cols:
+            fy_candidates.append(pl.date(pl.col("fiscal_year").cast(pl.Int32), 1, 1))
+        fy_candidates.append(fy_year_fallback)
+        fy_start_expr = pl.coalesce(*fy_candidates)
 
-        fq_expr = (
-            pl.col("fiscal_quarter").cast(pl.Int32)
-            if "fiscal_quarter" in pre_filtered.columns
-            else (
-                (((period_end_expr.dt.month() - fy_start_expr.dt.month()) % 12) // 3) + 1
-            ).cast(pl.Int32)
-        )
         tax_expr = (
             pl.col("taxonomy_version").cast(pl.String).fill_null("DEFAULT")
-            if "taxonomy_version" in pre_filtered.columns
+            if "taxonomy_version" in cols
             else pl.lit("DEFAULT", dtype=pl.String)
         )
         prov_rank_expr = (
             pl.col("source_provider")
             .cast(pl.String)
             .replace_strict(DEFAULT_PROVIDER_PRIORITY, default=99, return_dtype=pl.Int32)
-            if "source_provider" in pre_filtered.columns
+            if "source_provider" in cols
             else pl.lit(99, dtype=pl.Int32)
         )
         rev_no_expr = (
             pl.col("revision_no").cast(pl.Int64).fill_null(0)
-            if "revision_no" in pre_filtered.columns
+            if "revision_no" in cols
             else pl.lit(0, dtype=pl.Int64)
         )
         filing_id_expr = (
             pl.col("filing_id").cast(pl.String).fill_null("")
-            if "filing_id" in pre_filtered.columns
+            if "filing_id" in cols
             else pl.lit("", dtype=pl.String)
         )
         audit_expr = (
             pl.col("audit_status").cast(pl.String).fill_null("")
-            if "audit_status" in pre_filtered.columns
+            if "audit_status" in cols
             else pl.lit("", dtype=pl.String)
         )
         deriv_expr = (
             pl.col("derivation_method").cast(pl.String).fill_null("")
-            if "derivation_method" in pre_filtered.columns
+            if "derivation_method" in cols
             else pl.lit("", dtype=pl.String)
         )
+        deriv_prio_expr = deriv_expr.replace_strict(
+            _DERIV_PRIORITY, default=3, return_dtype=pl.Int32
+        )
+        comp_expr = (
+            pl.col("comparable_across_taxonomy").cast(pl.Boolean).fill_null(False)
+            if "comparable_across_taxonomy" in cols
+            else pl.lit(False, dtype=pl.Boolean)
+        )
         rev_reason_ok = (
-            pl.col("revision_reason").cast(pl.String).fill_null("")
-            != "RESTATED_REGIME_CHANGE"
-            if "revision_reason" in pre_filtered.columns
+            pl.col("revision_reason").cast(pl.String).fill_null("") != "RESTATED_REGIME_CHANGE"
+            if "revision_reason" in cols
             else pl.lit(True)
         )
 
-        metric_expr = pl.col("metric_id").cast(pl.String).replace(ALIASES)
-        iss_expr = pl.col("issuer_id").cast(pl.String).str.strip_chars()
-        scope_expr = pl.col("statement_scope").cast(pl.String).str.strip_chars()
-        ptype_expr = pl.col("period_type").cast(pl.String).str.strip_chars()
-        val_expr = pl.col("value").cast(pl.Float64)
+        # Preserve null values (and turn non-finite NaN/inf into null tombstones) for replay (I4).
+        val_raw = pl.col("value").cast(pl.Float64)
+        val_clean = (
+            pl.when(val_raw.is_not_null() & val_raw.is_finite())
+            .then(val_raw)
+            .otherwise(pl.lit(None, dtype=pl.Float64))
+        )
 
         filtered = (
             pre_filtered.with_columns(
-                iss_expr.alias("issuer_id"),
-                scope_expr.alias("statement_scope"),
-                ptype_expr.alias("period_type"),
-                metric_expr.alias("metric_id"),
+                pl.col("issuer_id").cast(pl.String).str.strip_chars().alias("issuer_id"),
+                pl.col("statement_scope")
+                .cast(pl.String)
+                .str.strip_chars()
+                .alias("statement_scope"),
+                pl.col("period_type")
+                .cast(pl.String)
+                .str.strip_chars()
+                .alias("period_type"),
+                pl.col("metric_id").cast(pl.String).replace(ALIASES).alias("metric_id"),
                 period_end_expr.alias("period_end_date"),
                 avail_expr.alias("_avail_date"),
-                val_expr.alias("value"),
+                val_clean.alias("value"),
                 period_days_expr.alias("_period_days"),
                 fy_start_expr.alias("_fy_start"),
-                fq_expr.alias("_fq"),
                 tax_expr.alias("_tax"),
                 prov_rank_expr.alias("_prov_rank"),
+                deriv_prio_expr.alias("_deriv_prio"),
                 rev_no_expr.alias("_rev_no"),
                 filing_id_expr.alias("_filing_id"),
                 audit_expr.alias("_audit_status"),
                 (audit_expr == "AUDITED").alias("_is_audited"),
                 deriv_expr.alias("_derivation_method"),
+                comp_expr.alias("_comparable"),
             )
             .filter(
                 pl.col("issuer_id").is_in(issuer_ids)
+                & pl.col("statement_scope").is_not_null()
+                & (pl.col("statement_scope") != "")
                 & rev_reason_ok
                 & pl.col("_avail_date").is_not_null()
                 & pl.col("period_end_date").is_not_null()
-                & pl.col("value").is_not_null()
-                & pl.col("value").is_finite()
+                & pl.col("_fy_start").is_not_null()
             )
         )
         if as_of is not None:
             filtered = filtered.filter(
-                (pl.col("_avail_date") <= as_of)
-                & (pl.col("period_end_date") <= as_of)
+                (pl.col("_avail_date") <= as_of) & (pl.col("period_end_date") <= as_of)
             )
         return filtered.with_columns(
             pl.col("_avail_date").to_physical().cast(pl.Int64).alias("_avail_day"),
             pl.col("period_end_date").to_physical().cast(pl.Int64).alias("_end_day"),
             pl.col("_fy_start").to_physical().cast(pl.Int64).alias("_fy_start_day"),
-        ).select(
-            "issuer_id",
-            "statement_scope",
-            "period_type",
-            "metric_id",
-            "value",
-            "_avail_day",
-            "_end_day",
-            "_fy_start_day",
-            "_fq",
-            "_period_days",
-            "_tax",
-            "_prov_rank",
-            "_rev_no",
-            "_filing_id",
-            "_audit_status",
-            "_is_audited",
-            "_derivation_method",
-        )
+        ).select(*_CLEAN_FACTS_SCHEMA.keys())
     except pl.exceptions.PolarsError as exc:
         raise ContractViolationError(
             f"facts failed schema coercion for forensic proxies: {exc}"
         ) from exc
 
 
-def _find_closest_date_in_window(
+def _extract_period_keys(
+    periods: pl.DataFrame, *, available_date_col: str
+) -> tuple[list[tuple[str | None, str | None, str | None, int | None, int | None, str]], bool]:
+    """Cast and extract period key tuples, wrapping any Polars cast error in ``ContractViolationError`` (M1)."""
+    has_tax_col = "taxonomy_version" in periods.columns
+    try:
+        projected = periods.select(
+            pl.col("issuer_id").cast(pl.String).str.strip_chars().alias("_iss"),
+            pl.col("statement_scope").cast(pl.String).str.strip_chars().alias("_scope"),
+            pl.col("period_type").cast(pl.String).str.strip_chars().alias("_ptype"),
+            pl.col("period_end_date")
+            .cast(pl.Date)
+            .to_physical()
+            .cast(pl.Int64)
+            .alias("_end_d"),
+            pl.col(available_date_col)
+            .cast(pl.Date)
+            .to_physical()
+            .cast(pl.Int64)
+            .alias("_avail_d"),
+            (
+                pl.col("taxonomy_version").cast(pl.String).fill_null("DEFAULT")
+                if has_tax_col
+                else pl.lit("DEFAULT", dtype=pl.String)
+            ).alias("_tax"),
+        )
+    except pl.exceptions.PolarsError as exc:
+        raise ContractViolationError(
+            f"periods failed schema coercion for forensic proxies: {exc}"
+        ) from exc
+
+    rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]] = [
+        (
+            str(iss) if iss is not None else None,
+            str(scope) if scope is not None else None,
+            str(ptype) if ptype is not None else None,
+            int(end_d) if end_d is not None else None,
+            int(avail_d) if avail_d is not None else None,
+            str(tax) if tax is not None else "DEFAULT",
+        )
+        for iss, scope, ptype, end_d, avail_d, tax in projected.iter_rows()
+    ]
+    return rows, has_tax_col
+
+
+def _find_closest_visible_date(
     sorted_days: list[int],
     target_lo: int,
     target_hi: int,
     ideal: int,
+    is_visible: Callable[[int], bool],
 ) -> int | None:
-    """Binary-search ``sorted_days`` for the date inside ``[target_lo, target_hi]`` closest to ``ideal``."""
+    """Binary-search ``sorted_days`` in ``[target_lo, target_hi]`` for the closest PIT-visible date (C1)."""
     pos = bisect_left(sorted_days, target_lo)
     n = len(sorted_days)
     best: int | None = None
@@ -478,29 +589,82 @@ def _find_closest_date_in_window(
     while pos < n and sorted_days[pos] <= target_hi:
         cand = sorted_days[pos]
         dist = abs(cand - ideal)
-        if dist < best_dist:
+        if dist < best_dist and is_visible(cand):
             best_dist = dist
             best = cand
         pos += 1
     return best
 
 
-def _compute_q4_audit_gap_values(
-    periods: pl.DataFrame,
-    clean_facts: pl.DataFrame,
+def _match_four_pre_audit_quarters(
+    q_dates: list[int],
+    q_tl: dict[tuple[Any, ...], _Timeline],
+    q_days_map: dict[tuple[str, str, str, int], int],
     *,
-    available_date_col: str,
+    iss: str,
+    scope: str,
+    tax: str,
+    ann_end: int,
+    pre_audit_cutoff: int,
+) -> float | None:
+    """Match 4 contiguous pre-audit quarters ending near ``ann_end`` for calendar & non-calendar FYs (I2)."""
+    if not q_dates:
+        return None
+
+    def _q_val(end_d: int) -> float | None:
+        return _lookup_pit(q_tl.get((iss, scope, tax, end_d)), pre_audit_cutoff)
+
+    def _is_vis(end_d: int) -> bool:
+        return _q_val(end_d) is not None
+
+    q0 = _find_closest_visible_date(q_dates, ann_end - 15, ann_end, ann_end, _is_vis)
+    if q0 is None:
+        return None
+    q1 = _find_closest_visible_date(q_dates, q0 - 120, q0 - 60, q0 - 91, _is_vis)
+    if q1 is None:
+        return None
+    q2 = _find_closest_visible_date(q_dates, q1 - 120, q1 - 60, q1 - 91, _is_vis)
+    if q2 is None:
+        return None
+    q3 = _find_closest_visible_date(q_dates, q2 - 120, q2 - 60, q2 - 91, _is_vis)
+    if q3 is None:
+        return None
+    if q3 <= ann_end - 375 or not (250 <= (q0 - q3) <= 300):
+        return None
+
+    q_ends = (q0, q1, q2, q3)
+    if len(set(q_ends)) != 4:
+        return None
+
+    days_list = [q_days_map.get((iss, scope, tax, qd)) for qd in q_ends]
+    if all(d is not None for d in days_list):
+        total_days = sum(d for d in days_list if d is not None)
+        if not (350 <= total_days <= 380):
+            return None
+
+    total_ni = 0.0
+    for qd in q_ends:
+        v = _q_val(qd)
+        if v is None or not math.isfinite(v):
+            return None
+        total_ni += v
+    return total_ni if math.isfinite(total_ni) else None
+
+
+def _compute_q4_audit_gap_values(
+    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]],
+    clean_facts: pl.DataFrame,
 ) -> list[float | None]:
-    """Compute strictly PIT ``q4_audit_ni_downward_gap_to_assets`` for every row of ``periods``."""
-    n_rows = periods.height
-    out: list[float | None] = [None] * n_rows
+    """Compute strictly PIT ``q4_audit_ni_downward_gap_to_assets`` for every period row."""
+    out: list[float | None] = [None] * len(period_rows)
     ni_facts = clean_facts.filter(pl.col("metric_id") == _M_NI)
     if ni_facts.is_empty():
         return out
 
+    # I1: accept ONLY explicitly AUDITED annuals (or empty audit_status when synthetic facts omit it).
     annual_raw = ni_facts.filter(
         (pl.col("period_type") == "ANNUAL")
-        & (pl.col("_audit_status") != "UNAUDITED")
+        & pl.col("_audit_status").is_in(["AUDITED", ""])
         & (
             pl.col("_period_days").is_null()
             | pl.col("_period_days").is_between(350, 380)
@@ -509,75 +673,93 @@ def _compute_q4_audit_gap_values(
     if annual_raw.is_empty():
         return out
 
-    fy_key = ["issuer_id", "statement_scope", "_fy_start_day", "_tax"]
-    first_audit = annual_raw.group_by(fy_key, maintain_order=False).agg(
-        pl.col("_avail_day").min().alias("_first_ann_avail_day")
+    # Pre-audit quarter NI timelines keyed by (iss, scope, tax, end_day) — ignores calendar fy_start (I2).
+    pre_audit_q_raw = ni_facts.filter(
+        (pl.col("period_type") == "QUARTER")
+        & (pl.col("_audit_status") != "AUDITED")
+        & (pl.col("_derivation_method") != DERIVED_Q4_MIX)
+        & (
+            pl.col("_period_days").is_null()
+            | pl.col("_period_days").is_between(80, 100)
+        )
+    )
+    q_tl = _build_slot_timelines(
+        pre_audit_q_raw,
+        ("issuer_id", "statement_scope", "_tax", "_end_day"),
+        prefer_audited=False,
+        prefer_direct_derivation=True,
+    )
+    q_dates_by_key: dict[tuple[str, str, str], list[int]] = {}
+    for iss_k, scope_k, tax_k, end_d_k in q_tl:
+        q_dates_by_key.setdefault((str(iss_k), str(scope_k), str(tax_k)), []).append(
+            int(end_d_k)
+        )
+    for dlist in q_dates_by_key.values():
+        dlist.sort()
+
+    q_days_map: dict[tuple[str, str, str, int], int] = {}
+    if not pre_audit_q_raw.is_empty():
+        q_days_df = (
+            pre_audit_q_raw.filter(pl.col("_period_days").is_not_null())
+            .group_by(["issuer_id", "statement_scope", "_tax", "_end_day"], maintain_order=False)
+            .agg(pl.col("_period_days").max().alias("_pd"))
+        )
+        for iss_d, scope_d, tax_d, end_d, pd_v in q_days_df.iter_rows():
+            q_days_map[(str(iss_d), str(scope_d), str(tax_d), int(end_d))] = int(pd_v)
+
+    # First annual availability per (iss, scope, tax, ann_end) among non-null annual filings (I3b).
+    first_ann_df = (
+        annual_raw.filter(pl.col("value").is_not_null())
+        .group_by(["issuer_id", "statement_scope", "_tax", "_end_day"], maintain_order=False)
+        .agg(pl.col("_avail_day").min().alias("_first_ann_avail"))
+    )
+    first_ann_map: dict[tuple[str, str, str, int], int] = {
+        (str(i), str(s), str(t), int(e)): int(av)
+        for i, s, t, e, av in first_ann_df.iter_rows()
+    }
+
+    ann_timelines = _build_slot_timelines(
+        annual_raw,
+        ("issuer_id", "statement_scope", "_tax", "_end_day"),
+        prefer_audited=True,
+        prefer_direct_derivation=True,
     )
 
-    # Pre-audit 4-quarter NI sum strictly BEFORE _first_ann_avail_day (excluding derived Q4 & audited Q).
-    pre_audit_q = (
-        ni_facts.filter(
-            (pl.col("period_type") == "QUARTER")
-            & (pl.col("_audit_status") != "AUDITED")
-            & (pl.col("_derivation_method") != DERIVED_Q4_MIX)
-            & pl.col("_fq").is_in([1, 2, 3, 4])
-            & (
-                pl.col("_period_days").is_null()
-                | pl.col("_period_days").is_between(80, 100)
-            )
+    # Build annual revision records grouped by (issuer_id, statement_scope):
+    # (ann_end, first_ann_avail, ann_avail, tax, ann_ni_or_none, sum_4q_ni_or_none)
+    records_by_issuer_scope: dict[
+        tuple[str, str],
+        list[tuple[int, int, int, str, float | None, float | None]],
+    ] = {}
+    for (iss_raw, scope_raw, tax_raw, ann_end_raw), timeline in ann_timelines.items():
+        iss = str(iss_raw)
+        scope = str(scope_raw)
+        tax = str(tax_raw)
+        ann_end = int(ann_end_raw)
+        first_ann_avail = first_ann_map.get((iss, scope, tax, ann_end))
+        if first_ann_avail is None:
+            continue
+        sum_4q = _match_four_pre_audit_quarters(
+            q_dates_by_key.get((iss, scope, tax), []),
+            q_tl,
+            q_days_map,
+            iss=iss,
+            scope=scope,
+            tax=tax,
+            ann_end=ann_end,
+            pre_audit_cutoff=first_ann_avail - 1,
         )
-        .join(first_audit, on=fy_key, how="inner")
-        .filter(pl.col("_avail_day") < pl.col("_first_ann_avail_day"))
-    )
-
-    four_q_map: dict[tuple[str, str, int, str], tuple[float, int]] = {}
-    if not pre_audit_q.is_empty():
-        # Coalesce per-provider latest revision first, then highest-priority provider (_prov_rank asc).
-        q_coalesced = (
-            pre_audit_q.sort(
-                [*fy_key, "_fq", "_prov_rank", "_avail_day", "_rev_no", "_filing_id"]
-            )
-            .unique(subset=[*fy_key, "_fq", "_prov_rank"], keep="last", maintain_order=False)
-            .sort(
-                [*fy_key, "_fq", "_prov_rank", "_avail_day", "_rev_no", "_filing_id"],
-                descending=[False, False, False, False, False, False, True, True, True],
-            )
-            .unique(subset=[*fy_key, "_fq"], keep="first", maintain_order=False)
+        bucket = records_by_issuer_scope.setdefault((iss, scope), [])
+        tl_entries: Sequence[_TimelineEntry] = (
+            [timeline] if isinstance(timeline, tuple) else timeline
         )
-        q_summary = (
-            q_coalesced.group_by(fy_key, maintain_order=False)
-            .agg(
-                pl.col("_fq").n_unique().alias("_q_cnt"),
-                pl.col("_period_days").is_null().any().alias("_any_null_days"),
-                pl.col("_period_days").sum().alias("_q_days_sum"),
-                pl.col("_end_day").filter(pl.col("_fq") == 4).last().alias("_q4_end_day"),
-                pl.col("value").sum().alias("_sum_4q_ni"),
-            )
-            .filter(
-                (pl.col("_q_cnt") == 4)
-                & pl.col("_q4_end_day").is_not_null()
-                & (
-                    pl.col("_any_null_days")
-                    | pl.col("_q_days_sum").is_between(350, 380)
-                )
-            )
-        )
-        for iss, scope, fy_s, tax, q4_end, sum_4q in q_summary.select(
-            "issuer_id",
-            "statement_scope",
-            "_fy_start_day",
-            "_tax",
-            "_q4_end_day",
-            "_sum_4q_ni",
-        ).iter_rows():
-            four_q_map[(str(iss), str(scope), int(fy_s), str(tax))] = (
-                float(sum_4q),
-                int(q4_end),
-            )
+        for ann_avail, ann_ni, _ in tl_entries:
+            bucket.append((ann_end, first_ann_avail, ann_avail, tax, ann_ni, sum_4q))
 
     # Build PIT BS_TOTAL_ASSETS timelines (preferring ANNUAL over QUARTER at same end_day).
     assets_facts = clean_facts.filter(
-        (pl.col("metric_id") == _M_ASSETS) & (pl.col("value") > 0.0)
+        (pl.col("metric_id") == _M_ASSETS)
+        & (pl.col("value").is_null() | (pl.col("value") > 0.0))
     )
     assets_ann_tl = _build_slot_timelines(
         assets_facts.filter(pl.col("period_type") == "ANNUAL"),
@@ -590,109 +772,118 @@ def _compute_q4_audit_gap_values(
         prefer_audited=False,
     )
     assets_dates_by_key: dict[tuple[str, str, str], list[int]] = {}
-    for iss, scope, tax, end_d in set(assets_ann_tl.keys()) | set(assets_q_tl.keys()):
-        assets_dates_by_key.setdefault((str(iss), str(scope), str(tax)), []).append(
-            int(end_d)
-        )
+    assets_taxes_by_is: dict[tuple[str, str], set[str]] = {}
+    for iss_a, scope_a, tax_a, end_a in set(assets_ann_tl.keys()) | set(assets_q_tl.keys()):
+        is_key = (str(iss_a), str(scope_a))
+        t_str = str(tax_a)
+        assets_dates_by_key.setdefault((*is_key, t_str), []).append(int(end_a))
+        assets_taxes_by_is.setdefault(is_key, set()).add(t_str)
     for dlist in assets_dates_by_key.values():
         dlist.sort()
+    assets_taxes_sorted = {k: sorted(v) for k, v in assets_taxes_by_is.items()}
 
-    def _lookup_assets(
+    def _lookup_assets_entry(
         iss: str, scope: str, tax: str, end_d: int, avail_d: int
+    ) -> tuple[float, bool] | None:
+        entry = _lookup_pit_entry(assets_ann_tl.get((iss, scope, tax, end_d)), avail_d)
+        if entry is not None and entry[0] > 0.0:
+            return entry
+        entry_q = _lookup_pit_entry(assets_q_tl.get((iss, scope, tax, end_d)), avail_d)
+        return entry_q if (entry_q is not None and entry_q[0] > 0.0) else None
+
+    def _resolve_avg_assets_at(
+        iss: str, scope: str, tax: str, ann_end: int, avail_d: int
     ) -> float | None:
-        v = _lookup_pit(assets_ann_tl.get((iss, scope, tax, end_d)), avail_d)
-        if v is not None:
-            return v
-        return _lookup_pit(assets_q_tl.get((iss, scope, tax, end_d)), avail_d)
+        cur_entry = _lookup_assets_entry(iss, scope, tax, ann_end, avail_d)
+        if cur_entry is None or not math.isfinite(cur_entry[0]):
+            return None
+        a_cur, cur_comp = cur_entry
+        same_dates = assets_dates_by_key.get((iss, scope, tax), [])
+        prev_end = _find_closest_visible_date(
+            same_dates,
+            ann_end - 380,
+            ann_end - 350,
+            ann_end - 365,
+            lambda d: _lookup_assets_entry(iss, scope, tax, d, avail_d) is not None,
+        )
+        a_prev: float | None = None
+        if prev_end is not None:
+            pe = _lookup_assets_entry(iss, scope, tax, prev_end, avail_d)
+            if pe is not None:
+                a_prev = pe[0]
+        elif cur_comp:
+            for other_tax in assets_taxes_sorted.get((iss, scope), ()):
+                if other_tax == tax:
+                    continue
+                o_dates = assets_dates_by_key.get((iss, scope, other_tax), [])
 
-    # Build chronological PIT revisions for each ANNUAL fiscal year (preferring AUDITED, then provider rank).
-    ann_timelines = _build_slot_timelines(
-        annual_raw,
-        ("issuer_id", "statement_scope", "_fy_start_day", "_tax", "_end_day"),
-        prefer_audited=True,
-    )
+                def _other_tax_vis(d: int, ot: str = other_tax) -> bool:
+                    entry = _lookup_assets_entry(iss, scope, ot, d, avail_d)
+                    return entry is not None and entry[1]
 
-    # Group annual records by (issuer_id, statement_scope): list of (ann_end_day, ann_avail_day, tax, gap_or_none)
-    records_by_issuer_scope: dict[
-        tuple[str, str], list[tuple[int, int, str, float | None]]
-    ] = {}
-    for (iss_raw, scope_raw, fy_s_raw, tax_raw, ann_end_raw), timeline in ann_timelines.items():
-        iss = str(iss_raw)
-        scope = str(scope_raw)
-        fy_s = int(fy_s_raw)
-        tax = str(tax_raw)
-        ann_end = int(ann_end_raw)
-        q4_info = four_q_map.get((iss, scope, fy_s, tax))
-        has_valid_4q = q4_info is not None and q4_info[1] == ann_end
-        asset_dates = assets_dates_by_key.get((iss, scope, tax), [])
-        prev_end = (
-            _find_closest_date_in_window(
-                asset_dates, ann_end - 380, ann_end - 350, ann_end - 365
-            )
-            if asset_dates
+                cand_d = _find_closest_visible_date(
+                    o_dates,
+                    ann_end - 380,
+                    ann_end - 350,
+                    ann_end - 365,
+                    _other_tax_vis,
+                )
+                if cand_d is not None:
+                    pe = _lookup_assets_entry(iss, scope, other_tax, cand_d, avail_d)
+                    if pe is not None and pe[1]:
+                        a_prev = pe[0]
+                        break
+        avg_assets = (
+            0.5 * (a_cur + a_prev)
+            if (a_prev is not None and math.isfinite(a_prev) and a_prev > 0.0)
+            else a_cur
+        )
+        return (
+            avg_assets
+            if (math.isfinite(avg_assets) and avg_assets >= MIN_AVG_ASSETS_VND)
             else None
         )
-        bucket = records_by_issuer_scope.setdefault((iss, scope), [])
-        tl_entries = [timeline] if isinstance(timeline, tuple) else timeline
-        for ann_avail, ann_ni in tl_entries:
-            gap: float | None = None
-            if has_valid_4q and q4_info is not None:
-                a_cur = _lookup_assets(iss, scope, tax, ann_end, ann_avail)
-                if a_cur is not None and math.isfinite(a_cur) and a_cur > 0.0:
-                    a_prev = (
-                        _lookup_assets(iss, scope, tax, prev_end, ann_avail)
-                        if prev_end is not None
-                        else None
-                    )
-                    avg_assets = (
-                        0.5 * (a_cur + a_prev)
-                        if (a_prev is not None and math.isfinite(a_prev) and a_prev > 0.0)
-                        else a_cur
-                    )
-                    if math.isfinite(avg_assets) and avg_assets >= MIN_AVG_ASSETS_VND:
-                        diff_vnd = q4_info[0] - ann_ni
-                        raw_gap = diff_vnd / avg_assets
-                        if math.isfinite(raw_gap):
-                            gap = (
-                                raw_gap
-                                if (diff_vnd > _NI_ROUNDING_TOLERANCE_VND and raw_gap > 0.0)
-                                else 0.0
-                            )
-            bucket.append((ann_end, ann_avail, tax, gap))
 
-    has_tax_col = "taxonomy_version" in periods.columns
-    period_select = periods.select(
-        pl.col("issuer_id").cast(pl.String).str.strip_chars().alias("_iss"),
-        pl.col("statement_scope").cast(pl.String).str.strip_chars().alias("_scope"),
-        pl.col("period_end_date").cast(pl.Date).to_physical().cast(pl.Int64).alias("_end_d"),
-        pl.col(available_date_col).cast(pl.Date).to_physical().cast(pl.Int64).alias("_avail_d"),
-        (
-            pl.col("taxonomy_version").cast(pl.String).fill_null("DEFAULT")
-            if has_tax_col
-            else pl.lit("DEFAULT", dtype=pl.String)
-        ).alias("_tax"),
-    )
-
-    for idx, (iss, scope, end_d, avail_d, row_tax) in enumerate(period_select.iter_rows()):
-        if iss is None or scope is None or end_d is None or avail_d is None:
+    for idx, (row_iss, row_scope, _, end_d, avail_d, r_tax) in enumerate(period_rows):
+        if row_iss is None or row_scope is None or end_d is None or avail_d is None:
             continue
-        recs = records_by_issuer_scope.get((str(iss), str(scope)))
+        recs = records_by_issuer_scope.get((row_iss, row_scope))
         if not recs:
             continue
-        best_rank: tuple[int, int, int] | None = None
-        best_gap: float | None = None
-        r_tax = str(row_tax) if row_tax is not None else "DEFAULT"
-        for ann_end, ann_avail, rec_tax, gap in recs:
+        best_rank: tuple[int, int, int, str] | None = None
+        best_rec: tuple[int, str, float | None, float | None] | None = None
+        for ann_end, first_ann_avail, ann_avail, rec_tax, ann_ni, sum_4q in recs:
             if ann_avail > avail_d or ann_end > end_d:
                 continue
-            if avail_d - ann_avail > Q4_AUDIT_GAP_STALENESS_MAX_DAYS:
+            # I3b: enforce staleness against BOTH first_ann_avail and ann_end.
+            if (
+                avail_d - first_ann_avail > Q4_AUDIT_GAP_STALENESS_MAX_DAYS
+                or end_d - ann_end > Q4_AUDIT_GAP_STALENESS_MAX_DAYS
+            ):
                 continue
-            cand_rank = (ann_end, ann_avail, 1 if rec_tax == r_tax else 0)
+            # C2: taxonomy match strictly outranks ann_avail; rec_tax breaks ties deterministically.
+            cand_rank = (ann_end, 1 if rec_tax == r_tax else 0, ann_avail, rec_tax)
             if best_rank is None or cand_rank > best_rank:
                 best_rank = cand_rank
-                best_gap = gap
-        if best_rank is not None:
-            out[idx] = best_gap
+                best_rec = (ann_end, rec_tax, ann_ni, sum_4q)
+
+        if best_rec is None:
+            continue
+        w_ann_end, w_tax, w_ann_ni, w_sum_4q = best_rec
+        if w_ann_ni is None or w_sum_4q is None:
+            continue
+        # I3a: resolve denominator assets PIT at row avail_d (<= a_t), never frozen at ann_avail.
+        avg_assets = _resolve_avg_assets_at(row_iss, row_scope, w_tax, w_ann_end, avail_d)
+        if avg_assets is None:
+            continue
+        diff_vnd = w_sum_4q - w_ann_ni
+        raw_gap = diff_vnd / avg_assets
+        if math.isfinite(raw_gap):
+            out[idx] = (
+                raw_gap
+                if (diff_vnd > _NI_ROUNDING_TOLERANCE_VND and raw_gap > 0.0)
+                else 0.0
+            )
 
     return out
 
@@ -734,312 +925,676 @@ def _stable_dechow_f_score(
     return f_score if (math.isfinite(f_score) and f_score > 0.0) else None
 
 
-def _compute_dechow_f_score_values(
-    periods: pl.DataFrame,
-    clean_facts: pl.DataFrame,
-    *,
-    available_date_col: str,
-) -> list[float | None]:
-    """Compute strictly PIT ``dechow_f_score_proxy`` (Dechow 2011 Model 1) for every row."""
-    n_rows = periods.height
-    out: list[float | None] = [None] * n_rows
-    if clean_facts.is_empty():
-        return out
+class _DechowPitStore:
+    """Taxonomy-isolated, PIT-visible fact store powering ``dechow_f_score_proxy``."""
 
-    stock_facts = clean_facts.filter(pl.col("metric_id").is_in(_STOCK_METRICS))
-    flow_facts = clean_facts.filter(
-        pl.col("metric_id").is_in(_FLOW_METRICS)
-        & (
-            (
-                (pl.col("period_type") == "QUARTER")
-                & (
-                    pl.col("_period_days").is_null()
-                    | pl.col("_period_days").is_between(80, 100)
+    def __init__(self, clean_facts: pl.DataFrame) -> None:
+        stock_facts = clean_facts.filter(pl.col("metric_id").is_in(_STOCK_METRICS))
+        flow_facts = clean_facts.filter(
+            pl.col("metric_id").is_in(_FLOW_METRICS)
+            & (
+                (
+                    (pl.col("period_type") == "QUARTER")
+                    & (
+                        pl.col("_period_days").is_null()
+                        | pl.col("_period_days").is_between(80, 100)
+                    )
                 )
-            )
-            | (
-                (pl.col("period_type") == "ANNUAL")
-                & (
-                    pl.col("_period_days").is_null()
-                    | pl.col("_period_days").is_between(350, 380)
+                | (
+                    (pl.col("period_type") == "ANNUAL")
+                    & (
+                        pl.col("_period_days").is_null()
+                        | pl.col("_period_days").is_between(350, 380)
+                    )
                 )
             )
         )
-    )
-    if stock_facts.is_empty() or flow_facts.is_empty():
-        return out
+        self.stock_tl = _build_slot_timelines(
+            stock_facts,
+            ("issuer_id", "statement_scope", "period_type", "_tax", "_end_day", "metric_id"),
+            prefer_audited=False,
+            prefer_direct_derivation=False,
+        )
+        self.flow_tl = _build_slot_timelines(
+            flow_facts,
+            ("issuer_id", "statement_scope", "period_type", "_tax", "_end_day", "metric_id"),
+            prefer_audited=False,
+            prefer_direct_derivation=True,
+        )
 
-    stock_tl = _build_slot_timelines(
-        stock_facts,
-        ("issuer_id", "statement_scope", "period_type", "_end_day", "metric_id"),
-        prefer_audited=False,
-    )
-    flow_tl = _build_slot_timelines(
-        flow_facts,
-        ("issuer_id", "statement_scope", "period_type", "_end_day", "metric_id"),
-        prefer_audited=False,
-    )
+        taxes_map: dict[tuple[str, str, str], set[str]] = {}
+        stock_dates: dict[tuple[str, str, str], set[int]] = {}
+        flow_dates: dict[tuple[str, str, str], set[int]] = {}
+        for iss, scope, ptype, tax, end_d, _ in self.stock_tl:
+            s_key = (str(iss), str(scope), str(ptype))
+            taxes_map.setdefault(s_key, set()).add(str(tax))
+            stock_dates.setdefault(s_key, set()).add(int(end_d))
+        for iss, scope, ptype, tax, end_d, _ in self.flow_tl:
+            s_key = (str(iss), str(scope), str(ptype))
+            taxes_map.setdefault(s_key, set()).add(str(tax))
+            flow_dates.setdefault(s_key, set()).add(int(end_d))
 
-    # Sorted unique period_end_days per (issuer_id, statement_scope, period_type)
-    stock_dates: dict[tuple[str, str, str], set[int]] = {}
-    for iss, scope, ptype, end_d, _ in stock_tl:
-        stock_dates.setdefault((str(iss), str(scope), str(ptype)), set()).add(int(end_d))
-    flow_dates: dict[tuple[str, str, str], set[int]] = {}
-    for iss, scope, ptype, end_d, _ in flow_tl:
-        flow_dates.setdefault((str(iss), str(scope), str(ptype)), set()).add(int(end_d))
+        self.taxes_by_series: dict[tuple[str, str, str], list[str]] = {
+            k: sorted(v) for k, v in taxes_map.items()
+        }
+        self.stock_dates_by_series: dict[tuple[str, str, str], list[int]] = {
+            k: sorted(v) for k, v in stock_dates.items()
+        }
+        self.flow_dates_by_series: dict[tuple[str, str, str], list[int]] = {
+            k: sorted(v) for k, v in flow_dates.items()
+        }
 
-    all_series_keys = set(stock_dates.keys()) | set(flow_dates.keys())
-    dates_by_series: dict[tuple[str, str, str], list[int]] = {
-        k: sorted(stock_dates.get(k, set()) | flow_dates.get(k, set()))
-        for k in all_series_keys
-    }
-    flow_dates_by_series: dict[tuple[str, str, str], list[int]] = {
-        k: sorted(v) for k, v in flow_dates.items()
-    }
+    def is_empty(self) -> bool:
+        return not self.stock_tl or not self.flow_tl
 
-    def _get_stock(
-        iss: str, scope: str, ptype: str, end_d: int, metric: str, avail_d: int
-    ) -> float | None:
-        val = _lookup_pit(stock_tl.get((iss, scope, ptype, end_d, metric)), avail_d)
-        if val is None and ptype == "QUARTER":
-            val = _lookup_pit(
-                stock_tl.get((iss, scope, "ANNUAL", end_d, metric)), avail_d
-            )
-        return val
-
-    def _get_nonneg_stock(
-        iss: str, scope: str, ptype: str, end_d: int, metric: str, avail_d: int
-    ) -> float | None:
-        v = _get_stock(iss, scope, ptype, end_d, metric, avail_d)
-        return v if (v is not None and math.isfinite(v) and v >= 0.0) else None
-
-    def _get_rec(
-        iss: str, scope: str, ptype: str, end_d: int, avail_d: int
-    ) -> float | None:
-        v = _get_nonneg_stock(iss, scope, ptype, end_d, _M_REC_TRADE, avail_d)
-        if v is not None:
-            return v
-        return _get_nonneg_stock(iss, scope, ptype, end_d, _M_REC_ST, avail_d)
-
-    def _get_inv(
-        iss: str, scope: str, ptype: str, end_d: int, avail_d: int
-    ) -> float | None:
-        raw_inv = _get_stock(iss, scope, ptype, end_d, _M_INV, avail_d)
-        if raw_inv is not None:
-            return raw_inv if (math.isfinite(raw_inv) and raw_inv >= 0.0) else None
-        ca = _get_nonneg_stock(iss, scope, ptype, end_d, _M_CUR_ASSETS, avail_d)
-        return 0.0 if ca is not None else None
-
-    def _get_ppe(
-        iss: str, scope: str, ptype: str, end_d: int, avail_d: int
-    ) -> float | None:
-        v = _get_nonneg_stock(iss, scope, ptype, end_d, _M_PPE_FIXED, avail_d)
-        if v is not None:
-            return v
-        return _get_nonneg_stock(iss, scope, ptype, end_d, _M_PPE_TANG, avail_d)
-
-    def _get_four_quarter_ends(
-        q_dates: list[int], end_d: int
-    ) -> tuple[int, int, int, int] | None:
-        q1 = _find_closest_date_in_window(q_dates, end_d - 100, end_d - 80, end_d - 91)
-        if q1 is None:
-            return None
-        q2 = _find_closest_date_in_window(q_dates, q1 - 100, q1 - 80, q1 - 91)
-        if q2 is None:
-            return None
-        q3 = _find_closest_date_in_window(q_dates, q2 - 100, q2 - 80, q2 - 91)
-        if q3 is None:
-            return None
-        if not (260 <= (end_d - q3) <= 290):
-            return None
-        return (end_d, q1, q2, q3)
-
-    def _get_flow_ttm(
+    def resolve_row_taxonomy(
+        self,
         iss: str,
         scope: str,
         ptype: str,
         end_d: int,
+        avail_d: int,
+        explicit_tax: str,
+        has_tax_col: bool,
+    ) -> str | None:
+        """Resolve exact taxonomy for a period row (deterministic when ``periods`` omits it)."""
+        if has_tax_col:
+            return explicit_tax
+        taxes = self.taxes_by_series.get((iss, scope, ptype))
+        if not taxes:
+            return None
+        if "DEFAULT" in taxes and self._stock_entry_same_tax(
+            iss, scope, ptype, "DEFAULT", end_d, _M_ASSETS, avail_d
+        ) is not None:
+            return "DEFAULT"
+        for tax in reversed(taxes):
+            if (
+                self._stock_entry_same_tax(iss, scope, ptype, tax, end_d, _M_ASSETS, avail_d)
+                is not None
+            ):
+                return tax
+        return taxes[-1]
+
+    def _stock_entry_same_tax(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
         metric: str,
         avail_d: int,
-        q_window: tuple[int, int, int, int] | None,
-    ) -> float | None:
-        if ptype == "ANNUAL":
-            return _lookup_pit(flow_tl.get((iss, scope, "ANNUAL", end_d, metric)), avail_d)
-        if q_window is None:
+    ) -> tuple[float, bool] | None:
+        entry = _lookup_pit_entry(
+            self.stock_tl.get((iss, scope, ptype, tax, end_d, metric)), avail_d
+        )
+        if entry is None and ptype == "QUARTER":
+            entry = _lookup_pit_entry(
+                self.stock_tl.get((iss, scope, "ANNUAL", tax, end_d, metric)), avail_d
+            )
+        return entry
+
+    def get_stock_entry(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        metric: str,
+        avail_d: int,
+        *,
+        allow_cross_tax: bool = False,
+        cur_comparable: bool = False,
+    ) -> tuple[float, bool] | None:
+        """Look up stock fact strictly within ``tax`` (bridging only when both sides are comparable)."""
+        entry = self._stock_entry_same_tax(iss, scope, ptype, tax, end_d, metric, avail_d)
+        if entry is not None or not (allow_cross_tax and cur_comparable):
+            return entry
+        for other_tax in self.taxes_by_series.get((iss, scope, ptype), ()):
+            if other_tax == tax:
+                continue
+            cand = self._stock_entry_same_tax(
+                iss, scope, ptype, other_tax, end_d, metric, avail_d
+            )
+            if cand is not None and cand[1]:
+                return cand
+        return None
+
+    def get_nonneg_stock(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        metric: str,
+        avail_d: int,
+        *,
+        allow_cross_tax: bool = False,
+        cur_comparable: bool = False,
+    ) -> tuple[float, bool] | None:
+        entry = self.get_stock_entry(
+            iss,
+            scope,
+            ptype,
+            tax,
+            end_d,
+            metric,
+            avail_d,
+            allow_cross_tax=allow_cross_tax,
+            cur_comparable=cur_comparable,
+        )
+        if entry is None or not math.isfinite(entry[0]) or entry[0] < 0.0:
             return None
-        total = 0.0
-        for qd in q_window:
-            qv = _lookup_pit(flow_tl.get((iss, scope, "QUARTER", qd, metric)), avail_d)
-            if qv is None or not math.isfinite(qv):
+        return entry
+
+    def get_flow_entry(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        metric: str,
+        avail_d: int,
+        *,
+        allow_cross_tax: bool = False,
+        cur_comparable: bool = False,
+    ) -> tuple[float, bool] | None:
+        """Look up flow fact strictly within ``tax`` (bridging only when both sides are comparable)."""
+        entry = _lookup_pit_entry(
+            self.flow_tl.get((iss, scope, ptype, tax, end_d, metric)), avail_d
+        )
+        if entry is not None or not (allow_cross_tax and cur_comparable):
+            return entry
+        for other_tax in self.taxes_by_series.get((iss, scope, ptype), ()):
+            if other_tax == tax:
+                continue
+            cand = _lookup_pit_entry(
+                self.flow_tl.get((iss, scope, ptype, other_tax, end_d, metric)), avail_d
+            )
+            if cand is not None and cand[1]:
+                return cand
+        return None
+
+    def get_inventory_pair(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        prev_d: int,
+        avail_d: int,
+    ) -> tuple[float, float] | None:
+        """Resolve inventory at ``t`` and ``t-4`` (service-firm 0.0 fallback when current assets valid)."""
+        inv_t_raw = self.get_stock_entry(iss, scope, ptype, tax, end_d, _M_INV, avail_d)
+        if inv_t_raw is not None:
+            if not math.isfinite(inv_t_raw[0]) or inv_t_raw[0] < 0.0:
                 return None
-            total += qv
-        return total if math.isfinite(total) else None
+            inv_t, inv_t_comp = inv_t_raw
+        else:
+            ca_t = self.get_nonneg_stock(iss, scope, ptype, tax, end_d, _M_CUR_ASSETS, avail_d)
+            if ca_t is None:
+                return None
+            inv_t, inv_t_comp = 0.0, ca_t[1]
 
-    period_select = periods.select(
-        pl.col("issuer_id").cast(pl.String).str.strip_chars().alias("_iss"),
-        pl.col("statement_scope").cast(pl.String).str.strip_chars().alias("_scope"),
-        pl.col("period_type").cast(pl.String).str.strip_chars().alias("_ptype"),
-        pl.col("period_end_date").cast(pl.Date).to_physical().cast(pl.Int64).alias("_end_d"),
-        pl.col(available_date_col).cast(pl.Date).to_physical().cast(pl.Int64).alias("_avail_d"),
-    )
+        inv_p_raw = self.get_stock_entry(
+            iss,
+            scope,
+            ptype,
+            tax,
+            prev_d,
+            _M_INV,
+            avail_d,
+            allow_cross_tax=True,
+            cur_comparable=inv_t_comp,
+        )
+        if inv_p_raw is not None:
+            if not math.isfinite(inv_p_raw[0]) or inv_p_raw[0] < 0.0:
+                return None
+            inv_p = inv_p_raw[0]
+        else:
+            ca_p = self.get_nonneg_stock(
+                iss,
+                scope,
+                ptype,
+                tax,
+                prev_d,
+                _M_CUR_ASSETS,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=inv_t_comp,
+            )
+            if ca_p is None:
+                return None
+            inv_p = 0.0
+        return (inv_t, inv_p)
 
-    for idx, (iss_raw, scope_raw, ptype_raw, end_d, avail_d) in enumerate(
-        period_select.iter_rows()
-    ):
-        if (
-            iss_raw is None
-            or scope_raw is None
-            or ptype_raw is None
-            or end_d is None
-            or avail_d is None
-        ):
-            continue
-        iss = str(iss_raw)
-        scope = str(scope_raw)
-        ptype = str(ptype_raw)
-        if ptype not in ("QUARTER", "ANNUAL"):
-            continue
-        series_dates = dates_by_series.get((iss, scope, ptype))
-        if not series_dates:
-            continue
-        prev_d = _find_closest_date_in_window(
-            series_dates, end_d - 380, end_d - 350, end_d - 365
+    def get_consistent_receivables(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        prev_d: int,
+        stock_dates: list[int],
+        avail_d: int,
+    ) -> tuple[float, float, float | None] | None:
+        """Resolve a consistent receivables metric across ``(t, t-4, optional t-8)`` (I5)."""
+        for metric in (_M_REC_TRADE, _M_REC_ST):
+            rec_t_e = self.get_nonneg_stock(iss, scope, ptype, tax, end_d, metric, avail_d)
+            if rec_t_e is None:
+                continue
+            rec_t, rec_t_comp = rec_t_e
+            rec_p_e = self.get_nonneg_stock(
+                iss,
+                scope,
+                ptype,
+                tax,
+                prev_d,
+                metric,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=rec_t_comp,
+            )
+            if rec_p_e is None:
+                continue
+            rec_p, rec_p_comp = rec_p_e
+            # C1: find closest visible t-8 date for the SAME receivables metric only.
+            def _rec_p2_vis(d: int, m: str = metric, rc: bool = rec_p_comp) -> bool:
+                return (
+                    self.get_nonneg_stock(
+                        iss,
+                        scope,
+                        ptype,
+                        tax,
+                        d,
+                        m,
+                        avail_d,
+                        allow_cross_tax=True,
+                        cur_comparable=rc,
+                    )
+                    is not None
+                )
+
+            prev2_d = _find_closest_visible_date(
+                stock_dates,
+                prev_d - 380,
+                prev_d - 350,
+                prev_d - 365,
+                _rec_p2_vis,
+            )
+            rec_p2: float | None = None
+            if prev2_d is not None:
+                p2_e = self.get_nonneg_stock(
+                    iss,
+                    scope,
+                    ptype,
+                    tax,
+                    prev2_d,
+                    metric,
+                    avail_d,
+                    allow_cross_tax=True,
+                    cur_comparable=rec_p_comp,
+                )
+                if p2_e is not None:
+                    rec_p2 = p2_e[0]
+            return (rec_t, rec_p, rec_p2)
+        return None
+
+    def get_flow_ttm(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        tax: str,
+        end_d: int,
+        metric: str,
+        avail_d: int,
+        *,
+        allow_cross_tax_anchor: bool = False,
+        anchor_comparable: bool = False,
+    ) -> tuple[float, bool] | None:
+        """Compute PIT-visible 4Q TTM (or direct ANNUAL) sum with zero future-date shadowing (C1)."""
+        anchor = self.get_flow_entry(
+            iss,
+            scope,
+            ptype,
+            tax,
+            end_d,
+            metric,
+            avail_d,
+            allow_cross_tax=allow_cross_tax_anchor,
+            cur_comparable=anchor_comparable,
+        )
+        if anchor is None or not math.isfinite(anchor[0]):
+            return None
+        anchor_val, cur_comp = anchor
+        if ptype == "ANNUAL":
+            return (anchor_val, cur_comp)
+
+        f_dates = self.flow_dates_by_series.get((iss, scope, "QUARTER"))
+        if not f_dates:
+            return None
+
+        def _q_entry(qd: int) -> tuple[float, bool] | None:
+            return self.get_flow_entry(
+                iss,
+                scope,
+                "QUARTER",
+                tax,
+                qd,
+                metric,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=cur_comp,
+            )
+
+        def _is_vis(qd: int) -> bool:
+            e = _q_entry(qd)
+            return e is not None and math.isfinite(e[0])
+
+        q1 = _find_closest_visible_date(f_dates, end_d - 100, end_d - 80, end_d - 91, _is_vis)
+        if q1 is None:
+            return None
+        q2 = _find_closest_visible_date(f_dates, q1 - 100, q1 - 80, q1 - 91, _is_vis)
+        if q2 is None:
+            return None
+        q3 = _find_closest_visible_date(f_dates, q2 - 100, q2 - 80, q2 - 91, _is_vis)
+        if q3 is None or not (260 <= (end_d - q3) <= 290):
+            return None
+
+        total = anchor_val
+        all_comp = cur_comp
+        for qd in (q1, q2, q3):
+            qe = _q_entry(qd)
+            if qe is None or not math.isfinite(qe[0]):
+                return None
+            total += qe[0]
+            all_comp = all_comp and qe[1]
+        return (total, all_comp) if math.isfinite(total) else None
+
+    def compute_row(
+        self,
+        iss: str,
+        scope: str,
+        ptype: str,
+        end_d: int,
+        avail_d: int,
+        explicit_tax: str,
+        has_tax_col: bool,
+    ) -> float | None:
+        """Compute strictly PIT ``dechow_f_score_proxy`` for one period row."""
+        row_tax = self.resolve_row_taxonomy(
+            iss, scope, ptype, end_d, avail_d, explicit_tax, has_tax_col
+        )
+        if row_tax is None:
+            return None
+
+        assets_t_e = self.get_stock_entry(iss, scope, ptype, row_tax, end_d, _M_ASSETS, avail_d)
+        if assets_t_e is None or not math.isfinite(assets_t_e[0]) or assets_t_e[0] <= 0.0:
+            return None
+        assets_t, assets_t_comp = assets_t_e
+
+        stock_dates = self.stock_dates_by_series.get((iss, scope, ptype))
+        if not stock_dates:
+            return None
+        # C1: only consider prior-year dates with visible positive BS_TOTAL_ASSETS.
+        prev_d = _find_closest_visible_date(
+            stock_dates,
+            end_d - 380,
+            end_d - 350,
+            end_d - 365,
+            lambda d: (
+                (
+                    e := self.get_stock_entry(
+                        iss,
+                        scope,
+                        ptype,
+                        row_tax,
+                        d,
+                        _M_ASSETS,
+                        avail_d,
+                        allow_cross_tax=True,
+                        cur_comparable=assets_t_comp,
+                    )
+                )
+                is not None
+                and math.isfinite(e[0])
+                and e[0] > 0.0
+            ),
         )
         if prev_d is None:
-            continue
-        prev2_d = _find_closest_date_in_window(
-            series_dates, prev_d - 380, prev_d - 350, prev_d - 365
+            return None
+        assets_p_e = self.get_stock_entry(
+            iss,
+            scope,
+            ptype,
+            row_tax,
+            prev_d,
+            _M_ASSETS,
+            avail_d,
+            allow_cross_tax=True,
+            cur_comparable=assets_t_comp,
         )
+        if assets_p_e is None or not math.isfinite(assets_p_e[0]) or assets_p_e[0] <= 0.0:
+            return None
+        assets_p, assets_p_comp = assets_p_e
 
-        # Core balance-sheet stocks strictly PIT <= avail_d
-        assets_t = _get_stock(iss, scope, ptype, end_d, _M_ASSETS, avail_d)
-        assets_p = _get_stock(iss, scope, ptype, prev_d, _M_ASSETS, avail_d)
-        if (
-            assets_t is None
-            or assets_p is None
-            or not (math.isfinite(assets_t) and math.isfinite(assets_p))
-            or assets_t <= 0.0
-            or assets_p <= 0.0
-        ):
-            continue
         avg_assets_t = 0.5 * (assets_t + assets_p)
         if not (math.isfinite(avg_assets_t) and avg_assets_t >= MIN_AVG_ASSETS_VND):
-            continue
+            return None
 
-        cash_t = _get_nonneg_stock(iss, scope, ptype, end_d, _M_CASH, avail_d)
-        cash_p = _get_nonneg_stock(iss, scope, ptype, prev_d, _M_CASH, avail_d)
-        liab_t = _get_nonneg_stock(iss, scope, ptype, end_d, _M_LIAB, avail_d)
-        liab_p = _get_nonneg_stock(iss, scope, ptype, prev_d, _M_LIAB, avail_d)
-        rec_t = _get_rec(iss, scope, ptype, end_d, avail_d)
-        rec_p = _get_rec(iss, scope, ptype, prev_d, avail_d)
-        inv_t = _get_inv(iss, scope, ptype, end_d, avail_d)
-        inv_p = _get_inv(iss, scope, ptype, prev_d, avail_d)
-        ppe_t = _get_ppe(iss, scope, ptype, end_d, avail_d)
-        if (
-            cash_t is None
-            or cash_p is None
-            or liab_t is None
-            or liab_p is None
-            or rec_t is None
-            or rec_p is None
-            or inv_t is None
-            or inv_p is None
-            or ppe_t is None
-        ):
-            continue
+        # Core stocks at t and t-4
+        cash_t_e = self.get_nonneg_stock(iss, scope, ptype, row_tax, end_d, _M_CASH, avail_d)
+        liab_t_e = self.get_nonneg_stock(iss, scope, ptype, row_tax, end_d, _M_LIAB, avail_d)
+        ppe_t_e = self.get_nonneg_stock(
+            iss, scope, ptype, row_tax, end_d, _M_PPE_FIXED, avail_d
+        ) or self.get_nonneg_stock(iss, scope, ptype, row_tax, end_d, _M_PPE_TANG, avail_d)
+        if cash_t_e is None or liab_t_e is None or ppe_t_e is None:
+            return None
+        cash_t, cash_t_comp = cash_t_e
+        liab_t, liab_t_comp = liab_t_e
+        ppe_t = ppe_t_e[0]
 
-        # Prior average assets for ch_roa (fallback to assets_{t-4} if t-8 unavailable)
-        assets_p2 = (
-            _get_stock(iss, scope, ptype, prev2_d, _M_ASSETS, avail_d)
-            if prev2_d is not None
-            else None
+        cash_p_e = self.get_nonneg_stock(
+            iss,
+            scope,
+            ptype,
+            row_tax,
+            prev_d,
+            _M_CASH,
+            avail_d,
+            allow_cross_tax=True,
+            cur_comparable=cash_t_comp,
         )
-        avg_assets_p = (
-            0.5 * (assets_p + assets_p2)
-            if (assets_p2 is not None and math.isfinite(assets_p2) and assets_p2 > 0.0)
-            else assets_p
+        liab_p_e = self.get_nonneg_stock(
+            iss,
+            scope,
+            ptype,
+            row_tax,
+            prev_d,
+            _M_LIAB,
+            avail_d,
+            allow_cross_tax=True,
+            cur_comparable=liab_t_comp,
         )
+        inv_pair = self.get_inventory_pair(iss, scope, ptype, row_tax, end_d, prev_d, avail_d)
+        rec_triple = self.get_consistent_receivables(
+            iss, scope, ptype, row_tax, end_d, prev_d, stock_dates, avail_d
+        )
+        if cash_p_e is None or liab_p_e is None or inv_pair is None or rec_triple is None:
+            return None
+        cash_p = cash_p_e[0]
+        liab_p = liab_p_e[0]
+        inv_t, inv_p = inv_pair
+        rec_t, rec_p, rec_p2 = rec_triple
+
+        # M2: reject corrupt BS where ppe + cash > assets (soft_assets < 0)
+        soft_assets = (assets_t - ppe_t - cash_t) / assets_t
+        if not math.isfinite(soft_assets) or soft_assets < 0.0:
+            return None
+
+        # Prior average assets for ch_roa (C1: only visible positive t-8 assets)
+        prev2_assets_d = _find_closest_visible_date(
+            stock_dates,
+            prev_d - 380,
+            prev_d - 350,
+            prev_d - 365,
+            lambda d: (
+                (
+                    e := self.get_stock_entry(
+                        iss,
+                        scope,
+                        ptype,
+                        row_tax,
+                        d,
+                        _M_ASSETS,
+                        avail_d,
+                        allow_cross_tax=True,
+                        cur_comparable=assets_p_comp,
+                    )
+                )
+                is not None
+                and math.isfinite(e[0])
+                and e[0] > 0.0
+            ),
+        )
+        assets_p2: float | None = None
+        if prev2_assets_d is not None:
+            p2_e = self.get_stock_entry(
+                iss,
+                scope,
+                ptype,
+                row_tax,
+                prev2_assets_d,
+                _M_ASSETS,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=assets_p_comp,
+            )
+            if p2_e is not None and math.isfinite(p2_e[0]) and p2_e[0] > 0.0:
+                assets_p2 = p2_e[0]
+        avg_assets_p = 0.5 * (assets_p + assets_p2) if assets_p2 is not None else assets_p
         if not (math.isfinite(avg_assets_p) and avg_assets_p >= MIN_AVG_ASSETS_VND):
-            continue
+            return None
 
-        # Trailing 4Q TTM (or ANNUAL) flows strictly PIT <= avail_d
-        q_win_t: tuple[int, int, int, int] | None = None
-        q_win_p: tuple[int, int, int, int] | None = None
-        if ptype == "QUARTER":
-            f_dates = flow_dates_by_series.get((iss, scope, "QUARTER"))
-            if not f_dates:
-                continue
-            q_win_t = _get_four_quarter_ends(f_dates, end_d)
-            q_win_p = _get_four_quarter_ends(f_dates, prev_d)
-            if q_win_t is None or q_win_p is None:
-                continue
+        # Flows (TTM for QUARTER, direct for ANNUAL) strictly PIT <= avail_d
+        rev_t_e = self.get_flow_ttm(iss, scope, ptype, row_tax, end_d, _M_REV, avail_d)
+        ni_t_e = self.get_flow_ttm(iss, scope, ptype, row_tax, end_d, _M_NI, avail_d)
+        if rev_t_e is None or ni_t_e is None:
+            return None
+        rev_t, rev_t_comp = rev_t_e
+        ni_t, ni_t_comp = ni_t_e
 
-        rev_t = _get_flow_ttm(iss, scope, ptype, end_d, _M_REV, avail_d, q_win_t)
-        rev_p = _get_flow_ttm(iss, scope, ptype, prev_d, _M_REV, avail_d, q_win_p)
-        ni_t = _get_flow_ttm(iss, scope, ptype, end_d, _M_NI, avail_d, q_win_t)
-        ni_p = _get_flow_ttm(iss, scope, ptype, prev_d, _M_NI, avail_d, q_win_p)
-        if rev_t is None or rev_p is None or ni_t is None or ni_p is None:
-            continue
+        rev_p_e = self.get_flow_ttm(
+            iss,
+            scope,
+            ptype,
+            row_tax,
+            prev_d,
+            _M_REV,
+            avail_d,
+            allow_cross_tax_anchor=True,
+            anchor_comparable=rev_t_comp,
+        )
+        ni_p_e = self.get_flow_ttm(
+            iss,
+            scope,
+            ptype,
+            row_tax,
+            prev_d,
+            _M_NI,
+            avail_d,
+            allow_cross_tax_anchor=True,
+            anchor_comparable=ni_t_comp,
+        )
+        if rev_p_e is None or ni_p_e is None:
+            return None
+        rev_p = rev_p_e[0]
+        ni_p = ni_p_e[0]
 
-        # 7 Dechow et al. (2011) Model 1 components
+        # 6 core Dechow et al. (2011) Model 1 continuous components
         rsst_acc = ((assets_t - cash_t - liab_t) - (assets_p - cash_p - liab_p)) / avg_assets_t
         ch_rec = (rec_t - rec_p) / avg_assets_t
         ch_inv = (inv_t - inv_p) / avg_assets_t
-        soft_assets = (assets_t - ppe_t - cash_t) / assets_t
 
-        rec_p2 = (
-            _get_rec(iss, scope, ptype, prev2_d, avail_d)
-            if prev2_d is not None
-            else None
-        )
         cash_sales_t = rev_t - (rec_t - rec_p)
         cash_sales_p = rev_p - (rec_p - rec_p2) if rec_p2 is not None else rev_p
         if (
             not (math.isfinite(cash_sales_t) and math.isfinite(cash_sales_p))
             or abs(cash_sales_p) < MIN_CASH_SALES_DENOM_VND
         ):
-            continue
+            return None
         ch_cs_raw = (cash_sales_t - cash_sales_p) / abs(cash_sales_p)
         if not math.isfinite(ch_cs_raw):
-            continue
+            return None
         ch_cs = max(-CH_CS_CLIP_ABS, min(CH_CS_CLIP_ABS, ch_cs_raw))
-
         ch_roa = (ni_t / avg_assets_t) - (ni_p / avg_assets_p)
 
         if not (
             math.isfinite(rsst_acc)
             and math.isfinite(ch_rec)
             and math.isfinite(ch_inv)
-            and math.isfinite(soft_assets)
             and math.isfinite(ch_roa)
         ):
-            continue
+            return None
 
-        # ISSUE = 1 if firm issued equity or long-term debt during the trailing year
-        shares_t = _get_nonneg_stock(iss, scope, ptype, end_d, _M_SHARES, avail_d)
-        shares_p = _get_nonneg_stock(iss, scope, ptype, prev_d, _M_SHARES, avail_d)
-        lt_debt_t = _get_nonneg_stock(iss, scope, ptype, end_d, _M_LT_DEBT, avail_d)
-        lt_debt_p = _get_nonneg_stock(iss, scope, ptype, prev_d, _M_LT_DEBT, avail_d)
-        cf_eq_t = _get_flow_ttm(iss, scope, ptype, end_d, _M_CF_EQ, avail_d, q_win_t)
-        cf_debt_t = _get_flow_ttm(iss, scope, ptype, end_d, _M_CF_DEBT, avail_d, q_win_t)
+        # I6 (Ruling R17): ISSUE = 1 on equity issuance or long-term debt increase only.
+        # VAS B03-DN Code 33 (CF_PROCEEDS_FROM_BORROWINGS) is excluded (ST working-capital rollovers).
+        shares_t_e = self.get_nonneg_stock(iss, scope, ptype, row_tax, end_d, _M_SHARES, avail_d)
+        shares_p_e = (
+            self.get_nonneg_stock(
+                iss,
+                scope,
+                ptype,
+                row_tax,
+                prev_d,
+                _M_SHARES,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=shares_t_e[1],
+            )
+            if shares_t_e is not None
+            else None
+        )
+        lt_debt_t_e = self.get_nonneg_stock(iss, scope, ptype, row_tax, end_d, _M_LT_DEBT, avail_d)
+        lt_debt_p_e = (
+            self.get_nonneg_stock(
+                iss,
+                scope,
+                ptype,
+                row_tax,
+                prev_d,
+                _M_LT_DEBT,
+                avail_d,
+                allow_cross_tax=True,
+                cur_comparable=lt_debt_t_e[1],
+            )
+            if lt_debt_t_e is not None
+            else None
+        )
+        cf_eq_e = self.get_flow_ttm(iss, scope, ptype, row_tax, end_d, _M_CF_EQ, avail_d)
 
         issued = (
             (
-                shares_t is not None
-                and shares_p is not None
-                and shares_t > shares_p * 1.001
+                shares_t_e is not None
+                and shares_p_e is not None
+                and shares_t_e[0] > shares_p_e[0] * 1.001
             )
-            or (cf_eq_t is not None and math.isfinite(cf_eq_t) and cf_eq_t > 0.0)
-            or (cf_debt_t is not None and math.isfinite(cf_debt_t) and cf_debt_t > 0.0)
+            or (cf_eq_e is not None and math.isfinite(cf_eq_e[0]) and cf_eq_e[0] > 0.0)
             or (
-                lt_debt_t is not None
-                and lt_debt_p is not None
-                and lt_debt_t > lt_debt_p * 1.05
+                lt_debt_t_e is not None
+                and lt_debt_p_e is not None
+                and lt_debt_t_e[0] > lt_debt_p_e[0] * 1.05
             )
         )
         issue = 1.0 if issued else 0.0
 
-        out[idx] = _stable_dechow_f_score(
+        return _stable_dechow_f_score(
             rsst_acc=rsst_acc,
             ch_rec=ch_rec,
             ch_inv=ch_inv,
@@ -1048,6 +1603,31 @@ def _compute_dechow_f_score_values(
             ch_roa=ch_roa,
             issue=issue,
         )
+
+
+def _compute_dechow_f_score_values(
+    period_rows: list[tuple[str | None, str | None, str | None, int | None, int | None, str]],
+    has_tax_col: bool,
+    clean_facts: pl.DataFrame,
+) -> list[float | None]:
+    """Compute strictly PIT ``dechow_f_score_proxy`` (Dechow 2011 Model 1) for every row."""
+    out: list[float | None] = [None] * len(period_rows)
+    if clean_facts.is_empty():
+        return out
+    store = _DechowPitStore(clean_facts)
+    if store.is_empty():
+        return out
+
+    for idx, (iss, scope, ptype, end_d, avail_d, r_tax) in enumerate(period_rows):
+        if (
+            iss is None
+            or scope is None
+            or ptype not in ("QUARTER", "ANNUAL")
+            or end_d is None
+            or avail_d is None
+        ):
+            continue
+        out[idx] = store.compute_row(iss, scope, ptype, end_d, avail_d, r_tax, has_tax_col)
 
     return out
 
@@ -1063,9 +1643,11 @@ def attach_pit_q4_audit_adjustment_and_fscore(
     """Attach strictly PIT ``q4_audit_ni_downward_gap_to_assets`` & ``dechow_f_score_proxy``.
 
     - Raises ``ContractViolationError`` if ``distress_target`` is already present (must precede
-      ``build_distress_targets``), if required columns are missing, or if ``statutory_delay_days < 0``.
-    - Filters ``facts`` strictly to ``effective_available_at <= as_of`` (and ``period_end_date <= as_of``)
-      when ``as_of`` is provided, and excludes ``revision_reason == "RESTATED_REGIME_CHANGE"``.
+      ``build_distress_targets``), if required columns are missing or fail schema coercion, or
+      if ``statutory_delay_days < 0``.
+    - Filters ``facts`` strictly to ``effective_available_at <= as_of`` (and
+      ``period_end_date <= as_of``) when ``as_of`` is provided, excluding
+      ``revision_reason == "RESTATED_REGIME_CHANGE"``.
     - Idempotent: drops pre-existing ``FORENSIC_PROXY_FEATURES`` columns before re-attaching.
     - Preserves exact input row count, row order, and all caller columns with zero ``NaN``/``±inf``.
     """
@@ -1089,13 +1671,11 @@ def attach_pit_q4_audit_adjustment_and_fscore(
     if facts.is_empty():
         return _with_null_forensic_cols(base)
 
-    issuer_ids = (
-        base.select(pl.col("issuer_id").cast(pl.String).str.strip_chars())
-        .drop_nulls()
-        .unique()
-        .get_column("issuer_id")
-        .to_list()
+    # Validate & extract period keys up front so malformed period dates always fail closed (M1).
+    period_rows, has_tax_col = _extract_period_keys(
+        base, available_date_col=available_date_col
     )
+    issuer_ids = sorted({r[0] for r in period_rows if r[0]})
     if not issuer_ids:
         return _with_null_forensic_cols(base)
 
@@ -1108,17 +1688,11 @@ def attach_pit_q4_audit_adjustment_and_fscore(
     if clean_facts.is_empty():
         return _with_null_forensic_cols(base)
 
-    q4_gap_vals = _compute_q4_audit_gap_values(
-        base, clean_facts, available_date_col=available_date_col
-    )
-    dechow_vals = _compute_dechow_f_score_values(
-        base, clean_facts, available_date_col=available_date_col
-    )
+    q4_gap_vals = _compute_q4_audit_gap_values(period_rows, clean_facts)
+    dechow_vals = _compute_dechow_f_score_values(period_rows, has_tax_col, clean_facts)
 
     return base.with_columns(
-        pl.Series(
-            "q4_audit_ni_downward_gap_to_assets", q4_gap_vals, dtype=pl.Float64
-        ),
+        pl.Series("q4_audit_ni_downward_gap_to_assets", q4_gap_vals, dtype=pl.Float64),
         pl.Series("dechow_f_score_proxy", dechow_vals, dtype=pl.Float64),
     ).with_columns(
         *(
