@@ -223,6 +223,7 @@ XGB_EARLY_STOPPING_ROUNDS = 25
 XGB_MIN_ESTIMATORS = 15
 XGB_MAX_REFIT_ESTIMATORS = 300
 XGB_DEFAULT_N_ESTIMATORS: int = 60
+STOPPING_TIMELY_MIN_RETENTION: float = 0.70
 # Constant target weighted odds ratio r = (pos * spw) / neg across inner OOF folds & full train.
 # Anchoring base_score = r / (1 + r) keeps the initial log-odds origin invariant across expanding
 # folds (preventing XGBoost 2.x base_score=y_tr.mean() drift from distorting Platt calibration)
@@ -549,6 +550,7 @@ class MarginPlattCalibrator:
         self.slope: float = 1.0
         self.intercept: float = 0.0
         self.oof_probabilities: NDArray[np.float64] = np.empty(0, dtype=np.float64)
+        self.oof_mode: str = "NONE"
         self._is_fitted: bool = False
 
     def fit(
@@ -595,6 +597,7 @@ class MarginPlattCalibrator:
 
         slope, intercept = _fit_platt_params(margins, targets)
         oof_prob: NDArray[np.float64] = np.full(len(targets), np.nan, dtype=np.float64)
+        oof_mode = "NONE"
         if temporal_frame is not None:
             try:
                 _, split_indices = _build_inner_oof_folds(
@@ -604,13 +607,16 @@ class MarginPlattCalibrator:
                 if not already_purged_oof:
                     raise
                 oof_prob = _sigmoid(slope * margins + intercept)
+                oof_mode = "DIRECT_ON_PURGED_OOF"
             else:
                 for tr_idx, te_idx in split_indices:
                     fold_a, fold_b = _fit_platt_params(margins[tr_idx], targets[tr_idx])
                     oof_prob[te_idx] = _sigmoid(fold_a * margins[te_idx] + fold_b)
+                oof_mode = "NESTED_TEMPORAL_OOF"
 
         self.slope, self.intercept = slope, intercept
         self.oof_probabilities = oof_prob
+        self.oof_mode = oof_mode
         self._is_fitted = True
         return self
 
@@ -1041,25 +1047,54 @@ def _select_valid_stopping_folds(
     ``max_stopping_folds`` folds satisfying all three conditions: (1) the
     validation block holds both classes, (2) the training block has at least
     one finite observed value per feature (so ``CrossSectionalPreprocessor.fit``
-    can learn medians), and (3) at least one later fold has ``min(period_end_date)``
-    at or after the stopping fold's label maturity, so a calibration window
-    survives.
+    can learn medians), and (3) aggregate surviving calibration folds
+    (``min(period_end_date) >= cutoff``) hold at least 2 observations per class.
 
-    When a late-filing outlier drags the full fold's ``max(label_available_at)``
-    past all remaining folds, the timely-filer PIT path (Ruling R16) walks
-    candidate later folds in chronological order and restricts the stopping
-    validation block strictly to rows whose ``label_available_at <= cal_start``
-    (requiring both classes with at least 2 observations per class), guaranteeing
-    zero lookahead (``max(early_stopping.label_available_at) <= min(calibration.period_end_date)``).
-    Never falls back to random, shuffled, or grouped CV: folds that fail any
-    condition are skipped, and an empty result stays fail-closed at the caller.
+    Ruling R16 Amendment (unified timely-filer PIT retention): evaluates both the
+    full stopping fold and the earliest timely-filer subset retaining at least
+    ``STOPPING_TIMELY_MIN_RETENTION`` (70%) of ``va_idx`` (with ``min_class >= 2``
+    and aggregate surviving calibration ``min_class >= 2``). Selects the timely
+    subset whenever ``full_cutoff`` is invalid OR the timely subset unlocks
+    strictly more post-maturity calibration folds than ``full_cutoff`` (eliminating
+    1-outlier pre-emption while guaranteeing zero lookahead:
+    ``max(early_stopping.label_available_at) <= min(calibration.period_end_date)``).
+    Never falls back to random, shuffled, or grouped CV.
     """
     selected: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
+    period_end_dates: list[date | None] = (
+        train.get_column("period_end_date").to_list()
+        if "period_end_date" in train.columns
+        else [None] * train.height
+    )
     label_avail_dates: list[date | None] = (
         train.get_column("label_available_at").to_list()
         if "label_available_at" in train.columns
         else [None] * train.height
     )
+
+    fold_min_period_end: list[date | None] = []
+    fold_class_counts: list[tuple[int, int]] = []
+    for _, va_idx in inner_folds:
+        va_pends = [
+            d for idx in va_idx.tolist() if isinstance((d := period_end_dates[idx]), date)
+        ]
+        fold_min_period_end.append(min(va_pends) if va_pends else None)
+        y_va = y_train[va_idx]
+        fold_class_counts.append((int((y_va == 0).sum()), int((y_va == 1).sum())))
+
+    def _surviving_cal_stats(later_start_pos: int, cutoff: date) -> tuple[int, int]:
+        cal_folds = 0
+        neg_total = 0
+        pos_total = 0
+        for j in range(later_start_pos, len(inner_folds)):
+            later_min = fold_min_period_end[j]
+            if later_min is not None and later_min >= cutoff:
+                cal_folds += 1
+                n0, n1 = fold_class_counts[j]
+                neg_total += n0
+                pos_total += n1
+        return cal_folds, min(neg_total, pos_total)
+
     for fold_idx, (tr_idx, va_idx) in enumerate(inner_folds):
         if len(selected) >= max_stopping_folds:
             break
@@ -1067,50 +1102,69 @@ def _select_valid_stopping_folds(
             continue
         if not _has_observed_feature_medians(train[tr_idx.tolist()], features):
             continue
-        later_folds = inner_folds[fold_idx + 1 :]
-        if not later_folds:
+        later_start = fold_idx + 1
+        if later_start >= len(inner_folds):
             continue
 
-        # Fast path: entire stopping fold matures at or before at least one later fold.
-        full_cutoff = train[va_idx.tolist()]["label_available_at"].max()
-        if isinstance(full_cutoff, date):
-            has_later_calibration_fold = any(
-                isinstance(
-                    (later_min := train[later_va.tolist()]["period_end_date"].min()),
-                    date,
-                )
-                and later_min >= full_cutoff
-                and np.unique(y_train[later_va]).size >= 1
-                for _, later_va in later_folds
+        va_list = va_idx.tolist()
+        va_avails = [
+            d for idx in va_list if isinstance((d := label_avail_dates[idx]), date)
+        ]
+        full_cal_folds = 0
+        full_valid = False
+        if len(va_avails) == len(va_list) and va_avails:
+            full_cutoff = max(va_avails)
+            full_cal_folds, full_cal_min_class = _surviving_cal_stats(
+                later_start, full_cutoff
             )
-            if has_later_calibration_fold:
-                selected.append((tr_idx, va_idx))
-                continue
+            full_valid = full_cal_folds >= 1 and full_cal_min_class >= 2
 
-        # Timely-filer PIT path (Ruling R16): exclude late-filing outliers whose
-        # label maturity exceeds cal_start, preserving strict zero-lookahead order.
-        for _, later_va in later_folds:
-            cal_start = train[later_va.tolist()]["period_end_date"].min()
-            if not isinstance(cal_start, date) or np.unique(y_train[later_va]).size < 1:
+        # Timely-filer PIT path (Ruling R16 Amendment): require >= 70% fold
+        # retention, >= 2 observations per class in the stopping subset, and
+        # >= 2 observations per class across surviving calibration folds.
+        min_timely_rows = math.ceil(STOPPING_TIMELY_MIN_RETENTION * len(va_list))
+        best_timely_va_idx: NDArray[np.intp] | None = None
+        best_timely_cal_folds = 0
+        for j in range(later_start, len(inner_folds)):
+            cal_start = fold_min_period_end[j]
+            if cal_start is None:
                 continue
-            timely_va_idx = np.asarray(
-                [
-                    idx
-                    for idx in va_idx.tolist()
-                    if isinstance(label_avail_dates[idx], date)
-                    and label_avail_dates[idx] <= cal_start
-                ],
-                dtype=np.intp,
-            )
-            if timely_va_idx.size == 0:
+            timely_list = [
+                idx
+                for idx in va_list
+                if isinstance((d := label_avail_dates[idx]), date) and d <= cal_start
+            ]
+            if len(timely_list) < min_timely_rows:
                 continue
+            timely_va_idx = np.asarray(timely_list, dtype=np.intp)
             y_timely = y_train[timely_va_idx]
             if (
-                np.unique(y_timely).size == 2
-                and min(int((y_timely == 0).sum()), int((y_timely == 1).sum())) >= 2
+                np.unique(y_timely).size != 2
+                or min(int((y_timely == 0).sum()), int((y_timely == 1).sum())) < 2
             ):
-                selected.append((tr_idx, timely_va_idx))
+                continue
+            timely_avails = [
+                d
+                for idx in timely_list
+                if isinstance((d := label_avail_dates[idx]), date)
+            ]
+            if not timely_avails:
+                continue
+            timely_cutoff = max(timely_avails)
+            timely_cal_folds, timely_cal_min_class = _surviving_cal_stats(
+                later_start, timely_cutoff
+            )
+            if timely_cal_folds >= 1 and timely_cal_min_class >= 2:
+                best_timely_va_idx = timely_va_idx
+                best_timely_cal_folds = timely_cal_folds
                 break
+
+        if best_timely_va_idx is not None and (
+            not full_valid or best_timely_cal_folds > full_cal_folds
+        ):
+            selected.append((tr_idx, best_timely_va_idx))
+        elif full_valid:
+            selected.append((tr_idx, va_idx))
     return selected
 
 
@@ -1511,6 +1565,14 @@ def train_distress_model(
             raise InsufficientModelData(
                 "No temporal early-stopping window with both classes."
             )
+        oof_va_indices = sorted(
+            {int(idx) for _, va in valid_oof_folds for idx in va.tolist()}
+        )
+        y_oof_cand = y_train[oof_va_indices]
+        if int(min((y_oof_cand == 0).sum(), (y_oof_cand == 1).sum())) < 2:
+            raise InsufficientModelData(
+                "Inner OOF probability calibration requires at least two observations per class."
+            )
         # Ruling R16 Part 3: short history has >= 1 valid 365d-purged inner OOF fold
         # with observed feature medians, but cannot fit two sequential 365d windows.
         # Skip Pass 1 tuning (0 tuned degrees of freedom -> zero leakage) and reserve
@@ -1678,6 +1740,7 @@ def train_distress_model(
             temporal_frame=train[all_cal_indices],
             already_purged_oof=True,
         )
+        temporal_windows["calibration_platt_mode"] = calibrated.oof_mode
         calibrated_logit = MarginPlattCalibrator(None).fit_margins(
             oof_logit_margin[cal_mask],
             y_cal,
@@ -3725,6 +3788,9 @@ def run_expanding_walk_forward_evaluation(
             "calibration_prevalence": cal_prev_val,
             "recent_train_prevalence": recent_train_prevalence,
             "oof_strategy": trained.oof_strategy,
+            "temporal_validation_windows": getattr(
+                trained, "temporal_validation_windows", {}
+            ),
             "best_n_estimators": trained.best_n_estimators,
             "scale_pos_weight": trained.scale_pos_weight,
             "min_child_weight": trained.min_child_weight,
@@ -4434,33 +4500,33 @@ def format_walk_forward_summary_table(
             "pooled_true_unseen_cluster_bootstrap",
         ),
     ):
-        yearly = wf_report.get(summary_key, {})
-        boot = wf_report.get(boot_key, {})
+        yearly = wf_report.get(summary_key) or {}
+        boot = wf_report.get(boot_key) or {}
         for model_name in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost"):
-            m_yr = yearly.get(model_name, {})
-            m_bt = boot.get(model_name, {})
+            m_yr = yearly.get(model_name) or {}
+            m_bt = boot.get(model_name) or {}
+            yr_roc = m_yr.get("roc_auc") or {}
+            yr_pr = m_yr.get("pr_auc") or {}
+            m_pt = m_bt.get("point") or {}
+            m_ci = m_bt.get("ci95") or {}
             rows.append(
                 {
                     "scope": scope_name,
                     "model": model_name,
-                    "yearly_roc_auc_mean": m_yr.get("roc_auc", {}).get("mean"),
-                    "yearly_roc_auc_std": m_yr.get("roc_auc", {}).get("std"),
-                    "yearly_pr_auc_mean": m_yr.get("pr_auc", {}).get("mean"),
-                    "yearly_pr_auc_std": m_yr.get("pr_auc", {}).get("std"),
-                    "pooled_roc_auc": m_bt.get("point", {}).get("roc_auc"),
-                    "pooled_roc_auc_ci95": m_bt.get("ci95", {}).get("roc_auc"),
-                    "pooled_pr_auc": m_bt.get("point", {}).get("pr_auc"),
-                    "pooled_pr_auc_ci95": m_bt.get("ci95", {}).get("pr_auc"),
-                    "pooled_brier": m_bt.get("point", {}).get("brier_score"),
-                    "pooled_bss": m_bt.get("point", {}).get("brier_skill_score"),
-                    "pooled_f2_score": m_bt.get("point", {}).get("f2_score"),
-                    "pooled_f2_score_ci95": m_bt.get("ci95", {}).get("f2_score"),
-                    "pooled_recall_top5": m_bt.get("point", {}).get(
-                        "recall_at_top_5_percent"
-                    ),
-                    "pooled_recall_top10": m_bt.get("point", {}).get(
-                        "recall_at_top_10_percent"
-                    ),
+                    "yearly_roc_auc_mean": yr_roc.get("mean"),
+                    "yearly_roc_auc_std": yr_roc.get("std"),
+                    "yearly_pr_auc_mean": yr_pr.get("mean"),
+                    "yearly_pr_auc_std": yr_pr.get("std"),
+                    "pooled_roc_auc": m_pt.get("roc_auc"),
+                    "pooled_roc_auc_ci95": m_ci.get("roc_auc"),
+                    "pooled_pr_auc": m_pt.get("pr_auc"),
+                    "pooled_pr_auc_ci95": m_ci.get("pr_auc"),
+                    "pooled_brier": m_pt.get("brier_score"),
+                    "pooled_bss": m_pt.get("brier_skill_score"),
+                    "pooled_f2_score": m_pt.get("f2_score"),
+                    "pooled_f2_score_ci95": m_ci.get("f2_score"),
+                    "pooled_recall_top5": m_pt.get("recall_at_top_5_percent"),
+                    "pooled_recall_top10": m_pt.get("recall_at_top_10_percent"),
                 }
             )
     return rows

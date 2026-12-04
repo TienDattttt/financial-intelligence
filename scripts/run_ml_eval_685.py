@@ -232,7 +232,7 @@ def _assert_required_wf_years(
         )
 
 
-def _sanitize_json_payload(obj: Any) -> Any:
+def _sanitize_json_payload(obj: Any, *, _path: str = "$") -> Any:
     """Recursively convert payload to strict RFC-8259 JSON primitives (no NaN/Inf)."""
     if obj is None or isinstance(obj, bool):
         return obj
@@ -242,7 +242,14 @@ def _sanitize_json_payload(obj: Any) -> Any:
         return int(obj)
     if isinstance(obj, (float, np.floating)):
         fval = float(obj)
-        return fval if math.isfinite(fval) else None
+        if not math.isfinite(fval):
+            logger.warning(
+                "Sanitizing non-finite float %r to None at %s for strict JSON export.",
+                obj,
+                _path,
+            )
+            return None
+        return fval
     if isinstance(obj, int):
         return obj
     if isinstance(obj, str):
@@ -252,11 +259,36 @@ def _sanitize_json_payload(obj: Any) -> Any:
     if isinstance(obj, Path):
         return str(obj)
     if isinstance(obj, np.ndarray):
-        return [_sanitize_json_payload(v) for v in obj.tolist()]
+        return [
+            _sanitize_json_payload(v, _path=f"{_path}[{idx}]")
+            for idx, v in enumerate(obj.tolist())
+        ]
     if isinstance(obj, Mapping):
-        return {str(k): _sanitize_json_payload(v) for k, v in obj.items()}
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if key_str in out:
+                raise ContractViolationError(
+                    f"JSON key collision at {_path}: duplicate stringified key {key_str!r}."
+                )
+            out[key_str] = _sanitize_json_payload(v, _path=f"{_path}.{key_str}")
+        return out
+    if isinstance(obj, (set, frozenset)):
+        sanitized_items = [
+            _sanitize_json_payload(v, _path=f"{_path}[set]") for v in obj
+        ]
+        return sorted(
+            sanitized_items,
+            key=lambda item: (
+                type(item).__name__,
+                json.dumps(item, sort_keys=True, allow_nan=False),
+            ),
+        )
     if isinstance(obj, (list, tuple)):
-        return [_sanitize_json_payload(v) for v in obj]
+        return [
+            _sanitize_json_payload(v, _path=f"{_path}[{idx}]")
+            for idx, v in enumerate(obj)
+        ]
     return str(obj)
 
 
@@ -634,6 +666,18 @@ def _resolve_case_study_arm_label(
     return "STATUTORY_WF" if used_statutory_fallback else "EXACT_WF"
 
 
+def _resolve_case_study_arm_for_row(
+    used_statutory_fallback: bool,
+    fiscal_year: int | None,
+    exact_fallback_years: set[int] | frozenset[int],
+) -> str:
+    """Resolve effective case-study arm label accounting for per-year EXACT fallback."""
+    effective_statutory_fallback = used_statutory_fallback or (
+        fiscal_year is not None and int(fiscal_year) in exact_fallback_years
+    )
+    return _resolve_case_study_arm_label(effective_statutory_fallback, fiscal_year)
+
+
 def build_oos_expanding_case_studies(
     clean_facts: pl.DataFrame,
     issuers: pl.DataFrame,
@@ -869,12 +913,10 @@ def build_oos_expanding_case_studies(
             if chosen_row and chosen_row.get("fiscal_year") is not None
             else None
         )
-        effective_statutory_fallback = used_statutory_fallback or (
-            chosen_yr is not None and chosen_yr in exact_fallback_years
-        )
-        arm_label = _resolve_case_study_arm_label(
-            effective_statutory_fallback,
+        arm_label = _resolve_case_study_arm_for_row(
+            used_statutory_fallback,
             chosen_yr,
+            exact_fallback_years,
         )
 
         top3: list[dict[str, Any]] = []
@@ -1548,6 +1590,67 @@ def _fmt_ci(
     return f"[{lo:.{digits}f}, {hi:.{digits}f}]"
 
 
+def _md_cell(val: object) -> str:
+    """Escape markdown table cell text (collapse newlines, escape pipe characters)."""
+    if val is None:
+        return "—"
+    text = " ".join(
+        str(val).replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    ).strip()
+    if not text:
+        return "—"
+    return text.replace("|", r"\|")
+
+
+def _md_code_cell(val: object, *, bold: bool = False) -> str:
+    """Format an optional code-styled markdown table cell without rendering `None`."""
+    if val is None:
+        return "—"
+    escaped = _md_cell(val)
+    if escaped == "—":
+        return "—"
+    code = f"`{escaped}`"
+    return f"**{code}**" if bold else code
+
+
+def _fmt_year_span(wf: Mapping[str, Any] | None, default: str) -> str:
+    """Format actual evaluated year span (e.g. '2022–2025') from a walk-forward dict."""
+    if not isinstance(wf, Mapping):
+        return default
+    raw_years = wf.get("evaluated_years")
+    years: list[int] = []
+    if isinstance(raw_years, Sequence) and not isinstance(raw_years, (str, bytes)):
+        years = sorted(int(y) for y in raw_years)
+    else:
+        py_map = wf.get("per_year")
+        if isinstance(py_map, Mapping) and py_map:
+            years = sorted(int(str(y)) for y in py_map)
+    if not years:
+        return default
+    if len(years) == 1:
+        return str(years[0])
+    return f"{years[0]}–{years[-1]}"
+
+
+def _fmt_tier_cell(
+    tiers: Sequence[Mapping[str, Any]],
+    idx: int,
+    *,
+    bold: bool = False,
+) -> str:
+    """Safely format one risk-tier reliability cell without assuming len(tiers) >= 5."""
+    if idx >= len(tiers) or not isinstance(tiers[idx], Mapping):
+        return "—"
+    t = tiers[idx]
+    pos = t.get("positive_count")
+    cnt = t.get("count")
+    rate_str = _fmt_pct(t.get("empirical_event_rate"), 2)
+    pos_str = str(int(pos)) if pos is not None else "—"
+    cnt_str = f"{int(cnt):,}" if cnt is not None else "—"
+    rate_fmt = f"**`{rate_str}`**" if bold else f"`{rate_str}`"
+    return f"`{pos_str} / {cnt_str}` ({rate_fmt})"
+
+
 _WF_SUMMARY_TABLE_HEADER: tuple[str, str] = (
     "| Evaluation Scope | Model | Yearly ROC-AUC (Mean ± Std) | Pooled ROC-AUC [95% CI] | Yearly PR-AUC (Mean ± Std) | Pooled PR-AUC [95% CI] | Pooled F2 [95% CI] | Pooled Brier | Pooled BSS (`train_prev_Y`) [95% CI] | Pooled R@5% | Pooled R@10% |",
     "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -1565,19 +1668,35 @@ _EVENT_TYPE_ORDER: tuple[str, ...] = (
 def _render_wf_summary_rows(wf: Mapping[str, Any]) -> list[str]:
     lines: list[str] = []
     flat = format_walk_forward_summary_table(wf)
-    boot_all = wf.get("pooled_oos_cluster_bootstrap", {})
-    boot_uns = wf.get("pooled_true_unseen_cluster_bootstrap", {})
-    yr_all = wf.get("yearly_summary_all_oos", {})
-    yr_uns = wf.get("yearly_summary_true_unseen", {})
-    per_year = wf.get("per_year", {})
+    boot_all = wf.get("pooled_oos_cluster_bootstrap") or {}
+    boot_uns = wf.get("pooled_true_unseen_cluster_bootstrap") or {}
+    yr_all = wf.get("yearly_summary_all_oos") or {}
+    yr_uns = wf.get("yearly_summary_true_unseen") or {}
+    per_year = wf.get("per_year") or {}
 
-    all_n = sum(int(per_year[y]["test"]["common_sample_count"]) for y in per_year)
-    all_pos = sum(int(per_year[y]["test"]["positive_count"]) for y in per_year)
+    all_n = sum(
+        int(((per_year[y] or {}).get("test") or {}).get("common_sample_count") or 0)
+        for y in per_year
+    )
+    all_pos = sum(
+        int(((per_year[y] or {}).get("test") or {}).get("positive_count") or 0)
+        for y in per_year
+    )
     uns_n = sum(
-        int(per_year[y]["true_unseen_issuers"]["common_sample_count"]) for y in per_year
+        int(
+            ((per_year[y] or {}).get("true_unseen_issuers") or {}).get(
+                "common_sample_count"
+            )
+            or 0
+        )
+        for y in per_year
     )
     uns_pos = sum(
-        int(per_year[y]["true_unseen_issuers"]["positive_count"]) for y in per_year
+        int(
+            ((per_year[y] or {}).get("true_unseen_issuers") or {}).get("positive_count")
+            or 0
+        )
+        for y in per_year
     )
 
     for row in flat:
@@ -1589,17 +1708,19 @@ def _render_wf_summary_rows(wf: Mapping[str, Any]) -> list[str]:
             if is_all
             else f"**TRUE UNSEEN ISSUERS (`n={uns_n:,}`, `{uns_pos}` pos)**"
         )
-        yr_map = yr_all.get(model, {}) if is_all else yr_uns.get(model, {})
-        bt_map = boot_all.get(model, {}) if is_all else boot_uns.get(model, {})
-        ci = bt_map.get("ci95", {})
-        pt = bt_map.get("point", {})
+        yr_map = (yr_all.get(model) if is_all else yr_uns.get(model)) or {}
+        bt_map = (boot_all.get(model) if is_all else boot_uns.get(model)) or {}
+        ci = bt_map.get("ci95") or {}
+        pt = bt_map.get("point") or {}
+        yr_roc = yr_map.get("roc_auc") or {}
+        yr_pr = yr_map.get("pr_auc") or {}
         bss_ci = _fmt_ci(ci.get("brier_skill_score"))
         m_lbl = f"**`{model}`**" if model == "XGBoost" else f"`{model}`"
         lines.append(
             f"| {scope_lbl} | {m_lbl} | "
-            f"{_fmt_float(yr_map.get('roc_auc', {}).get('mean'))} ± {_fmt_float(yr_map.get('roc_auc', {}).get('std'))} | "
+            f"{_fmt_float(yr_roc.get('mean'))} ± {_fmt_float(yr_roc.get('std'))} | "
             f"{_fmt_float(pt.get('roc_auc'))} {_fmt_ci(ci.get('roc_auc'))} | "
-            f"{_fmt_float(yr_map.get('pr_auc', {}).get('mean'))} ± {_fmt_float(yr_map.get('pr_auc', {}).get('std'))} | "
+            f"{_fmt_float(yr_pr.get('mean'))} ± {_fmt_float(yr_pr.get('std'))} | "
             f"{_fmt_float(pt.get('pr_auc'))} {_fmt_ci(ci.get('pr_auc'))} | "
             f"{_fmt_float(pt.get('f2_score'))} {_fmt_ci(ci.get('f2_score'))} | "
             f"{_fmt_float(pt.get('brier_score'), 4)} | "
@@ -1612,7 +1733,7 @@ def _render_wf_summary_rows(wf: Mapping[str, Any]) -> list[str]:
 
 def _render_yearly_rows(wf: Mapping[str, Any]) -> list[str]:
     lines: list[str] = []
-    per_year = wf.get("per_year", {})
+    per_year = wf.get("per_year") or {}
     for yr in sorted(per_year, key=int):
         yd = per_year[yr]
         te = yd["test"]
@@ -1625,7 +1746,7 @@ def _render_yearly_rows(wf: Mapping[str, Any]) -> list[str]:
         ulog = un["models"]["Baseline_2_Logit"]
         uxgb = un["models"]["XGBoost"]
         lines.append(
-            f"| {yr} | `{yd['oof_strategy']}` | {yd['best_n_estimators']} | {yd['platt_slope']:.2f} | "
+            f"| {yr} | `{yd['oof_strategy']}` | {yd['best_n_estimators']} | {_fmt_float(yd.get('platt_slope'), 2)} | "
             f"{yd['train_rows']:,} ({yd['train_positive_rows']} / {yd['train_unique_positive_issuers']}) | "
             f"{te['common_sample_count']:,} ({te['positive_count']} / {te['unique_positive_issuers']}) | "
             f"{un['common_sample_count']:,} ({un['positive_count']} / {un['unique_positive_issuers']}) | "
@@ -1673,8 +1794,8 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     b2_years_ok = b2_eval_years == list(WALK_FORWARD_YEARS)
     g2_pass = backdated_cnt == 0 and b1_years_ok and b2_years_ok
 
-    b1_per_year = wf_ex.get("per_year", {})
-    b2_per_year = wf_exp.get("per_year", {})
+    b1_per_year = wf_ex.get("per_year") or {}
+    b2_per_year = wf_exp.get("per_year") or {}
     b1_oof_strategies = sorted(
         {f"{yr}:{yd.get('oof_strategy')}" for yr, yd in b1_per_year.items()}
     )
@@ -1684,7 +1805,8 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         if yd.get("oof_strategy") != "PURGED_TEMPORAL_OOF"
     ]
     all_slopes_valid = all(
-        PLATT_MIN_SLOPE <= float(yd.get("platt_slope", 0.0)) <= PLATT_MAX_SLOPE
+        (slope := _finite_float(yd.get("platt_slope"))) is not None
+        and PLATT_MIN_SLOPE <= slope <= PLATT_MAX_SLOPE
         for yd in (*b1_per_year.values(), *b2_per_year.values())
     )
     all_models_present = all(
@@ -1694,14 +1816,14 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     )
     g3_pass = bool(b1_per_year) and all_slopes_valid and all_models_present
 
-    b1_boot = wf_ex.get("pooled_oos_cluster_bootstrap", {})
-    b2_boot = wf_exp.get("pooled_oos_cluster_bootstrap", {})
+    b1_boot = wf_ex.get("pooled_oos_cluster_bootstrap") or {}
+    b2_boot = wf_exp.get("pooled_oos_cluster_bootstrap") or {}
     g4_pass = (
         b1_years_ok
         and b2_years_ok
         and all(
-            (b1_boot.get(m, {}).get("ci95") or {}).get("roc_auc") is not None
-            and (b2_boot.get(m, {}).get("ci95") or {}).get("roc_auc") is not None
+            ((b1_boot.get(m) or {}).get("ci95") or {}).get("roc_auc") is not None
+            and ((b2_boot.get(m) or {}).get("ci95") or {}).get("roc_auc") is not None
             for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
         )
     )
@@ -1721,14 +1843,14 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
             "is_monotone_non_decreasing"
         )
     )
-    mean_psi = psi_ex.get("mean_feature_psi")
+    mean_psi = _finite_float(psi_ex.get("mean_feature_psi"))
     psi_gt_025 = list(psi_ex.get("features_psi_gt_0_25") or [])
     g5_pass = (
         rel_b1_ok
         and rel_b2_ok
         and rel_oof_ok
         and mean_psi is not None
-        and float(mean_psi) < 0.25
+        and mean_psi < 0.25
         and len(psi_gt_025) == 0
     )
 
@@ -1766,10 +1888,12 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
             and v > 0.0
         )
     )
-    rel_b1_pool = (wf_ex.get("pooled_oos_risk_tier_reliability") or {}).get("tiers", [])
-    rel_b1_oof = (summary.get("production_oof_reliability") or {}).get("tiers", [])
-    rel_b2_pool = (wf_exp.get("pooled_oos_risk_tier_reliability") or {}).get(
-        "tiers", []
+    rel_b1_pool = list(
+        (wf_ex.get("pooled_oos_risk_tier_reliability") or {}).get("tiers") or []
+    )
+    rel_b1_oof = list((summary.get("production_oof_reliability") or {}).get("tiers") or [])
+    rel_b2_pool = list(
+        (wf_exp.get("pooled_oos_risk_tier_reliability") or {}).get("tiers") or []
     )
     b1_lift = (
         rel_b1_pool[4]["empirical_event_rate"]
@@ -1799,6 +1923,15 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         f"Fold(s) {', '.join(b1_non_temporal)} fallback `STRATIFIED_GROUP_OOF`, remaining folds `PURGED_TEMPORAL_OOF`"
         if b1_non_temporal
         else "all folds `PURGED_TEMPORAL_OOF`"
+    )
+
+    r4_r5_delta = _finite_float(
+        (psi_ex.get("score_drift") or {}).get("r4_r5_share_delta")
+    )
+    r4_r5_delta_str = (
+        f"{_fmt_signed(r4_r5_delta * 100.0, 2)} pp"
+        if r4_r5_delta is not None
+        else "—"
     )
 
     return [
@@ -1851,7 +1984,7 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
             "detail": (
                 f"Positive XGBoost BSS in **{b1_pos_bss_yrs}/{len(b1_per_year)}** (Branch 1) & **{b2_pos_bss_yrs}/{len(b2_per_year)}** (Branch 2) years; "
                 f"`TT200 -> TT99` mean PSI = **`{_fmt_float(mean_psi, 4)}`** (`{len(psi_gt_025)}/23` > `0.25`, "
-                f"`R4+R5` `{100 * (psi_ex.get('score_drift') or {}).get('r4_r5_share_delta', 0.0):+.2f} pp` in 2026); "
+                f"`R4+R5` `{r4_r5_delta_str}` in 2026); "
                 f"PIT-cutoff OOS monotonicity: Branch 1=`{rel_b1_ok}` ({b1_lift:.1f}×), Branch 2=`{rel_b2_ok}` ({b2_lift:.1f}×), OOF=`{rel_oof_ok}` ({oof_lift:.1f}×)."
             ),
             "passed": g5_pass,
@@ -1915,15 +2048,14 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         if r["scope"] == "ALL_OOS" and r["model"] == "Baseline_1_AltmanZ"
     )
 
-    rel_b1_pool = wf_ex["pooled_oos_risk_tier_reliability"]["tiers"]
-    rel_b1_oof = summary["production_oof_reliability"]["tiers"]
-    rel_b2_pool = wf_exp["pooled_oos_risk_tier_reliability"]["tiers"]
-    b1_mono = bool(
-        wf_ex["pooled_oos_risk_tier_reliability"]["is_monotone_non_decreasing"]
-    )
-    b2_mono = bool(
-        wf_exp["pooled_oos_risk_tier_reliability"]["is_monotone_non_decreasing"]
-    )
+    rel_b1_obj = wf_ex.get("pooled_oos_risk_tier_reliability") or {}
+    rel_b1_pool = list(rel_b1_obj.get("tiers") or [])
+    rel_b1_oof = list((summary.get("production_oof_reliability") or {}).get("tiers") or [])
+    rel_b2_obj = wf_exp.get("pooled_oos_risk_tier_reliability") or {}
+    rel_b2_pool = list(rel_b2_obj.get("tiers") or [])
+    rel_ex_2225_tiers = list((rel_ex_2225 or {}).get("tiers") or [])
+    b1_mono = bool(rel_b1_obj.get("is_monotone_non_decreasing"))
+    b2_mono = bool(rel_b2_obj.get("is_monotone_non_decreasing"))
     b1_lift = (
         rel_b1_pool[4]["empirical_event_rate"]
         / max(rel_b1_pool[0]["empirical_event_rate"], 1e-9)
@@ -1948,8 +2080,11 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         and rel_b2_pool[0].get("empirical_event_rate") is not None
         else 0.0
     )
-    b1_per_year = wf_ex.get("per_year", {})
-    b2_per_year = wf_exp.get("per_year", {})
+    b1_per_year = wf_ex.get("per_year") or {}
+    b2_per_year = wf_exp.get("per_year") or {}
+    b1_span = _fmt_year_span(wf_ex, "2021–2025")
+    b2_span = _fmt_year_span(wf_exp, "2021–2025")
+    ma_span = _fmt_year_span(wf_ma, "2021–2024")
     b1_pos_bss_yrs = sum(
         1
         for yd in b1_per_year.values()
@@ -2074,7 +2209,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         )
     lines.extend(
         [
-            "### 3.3. Mode A Ablation Cross-Check (`FUNDAMENTAL_DISTRESS`, `0%` TTM Overlap, `2021–2024`, `EXACT_FILING`)",
+            f"### 3.3. Mode A Ablation Cross-Check (`FUNDAMENTAL_DISTRESS`, `0%` TTM Overlap, `{ma_span}`, `EXACT_FILING`)",
             "",
             *_WF_SUMMARY_TABLE_HEADER,
             *_render_wf_summary_rows(wf_ma),
@@ -2124,8 +2259,20 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
     for m_key, m_obj, arm_name in comp_rows:
         roc_ci = m_obj["pooled_roc_auc_ci95"]
         pr_ci = m_obj["pooled_pr_auc_ci95"]
-        roc_w = f" (`±{(roc_ci[1] - roc_ci[0]) / 2:.3f}`)" if roc_ci else ""
-        pr_w = f" (`±{(pr_ci[1] - pr_ci[0]) / 2:.3f}`)" if pr_ci else ""
+        roc_lo = _finite_float(roc_ci[0]) if roc_ci and len(roc_ci) == 2 else None
+        roc_hi = _finite_float(roc_ci[1]) if roc_ci and len(roc_ci) == 2 else None
+        pr_lo = _finite_float(pr_ci[0]) if pr_ci and len(pr_ci) == 2 else None
+        pr_hi = _finite_float(pr_ci[1]) if pr_ci and len(pr_ci) == 2 else None
+        roc_w = (
+            f" (`±{(roc_hi - roc_lo) / 2:.3f}`)"
+            if roc_lo is not None and roc_hi is not None
+            else ""
+        )
+        pr_w = (
+            f" (`±{(pr_hi - pr_lo) / 2:.3f}`)"
+            if pr_lo is not None and pr_hi is not None
+            else ""
+        )
         lines.append(
             f"| {arm_name} | `{m_key}` | "
             f"{_fmt_float(m_obj['yearly_roc_auc_mean'])} ± {_fmt_float(m_obj['yearly_roc_auc_std'])} | "
@@ -2141,8 +2288,22 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
     b1_roc_ci = ex_xgb["pooled_roc_auc_ci95"]
     b2_roc_ci = exp_xgb["pooled_roc_auc_ci95"]
     b2_alt_ci = exp_alt["pooled_roc_auc_ci95"]
-    b1_roc_w = (b1_roc_ci[1] - b1_roc_ci[0]) if b1_roc_ci else 0.0
-    b2_roc_w = (b2_roc_ci[1] - b2_roc_ci[0]) if b2_roc_ci else 0.0
+    b1_roc_w = (
+        float(b1_roc_ci[1]) - float(b1_roc_ci[0])
+        if b1_roc_ci
+        and len(b1_roc_ci) == 2
+        and _finite_float(b1_roc_ci[0]) is not None
+        and _finite_float(b1_roc_ci[1]) is not None
+        else 0.0
+    )
+    b2_roc_w = (
+        float(b2_roc_ci[1]) - float(b2_roc_ci[0])
+        if b2_roc_ci
+        and len(b2_roc_ci) == 2
+        and _finite_float(b2_roc_ci[0]) is not None
+        and _finite_float(b2_roc_ci[1]) is not None
+        else 0.0
+    )
     b1_bss_vals = [
         v
         for yd in b1_per_year.values()
@@ -2183,12 +2344,29 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
     )
     b2_oos_pos = sum(int(b2_per_year[y]["test"]["positive_count"]) for y in b2_per_year)
 
+    if (
+        len(b1_per_year) > 0
+        and b1_pos_bss_yrs == len(b1_per_year)
+        and len(b2_per_year) > 0
+        and b2_pos_bss_yrs == len(b2_per_year)
+    ):
+        obs2_bss_clause = (
+            "strictly **positive Brier Skill Score across all evaluated test years** "
+            f"(Branch 1 `{b1_span}`, Branch 2 `{b2_span}`)"
+        )
+    else:
+        obs2_bss_clause = (
+            f"positive Brier Skill Score in **{b1_pos_bss_yrs}/{len(b1_per_year)}** "
+            f"Branch 1 (`{b1_span}`) and **{b2_pos_bss_yrs}/{len(b2_per_year)}** "
+            f"Branch 2 (`{b2_span}`) evaluated test years"
+        )
+
     lines.extend(
         [
             "",
             "**Key Scientific Observations (375 vs 685):**",
             f"1. **Confidence Interval Tightening (`H-01` & `GATE-ML-4`):** Expanding from `375` (`71` positives) to `685` issuers (`{summary['reg_positive_issuers']}` positives) tightens `XGBoost` Pooled ROC-AUC 95% CI width from **`0.165`** (`[0.678, 0.843]`) to **`{b1_roc_w:.3f}`** (`Branch 1`) and **`{b2_roc_w:.3f}`** (`Branch 2: {_fmt_ci(b2_roc_ci)}`), establishing a non-overlapping separation over `Altman Z''` (`{_fmt_ci(b2_alt_ci)}`).",
-            f"2. **{b1_pos_bss_yrs}/{len(b1_per_year)} & {b2_pos_bss_yrs}/{len(b2_per_year)} Positive BSS Across Walk-Forward Years:** Unlike the `375`-issuer Wave 3 run where 2025 turned negative (`-0.063`), `685`-issuer `Monotone_XGBoost` achieves strictly **positive Brier Skill Score across test years (`2021–2025`)** in both Branch 1 (`{_fmt_signed(b1_bss_min)}` to `{_fmt_signed(b1_bss_max)}`, pooled `{_fmt_signed(ex_xgb['pooled_bss'])}`) and Branch 2 (`{_fmt_signed(b2_bss_min)}` to `{_fmt_signed(b2_bss_max)}`, pooled `{_fmt_signed(exp_xgb['pooled_bss'])}`).",
+            f"2. **{b1_pos_bss_yrs}/{len(b1_per_year)} & {b2_pos_bss_yrs}/{len(b2_per_year)} Positive BSS Across Walk-Forward Years:** Unlike the `375`-issuer Wave 3 run where 2025 turned negative (`-0.063`), `685`-issuer `Monotone_XGBoost` achieves {obs2_bss_clause}: Branch 1 (`{_fmt_signed(b1_bss_min)}` to `{_fmt_signed(b1_bss_max)}`, pooled `{_fmt_signed(ex_xgb['pooled_bss'])}`) and Branch 2 (`{_fmt_signed(b2_bss_min)}` to `{_fmt_signed(b2_bss_max)}`, pooled `{_fmt_signed(exp_xgb['pooled_bss'])}`).",
             f"3. **Branch 1 vs Branch 2 Trade-off (`EXACT_FILING` vs `STATUTORY_LAG`):** Retaining UPCOM delisted firms in Branch 2 raises positive OOS rows from `{b1_oos_pos}` to `{b2_oos_pos}` and pushes `XGBoost` yearly ROC-AUC up to `{_fmt_float(b2_max_roc)}` (`PR-AUC {_fmt_float(b2_min_pr)}–{_fmt_float(b2_max_pr)}`), while Branch 1 (`EXACT_FILING`) maintains higher Top-10% concentration (`{_fmt_pct(ex_xgb['pooled_recall_top10'])}` vs `{_fmt_pct(exp_xgb['pooled_recall_top10'])}`) because `EXACT_FILING` has lower baseline prevalence (`{100 * b1_oos_pos / max(b1_oos_n, 1):.2f}%` vs `{100 * b2_oos_pos / max(b2_oos_n, 1):.2f}%`).",
             "",
             "---",
@@ -2197,42 +2375,65 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             "",
             "### 5.1. Empirical Event Rate Monotonicity Across `R1 → R5` (PIT Per-Fold Cutoffs)",
             "",
-            "| `risk_tier` (TTC) | Branch 1 (`EXACT`, `2021–2025` Pooled) | Branch 1 (`EXACT`, `2022–2025`) | Branch 1 Prod Inner OOF (`2016–2024`) | Branch 2 (`EXACT + STATUTORY_LAG +0d`, `2021–2025` Pooled) |",
+            f"| `risk_tier` (TTC) | Branch 1 (`EXACT`, `{b1_span}` Pooled) | Branch 1 (`EXACT`, `2022–2025`) | Branch 1 Prod Inner OOF (`2016–2024`) | Branch 2 (`EXACT + STATUTORY_LAG +0d`, `{b2_span}` Pooled) |",
             "|---|---:|---:|---:|---:|",
         ]
     )
     for idx, label in enumerate(("R1", "R2", "R3", "R4", "R5")):
-        t1 = rel_b1_pool[idx]
-        t1_22 = rel_ex_2225["tiers"][idx]
-        t_oof = rel_b1_oof[idx]
-        t2 = rel_b2_pool[idx]
         lines.append(
             f"| **`{label}`** | "
-            f"`{t1['positive_count']} / {t1['count']:,}` (`{_fmt_pct(t1['empirical_event_rate'], 2)}`) | "
-            f"`{t1_22['positive_count']} / {t1_22['count']:,}` (`{_fmt_pct(t1_22['empirical_event_rate'], 2)}`) | "
-            f"`{t_oof['positive_count']} / {t_oof['count']:,}` (**`{_fmt_pct(t_oof['empirical_event_rate'], 2)}`**) | "
-            f"`{t2['positive_count']} / {t2['count']:,}` (**`{_fmt_pct(t2['empirical_event_rate'], 2)}`**) |"
+            f"{_fmt_tier_cell(rel_b1_pool, idx)} | "
+            f"{_fmt_tier_cell(rel_ex_2225_tiers, idx)} | "
+            f"{_fmt_tier_cell(rel_b1_oof, idx, bold=True)} | "
+            f"{_fmt_tier_cell(rel_b2_pool, idx, bold=True)} |"
         )
-    b1_rate_str = " -> ".join(
-        _fmt_pct(t["empirical_event_rate"], 2) for t in rel_b1_pool
+    b1_rate_str = (
+        " -> ".join(_fmt_pct(t.get("empirical_event_rate"), 2) for t in rel_b1_pool)
+        if rel_b1_pool
+        else "—"
     )
-    b2_rate_str = " -> ".join(
-        _fmt_pct(t["empirical_event_rate"], 2) for t in rel_b2_pool
+    b2_rate_str = (
+        " -> ".join(_fmt_pct(t.get("empirical_event_rate"), 2) for t in rel_b2_pool)
+        if rel_b2_pool
+        else "—"
     )
-    oof_rate_str = " -> ".join(
-        _fmt_pct(t["empirical_event_rate"], 2) for t in rel_b1_oof
+    oof_rate_str = (
+        " -> ".join(_fmt_pct(t.get("empirical_event_rate"), 2) for t in rel_b1_oof)
+        if rel_b1_oof
+        else "—"
     )
+
+    def _fmt_psi_row(arm_label: str, psi_obj: Mapping[str, Any]) -> str:
+        sd = psi_obj.get("score_drift") or {}
+        delta_val = _finite_float(sd.get("r4_r5_share_delta"))
+        delta_s = (
+            f"{_fmt_signed(delta_val * 100.0, 2)} pp"
+            if delta_val is not None
+            else "—"
+        )
+        gt_025 = list(psi_obj.get("features_psi_gt_0_25") or [])
+        return (
+            f"| {arm_label} | {int(psi_obj.get('reference_rows') or 0):,} | "
+            f"{int(psi_obj.get('target_rows') or 0):,} | "
+            f"**`{_fmt_float(psi_obj.get('mean_feature_psi'), 4)}`** | "
+            f"`{_fmt_float(psi_obj.get('max_feature_psi'), 4)}` | "
+            f"`{len(gt_025)} / 23` | "
+            f"`{_fmt_pct(psi_obj.get('mean_ref_missing_rate'), 3)} -> {_fmt_pct(psi_obj.get('mean_tgt_missing_rate'), 3)}` | "
+            f"`{_fmt_float(sd.get('score_psi'), 4)}` | "
+            f"`{_fmt_pct(sd.get('ref_r4_r5_share'), 2)} -> {_fmt_pct(sd.get('tgt_r4_r5_share'), 2)}` (`{delta_s}`) |"
+        )
+
     lines.extend(
         [
             "",
-            f"- **Monotonicity Audit (PIT Per-Fold Cutoffs):** Branch 1 (`EXACT_FILING`, `2021–2025` Pooled, `n={sum(t['count'] for t in rel_b1_pool):,}`) `is_monotone_non_decreasing = {b1_mono}` (`{b1_rate_str}`, `{b1_lift:.1f}×` `R5/R1` lift). Branch 2 (`EXACT + STATUTORY_LAG +0d`, `2021–2025` Pooled, `n={sum(t['count'] for t in rel_b2_pool):,}`) `is_monotone_non_decreasing = {b2_mono}` (`{b2_rate_str}`, `{b2_lift:.1f}×` `R5/R1` lift). Production inner OOF (`2016–2024`, `n={sum(t['count'] for t in rel_b1_oof):,}`) (`{oof_rate_str}`, `{oof_lift:.1f}×` `R5/R1` lift).",
+            f"- **Monotonicity Audit (PIT Per-Fold Cutoffs):** Branch 1 (`EXACT_FILING`, `{b1_span}` Pooled, `n={sum(int(t.get('count') or 0) for t in rel_b1_pool):,}`) `is_monotone_non_decreasing = {b1_mono}` (`{b1_rate_str}`, `{b1_lift:.1f}×` `R5/R1` lift). Branch 2 (`EXACT + STATUTORY_LAG +0d`, `{b2_span}` Pooled, `n={sum(int(t.get('count') or 0) for t in rel_b2_pool):,}`) `is_monotone_non_decreasing = {b2_mono}` (`{b2_rate_str}`, `{b2_lift:.1f}×` `R5/R1` lift). Production inner OOF (`2016–2024`, `n={sum(int(t.get('count') or 0) for t in rel_b1_oof):,}`) (`{oof_rate_str}`, `{oof_lift:.1f}×` `R5/R1` lift).",
             "",
             "### 5.2. `M-05` Taxonomy Drift Audit: `VAS_TT200_2014` (`2024–2025`) → `VAS_TT99_2025` (`2026`)",
             "",
             "| Arm | Ref Rows (`2024–2025`) | Tgt Rows (`2026`) | Mean Feature PSI | Max Feature PSI | Features `> 0.25` | Mean Missing (`TT200 -> TT99`) | Score PSI | `R4+R5` Share (`TT200 -> TT99`) |",
             "|---|---:|---:|---:|---:|---:|---|---:|---|",
-            f"| **Branch 1 (`EXACT_FILING`)** | {psi_ex['reference_rows']:,} | {psi_ex['target_rows']:,} | **`{psi_ex['mean_feature_psi']:.4f}`** | `{psi_ex['max_feature_psi']:.4f}` | `{len(psi_ex['features_psi_gt_0_25'])} / 23` | `{100 * psi_ex['mean_ref_missing_rate']:.3f}% -> {100 * psi_ex['mean_tgt_missing_rate']:.3f}%` | `{psi_ex['score_drift']['score_psi']:.4f}` | `{100 * psi_ex['score_drift']['ref_r4_r5_share']:.2f}% -> {100 * psi_ex['score_drift']['tgt_r4_r5_share']:.2f}%` (`{100 * psi_ex['score_drift']['r4_r5_share_delta']:+.2f} pp`) |",
-            f"| **Branch 2 (`EXACT + STATUTORY_LAG +0d`)** | {psi_exp['reference_rows']:,} | {psi_exp['target_rows']:,} | **`{psi_exp['mean_feature_psi']:.4f}`** | `{psi_exp['max_feature_psi']:.4f}` | `{len(psi_exp['features_psi_gt_0_25'])} / 23` | `{100 * psi_exp['mean_ref_missing_rate']:.3f}% -> {100 * psi_exp['mean_tgt_missing_rate']:.3f}%` | `{psi_exp['score_drift']['score_psi']:.4f}` | `{100 * psi_exp['score_drift']['ref_r4_r5_share']:.2f}% -> {100 * psi_exp['score_drift']['tgt_r4_r5_share']:.2f}%` (`{100 * psi_exp['score_drift']['r4_r5_share_delta']:+.2f} pp`) |",
+            _fmt_psi_row("**Branch 1 (`EXACT_FILING`)**", psi_ex),
+            _fmt_psi_row("**Branch 2 (`EXACT + STATUTORY_LAG +0d`)**", psi_exp),
             "",
             "---",
             "",
@@ -2304,15 +2505,16 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         )
 
     wf_merton = summary.get("walk_forward_merton_ablation")
-    if isinstance(wf_merton, dict):
+    if isinstance(wf_merton, Mapping):
+        merton_span = _fmt_year_span(wf_merton, b1_span)
         lines.extend(
             [
                 "",
                 "---",
                 "",
-                "## 8. Merton Distance-to-Default (`MERTON_ABLATION_FEATURES`) Hybrid Walk-Forward Ablation (`2021 → 2025`)",
+                f"## 8. Merton Distance-to-Default (`MERTON_ABLATION_FEATURES`) Hybrid Walk-Forward Ablation (`{merton_span}`)",
                 "",
-                "Evaluates `SECTOR_ADJUSTED_FEATURES` (`23` accounting features) augmented with PIT-aligned `merton_dtd`, `equity_volatility_1y`, and `naive_edf` (Bharath & Shumway 2008; Duan, Sun & Wang 2012) under identical strict `EXACT_FILING` expanding Walk-Forward splits (`2021–2025`).",
+                f"Evaluates `SECTOR_ADJUSTED_FEATURES` (`23` accounting features) augmented with PIT-aligned `merton_dtd`, `equity_volatility_1y`, and `naive_edf` (Bharath & Shumway 2008; Duan, Sun & Wang 2012) under identical strict `EXACT_FILING` expanding Walk-Forward splits (`{merton_span}`).",
                 "",
                 *_WF_SUMMARY_TABLE_HEADER,
                 *_render_wf_summary_rows(wf_merton),
@@ -2320,13 +2522,18 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         )
 
     wf_t25 = summary.get("walk_forward_t25_ablations")
-    if isinstance(wf_t25, dict) and wf_t25:
+    if isinstance(wf_t25, Mapping) and wf_t25:
+        first_t25_branch = next(
+            (br for br in wf_t25.values() if isinstance(br, Mapping)),
+            None,
+        )
+        t25_span = _fmt_year_span(first_t25_branch, b1_span)
         lines.extend(
             [
                 "",
                 "---",
                 "",
-                "## 9. T2.5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`2021 → 2025`)",
+                f"## 9. T2.5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`{t25_span}`)",
                 "",
                 "Each branch runs the identical strict `EXACT_FILING` expanding Walk-Forward on its feature list; the paired ΔPR-AUC (XGBoost) vs the base 23-feature run is an issuer-clustered bootstrap 95% CI on the pooled OOS rows both runs share. PLAN_03 gate: the CI excludes 0.",
                 "",
@@ -2335,47 +2542,129 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             ]
         )
         for label, branch in wf_t25.items():
+            if not isinstance(branch, Mapping):
+                continue
             pooled = (branch.get("pooled_oos_cluster_bootstrap") or {}).get(
                 "XGBoost"
             ) or {}
-            point = (pooled.get("point") or {}).get("pr_auc")
+            point_f = _finite_float((pooled.get("point") or {}).get("pr_auc"))
             ci = (pooled.get("ci95") or {}).get("pr_auc")
+            ci_lo = (
+                _finite_float(ci[0])
+                if isinstance(ci, Sequence)
+                and not isinstance(ci, (str, bytes))
+                and len(ci) == 2
+                else None
+            )
+            ci_hi = (
+                _finite_float(ci[1])
+                if isinstance(ci, Sequence)
+                and not isinstance(ci, (str, bytes))
+                and len(ci) == 2
+                else None
+            )
             paired = branch.get("paired_delta_pr_auc_vs_base_xgb") or {}
-            d_point = paired.get("point")
+            d_point_f = _finite_float(paired.get("point"))
             d_ci = paired.get("ci95")
+            d_ci_lo = (
+                _finite_float(d_ci[0])
+                if isinstance(d_ci, Sequence)
+                and not isinstance(d_ci, (str, bytes))
+                and len(d_ci) == 2
+                else None
+            )
+            d_ci_hi = (
+                _finite_float(d_ci[1])
+                if isinstance(d_ci, Sequence)
+                and not isinstance(d_ci, (str, bytes))
+                and len(d_ci) == 2
+                else None
+            )
             gate = "—"
-            if isinstance(d_ci, list) and len(d_ci) == 2:
-                if d_ci[0] > 0:
+            if d_ci_lo is not None and d_ci_hi is not None:
+                if d_ci_lo > 0:
                     gate = "PASS (improves)"
-                elif d_ci[1] < 0:
+                elif d_ci_hi < 0:
                     gate = "FAIL (hurts)"
                 else:
                     gate = "INCONCLUSIVE (CI includes 0)"
-            if point is None or ci is None:
+            if point_f is None or ci_lo is None or ci_hi is None:
                 pr_str = "—"
             else:
-                pr_str = f"{float(point):.4f} [{float(ci[0]):.4f}, {float(ci[1]):.4f}]"
-            if d_point is None or d_ci is None:
+                pr_str = f"{point_f:.4f} [{ci_lo:.4f}, {ci_hi:.4f}]"
+            if d_point_f is None or d_ci_lo is None or d_ci_hi is None:
                 d_str = "—"
             else:
-                d_str = (
-                    f"{float(d_point):+.4f} [{float(d_ci[0]):+.4f}, "
-                    f"{float(d_ci[1]):+.4f}]"
-                )
+                d_str = f"{d_point_f:+.4f} [{d_ci_lo:+.4f}, {d_ci_hi:+.4f}]"
             lines.append(
-                f"| `{label}` | {len(branch.get('features') or [])} | "
+                f"| {_md_code_cell(label)} | {len(branch.get('features') or [])} | "
                 f"{pr_str} | {d_str} | {gate} |"
             )
 
     # --- V1/V1.5 Diagnostics Sections (Action 4 / WB-02) ---
     # 10. Champion Model Selection & Paired OOS Comparisons
     sel_decisions = summary.get("model_selection_decision")
-    paired_arms: list[tuple[str, Mapping[str, Any]]] = []
-    for arm_lbl, wf_obj in (("Branch 1 (`EXACT`)", wf_ex), ("Branch 2 (`EXPANDED`)", wf_exp)):
+    sel_rows: list[str] = []
+    if isinstance(sel_decisions, Mapping) and sel_decisions:
+        for arm_key, arm_lbl in (
+            ("exact", "Branch 1 (`EXACT`)"),
+            ("expanded", "Branch 2 (`EXPANDED`)"),
+        ):
+            dec = sel_decisions.get(arm_key)
+            if not isinstance(dec, Mapping):
+                continue
+            delta_str = (
+                f"{_fmt_signed(dec.get('delta_pr_auc_point'), 4)} "
+                f"{_fmt_ci(dec.get('delta_pr_auc_ci95'), 4, signed=True)}"
+            )
+            sel_rows.append(
+                f"| {arm_lbl} | {_md_code_cell(dec.get('status'), bold=True)} | "
+                f"{_md_code_cell(dec.get('selected_model'))} | "
+                f"{_md_code_cell(dec.get('baseline_challenger'))} | "
+                f"{delta_str} | {_fmt_float(dec.get('p_value_two_sided'), 4)} | "
+                f"{_md_cell(dec.get('rationale'))} |"
+            )
+
+    paired_rows: list[str] = []
+    for arm_lbl, wf_obj in (
+        ("Branch 1 (`EXACT`)", wf_ex),
+        ("Branch 2 (`EXPANDED`)", wf_exp),
+    ):
         p_map = wf_obj.get("paired_oos_comparisons")
-        if isinstance(p_map, Mapping) and p_map:
-            paired_arms.append((arm_lbl, p_map))
-    if (isinstance(sel_decisions, Mapping) and sel_decisions) or paired_arms:
+        if not isinstance(p_map, Mapping) or not p_map:
+            continue
+        for comp_key in (
+            "XGBoost_vs_Logit",
+            "XGBoost_vs_AltmanZ",
+            "Logit_vs_AltmanZ",
+        ):
+            comp = p_map.get(comp_key)
+            if not isinstance(comp, Mapping):
+                continue
+            dp = comp.get("delta_point") or {}
+            dc = comp.get("delta_ci95") or {}
+            pv = comp.get("p_value_two_sided") or {}
+            pr_cell = (
+                f"{_fmt_signed(dp.get('pr_auc'), 4)} "
+                f"{_fmt_ci(dc.get('pr_auc'), 4, signed=True)} "
+                f"(p={_fmt_float(pv.get('pr_auc'), 3)})"
+            )
+            roc_cell = (
+                f"{_fmt_signed(dp.get('roc_auc'), 4)} "
+                f"{_fmt_ci(dc.get('roc_auc'), 4, signed=True)} "
+                f"(p={_fmt_float(pv.get('roc_auc'), 3)})"
+            )
+            br_cell = (
+                f"{_fmt_signed(dp.get('brier_score'), 4)} "
+                f"{_fmt_ci(dc.get('brier_score'), 4, signed=True)} "
+                f"(p={_fmt_float(pv.get('brier_score'), 3)})"
+            )
+            paired_rows.append(
+                f"| {arm_lbl} | `{comp_key}` | {pr_cell} | {roc_cell} | {br_cell} | "
+                f"{int(comp.get('n_clusters') or 0)} / {int(comp.get('n_bootstrap_valid') or 0)} |"
+            )
+
+    if sel_rows or paired_rows:
         lines.extend(
             [
                 "",
@@ -2385,75 +2674,31 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
             ]
         )
-        if isinstance(sel_decisions, Mapping) and sel_decisions:
+        if sel_rows:
             lines.extend(
                 [
                     "### 10.1. Formal Champion Selection Decision (`XGBoost` vs `Baseline_2_Logit`)",
                     "",
                     "| Arm | Status | Selected Model | Challenger | ΔPR-AUC [95% CI] | p-value (2-sided) | Rationale |",
                     "|---|---|---|---|---:|---:|---|",
+                    *sel_rows,
+                    "",
                 ]
             )
-            for arm_key, arm_lbl in (("exact", "Branch 1 (`EXACT`)"), ("expanded", "Branch 2 (`EXPANDED`)")):
-                dec = sel_decisions.get(arm_key)
-                if not isinstance(dec, Mapping):
-                    continue
-                delta_str = (
-                    f"{_fmt_signed(dec.get('delta_pr_auc_point'), 4)} "
-                    f"{_fmt_ci(dec.get('delta_pr_auc_ci95'), 4, signed=True)}"
-                )
-                lines.append(
-                    f"| {arm_lbl} | **`{dec.get('status', '—')}`** | "
-                    f"`{dec.get('selected_model', '—')}` | "
-                    f"`{dec.get('baseline_challenger', '—')}` | "
-                    f"{delta_str} | {_fmt_float(dec.get('p_value_two_sided'), 4)} | "
-                    f"{dec.get('rationale', '—')} |"
-                )
-            lines.append("")
-        if paired_arms:
+        if paired_rows:
             lines.extend(
                 [
                     "### 10.2. Paired Issuer-Clustered Bootstrap Comparisons (`Δ = A − B`)",
                     "",
                     "| Arm | Comparison | ΔPR-AUC [95% CI] (p) | ΔROC-AUC [95% CI] (p) | ΔBrier [95% CI] (p) | Clusters / Draws |",
                     "|---|---|---|---|---|---:|",
+                    *paired_rows,
                 ]
             )
-            for arm_lbl, p_map in paired_arms:
-                for comp_key in (
-                    "XGBoost_vs_Logit",
-                    "XGBoost_vs_AltmanZ",
-                    "Logit_vs_AltmanZ",
-                ):
-                    comp = p_map.get(comp_key)
-                    if not isinstance(comp, Mapping):
-                        continue
-                    dp = comp.get("delta_point") or {}
-                    dc = comp.get("delta_ci95") or {}
-                    pv = comp.get("p_value_two_sided") or {}
-                    pr_cell = (
-                        f"{_fmt_signed(dp.get('pr_auc'), 4)} "
-                        f"{_fmt_ci(dc.get('pr_auc'), 4, signed=True)} "
-                        f"(p={_fmt_float(pv.get('pr_auc'), 3)})"
-                    )
-                    roc_cell = (
-                        f"{_fmt_signed(dp.get('roc_auc'), 4)} "
-                        f"{_fmt_ci(dc.get('roc_auc'), 4, signed=True)} "
-                        f"(p={_fmt_float(pv.get('roc_auc'), 3)})"
-                    )
-                    br_cell = (
-                        f"{_fmt_signed(dp.get('brier_score'), 4)} "
-                        f"{_fmt_ci(dc.get('brier_score'), 4, signed=True)} "
-                        f"(p={_fmt_float(pv.get('brier_score'), 3)})"
-                    )
-                    lines.append(
-                        f"| {arm_lbl} | `{comp_key}` | {pr_cell} | {roc_cell} | {br_cell} | "
-                        f"{int(comp.get('n_clusters') or 0)} / {int(comp.get('n_bootstrap_valid') or 0)} |"
-                    )
 
     # 11. Calibration ECE, Prior-Shift Diagnostics & Per-Year / Test 2025 CI
     raw_ps_top = summary.get("prior_shift_calibration_diagnostics")
-    ps_arms: list[tuple[str, Mapping[str, Any]]] = []
+    ps_rows: list[str] = []
     for arm_key, arm_lbl, wf_obj in (
         ("exact", "Branch 1 (`EXACT`)", wf_ex),
         ("expanded", "Branch 2 (`EXPANDED`)", wf_exp),
@@ -2463,11 +2708,48 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             if isinstance(raw_ps_top, Mapping) and raw_ps_top.get(arm_key) is not None
             else wf_obj.get("pooled_prior_shift_calibration_diagnostics")
         )
-        if isinstance(ps_arm, Mapping) and ps_arm:
-            ps_arms.append((arm_lbl, ps_arm))
+        if not isinstance(ps_arm, Mapping) or not ps_arm:
+            continue
+        for model_name in ("XGBoost", "Baseline_2_Logit", "Baseline_1_AltmanZ"):
+            m_ps = ps_arm.get(model_name)
+            if not isinstance(m_ps, Mapping):
+                continue
+            for variant_key, ece_u_k, ece_q_k, br_k, bss_k in (
+                (
+                    "raw_platt",
+                    "ece_raw_platt",
+                    "ece_quantile_raw_platt",
+                    "brier_raw_platt",
+                    "bss_raw_platt",
+                ),
+                (
+                    "prior_adjusted_recent8q",
+                    "ece_prior_adjusted_recent8q",
+                    "ece_quantile_prior_adjusted_recent8q",
+                    "brier_prior_adjusted_recent8q",
+                    "bss_prior_adjusted_recent8q",
+                ),
+                (
+                    "sld_em",
+                    "ece_sld_em",
+                    "ece_quantile_sld_em",
+                    "brier_sld_em",
+                    "bss_sld_em",
+                ),
+            ):
+                ps_rows.append(
+                    f"| {arm_lbl} | `{model_name}` | `{variant_key}` | "
+                    f"{_fmt_float(m_ps.get(ece_u_k), 4)} | "
+                    f"{_fmt_float(m_ps.get(ece_q_k), 4)} | "
+                    f"{_fmt_float(m_ps.get(br_k), 4)} | "
+                    f"{_fmt_signed(m_ps.get(bss_k), 4)} |"
+                )
 
     ece_year_rows: list[str] = []
-    for arm_lbl, wf_obj in (("Branch 1 (`EXACT`)", wf_ex), ("Branch 2 (`EXPANDED`)", wf_exp)):
+    for arm_lbl, wf_obj in (
+        ("Branch 1 (`EXACT`)", wf_ex),
+        ("Branch 2 (`EXPANDED`)", wf_exp),
+    ):
         py_map = wf_obj.get("per_year") or {}
         for yr in sorted(py_map, key=int):
             te = py_map[yr].get("test") or {}
@@ -2475,9 +2757,13 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             yr_ci = ((te.get("cluster_bootstrap_ci95") or {}).get("XGBoost") or {}).get(
                 "ci95"
             ) or {}
-            yr_pt = ((te.get("cluster_bootstrap_ci95") or {}).get("XGBoost") or {}).get(
-                "point"
-            ) or (te.get("models") or {}).get("XGBoost") or {}
+            yr_pt = (
+                ((te.get("cluster_bootstrap_ci95") or {}).get("XGBoost") or {}).get(
+                    "point"
+                )
+                or (te.get("models") or {}).get("XGBoost")
+                or {}
+            )
             uniq_iss = te.get("unique_issuers")
             if cal_ece is None and uniq_iss is None and not yr_ci:
                 continue
@@ -2494,7 +2780,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 f"{_fmt_float(yr_pt.get('f2_score'))} {_fmt_ci(yr_ci.get('f2_score'))} |"
             )
 
-    if ps_arms or ece_year_rows:
+    if ps_rows or ece_year_rows:
         lines.extend(
             [
                 "",
@@ -2504,51 +2790,17 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
             ]
         )
-        if ps_arms:
+        if ps_rows:
             lines.extend(
                 [
                     "### 11.1. Pooled Prior-Shift Calibration Comparison (`raw_platt` vs `prior_adjusted_recent8q` vs `sld_em`)",
                     "",
                     "| Arm | Model | Variant | ECE (Uniform) | ECE (Quantile) | Brier | BSS |",
                     "|---|---|---|---:|---:|---:|---:|",
+                    *ps_rows,
+                    "",
                 ]
             )
-            for arm_lbl, ps_arm in ps_arms:
-                for model_name in ("XGBoost", "Baseline_2_Logit", "Baseline_1_AltmanZ"):
-                    m_ps = ps_arm.get(model_name)
-                    if not isinstance(m_ps, Mapping):
-                        continue
-                    for variant_key, ece_u_k, ece_q_k, br_k, bss_k in (
-                        (
-                            "raw_platt",
-                            "ece_raw_platt",
-                            "ece_quantile_raw_platt",
-                            "brier_raw_platt",
-                            "bss_raw_platt",
-                        ),
-                        (
-                            "prior_adjusted_recent8q",
-                            "ece_prior_adjusted_recent8q",
-                            "ece_quantile_prior_adjusted_recent8q",
-                            "brier_prior_adjusted_recent8q",
-                            "bss_prior_adjusted_recent8q",
-                        ),
-                        (
-                            "sld_em",
-                            "ece_sld_em",
-                            "ece_quantile_sld_em",
-                            "brier_sld_em",
-                            "bss_sld_em",
-                        ),
-                    ):
-                        lines.append(
-                            f"| {arm_lbl} | `{model_name}` | `{variant_key}` | "
-                            f"{_fmt_float(m_ps.get(ece_u_k), 4)} | "
-                            f"{_fmt_float(m_ps.get(ece_q_k), 4)} | "
-                            f"{_fmt_float(m_ps.get(br_k), 4)} | "
-                            f"{_fmt_signed(m_ps.get(bss_k), 4)} |"
-                        )
-            lines.append("")
         if ece_year_rows:
             lines.extend(
                 [
@@ -2562,7 +2814,10 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
 
     # 12. Per-Event-Type Recall
     event_recall_rows: list[str] = []
-    for arm_lbl, wf_obj in (("Branch 1 (`EXACT`)", wf_ex), ("Branch 2 (`EXPANDED`)", wf_exp)):
+    for arm_lbl, wf_obj in (
+        ("Branch 1 (`EXACT`)", wf_ex),
+        ("Branch 2 (`EXPANDED`)", wf_exp),
+    ):
         py_map = wf_obj.get("per_year") or {}
         agg_support: dict[str, int] = {et: 0 for et in _EVENT_TYPE_ORDER}
         agg_hits: dict[str, dict[str, int]] = {
@@ -2613,7 +2868,23 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
 
     # 13. Global Feature Importance (Booster Gain + Exact TreeSHAP + tree_coverage)
     gfi = summary.get("global_feature_importance")
-    if isinstance(gfi, Mapping) and isinstance(gfi.get("features"), Sequence) and gfi["features"]:
+    gfi_features = gfi.get("features") if isinstance(gfi, Mapping) else None
+    gfi_rows: list[str] = []
+    if isinstance(gfi_features, Sequence) and not isinstance(
+        gfi_features, (str, bytes)
+    ):
+        for entry in gfi_features:
+            if not isinstance(entry, Mapping):
+                continue
+            rank = len(gfi_rows) + 1
+            gfi_rows.append(
+                f"| {rank} | {_md_code_cell(entry.get('feature'))} | "
+                f"{_fmt_pct(entry.get('gain_share'), 2)} | "
+                f"{_fmt_pct(entry.get('split_share'), 2)} | "
+                f"{_fmt_float(entry.get('mean_abs_shap'), 4)} | "
+                f"{_fmt_pct(entry.get('tree_coverage'), 1)} |"
+            )
+    if isinstance(gfi, Mapping) and gfi_rows:
         lines.extend(
             [
                 "",
@@ -2623,26 +2894,19 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
                 f"- **Booster Summary:** `total_splits = {int(gfi.get('total_splits') or 0):,}`, `total_gain = {_fmt_float(gfi.get('total_gain'), 2)}`, `reference_rows = {int(gfi.get('reference_rows') or 0):,}`",
                 "",
-                "| Rank | Feature | Gain Share | Split Share | Mean `|SHAP|` | `tree_coverage` |",
+                "| Rank | Feature | Gain Share | Split Share | Mean abs(SHAP) | `tree_coverage` |",
                 "|---:|---|---:|---:|---:|---:|",
+                *gfi_rows,
             ]
         )
-        for rank, entry in enumerate(gfi["features"], start=1):
-            if not isinstance(entry, Mapping):
-                continue
-            lines.append(
-                f"| {rank} | `{entry.get('feature', '—')}` | "
-                f"{_fmt_pct(entry.get('gain_share'), 2)} | "
-                f"{_fmt_pct(entry.get('split_share'), 2)} | "
-                f"{_fmt_float(entry.get('mean_abs_shap'), 4)} | "
-                f"{_fmt_pct(entry.get('tree_coverage'), 1)} |"
-            )
 
     # 14. 23-Feature Train-vs-Test PSI
     tt_psi = summary.get("train_vs_test_23feat_psi")
     if isinstance(tt_psi, Mapping) and tt_psi:
         above_list = list(tt_psi.get("features_above_0_10") or [])
-        above_str = ", ".join(f"`{f}`" for f in above_list) if above_list else "none"
+        above_str = (
+            ", ".join(_md_code_cell(f) for f in above_list) if above_list else "none"
+        )
         lines.extend(
             [
                 "",
@@ -2655,31 +2919,46 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         )
         feat_psi_map = tt_psi.get("features")
         if isinstance(feat_psi_map, Mapping) and feat_psi_map:
+
+            def _psi_sort_key(
+                item: tuple[Any, Mapping[str, Any]],
+            ) -> tuple[bool, float, str]:
+                psi_f = _finite_float(item[1].get("psi"))
+                return (
+                    psi_f is None,
+                    -(psi_f if psi_f is not None else 0.0),
+                    str(item[0]),
+                )
+
             ranked_feats = sorted(
                 (
                     (fname, fdata)
                     for fname, fdata in feat_psi_map.items()
                     if isinstance(fdata, Mapping)
                 ),
-                key=lambda item: (
-                    -(_finite_float(item[1].get("psi")) or -1.0),
-                    str(item[0]),
-                ),
+                key=_psi_sort_key,
             )[:10]
-            lines.extend(
-                [
-                    "",
-                    "| Feature | PSI | Train Missing | Test Missing | ΔMissing |",
-                    "|---|---:|---:|---:|---:|",
-                ]
-            )
-            for fname, fdata in ranked_feats:
-                lines.append(
-                    f"| `{fname}` | {_fmt_float(fdata.get('psi'), 4)} | "
-                    f"{_fmt_pct(fdata.get('train_missing_rate'), 2)} | "
-                    f"{_fmt_pct(fdata.get('test_missing_rate'), 2)} | "
-                    f"{_fmt_signed((_finite_float(fdata.get('missing_rate_delta')) or 0.0) * 100.0 if fdata.get('missing_rate_delta') is not None else None, 2)} pp |"
+            if ranked_feats:
+                lines.extend(
+                    [
+                        "",
+                        "| Feature | PSI | Train Missing | Test Missing | ΔMissing |",
+                        "|---|---:|---:|---:|---:|",
+                    ]
                 )
+                for fname, fdata in ranked_feats:
+                    delta_f = _finite_float(fdata.get("missing_rate_delta"))
+                    delta_cell = (
+                        f"{_fmt_signed(delta_f * 100.0, 2)} pp"
+                        if delta_f is not None
+                        else "—"
+                    )
+                    lines.append(
+                        f"| {_md_code_cell(fname)} | {_fmt_float(fdata.get('psi'), 4)} | "
+                        f"{_fmt_pct(fdata.get('train_missing_rate'), 2)} | "
+                        f"{_fmt_pct(fdata.get('test_missing_rate'), 2)} | "
+                        f"{delta_cell} |"
+                    )
 
     # 15. Skipped Walk-Forward Years & Reasons (whenever non-empty)
     skipped_rows: list[str] = []
@@ -2694,14 +2973,16 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         skip_sources.append(("Merton Ablation (`EXACT`)", wf_merton))
     if isinstance(wf_t25, Mapping):
         for lbl, br in wf_t25.items():
+            if lbl == "shumway_market" and isinstance(wf_merton, Mapping):
+                continue
             if isinstance(br, Mapping):
-                skip_sources.append((f"T2.5 `{lbl}`", br))
+                skip_sources.append((f"T2.5 {_md_code_cell(lbl)}", br))
     for arm_lbl, wf_obj in skip_sources:
         reasons_map = wf_obj.get("skipped_year_reasons")
         if isinstance(reasons_map, Mapping) and reasons_map:
             for yr_k in sorted(reasons_map, key=lambda x: int(str(x))):
                 skipped_rows.append(
-                    f"| {arm_lbl} | {yr_k} | {reasons_map[yr_k]} |"
+                    f"| {arm_lbl} | {yr_k} | {_md_cell(reasons_map[yr_k])} |"
                 )
     if skipped_rows:
         lines.extend(

@@ -2651,7 +2651,7 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     )
     from finintel.ml.unsupervised import InsufficientModelData
 
-    with pytest.raises(InsufficientModelData, match="temporal"):
+    with pytest.raises(InsufficientModelData, match="No temporal early-stopping window"):
         train_distress_model(
             no_inner_tr_yoy_train,
             validation=None,
