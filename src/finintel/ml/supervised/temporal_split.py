@@ -22,6 +22,10 @@ import numpy as np
 import polars as pl
 
 from finintel.analytics.comparisons import benchmark_ratios
+from finintel.analytics.disclosure_signals import (
+    DISCLOSURE_SIGNAL_FEATURES,
+    attach_pit_disclosure_signals,
+)
 from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.market_signals import (
     MARKET_SIGNAL_FEATURES,
@@ -524,6 +528,7 @@ def build_pit_two_way_split(
     precomputed_as_of_scored: pl.DataFrame | None = None,
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
 ) -> dict[str, pl.DataFrame]:
     """Construct a 2-way PIT split (Train_OOF at ``test_start`` -> Test at ``as_of``) (B-02).
 
@@ -549,14 +554,24 @@ def build_pit_two_way_split(
         """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
         # F1: a precomputed frame that already ran attach_merton_dtd_to_periods has
         # forward-advanced weekend/holiday _period_available_at dates; re-materialize
-        # cleanly from facts so attach_pit_market_signals runs BEFORE Merton DTD.
+        # cleanly from facts so disclosure & market signals run BEFORE Merton DTD.
         merton_without_market = (
             precomputed_scored is not None
             and market_prices is not None
             and "merton_dtd" in precomputed_scored.columns
             and not set(MARKET_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
         )
-        if precomputed_scored is not None and not merton_without_market:
+        merton_without_disclosure = (
+            precomputed_scored is not None
+            and leading_disclosure_events is not None
+            and "merton_dtd" in precomputed_scored.columns
+            and not set(DISCLOSURE_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
+        )
+        if (
+            precomputed_scored is not None
+            and not merton_without_market
+            and not merton_without_disclosure
+        ):
             scored = precomputed_scored
         else:
             periods = prepare_periods(
@@ -567,6 +582,14 @@ def build_pit_two_way_split(
                 statutory_delay_days=statutory_delay_days,
             )
             scored = add_classical_scores(calculate_ratios(periods))
+        if leading_disclosure_events is not None and not set(
+            DISCLOSURE_SIGNAL_FEATURES
+        ).issubset(scored.columns):
+            scored = attach_pit_disclosure_signals(
+                scored,
+                leading_disclosure_events,
+                as_of=cutoff,
+            )
         if market_prices is not None:
             if not set(MARKET_SIGNAL_FEATURES).issubset(scored.columns):
                 scored = attach_pit_market_signals(
@@ -647,6 +670,7 @@ def build_expanding_walk_forward_splits(
     precomputed_as_of_scored: pl.DataFrame | None = None,
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
 ) -> dict[int, dict[str, pl.DataFrame]]:
     """Build 2-way Purged Expanding Walk-Forward PIT splits across ``test_years`` (B-02)."""
     if not test_years:
@@ -673,6 +697,7 @@ def build_expanding_walk_forward_splits(
             precomputed_as_of_scored=None,
             statutory_delay_days=statutory_delay_days,
             market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
         )
     return folds
 

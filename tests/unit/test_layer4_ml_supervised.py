@@ -188,8 +188,10 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
     raises ContractViolationError on an ablation feature list."""
     from finintel.ml.supervised.train import (
         ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS,
+        BASE_FEATURES,
         BEAVER_INSOLVENCY_ABLATION_FEATURES,
         DELTA_4Q_ABLATION_FEATURES,
+        DISCLOSURE_LEADING_ABLATION_FEATURES,
         IS_FILED_LATE_ABLATION_FEATURES,
         MERTON_ABLATION_FEATURES,
         NEGATIVE,
@@ -211,6 +213,7 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
         "BEAVER_INSOLVENCY": BEAVER_INSOLVENCY_ABLATION_FEATURES,
         "DELTA_4Q": DELTA_4Q_ABLATION_FEATURES,
         "SHUMWAY_MARKET": SHUMWAY_MARKET_ABLATION_FEATURES,
+        "DISCLOSURE_LEADING": DISCLOSURE_LEADING_ABLATION_FEATURES,
         "PARSIMONIOUS_VN_CORE": PARSIMONIOUS_VN_CORE_FEATURES,
         "IS_FILED_LATE": IS_FILED_LATE_ABLATION_FEATURES,
     }
@@ -247,6 +250,29 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
     assert shumway_cmap["drawdown_from_52w_high"] == 1
     assert shumway_cmap["zero_volume_day_ratio_6m"] == 1
     assert shumway_cmap["relative_market_cap_pct"] == 0
+    # T5.2: Disclosure leading branch expands the 23-feature base with 5 PIT
+    # leading disclosure signals (28 features total, all monotone +1), while
+    # keeping BASE_FEATURES / SECTOR_ADJUSTED_FEATURES untouched at 23.
+    from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+
+    assert DISCLOSURE_LEADING_ABLATION_FEATURES == (
+        *SECTOR_ADJUSTED_FEATURES,
+        *DISCLOSURE_SIGNAL_FEATURES,
+    )
+    assert len(DISCLOSURE_LEADING_ABLATION_FEATURES) == 28
+    assert len(BASE_FEATURES) == 23
+    assert len(SECTOR_ADJUSTED_FEATURES) == 23
+    disclosure_cmap = dict(
+        zip(
+            DISCLOSURE_LEADING_ABLATION_FEATURES,
+            _constraints(DISCLOSURE_LEADING_ABLATION_FEATURES),
+            strict=True,
+        )
+    )
+    for feat in DISCLOSURE_SIGNAL_FEATURES:
+        assert disclosure_cmap[feat] == 1
+        assert feat not in BASE_FEATURES
+        assert feat not in SECTOR_ADJUSTED_FEATURES
     # The parsimonious core is a strict subset of the 23-feature base.
     assert set(PARSIMONIOUS_VN_CORE_FEATURES) < set(SECTOR_ADJUSTED_FEATURES)
     assert len(PARSIMONIOUS_VN_CORE_FEATURES) < len(SECTOR_ADJUSTED_FEATURES)
