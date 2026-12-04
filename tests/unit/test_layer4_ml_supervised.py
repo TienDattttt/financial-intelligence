@@ -5847,15 +5847,150 @@ def test_walk_forward_records_skipped_year_reasons_when_not_strict(
     assert parsed_legacy.skipped_year_reasons == {}
 
 
+def test_walk_forward_strict_false_keeps_global_contract_errors_fail_closed() -> None:
+    """T4.3 R14 (F1/F3): global contract/schema/PIT errors raise ContractViolationError even
+    under strict_years=False; empty train fold raises under strict_years=True; duplicate
+    test_years deduplicate cleanly; empty exception messages omit trailing colon."""
+    from finintel.ml.supervised.train import run_expanding_walk_forward_evaluation
+    from finintel.ml.unsupervised import InsufficientModelData
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+
+    # Global contract breaches MUST fail closed even when strict_years=False
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2025,),
+            target_mode="TYPO_MODE",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=False,
+        )
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2025,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=None,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=False,
+        )
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2025,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            statutory_delay_days=-1,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=False,
+        )
+
+    # strict_years=True on empty train fold (2011) raises ContractViolationError
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=(2011,),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=True,
+        )
+
+    # Duplicate test_years deduplicate without double-counting evaluated_years
+    dedup_report = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=(2025, 2025),
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        n_bootstrap=10,
+        strict_years=False,
+    )
+    assert dedup_report["test_years"] == [2025]
+    assert dedup_report["evaluated_years"] == [2025]
+    assert dedup_report["skipped_years"] == []
+    assert dedup_report["skipped_year_reasons"] == {}
+
+    # Empty exception messages must not leave a trailing colon
+    from finintel.ml.supervised.train import _format_exc_reason
+
+    assert _format_exc_reason(InsufficientModelData("")) == "InsufficientModelData"
+    assert _format_exc_reason(InsufficientModelData("   ")) == "InsufficientModelData"
+    assert (
+        _format_exc_reason(InsufficientModelData("too few issuers"))
+        == "InsufficientModelData: too few issuers"
+    )
+
+
+def test_format_walk_forward_for_card_normalizes_empty_eval_unsorted_and_invalid_skip_reasons() -> (
+    None
+):
+    """T4.3 R14 (F1/F2/F3): _format_walk_forward_for_card preserves empty evaluated_years=[],
+    sorts skipped_years & mixed-type skipped_year_reasons, normalizes null/blank reasons,
+    rejects non-int/bool keys, and WalkForwardReportItem maps explicit null -> {}."""
+    from finintel.ml.tables import _format_walk_forward_for_card
+    from finintel.serving.schemas import WalkForwardReportItem
+
+    raw_all_skipped: dict[str, Any] = {
+        "test_years": [2021, 2022],
+        "evaluated_years": [],
+        "skipped_years": [2027, 2021, 2021],
+        "skipped_year_reasons": {2027: "   ", "2021": None},
+        "per_year": {},
+        "yearly_summary_all_oos": {},
+        "yearly_summary_true_unseen": {},
+        "pooled_oos_cluster_bootstrap": {},
+        "pooled_true_unseen_cluster_bootstrap": {},
+    }
+    card_wf = _format_walk_forward_for_card(raw_all_skipped)
+    assert card_wf["test_years"] == []
+    assert card_wf["skipped_years"] == [2021, 2027]
+    assert list(card_wf["skipped_year_reasons"].keys()) == ["2021", "2027"]
+    assert card_wf["skipped_year_reasons"] == {
+        "2021": "unspecified reason",
+        "2027": "unspecified reason",
+    }
+
+    for invalid_reasons in ({"bad": "x"}, {True: "x"}, {2021.5: "x"}):
+        bad_raw = {**raw_all_skipped, "skipped_year_reasons": invalid_reasons}
+        with pytest.raises(ContractViolationError):
+            _format_walk_forward_for_card(bad_raw)
+
+    # WalkForwardReportItem maps explicit JSON null on skipped_year_reasons -> {}
+    parsed_null = WalkForwardReportItem(**{**card_wf, "skipped_year_reasons": None})
+    assert parsed_null.skipped_year_reasons == {}
+
+
 def test_no_src_module_cites_deleted_ml_design_docs() -> None:
-    """T4.3 (B-11): zero src/finintel modules or tests/unit files cite deleted ML design docs."""
+    """T4.3 (B-11): zero src/finintel, tests, or scripts files cite deleted ML design docs."""
     repo_root = Path(__file__).resolve().parents[2]
     deleted_docs = (
         "LAYER_4_ANALYTICS_" + "AND_ML.md",
         "02_ML_DATASET_" + "AND_LABELING_PLAN.md",
     )
     offenders: list[str] = []
-    for scan_dir in (repo_root / "src" / "finintel", repo_root / "tests" / "unit"):
+    for scan_dir in (
+        repo_root / "src" / "finintel",
+        repo_root / "tests",
+        repo_root / "scripts",
+    ):
         for py_path in sorted(scan_dir.rglob("*.py")):
             text = py_path.read_text(encoding="utf-8")
             for target in deleted_docs:

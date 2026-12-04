@@ -131,12 +131,21 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
             parsed.walk_forward.skipped_year_reasons
             == walk_forward["skipped_year_reasons"]
         )
-        # Legacy snapshot compatibility: walk_forward without skipped_year_reasons defaults to {}
+        # Legacy snapshot compatibility: omitted or explicit null skipped_year_reasons defaults to {}
         legacy_card_json = dict(r1.json())
         legacy_card_json["walk_forward"] = {
             k: v for k, v in walk_forward.items() if k != "skipped_year_reasons"
         }
         assert ModelCardResponse(**legacy_card_json).walk_forward.skipped_year_reasons == {}
+        null_reasons_card_json = dict(r1.json())
+        null_reasons_card_json["walk_forward"] = {
+            **walk_forward,
+            "skipped_year_reasons": None,
+        }
+        assert (
+            ModelCardResponse(**null_reasons_card_json).walk_forward.skipped_year_reasons
+            == {}
+        )
         assert [item["year"] for item in walk_forward["per_year"]] == (
             parsed.walk_forward.test_years
         )

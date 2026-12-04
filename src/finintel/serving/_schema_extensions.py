@@ -164,6 +164,11 @@ class WalkForwardReportItem(BaseModel):
     summary_true_unseen: list[WalkForwardModelSummaryItem]
     pooled_oos_risk_tier_reliability: RiskTierReliabilityReportItem | None = None
 
+    @field_validator("skipped_year_reasons", mode="before")
+    @classmethod
+    def _coerce_null_skipped_year_reasons(cls, value: Any) -> Any:
+        return {} if value is None else value
+
 
 class TaxonomyScoreDriftItem(BaseModel):
     """Score & R4/R5 share drift across TT200 -> TT99 transition."""
