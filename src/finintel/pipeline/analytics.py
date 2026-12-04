@@ -5,7 +5,7 @@ contract, schemas, and ML guardrails used by Dagster ``published_financial_marts
 (ARCH-07b).
 
 Verified Sources:
-    docs/layers/LAYER_0_ORCHESTRATION.md and docs/layers/LAYER_4_ANALYTICS_AND_ML.md.
+    docs/layers/LAYER_0_ORCHESTRATION.md and improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     docs/v2_specs/06_STREAM_A4_LAYER4B_ML_REMEDIATION_SECTOR_ADJ_AND_REGULATORY_TARGET.md.
     docs/refactor/01_ARCHITECTURE_AND_STACK_PLAN.md (ARCH-07b).
 """

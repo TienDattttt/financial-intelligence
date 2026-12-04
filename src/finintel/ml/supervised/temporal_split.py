@@ -1,7 +1,7 @@
 """Leakage-safe temporal splits and PIT-symmetric peer Z-scores for distress labels.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 2.1 (Guardrail G1), 4.4 and 5.3.2.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md (Guardrail G1, PIT temporal splits).
     Shumway, T. (2001). "Forecasting Bankruptcy More Accurately: A Simple Hazard Model."
         The Journal of Business, Vol. 74, No. 1, pp. 101-124.
     Falkenstein, E., Boral, A., & Carty, L. V. (2000). "RiskCalc For Private Companies:

@@ -5,7 +5,7 @@ Verified Sources:
     https://scikit-learn.org/stable/modules/decomposition.html
     https://scikit-learn.org/stable/modules/outlier_detection.html
     https://github.com/yzhao062/pyod
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, section 5.2.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     Reverse sklearn IsolationForest scores so larger values are more unusual.
     Estimate percentiles against the training scores, clip scaled unsupervised
     features to [-5.0, 5.0] when configured, and guarantee unique cluster names.

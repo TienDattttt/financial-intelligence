@@ -157,6 +157,7 @@ class WalkForwardReportItem(BaseModel):
 
     test_years: list[int]
     skipped_years: list[int] = Field(default_factory=list)
+    skipped_year_reasons: dict[str, str] = Field(default_factory=dict)
     pooled_reference_train_prevalence: float | None = None
     per_year: list[WalkForwardYearItem]
     summary_all_oos: list[WalkForwardModelSummaryItem]

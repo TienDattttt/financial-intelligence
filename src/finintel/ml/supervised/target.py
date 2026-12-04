@@ -1,8 +1,7 @@
 """Build forward distress labels from point-in-time corporate ratio periods.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 5.3 and 7.2.
-    docs/refactor/02_ML_DATASET_AND_LABELING_PLAN.md (ML-04, GATE-ML-2, B-01, H-05).
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md (ML-04, GATE-ML-2, B-01, H-05).
     Shumway, T. (2001). "Forecasting Bankruptcy More Accurately: A Simple Hazard Model."
         The Journal of Business, Vol. 74, No. 1, pp. 101-124.
     Falkenstein, E., Boral, A., & Carty, L. V. (2000). "RiskCalc For Private Companies:

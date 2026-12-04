@@ -1,7 +1,7 @@
 """Layer 4B acceptance tests.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 5.1, 5.2 and 7.2.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     docs/v2_specs/06_STREAM_A4_LAYER4B_ML_REMEDIATION_SECTOR_ADJ_AND_REGULATORY_TARGET.md.
 """
 
