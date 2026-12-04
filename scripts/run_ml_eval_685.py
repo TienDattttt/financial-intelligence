@@ -2617,7 +2617,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
                 "---",
                 "",
-                f"## 9. T2.5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`{t25_span}`)",
+                f"## 9. T2.5 / T5 Pre-Registered Ablation Branches (`BEAVER / DELTA-4Q / SHUMWAY / DISCLOSURE-LEADING / PARSIMONIOUS-VN-CORE / IS_FILED_LATE`) Walk-Forward (`{t25_span}`)",
                 "",
                 "Each branch runs the identical strict `EXACT_FILING` expanding Walk-Forward on its feature list; the paired ΔPR-AUC (XGBoost) vs the base 23-feature run is an issuer-clustered bootstrap 95% CI on the pooled OOS rows both runs share. PLAN_03 gate: the CI excludes 0.",
                 "",
@@ -3270,6 +3270,53 @@ def _paired_delta_vs_base(
     }
 
 
+def _build_issuer_id_by_ticker(issuers: pl.DataFrame) -> dict[str, str]:
+    """Build normalized UPPERCASE ticker -> stripped issuer_id mapping from catalog issuers."""
+    if "issuer_id" not in issuers.columns:
+        return {}
+    if "ticker" in issuers.columns:
+        pairs = issuers.select(
+            pl.col("ticker").cast(pl.String).str.strip_chars().str.to_uppercase(),
+            pl.col("issuer_id").cast(pl.String).str.strip_chars(),
+        ).drop_nulls()
+        return {
+            str(ticker): str(issuer_id)
+            for ticker, issuer_id in pairs.iter_rows()
+            if str(ticker) and str(issuer_id)
+        }
+    ids = (
+        issuers.get_column("issuer_id")
+        .cast(pl.String)
+        .str.strip_chars()
+        .drop_nulls()
+        .to_list()
+    )
+    return {str(iid).upper(): str(iid) for iid in ids if str(iid)}
+
+
+def _filter_leading_disclosure_events_for_universe(
+    leading_events: pl.DataFrame,
+    issuers: pl.DataFrame,
+    *,
+    as_of: date,
+) -> pl.DataFrame:
+    """Validate and restrict leading disclosure events to in-universe issuers and ``event_date <= as_of``."""
+    validated = validate_leading_disclosure_events(leading_events)
+    if validated.is_empty():
+        return validated
+    in_universe_ids = (
+        issuers.get_column("issuer_id")
+        .cast(pl.String)
+        .str.strip_chars()
+        .drop_nulls()
+        .unique()
+        .to_list()
+    )
+    return validated.filter(
+        pl.col("issuer_id").is_in(in_universe_ids) & (pl.col("event_date") <= as_of)
+    )
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -3557,8 +3604,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     leading_disclosure_events: pl.DataFrame | None = None
     leading_disclosure_event_counts: dict[str, Any] | None = None
     if args.leading_disclosure_events_path is not None:
-        leading_disclosure_events = validate_leading_disclosure_events(
-            pl.read_parquet(args.leading_disclosure_events_path.resolve())
+        leading_disclosure_events = pl.read_parquet(
+            args.leading_disclosure_events_path.resolve()
         )
     elif (universe_dir / "raw_regulatory").is_dir():
         logger.info(
@@ -3566,41 +3613,53 @@ def main(argv: Sequence[str] | None = None) -> int:
             universe_dir / "raw_regulatory",
         )
         leading_disclosure_events = load_leading_disclosure_events_from_raw_dir(
-            universe_dir / "raw_regulatory"
+            universe_dir / "raw_regulatory",
+            issuer_id_by_ticker=_build_issuer_id_by_ticker(issuers),
         )
     if leading_disclosure_events is not None:
+        leading_disclosure_events = _filter_leading_disclosure_events_for_universe(
+            leading_disclosure_events, issuers, as_of=as_of
+        )
         leading_disclosure_event_counts = summarize_leading_disclosure_events(
             leading_disclosure_events
         )
-        logger.info(
-            "Running T5.2 Disclosure-Leading Ablation (28 features) Walk-Forward 2021..2025 (%d events / %d issuers)...",
-            leading_disclosure_event_counts["total_events"],
-            leading_disclosure_event_counts["unique_issuers"],
-        )
-        wf_t25_ablations["disclosure_leading"] = run_expanding_walk_forward_evaluation(
-            qg1.clean_facts,
-            issuers,
-            as_of=as_of,
-            test_years=WALK_FORWARD_YEARS,
-            features=DISCLOSURE_LEADING_ABLATION_FEATURES,
-            require_exact_filing=True,
-            statement_scope="CONSOLIDATED",
-            taxonomy_version="VAS_TT200_2014",
-            target_mode="REGULATORY_DISTRESS",
-            regulatory_events=reg_events,
-            min_unique_positive_issuers=3,
-            n_bootstrap=args.n_bootstrap,
-            seed=42,
-            precomputed_as_of_scored=None,
-            strict_years=False,
-            leading_disclosure_events=leading_disclosure_events,
-            return_pooled_scores=True,
-        )
-        _assert_required_wf_years(
-            wf_t25_ablations["disclosure_leading"],
-            REQUIRED_EXACT_WF_YEARS,
-            label="wf_t25_ablations[disclosure_leading]",
-        )
+        if leading_disclosure_events.is_empty():
+            logger.info(
+                "Skipping T5.2 Disclosure-Leading Ablation: 0 in-universe events <= %s.",
+                as_of.isoformat(),
+            )
+        else:
+            logger.info(
+                "Running T5.2 Disclosure-Leading Ablation (28 features) Walk-Forward 2021..2025 (%d events / %d issuers)...",
+                leading_disclosure_event_counts["total_events"],
+                leading_disclosure_event_counts["unique_issuers"],
+            )
+            wf_t25_ablations["disclosure_leading"] = (
+                run_expanding_walk_forward_evaluation(
+                    qg1.clean_facts,
+                    issuers,
+                    as_of=as_of,
+                    test_years=WALK_FORWARD_YEARS,
+                    features=DISCLOSURE_LEADING_ABLATION_FEATURES,
+                    require_exact_filing=True,
+                    statement_scope="CONSOLIDATED",
+                    taxonomy_version="VAS_TT200_2014",
+                    target_mode="REGULATORY_DISTRESS",
+                    regulatory_events=reg_events,
+                    min_unique_positive_issuers=3,
+                    n_bootstrap=args.n_bootstrap,
+                    seed=42,
+                    precomputed_as_of_scored=None,
+                    strict_years=False,
+                    leading_disclosure_events=leading_disclosure_events,
+                    return_pooled_scores=True,
+                )
+            )
+            _assert_required_wf_years(
+                wf_t25_ablations["disclosure_leading"],
+                REQUIRED_EXACT_WF_YEARS,
+                label="wf_t25_ablations[disclosure_leading]",
+            )
 
     ablation_features_map: dict[str, tuple[str, ...]] = {
         "beaver_insolvency": BEAVER_INSOLVENCY_ABLATION_FEATURES,
