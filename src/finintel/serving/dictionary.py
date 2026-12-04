@@ -216,6 +216,14 @@ RATIO_DICTIONARY_META: dict[str, RatioDictionaryMeta] = {
         "HIGHER_IS_BETTER",
         "Khả năng tạo dòng tiền kinh doanh thuần (TTM) so với tổng nợ phải trả tại thời điểm cuối kỳ.",
     ),
+    "ocf_to_total_debt": RatioDictionaryMeta(
+        "ocf_to_total_debt",
+        "LIQUIDITY",
+        "MULTIPLE",
+        "x",
+        "HIGHER_IS_BETTER",
+        "Khả năng tạo dòng tiền kinh doanh thuần (TTM) so với tổng nợ vay tài chính chịu lãi tại thời điểm cuối kỳ.",
+    ),
     "liabilities_to_assets": RatioDictionaryMeta(
         "liabilities_to_assets",
         "LEVERAGE",

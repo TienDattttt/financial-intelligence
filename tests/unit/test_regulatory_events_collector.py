@@ -2987,3 +2987,46 @@ def test_fix3_sau_khi_retrospective_is_not_forced_delisting() -> None:
     _t11_assert_event(
         "Hanoimilk bị hủy niêm yết", "FORCED_DELISTING", is_continuation=False
     )
+
+
+def test_cohen_kappa_rejects_empty_and_mismatched_lengths() -> None:
+    """Action 8 (T4.5-D1): _cohen_kappa fails closed with ContractViolationError."""
+    from scripts.audit_regulatory_classifier import _cohen_kappa
+
+    with pytest.raises(ContractViolationError):
+        _cohen_kappa([], [])
+    with pytest.raises(ContractViolationError):
+        _cohen_kappa(["EVENT"], ["EVENT", "NONE"])
+
+
+def test_audit_personal_ban_regex_imported_from_collector_no_drift() -> None:
+    """Action 8 (T1.3-D5): audit script imports collector's personal-ban regex directly (zero drift)."""
+    from finintel.ingestion.regulatory_events_collector import (
+        _EXECUTIVE_PERSONAL_BAN_RE,
+    )
+    from scripts.audit_regulatory_classifier import (
+        _CEO_PERSONAL_BAN_RE,
+        audit_classified_ledger,
+    )
+
+    assert _CEO_PERSONAL_BAN_RE is _EXECUTIVE_PERSONAL_BAN_RE
+
+    relative_headlines = (
+        "Người nhà lãnh đạo công ty ABC bị phạt và đình chỉ giao dịch cổ phiếu",
+        "Vợ Chủ tịch HĐQT bị phạt do giao dịch không công bố thông tin",
+        "Công ty liên quan cổ đông lớn bị phạt và đình chỉ giao dịch chứng khoán",
+    )
+    for headline in relative_headlines:
+        assert classify_regulatory_headline(headline, event_date=date(2025, 5, 1)) is None
+        assert _CEO_PERSONAL_BAN_RE.search(headline) is not None
+
+    rows = [
+        _t13_ledger_row(
+            event_date=date(2025, 5, 1),
+            event_type="SUSPENSION",
+            raw_headline=relative_headlines[0],
+        )
+    ]
+    report = audit_classified_ledger([], _t13_ledger(rows))
+    assert report["ceo_personal_ban_in_first_entry"] == 1
+    assert len(report["ceo_personal_ban_in_first_entry_examples"]) == 1

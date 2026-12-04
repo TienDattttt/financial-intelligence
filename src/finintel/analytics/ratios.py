@@ -264,7 +264,7 @@ def _days_and_cycle(frame: pl.DataFrame) -> pl.DataFrame:
 
 
 def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
-    """Add the 28 value/flag pairs, day counts and YoY growth to accounting periods.
+    """Add the 29 value/flag pairs, day counts and YoY growth to accounting periods.
 
     Canonical metric IDs and formulas are paired below. Missing inputs and
     nonpositive denominators are handled consistently by the ratio helper.

@@ -240,10 +240,17 @@ def test_ml08_versioned_artifact_persistence_incremental_link_and_ducklake_model
         "XGBoost",
     }
     xgb_summary = next(s for s in wf["summary_all_oos"] if s["model"] == "XGBoost")
+    assert "f2_score" in xgb_summary["pooled_ci95"]
     if xgb_summary["n_bootstrap_valid"] >= 10:
         assert xgb_summary["pooled_ci95"]["roc_auc"] is not None
+        assert xgb_summary["pooled_ci95"]["f2_score"] is not None
     else:
         assert xgb_summary["pooled_ci95"]["roc_auc"] is None
+        assert xgb_summary["pooled_ci95"]["f2_score"] is None
+    for yr_item in wf["per_year"]:
+        assert "per_event_type_recall" in yr_item
+        assert isinstance(yr_item["per_event_type_recall"], dict)
+        assert "per_event_type" in yr_item["per_event_type_recall"]
     assert len(card["risk_tier_reliability"]["tiers"]) == 5
     psi = card["taxonomy_drift_psi"]
     assert psi["reference_taxonomy"] == "VAS_TT200_2014"

@@ -503,6 +503,7 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
                     m: _normalize_metrics_dict(unseen_block.get("models", {}).get(m))
                     for m in model_names
                 },
+                "per_event_type_recall": ydata.get("per_event_type_recall"),
             }
         )
 
@@ -520,6 +521,7 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
                 "pr_auc",
                 "brier_score",
                 "brier_skill_score",
+                "f2_score",
                 "recall_at_top_5_percent",
                 "recall_at_top_10_percent",
             ):

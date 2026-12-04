@@ -948,6 +948,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/ops/qa-queue/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sync Qa Queue */
+        post: operations["sync_qa_queue_api_v3_ops_qa_queue_sync_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/ops/qa-queue/{ticket_id}/assign": {
         parameters: {
             query?: never;
@@ -1895,7 +1912,7 @@ export interface components {
              * Metric Name
              * @enum {string}
              */
-            metric_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+            metric_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
             /** Display Name Vn */
             display_name_vn: string;
             /**
@@ -1952,6 +1969,8 @@ export interface components {
             brier_score?: number[] | null;
             /** Brier Skill Score */
             brier_skill_score?: number[] | null;
+            /** F2 Score */
+            f2_score?: number[] | null;
             /** Recall At Top 5 Percent */
             recall_at_top_5_percent?: number[] | null;
             /** Recall At Top 10 Percent */
@@ -2010,7 +2029,7 @@ export interface components {
              * Metric Name
              * @enum {string}
              */
-            metric_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+            metric_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
             /** Peer Group Level */
             peer_group_level?: string | null;
             /** Icb Code Used */
@@ -2468,6 +2487,36 @@ export interface components {
             tgt_missing_rate?: number | null;
             /** Missing Rate Delta */
             missing_rate_delta?: number | null;
+        };
+        /**
+         * GlobalFeatureImportanceEntryItem
+         * @description Single original-feature global importance entry (booster gain + exact TreeSHAP, T3.3 / B-11).
+         */
+        GlobalFeatureImportanceEntryItem: {
+            /** Feature */
+            feature: string;
+            /** Gain Share */
+            gain_share: number;
+            /** Split Share */
+            split_share: number;
+            /** Tree Coverage */
+            tree_coverage: number;
+            /** Mean Abs Shap */
+            mean_abs_shap: number;
+        };
+        /**
+         * GlobalFeatureImportanceItem
+         * @description Global booster gain/split/tree coverage and exact TreeSHAP payload (T3.3 / B-11).
+         */
+        GlobalFeatureImportanceItem: {
+            /** Features */
+            features?: components["schemas"]["GlobalFeatureImportanceEntryItem"][];
+            /** Total Gain */
+            total_gain: number;
+            /** Total Splits */
+            total_splits: number;
+            /** Reference Rows */
+            reference_rows: number;
         };
         /**
          * GrowthPoint
@@ -2941,6 +2990,11 @@ export interface components {
             distress_risk_score?: number | null;
             /** Calibrated Distress Prob */
             calibrated_distress_prob?: number | null;
+            /**
+             * Active Regulatory Distress
+             * @description PIT active regulatory distress at filing availability date a_t.
+             */
+            active_regulatory_distress?: boolean | null;
             /** Risk Tier */
             risk_tier?: ("R1" | "R2" | "R3" | "R4" | "R5") | string | null;
             /** Risk Market Percentile */
@@ -3128,6 +3182,8 @@ export interface components {
                 [key: string]: number;
             };
             walk_forward: components["schemas"]["WalkForwardReportItem"];
+            model_selection_decision?: components["schemas"]["ModelSelectionDecisionItem"] | null;
+            global_feature_importance?: components["schemas"]["GlobalFeatureImportanceItem"] | null;
             risk_tier_reliability: components["schemas"]["RiskTierReliabilityReportItem"];
             taxonomy_drift_psi: components["schemas"]["TaxonomyDriftPSIItem"];
             tt99_mrm_gate?: components["schemas"]["TT99MrmGateItem"] | null;
@@ -3206,6 +3262,38 @@ export interface components {
             /** Relative Risk Lift */
             relative_risk_lift?: number | null;
             drawdowns?: components["schemas"]["MarkerDrawdownBundleItem"] | null;
+        };
+        /**
+         * ModelSelectionDecisionItem
+         * @description Formal paired-bootstrap champion model selection rule decision (T3.4 / B-09).
+         */
+        ModelSelectionDecisionItem: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "XGB_WINS" | "LOGIT_WINS" | "STATISTICAL_TIE" | "INSUFFICIENT_EVIDENCE";
+            /**
+             * Selected Model
+             * @enum {string}
+             */
+            selected_model: "XGBoost" | "Baseline_2_Logit";
+            /** Baseline Challenger */
+            baseline_challenger: string;
+            /** Min Practical Delta */
+            min_practical_delta: number;
+            /** Delta Pr Auc Point */
+            delta_pr_auc_point?: number | null;
+            /** Delta Pr Auc Ci95 */
+            delta_pr_auc_ci95?: number[] | null;
+            /** P Value Two Sided */
+            p_value_two_sided?: number | null;
+            /** Tie Break Metrics */
+            tie_break_metrics?: {
+                [key: string]: unknown;
+            };
+            /** Rationale */
+            rationale: string;
         };
         /** MyQuotaResponse */
         MyQuotaResponse: {
@@ -3389,6 +3477,13 @@ export interface components {
              * @default 0
              */
             dio_shock_days: number;
+            /**
+             * Fx Depreciation Pct
+             * @default 0
+             */
+            fx_depreciation_pct: number;
+            /** Floating Debt Ratio */
+            floating_debt_ratio?: number | null;
         };
         /** OpenStressTestResponse */
         OpenStressTestResponse: {
@@ -3504,6 +3599,13 @@ export interface components {
             total: number;
             /** Items */
             items: components["schemas"]["OpsQuarantineTicketItem"][];
+        };
+        /** OpsQaSyncResponse */
+        OpsQaSyncResponse: {
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Synced Count */
+            synced_count: number;
         };
         /** OpsQuarantineTicketItem */
         OpsQuarantineTicketItem: {
@@ -3833,6 +3935,22 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Audit Status
+             * @default UNAUDITED_PRIVATE
+             */
+            audit_status: string;
+            /**
+             * Audit Opinion
+             * @default UNKNOWN
+             */
+            audit_opinion: string;
+            /**
+             * Period Type
+             * @default ANNUAL
+             * @enum {string}
+             */
+            period_type: "ANNUAL" | "QUARTER";
         };
         /**
          * PrivateDossierSummaryItem
@@ -3915,6 +4033,13 @@ export interface components {
             ml_mode: "ACCOUNTING_ONLY_MODE";
             /** Calibrated Distress Prob */
             calibrated_distress_prob?: number | null;
+            /**
+             * Is Calibrated
+             * @default false
+             */
+            is_calibrated: boolean;
+            /** Heuristic Distress Score */
+            heuristic_distress_score?: number | null;
             /** Risk Tier */
             risk_tier?: string | null;
             /** Model Version */
@@ -4219,7 +4344,7 @@ export interface components {
              * Ratio Name
              * @enum {string}
              */
-            ratio_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+            ratio_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
             /** Display Name Vn */
             display_name_vn: string;
             /**
@@ -4280,7 +4405,7 @@ export interface components {
              * Ratio Name
              * @enum {string}
              */
-            ratio_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+            ratio_name: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
             /** Display Name Vn */
             display_name_vn: string;
             /** Formula */
@@ -4630,6 +4755,11 @@ export interface components {
             distress_risk_score?: number | null;
             /** Calibrated Distress Prob */
             calibrated_distress_prob?: number | null;
+            /**
+             * Active Regulatory Distress
+             * @description PIT active regulatory distress at filing availability date a_t.
+             */
+            active_regulatory_distress?: boolean | null;
             /** Risk Tier */
             risk_tier?: ("R1" | "R2" | "R3" | "R4" | "R5") | string | null;
             /** Risk Market Percentile */
@@ -5312,6 +5442,10 @@ export interface components {
             test_years: number[];
             /** Skipped Years */
             skipped_years?: number[];
+            /** Skipped Year Reasons */
+            skipped_year_reasons?: {
+                [key: string]: string;
+            };
             /** Pooled Reference Train Prevalence */
             pooled_reference_train_prevalence?: number | null;
             /** Per Year */
@@ -5357,6 +5491,10 @@ export interface components {
             true_unseen_models: {
                 [key: string]: components["schemas"]["ModelMetricsItem"];
             };
+            /** Per Event Type Recall */
+            per_event_type_recall?: {
+                [key: string]: unknown;
+            } | null;
         };
         /**
          * WarningSummaryItem
@@ -5653,7 +5791,7 @@ export interface operations {
     get_company_benchmarks_api_v1_companies__ticker__benchmarks_get: {
         parameters: {
             query?: {
-                metric_name?: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+                metric_name?: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
                 statement_scope?: "CONSOLIDATED" | "SEPARATE";
                 period_type?: "QUARTER" | "ANNUAL";
                 period_end_date?: string | null;
@@ -5693,7 +5831,7 @@ export interface operations {
     get_company_lineage_api_v1_companies__ticker__lineage_get: {
         parameters: {
             query?: {
-                ratio_name?: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
+                ratio_name?: "gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio";
                 statement_scope?: "CONSOLIDATED" | "SEPARATE";
                 period_type?: "QUARTER" | "ANNUAL";
                 period_end_date?: string | null;
@@ -5750,6 +5888,7 @@ export interface operations {
                 sort_dir?: "asc" | "desc";
                 limit?: number;
                 offset?: number;
+                as_of?: string | null;
                 cluster_id?: number | null;
                 anomaly_flag?: boolean | null;
                 min_roe_parent?: number | null;
@@ -5823,6 +5962,7 @@ export interface operations {
                 q?: string | null;
                 sort_by?: "ticker" | "calibrated_distress_prob" | "altman_z_double_prime" | "piotroski_f_score" | "beneish_m8_score" | "red_flag_count" | "roe_total" | "roe_parent" | "roa" | "eps_ttm_estimated" | "liabilities_to_assets" | "debt_to_equity" | "ebit_margin" | "interest_coverage" | "cfo_ttm" | "ocf_to_total_liabilities" | "revenue_growth_yoy" | "pe_ttm" | "pb_ratio" | "market_cap_vnd";
                 sort_dir?: "asc" | "desc";
+                as_of?: string | null;
                 cluster_id?: number | null;
                 anomaly_flag?: boolean | null;
                 min_roe_parent?: number | null;
@@ -6077,7 +6217,7 @@ export interface operations {
                 statement_scope?: "CONSOLIDATED" | "SEPARATE";
                 period_type?: "QUARTER" | "ANNUAL";
                 period_end_date?: string | null;
-                metrics?: ("gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio")[] | null;
+                metrics?: ("gross_margin" | "ebit_margin" | "ebitda_margin" | "operating_margin" | "net_profit_margin" | "roa" | "roe_total" | "roe_parent" | "roic" | "current_ratio" | "quick_ratio" | "cash_ratio" | "ocf_to_current_liabilities" | "ocf_to_total_liabilities" | "ocf_to_total_debt" | "liabilities_to_assets" | "financial_debt_to_assets" | "debt_to_equity" | "net_debt_to_equity" | "net_debt_to_ebitda" | "interest_coverage" | "asset_turnover" | "inventory_turnover" | "receivables_turnover" | "payables_turnover" | "cash_conversion_cycle" | "ocf_to_net_income" | "fcf_to_revenue" | "accruals_to_assets" | "eps_ttm_estimated" | "equity_to_assets" | "dio" | "dso" | "dpo" | "revenue_growth_yoy" | "ebit_growth_yoy" | "net_income_parent_growth_yoy" | "core_operating_margin" | "non_core_distortion_to_assets" | "core_to_ebt_ratio")[] | null;
             };
             header?: {
                 "If-None-Match"?: string | null;
@@ -7353,6 +7493,13 @@ export interface operations {
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": unknown;
                 };
             };
+            /** @description Authentication required for Excel export. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Ticker not found in active snapshot. */
             404: {
                 headers: {
@@ -7368,6 +7515,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Daily Excel export quota exceeded. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Export concurrency bulkhead saturated. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7391,6 +7552,7 @@ export interface operations {
                 q?: string | null;
                 sort_by?: "ticker" | "calibrated_distress_prob" | "altman_z_double_prime" | "piotroski_f_score" | "beneish_m8_score" | "red_flag_count" | "roe_total" | "roe_parent" | "roa" | "eps_ttm_estimated" | "liabilities_to_assets" | "debt_to_equity" | "ebit_margin" | "interest_coverage" | "cfo_ttm" | "ocf_to_total_liabilities" | "revenue_growth_yoy" | "pe_ttm" | "pb_ratio" | "market_cap_vnd";
                 sort_dir?: "asc" | "desc";
+                as_of?: string | null;
                 cluster_id?: number | null;
                 anomaly_flag?: boolean | null;
                 min_roe_parent?: number | null;
@@ -7432,6 +7594,13 @@ export interface operations {
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": unknown;
                 };
             };
+            /** @description Authentication required for Excel export. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -7440,6 +7609,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Daily Excel export quota exceeded. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Export concurrency bulkhead saturated. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -7598,6 +7781,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_qa_queue_api_v3_ops_qa_queue_sync_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsQaSyncResponse"];
                 };
             };
         };

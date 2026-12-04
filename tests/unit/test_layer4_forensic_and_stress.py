@@ -297,10 +297,10 @@ def test_gap04_med03_exact_filing_basis_eliminates_8q_domino_and_rejects_late_pr
 
 
 def test_hi11_disjoint_ml_inputs_no_duplicate_error_and_38_benchmark_ratios() -> None:
-    """Verify STOCKS/ML_STOCKS and FLOWS/ML_FLOWS are disjoint and benchmark_ratios covers 38 ratios."""
+    """Verify STOCKS/ML_STOCKS and FLOWS/ML_FLOWS are disjoint and benchmark_ratios covers 40 ratios."""
     assert set(STOCKS).isdisjoint(ML_STOCKS)
     assert set(FLOWS).isdisjoint(ML_FLOWS)
-    assert len(CORE_RATIOS) == 28
+    assert len(CORE_RATIOS) == 29
     assert len(EXTRA_RATIOS) == 7
     assert len(FORENSIC_RATIOS) == 3
 
@@ -371,9 +371,10 @@ def test_hi11_disjoint_ml_inputs_no_duplicate_error_and_38_benchmark_ratios() ->
     benchmarks = benchmark_ratios(ratios)
     bench_2025 = benchmarks.filter(pl.col("period_end_date") == date(2025, 12, 31))
     observed_metrics = set(bench_2025["metric_or_ratio_name"].to_list())
-    expected_39 = set((*CORE_RATIOS, *EXTRA_RATIOS, *FORENSIC_RATIOS, *V3_RATIOS))
-    assert len(expected_39) == 39
-    assert observed_metrics == expected_39
+    expected_40 = set((*CORE_RATIOS, *EXTRA_RATIOS, *FORENSIC_RATIOS, *V3_RATIOS))
+    assert len(expected_40) == 40
+    assert "ocf_to_total_debt" in expected_40
+    assert observed_metrics == expected_40
 
 
 def test_core_earnings_signed_expense_reversal_and_pre_ttm_missing_selling_rule() -> (

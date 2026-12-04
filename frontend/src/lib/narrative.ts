@@ -38,6 +38,8 @@ const METRIC_DIRECTIONS: Record<string, MetricDirection> = {
   quick_ratio: "HIGHER_IS_BETTER",
   cash_ratio: "HIGHER_IS_BETTER",
   ocf_to_current_liabilities: "HIGHER_IS_BETTER",
+  ocf_to_total_liabilities: "HIGHER_IS_BETTER",
+  ocf_to_total_debt: "HIGHER_IS_BETTER",
   ocf_to_net_income: "HIGHER_IS_BETTER",
   interest_coverage: "HIGHER_IS_BETTER",
   asset_turnover: "HIGHER_IS_BETTER",

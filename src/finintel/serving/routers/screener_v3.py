@@ -56,6 +56,7 @@ RatioNameV3 = Literal[
     "cash_ratio",
     "ocf_to_current_liabilities",
     "ocf_to_total_liabilities",
+    "ocf_to_total_debt",
     "liabilities_to_assets",
     "financial_debt_to_assets",
     "debt_to_equity",

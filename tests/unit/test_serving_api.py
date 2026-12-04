@@ -159,6 +159,16 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
             "Baseline_2_Logit",
             "XGBoost",
         }
+        # Actions 5 & 6: f2_score CI95 and per_event_type_recall flow through /api/v2/meta/model-card.
+        for s_item in walk_forward["summary_all_oos"]:
+            assert "f2_score" in s_item["pooled_ci95"]
+        for yr_item, parsed_yr in zip(
+            walk_forward["per_year"], parsed.walk_forward.per_year, strict=True
+        ):
+            assert "per_event_type_recall" in yr_item
+            assert parsed_yr.per_event_type_recall == yr_item["per_event_type_recall"]
+            if yr_item["per_event_type_recall"] is not None:
+                assert "per_event_type" in yr_item["per_event_type_recall"]
         assert len(parsed.risk_tier_reliability.tiers) == 5
         assert parsed.taxonomy_drift_psi.reference_taxonomy == "VAS_TT200_2014"
         assert parsed.taxonomy_drift_psi.target_taxonomy == "VAS_TT99_2025"

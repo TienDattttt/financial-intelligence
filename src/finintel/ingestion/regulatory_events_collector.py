@@ -118,6 +118,22 @@ _REMEDIATION_PLAN_EXCLUDE_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Personal penalty of an executive / insider (e.g. PBC CEO): the ban hits
+# the person, not the listed company, so it is not a corporate event.
+# T1.1 Fix Round 3 (3): the family extends to relatives / related
+# parties ("người nhà", "người liên quan", "công ty/tổ chức liên quan",
+# "vợ"/"chồng") — DHM/KOS personal bans slipped through because only
+# the office-holders were listed. Zero currently-classified corpus
+# headlines contain these words, so the extension excludes nothing real.
+_EXECUTIVE_PERSONAL_BAN_RE: re.Pattern[str] = re.compile(
+    r"(?:tổng\s+giám\s+đốc|giám\s+đốc|chủ\s+tịch|thành\s+viên\s+hđqt"
+    r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân|người\s+nhà"
+    r"|người\s+liên\s+quan|(?:công\s+ty|tổ\s+chức)\s+liên\s+quan"
+    r"|vợ|chồng)"
+    r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
+    flags=re.IGNORECASE,
+)
+
 # Strictly excluded false-positive patterns (commentary, explanations, bonds, governance)
 _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"trái\s+phiếu", flags=re.IGNORECASE),
@@ -126,21 +142,7 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"kiểm\s+soát\s+nội\s+bộ", flags=re.IGNORECASE),
     re.compile(r"kiểm\s+soát\s+viên", flags=re.IGNORECASE),
     re.compile(r"giải\s+trình", flags=re.IGNORECASE),
-    # Personal penalty of an executive / insider (e.g. PBC CEO): the ban hits
-    # the person, not the listed company, so it is not a corporate event.
-    # T1.1 Fix Round 3 (3): the family extends to relatives / related
-    # parties ("người nhà", "người liên quan", "công ty/tổ chức liên quan",
-    # "vợ"/"chồng") — DHM/KOS personal bans slipped through because only
-    # the office-holders were listed. Zero currently-classified corpus
-    # headlines contain these words, so the extension excludes nothing real.
-    re.compile(
-        r"(?:tổng\s+giám\s+đốc|giám\s+đốc|chủ\s+tịch|thành\s+viên\s+hđqt"
-        r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân|người\s+nhà"
-        r"|người\s+liên\s+quan|(?:công\s+ty|tổ\s+chức)\s+liên\s+quan"
-        r"|vợ|chồng)"
-        r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
-        flags=re.IGNORECASE,
-    ),
+    _EXECUTIVE_PERSONAL_BAN_RE,
     # Remediation plan / roadmap / report on fixing a controlled state:
     # commentary about the state, not a new state decision.
     _REMEDIATION_PLAN_EXCLUDE_RE,
