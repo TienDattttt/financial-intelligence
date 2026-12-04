@@ -652,6 +652,331 @@ def test_calculate_ratios_computes_ocf_to_total_debt_and_flags_zero_debt() -> No
     assert negative_debt["ocf_to_total_debt_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
 
 
+def test_ratios_guard_blocks_astronomical_ccc_fcf_and_rev_growth_outliers() -> None:
+    """T4.1 (B-14): tiny-denominator floors guard CCC days, fcf_to_revenue, and revenue_growth_yoy."""
+    from finintel.analytics.ratios import _days_and_cycle
+
+    healthy_base: dict[str, float | None] = {
+        "IS_NET_REVENUE": 40_000_000_000.0,
+        "IS_COST_OF_GOODS_SOLD": -30_000_000_000.0,
+        "BS_INVENTORIES": 7_500_000_000.0,
+        "BS_TRADE_RECEIVABLES_ST": 12_500_000_000.0,
+        "BS_TRADE_PAYABLES_ST": 6_000_000_000.0,
+        "CF_OPERATING_CASH_FLOW": 8_000_000_000.0,
+        "CF_CAPITAL_EXPENDITURE": -3_000_000_000.0,
+    }
+    healthy_current: dict[str, float | None] = {
+        **healthy_base,
+        "IS_NET_REVENUE": 50_000_000_000.0,
+    }
+
+    def run_pair(
+        prior_vals: dict[str, float | None],
+        current_vals: dict[str, float | None],
+        *,
+        regime: str = "CORPORATE",
+    ) -> pl.DataFrame:
+        source = facts({(2024, None): prior_vals, (2025, None): current_vals})
+        periods = prepare_periods(source, issuer(regime=regime), as_of=date(2026, 6, 1))
+        return calculate_ratios(periods)
+
+    # 1. LCM Q3/2026 pattern: revenue = 600 VND, avg_receivables = 1.7e10 VND ->
+    # receivables_turnover ~ 3.53e-8 stays VALID & finite, while dso & CCC are
+    # nulled with TINY_DENOMINATOR; fcf_to_revenue & revenue_growth_yoy also guarded.
+    lcm_prior: dict[str, float | None] = {
+        "IS_NET_REVENUE": 500.0,
+        "IS_COST_OF_GOODS_SOLD": -40_000_000_000.0,
+        "BS_INVENTORIES": 10_000_000_000.0,
+        "BS_TRADE_RECEIVABLES_ST": 17_000_000_000.0,
+        "BS_TRADE_PAYABLES_ST": 10_000_000_000.0,
+        "CF_OPERATING_CASH_FLOW": 5_000_000_000.0,
+        "CF_CAPITAL_EXPENDITURE": -1_000_000_000.0,
+    }
+    lcm_current: dict[str, float | None] = {
+        **lcm_prior,
+        "IS_NET_REVENUE": 600.0,
+        "CF_OPERATING_CASH_FLOW": -10_000_000_000_000.0,
+        "CF_CAPITAL_EXPENDITURE": -3_000_000_000_000.0,
+    }
+    lcm_frame = run_pair(lcm_prior, lcm_current)
+    lcm_row = lcm_frame.row(-1, named=True)
+    assert lcm_row["receivables_turnover"] == pytest.approx(
+        600.0 / 17_000_000_000.0, rel=1e-9
+    )
+    assert lcm_row["receivables_turnover_flag"] == "VALID"
+    assert lcm_row["dso"] is None
+    assert lcm_row["dso_flag"] == "TINY_DENOMINATOR"
+    assert lcm_row["dio"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert lcm_row["dio_flag"] == "VALID"
+    assert lcm_row["dpo"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert lcm_row["dpo_flag"] == "VALID"
+    assert lcm_row["cash_conversion_cycle"] is None
+    assert lcm_row["cash_conversion_cycle_flag"] == "TINY_DENOMINATOR"
+    assert lcm_row["fcf_to_revenue"] is None
+    assert lcm_row["fcf_to_revenue_flag"] == "TINY_DENOMINATOR"
+    assert lcm_row["revenue_growth_yoy"] is None
+    assert lcm_row["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
+    for col in ("dio", "dso", "dpo", "cash_conversion_cycle"):
+        assert lcm_frame.schema[col] == pl.Float64
+
+    # 2. dio and dpo tiny turnover (0 < turnover < 0.01) cascade TINY_DENOMINATOR to CCC.
+    tiny_dio_vals: dict[str, float | None] = {
+        "IS_NET_REVENUE": 50_000_000_000.0,
+        "IS_COST_OF_GOODS_SOLD": -10_000_000.0,
+        "BS_INVENTORIES": 2_000_000_000.0,  # inventory_turnover = 0.005 < 0.01
+        "BS_TRADE_RECEIVABLES_ST": 12_500_000_000.0,  # receivables_turnover = 4.0
+        "BS_TRADE_PAYABLES_ST": 2_000_000.0,  # payables_turnover = 5.0
+    }
+    tiny_dio = run_pair(tiny_dio_vals, tiny_dio_vals).row(-1, named=True)
+    assert tiny_dio["inventory_turnover"] == pytest.approx(0.005, rel=1e-9)
+    assert tiny_dio["inventory_turnover_flag"] == "VALID"
+    assert tiny_dio["dio"] is None
+    assert tiny_dio["dio_flag"] == "TINY_DENOMINATOR"
+    assert tiny_dio["dso"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert tiny_dio["dpo"] == pytest.approx(365.0 / 5.0, rel=1e-9)
+    assert tiny_dio["cash_conversion_cycle"] is None
+    assert tiny_dio["cash_conversion_cycle_flag"] == "TINY_DENOMINATOR"
+
+    tiny_dpo_vals: dict[str, float | None] = {
+        "IS_NET_REVENUE": 50_000_000_000.0,
+        "IS_COST_OF_GOODS_SOLD": -10_000_000.0,
+        "BS_INVENTORIES": 2_000_000.0,  # inventory_turnover = 5.0
+        "BS_TRADE_RECEIVABLES_ST": 12_500_000_000.0,  # receivables_turnover = 4.0
+        "BS_TRADE_PAYABLES_ST": 2_000_000_000.0,  # payables_turnover = 0.005 < 0.01
+    }
+    tiny_dpo = run_pair(tiny_dpo_vals, tiny_dpo_vals).row(-1, named=True)
+    assert tiny_dpo["payables_turnover"] == pytest.approx(0.005, rel=1e-9)
+    assert tiny_dpo["payables_turnover_flag"] == "VALID"
+    assert tiny_dpo["dpo"] is None
+    assert tiny_dpo["dpo_flag"] == "TINY_DENOMINATOR"
+    assert tiny_dpo["dio"] == pytest.approx(365.0 / 5.0, rel=1e-9)
+    assert tiny_dpo["dso"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert tiny_dpo["cash_conversion_cycle"] is None
+    assert tiny_dpo["cash_conversion_cycle_flag"] == "TINY_DENOMINATOR"
+
+    # 3. Exact turnover boundaries: == 0.01 is VALID (36,500.0 days), < 0.01 is
+    # TINY_DENOMINATOR, <= 0.0 is ZERO_OR_NEGATIVE_DENOMINATOR.
+    exact_floor_vals: dict[str, float | None] = {
+        "IS_NET_REVENUE": 1_000_000_000.0,
+        "IS_COST_OF_GOODS_SOLD": -1_000_000_000.0,
+        "BS_INVENTORIES": 100_000_000_000.0,  # turnover = 0.01
+        "BS_TRADE_RECEIVABLES_ST": 100_000_000_000.0,  # turnover = 0.01
+        "BS_TRADE_PAYABLES_ST": 100_000_000_000.0,  # turnover = 0.01
+    }
+    exact_floor = run_pair(exact_floor_vals, exact_floor_vals).row(-1, named=True)
+    assert exact_floor["dio"] == pytest.approx(36_500.0, rel=1e-9)
+    assert exact_floor["dio_flag"] == "VALID"
+    assert exact_floor["dso"] == pytest.approx(36_500.0, rel=1e-9)
+    assert exact_floor["dso_flag"] == "VALID"
+    assert exact_floor["dpo"] == pytest.approx(36_500.0, rel=1e-9)
+    assert exact_floor["dpo_flag"] == "VALID"
+    assert exact_floor["cash_conversion_cycle"] == pytest.approx(36_500.0, rel=1e-9)
+    assert exact_floor["cash_conversion_cycle_flag"] == "VALID"
+
+    below_floor = run_pair(
+        exact_floor_vals,
+        {**exact_floor_vals, "IS_NET_REVENUE": 999_900_000.0},  # turnover = 0.009999
+    ).row(-1, named=True)
+    assert below_floor["dso"] is None
+    assert below_floor["dso_flag"] == "TINY_DENOMINATOR"
+    assert below_floor["cash_conversion_cycle"] is None
+    assert below_floor["cash_conversion_cycle_flag"] == "TINY_DENOMINATOR"
+
+    zero_turnover = run_pair(
+        healthy_base, {**healthy_current, "IS_NET_REVENUE": 0.0}
+    ).row(-1, named=True)
+    assert zero_turnover["receivables_turnover"] == 0.0
+    assert zero_turnover["dso"] is None
+    assert zero_turnover["dso_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+    assert zero_turnover["cash_conversion_cycle"] is None
+    assert zero_turnover["cash_conversion_cycle_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+    assert zero_turnover["fcf_to_revenue"] is None
+    assert zero_turnover["fcf_to_revenue_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+
+    negative_turnover = run_pair(
+        healthy_base, {**healthy_current, "IS_NET_REVENUE": -5_000_000_000.0}
+    ).row(-1, named=True)
+    assert negative_turnover["dso"] is None
+    assert negative_turnover["dso_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+    assert negative_turnover["fcf_to_revenue"] is None
+    assert negative_turnover["fcf_to_revenue_flag"] == "ZERO_OR_NEGATIVE_DENOMINATOR"
+
+    # 4. Upstream flag preservation in _days_and_cycle (MIXED_TAXONOMY, MISSING_INPUT,
+    # NOT_APPLICABLE_FOR_REGIME, DERIVED_Q4_INPUT, plus direct non-finite / null guards).
+    healthy_periods = prepare_periods(
+        facts({(2024, None): healthy_base, (2025, None): healthy_current}),
+        issuer(),
+        as_of=date(2026, 6, 1),
+    )
+    mixed_dio = calculate_ratios(
+        healthy_periods.with_columns(pl.lit(True).alias("_mixed_IS_COST_OF_GOODS_SOLD"))
+    ).row(-1, named=True)
+    assert mixed_dio["dio"] is None
+    assert mixed_dio["dio_flag"] == "MIXED_TAXONOMY"
+    assert mixed_dio["cash_conversion_cycle"] is None
+    assert mixed_dio["cash_conversion_cycle_flag"] == "MIXED_TAXONOMY"
+
+    missing_inv = run_pair(
+        {k: v for k, v in healthy_base.items() if k != "BS_INVENTORIES"},
+        {k: v for k, v in healthy_current.items() if k != "BS_INVENTORIES"},
+    ).row(-1, named=True)
+    assert missing_inv["dio"] is None
+    assert missing_inv["dio_flag"] == "MISSING_INPUT"
+    assert missing_inv["cash_conversion_cycle"] is None
+    assert missing_inv["cash_conversion_cycle_flag"] == "MISSING_INPUT"
+
+    bank_row = run_pair(healthy_base, healthy_current, regime="BANK").row(
+        -1, named=True
+    )
+    for col in ("dio", "dso", "dpo", "cash_conversion_cycle"):
+        assert bank_row[col] is None
+        assert bank_row[f"{col}_flag"] == "NOT_APPLICABLE_FOR_REGIME"
+
+    direct_probe = _days_and_cycle(
+        pl.DataFrame(
+            {
+                "inventory_turnover": [
+                    0.0,
+                    4.0,
+                    None,
+                    float("nan"),
+                    float("inf"),
+                    float("-inf"),
+                    0.005,
+                    4.0,
+                ],
+                "inventory_turnover_flag": [
+                    "MIXED_TAXONOMY",
+                    "DERIVED_Q4_INPUT",
+                    "VALID",
+                    "VALID",
+                    "VALID",
+                    "VALID",
+                    "DERIVED_Q4_INPUT",
+                    None,
+                ],
+                "receivables_turnover": [4.0] * 8,
+                "receivables_turnover_flag": ["VALID"] * 8,
+                "payables_turnover": [5.0] * 8,
+                "payables_turnover_flag": ["VALID"] * 8,
+            }
+        )
+    )
+    assert direct_probe["dio"].to_list() == [
+        None,
+        pytest.approx(91.25),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ]
+    assert direct_probe["dio_flag"].to_list() == [
+        "MIXED_TAXONOMY",
+        "DERIVED_Q4_INPUT",
+        "MISSING_INPUT",
+        "NUMERIC_OVERFLOW",
+        "NUMERIC_OVERFLOW",
+        "NUMERIC_OVERFLOW",
+        "TINY_DENOMINATOR",
+        "MISSING_INPUT",
+    ]
+    assert direct_probe["cash_conversion_cycle_flag"].to_list() == [
+        "MIXED_TAXONOMY",
+        "DERIVED_Q4_INPUT",
+        "MISSING_INPUT",
+        "NUMERIC_OVERFLOW",
+        "NUMERIC_OVERFLOW",
+        "NUMERIC_OVERFLOW",
+        "TINY_DENOMINATOR",
+        "MISSING_INPUT",
+    ]
+    for col in ("dio", "dso", "dpo", "cash_conversion_cycle"):
+        assert direct_probe.schema[col] == pl.Float64
+
+    # 5. revenue_growth_yoy outlier & exact boundaries (prior = 500, 0, -100, 1e9).
+    rev_outlier = run_pair(
+        {**healthy_base, "IS_NET_REVENUE": 500.0},
+        {**healthy_current, "IS_NET_REVENUE": 1_300_000_000_000.0},
+    ).row(-1, named=True)
+    assert rev_outlier["revenue_growth_yoy"] is None
+    assert rev_outlier["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
+    assert rev_outlier["fcf_to_revenue_flag"] == "VALID"
+
+    rev_zero_base = run_pair(
+        {**healthy_base, "IS_NET_REVENUE": 0.0},
+        {**healthy_current, "IS_NET_REVENUE": 1_300_000_000_000.0},
+    ).row(-1, named=True)
+    assert rev_zero_base["revenue_growth_yoy"] is None
+    assert rev_zero_base["revenue_growth_yoy_flag"] == "NON_POSITIVE_BASE_PERIOD"
+
+    rev_neg_base = run_pair(
+        {**healthy_base, "IS_NET_REVENUE": -500.0},
+        {**healthy_current, "IS_NET_REVENUE": 1_300_000_000_000.0},
+    ).row(-1, named=True)
+    assert rev_neg_base["revenue_growth_yoy"] is None
+    assert rev_neg_base["revenue_growth_yoy_flag"] == "NON_POSITIVE_BASE_PERIOD"
+
+    rev_exact_floor = run_pair(
+        {**healthy_base, "IS_NET_REVENUE": 1_000_000_000.0},
+        {**healthy_current, "IS_NET_REVENUE": 1_500_000_000.0},
+    ).row(-1, named=True)
+    assert rev_exact_floor["revenue_growth_yoy"] == pytest.approx(0.5, rel=1e-9)
+    assert rev_exact_floor["revenue_growth_yoy_flag"] == "VALID"
+
+    # 6. fcf_to_revenue exact boundary at revenue == 1e9 VND vs < 1e9 VND.
+    fcf_below_floor = run_pair(
+        healthy_base,
+        {
+            **healthy_current,
+            "IS_NET_REVENUE": 999_999_999.0,
+            "CF_OPERATING_CASH_FLOW": 300_000_000.0,
+            "CF_CAPITAL_EXPENDITURE": -100_000_000.0,
+        },
+    ).row(-1, named=True)
+    assert fcf_below_floor["fcf_to_revenue"] is None
+    assert fcf_below_floor["fcf_to_revenue_flag"] == "TINY_DENOMINATOR"
+
+    fcf_exact_floor = run_pair(
+        healthy_base,
+        {
+            **healthy_current,
+            "IS_NET_REVENUE": 1_000_000_000.0,
+            "CF_OPERATING_CASH_FLOW": 300_000_000.0,
+            "CF_CAPITAL_EXPENDITURE": -100_000_000.0,
+        },
+    ).row(-1, named=True)
+    assert fcf_exact_floor["fcf_to_revenue"] == pytest.approx(0.2, rel=1e-9)
+    assert fcf_exact_floor["fcf_to_revenue_flag"] == "VALID"
+
+    # 7. Normal healthy firm (revenue = 50e9, turnover = 4.0/4.0/5.0) unchanged to 1e-9.
+    healthy = run_pair(healthy_base, healthy_current).row(-1, named=True)
+    assert healthy["dio"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert healthy["dio_flag"] == "VALID"
+    assert healthy["dso"] == pytest.approx(365.0 / 4.0, rel=1e-9)
+    assert healthy["dso_flag"] == "VALID"
+    assert healthy["dpo"] == pytest.approx(365.0 / 5.0, rel=1e-9)
+    assert healthy["dpo_flag"] == "VALID"
+    assert healthy["cash_conversion_cycle"] == pytest.approx(
+        365.0 / 4.0 + 365.0 / 4.0 - 365.0 / 5.0, rel=1e-9
+    )
+    assert healthy["cash_conversion_cycle_flag"] == "VALID"
+    assert healthy["fcf_to_revenue"] == pytest.approx(0.1, rel=1e-9)
+    assert healthy["fcf_to_revenue_flag"] == "VALID"
+    assert healthy["revenue_growth_yoy"] == pytest.approx(0.25, rel=1e-9)
+    assert healthy["revenue_growth_yoy_flag"] == "VALID"
+
+    # 8. Pin locked R12 floor constants.
+    from finintel.analytics.ratios import (
+        MIN_REVENUE_DENOMINATOR_VND,
+        MIN_TURNOVER_FOR_DAYS,
+    )
+
+    assert MIN_REVENUE_DENOMINATOR_VND == 1_000_000_000.0
+    assert MIN_TURNOVER_FOR_DAYS == 0.01
+
+
 def test_preprocessor_uses_only_training_statistics() -> None:
     from finintel.ml.unsupervised import CrossSectionalPreprocessor
 

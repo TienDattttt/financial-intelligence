@@ -586,20 +586,21 @@ def test_rf08_branch_separation_tt99_code21_and_other_profit_fallback() -> None:
 
 def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() -> None:
     """RF_09 uses BS_CIP_LONG_TERM (242 -> 252), handles TFA_{t-4} == 0 without ZeroDivisionError, and ignores healthy CAPEX."""
+    vnd = 10_000_000.0
     # Case 1: TFA_{t-4} == 0 and TFA_t == 0 across TT200 (2025) -> TT99 (2026) transition.
     frozen_zero_tfa = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_CIP_LONG_TERM": 250.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_CIP_LONG_TERM": 250.0 * vnd,
                 "BS_TANGIBLE_FIXED_ASSETS": 0.0,
-                "IS_NET_REVENUE": 500.0,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_CIP_LONG_TERM": 260.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_CIP_LONG_TERM": 260.0 * vnd,
                 "BS_TANGIBLE_FIXED_ASSETS": 0.0,
-                "IS_NET_REVENUE": 510.0,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
@@ -622,16 +623,16 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
     healthy_commissioning = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_CIP_LONG_TERM": 250.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 500.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_CIP_LONG_TERM": 250.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_CIP_LONG_TERM": 260.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 250.0,
-                "IS_NET_REVENUE": 510.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_CIP_LONG_TERM": 260.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 250.0 * vnd,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
@@ -646,14 +647,14 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
     no_cip = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 500.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 510.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
