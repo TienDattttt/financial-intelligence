@@ -139,7 +139,7 @@ def _prepare_wide_debt_disclosures(
             for c in "issuer_id period_type period_end_date".split()
             if c in sub.columns
         ]
-        latest = sub.sort(s_cols).unique(
+        latest = sub.sort(s_cols, maintain_order=True).unique(
             subset=[*bk, "_disc", "metric_id"], keep="last", maintain_order=True
         )
         aggs = [
@@ -212,6 +212,19 @@ def _prepare_wide_debt_disclosures(
         if "period_end_date" in wide.columns
         else pl.col("disclosure_available_at")
     )
+    pt_rk = (
+        pl.col("period_type")
+        .cast(pl.String)
+        .str.strip_chars()
+        .str.to_uppercase()
+        .replace_strict(
+            {"QUARTER": 1, "SEMI_ANNUAL": 2, "ANNUAL": 3},
+            default=0,
+            return_dtype=pl.Int8,
+        )
+        if "period_type" in wide.columns
+        else pl.lit(0, dtype=pl.Int8)
+    )
     return (
         wide.select(
             pl.col("issuer_id").cast(pl.String),
@@ -222,13 +235,18 @@ def _prepare_wide_debt_disclosures(
             pl.when(valid).then(lt_raw).otherwise(None).alias("lt_debt_vnd"),
             pl.when(valid).then(f_raw).otherwise(None).alias("default_point_vnd"),
             est_sh.cast(pl.Float64).alias("_est_shares_bctc"),
+            pt_rk.alias("_pt_rk"),
         )
-        .sort(["issuer_id", "disclosure_available_at", "period_end_date"])
+        .sort(
+            ["issuer_id", "disclosure_available_at", "period_end_date", "_pt_rk"],
+            maintain_order=True,
+        )
         .unique(
             subset=["issuer_id", "disclosure_available_at"],
             keep="last",
             maintain_order=True,
         )
+        .drop("_pt_rk")
     )
 
 
@@ -354,7 +372,7 @@ def compute_merton_dtd_series(
         .filter(pl.col("trade_date").is_not_null())
         .rename({"trade_date": "effective_trade_date"})
         .select(*s1_schema)
-        .sort(s1_sort)
+        .sort(s1_sort, maintain_order=True)
         .unique(
             subset=["issuer_id", "effective_trade_date"],
             keep="last",

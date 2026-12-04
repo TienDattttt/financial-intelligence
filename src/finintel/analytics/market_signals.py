@@ -299,6 +299,7 @@ def _attach_rolling_and_cross_sectional_signals(frame: pl.DataFrame) -> pl.DataF
         .then(pl.col("_std_365"))
         .otherwise(pl.col("_std_252"))
     )
+    scaled_std = _SQRT_252 * raw_std
 
     raw_dd = (pl.col("_max_52w") - pl.col("_px_adj")) / pl.col("_max_52w")
 
@@ -311,8 +312,13 @@ def _attach_rolling_and_cross_sectional_signals(frame: pl.DataFrame) -> pl.DataF
         .otherwise(None)
         .cast(pl.Float64)
         .alias("excess_return_12m"),
-        pl.when(raw_std.is_not_null() & raw_std.is_finite() & (raw_std >= 0.0))
-        .then(_SQRT_252 * raw_std)
+        pl.when(
+            raw_std.is_not_null()
+            & raw_std.is_finite()
+            & (raw_std >= 0.0)
+            & scaled_std.is_finite()
+        )
+        .then(scaled_std)
         .otherwise(None)
         .cast(pl.Float64)
         .alias("idiosyncratic_volatility_1y"),
@@ -359,7 +365,7 @@ def compute_pit_market_signals_series(
 ) -> pl.DataFrame:
     """Compute strictly PIT-causal daily Shumway/Campbell market & VN liquidity signals.
 
-    Filters ``trade_date <= as_of`` when provided, deduplicates deterministically on
+    Filters ``trade_date <= as_of`` when provided, sorts deterministically on
     ``(issuer_id, trade_date)``, builds a self-contained causal daily market median index,
     and emits 5 ``Float64`` features (never ``NaN`` or ``±inf``).
     """
@@ -369,10 +375,9 @@ def compute_pit_market_signals_series(
     if prices.is_empty():
         return pl.DataFrame(schema=MARKET_SIGNALS_SERIES_SCHEMA)
 
-    deduped = prices.sort(["issuer_id", "trade_date"]).unique(
-        subset=["issuer_id", "trade_date"], keep="last", maintain_order=True
-    )
-    enriched = _compute_daily_returns_and_market_index(deduped)
+    # validate_market_prices already enforces unique (issuer_id, trade_date) keys.
+    sorted_prices = prices.sort(["issuer_id", "trade_date"], maintain_order=True)
+    enriched = _compute_daily_returns_and_market_index(sorted_prices)
     return _attach_rolling_and_cross_sectional_signals(enriched)
 
 
@@ -449,21 +454,27 @@ def compute_market_signals_coverage_by_exchange(
             "issuers table must contain 'issuer_id' and 'exchange' for exchange coverage reporting."
         )
 
+    exchange_col = "__mkt_sig_exchange_norm"
     issuer_ex = issuers.select(
         pl.col("issuer_id").cast(pl.String),
         pl.col("exchange")
         .cast(pl.String)
         .str.strip_chars()
         .str.to_uppercase()
-        .alias("_exchange_norm"),
+        .alias(exchange_col),
     ).unique(subset=["issuer_id"], keep="last", maintain_order=True)
-    joined = periods_with_signals.with_columns(
-        pl.col("issuer_id").cast(pl.String)
-    ).join(issuer_ex, on="issuer_id", how="left")
+    left = (
+        periods_with_signals.drop(exchange_col)
+        if exchange_col in periods_with_signals.columns
+        else periods_with_signals
+    )
+    joined = left.with_columns(pl.col("issuer_id").cast(pl.String)).join(
+        issuer_ex, on="issuer_id", how="left"
+    )
 
     def _summarize(sub: pl.DataFrame) -> dict[str, Any]:
         n_rows = int(sub.height)
-        n_issuers = int(sub["issuer_id"].n_unique()) if n_rows > 0 else 0
+        n_issuers = int(sub["issuer_id"].drop_nulls().n_unique()) if n_rows > 0 else 0
         coverage: dict[str, float] = {}
         for feat in MARKET_SIGNAL_FEATURES:
             if n_rows == 0 or feat not in sub.columns:
@@ -483,7 +494,7 @@ def compute_market_signals_coverage_by_exchange(
 
     result: dict[str, Any] = {}
     for ex in _EXCHANGE_ORDER:
-        result[ex] = _summarize(joined.filter(pl.col("_exchange_norm") == ex))
+        result[ex] = _summarize(joined.filter(pl.col(exchange_col) == ex))
     result["ALL"] = _summarize(joined)
     return result
 

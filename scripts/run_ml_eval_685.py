@@ -3629,6 +3629,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scored_as_of,
         benchmarks_as_of,
         px_for_merton,
+        scored_with_market_signals,
         scored_with_merton,
         q_all,
         q_exact,
