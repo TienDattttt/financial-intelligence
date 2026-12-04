@@ -202,6 +202,13 @@ def assert_safe_write_root(target: Path, forbidden_roots: Sequence[Path]) -> Pat
     return resolved
 
 
+def _assert_safe_publish_root(publish_root: Path) -> Path:
+    """Reject any publish or ML run-artifact root targeting frozen source archives."""
+    main_live = (DEFAULT_MAIN_REPO / "data" / "live_fhsc_universe").resolve()
+    main_golive = (DEFAULT_MAIN_REPO / "data" / "go_live_nfr_run").resolve()
+    return assert_safe_write_root(publish_root, (main_live, main_golive))
+
+
 def _align_onset_cohort(frame: pl.DataFrame) -> pl.DataFrame:
     """Align a labeled split to the onset evaluation cohort used by ``_prepare_eval_fold``."""
     aligned = frame
@@ -226,14 +233,9 @@ def persist_train_test_feature_drift_artifacts(
         train_df, test_df, features=features
     )
 
-    ml_runs_dir.mkdir(parents=True, exist_ok=True)
-    artifacts: tuple[tuple[str, dict[str, Any]], ...] = (
-        ("train_feature_deciles.json", train_deciles),
-        ("test_feature_deciles.json", test_deciles),
-        ("train_vs_test_23feat_psi.json", drift_summary),
-    )
-    for filename, payload in artifacts:
-        (ml_runs_dir / filename).write_text(
+    serialized: tuple[tuple[str, str], ...] = tuple(
+        (
+            filename,
             json.dumps(
                 payload,
                 sort_keys=True,
@@ -242,8 +244,16 @@ def persist_train_test_feature_drift_artifacts(
                 allow_nan=False,
             )
             + "\n",
-            encoding="utf-8",
         )
+        for filename, payload in (
+            ("train_feature_deciles.json", train_deciles),
+            ("test_feature_deciles.json", test_deciles),
+            ("train_vs_test_23feat_psi.json", drift_summary),
+        )
+    )
+    ml_runs_dir.mkdir(parents=True, exist_ok=True)
+    for filename, text in serialized:
+        (ml_runs_dir / filename).write_text(text, encoding="utf-8")
     return drift_summary
 
 
@@ -889,9 +899,7 @@ def publish_production_685_snapshot(
     n_bootstrap: int = 1000,
 ) -> dict[str, Any]:
     """Build full Layer 4A+4B marts & publish 685-issuer DuckLake snapshot (ARCH-06/ML-08)."""
-    main_live = (DEFAULT_MAIN_REPO / "data" / "live_fhsc_universe").resolve()
-    main_golive = (DEFAULT_MAIN_REPO / "data" / "go_live_nfr_run").resolve()
-    assert_safe_write_root(publish_root, (main_live, main_golive))
+    _assert_safe_publish_root(publish_root)
 
     qg1 = evaluate_quality_gate(
         facts,
@@ -1405,7 +1413,14 @@ def publish_production_685_snapshot(
             overlay_hbc.get("regulatory_markers", [])
         ),
         "served_hbc_overlay_model_markers": len(overlay_hbc.get("model_markers", [])),
-        "train_vs_test_23feat_psi": train_vs_test_23feat_psi,
+        "train_vs_test_23feat_psi": {
+            "mean_psi": train_vs_test_23feat_psi["mean_psi"],
+            "max_psi": train_vs_test_23feat_psi["max_psi"],
+            "features_above_0_10": list(
+                train_vs_test_23feat_psi["features_above_0_10"]
+            ),
+            "artifacts_dir": str(ml_runs_dir),
+        },
     }
 
 
@@ -2333,6 +2348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     as_of = date.fromisoformat(args.as_of)
     universe_dir = args.universe_dir.resolve()
     publish_root = args.publish_root.resolve()
+    _assert_safe_publish_root(publish_root)
     reg_path = args.regulatory_events_path.resolve()
     px_path = args.market_prices_path.resolve()
     report_path = args.report_path.resolve()
@@ -2644,7 +2660,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_id=run_id,
             n_bootstrap=args.n_bootstrap,
         )
-        train_vs_test_23feat_psi = publish_info["train_vs_test_23feat_psi"]
+        train_vs_test_23feat_psi = json.loads(
+            (ml_runs_dir / "train_vs_test_23feat_psi.json").read_text(encoding="utf-8")
+        )
     else:
         train_vs_test_23feat_psi = persist_train_test_feature_drift_artifacts(
             ml_runs_dir,

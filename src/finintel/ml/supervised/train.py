@@ -3042,9 +3042,9 @@ _DECILE_SPEC: tuple[tuple[str, float], ...] = tuple(
 
 def _validate_drift_features(features: Sequence[str]) -> tuple[str, ...]:
     """Validate a nonempty, unique sequence of feature column names."""
-    if isinstance(features, (str, bytes)):
+    if not isinstance(features, Sequence) or isinstance(features, (str, bytes)):
         raise ContractViolationError(
-            "features must be a sequence of column names, not a string."
+            "features must be a sequence of column names, not a string or non-sequence."
         )
     feature_tuple = tuple(features)
     if not feature_tuple:
@@ -3069,31 +3069,113 @@ def _extract_feature_float64(frame: pl.DataFrame, feature: str) -> NDArray[np.fl
     return np.asarray(series.cast(pl.Float64).to_numpy(), dtype=np.float64)
 
 
+def _safe_linear_quantiles(
+    sorted_vals: NDArray[np.float64],
+    probs: Sequence[float],
+) -> NDArray[np.float64]:
+    """Compute overflow-safe linear-interpolated quantiles on a sorted finite 1D array.
+
+    Evaluates ``lo_v * (1 - frac) + hi_v * frac`` clamped to ``[lo_v, hi_v]`` so extreme finite
+    values (e.g., ``[-1e308, 1e308]``) never overflow ``float64`` into ``inf``/``nan``, and
+    normalizes signed zero ``-0.0`` to ``+0.0``.
+    """
+    n = int(sorted_vals.size)
+    out = np.empty(len(probs), dtype=np.float64)
+    last_idx = n - 1
+    for i, prob in enumerate(probs):
+        pos = float(prob) * last_idx
+        lo = int(math.floor(pos))
+        hi = min(last_idx, lo + 1)
+        frac = pos - lo
+        lo_v = float(sorted_vals[lo])
+        hi_v = float(sorted_vals[hi])
+        if lo == hi or frac == 0.0 or lo_v == hi_v:
+            val = lo_v
+        else:
+            val = lo_v * (1.0 - frac) + hi_v * frac
+            if val < lo_v:
+                val = lo_v
+            elif val > hi_v:
+                val = hi_v
+        out[i] = 0.0 if val == 0.0 else val
+    return out
+
+
+def _psi_from_bin_counts(
+    ref_counts: NDArray[np.intp],
+    tgt_counts: NDArray[np.intp],
+    ref_total: int,
+    tgt_total: int,
+) -> float:
+    """Compute clipped/renormalized Population Stability Index from aligned bin counts."""
+    eps = 1e-4
+    ref_pct = np.clip(ref_counts / max(1, ref_total), eps, None)
+    tgt_pct = np.clip(tgt_counts / max(1, tgt_total), eps, None)
+    ref_pct = ref_pct / ref_pct.sum()
+    tgt_pct = tgt_pct / tgt_pct.sum()
+    psi = float(np.sum((tgt_pct - ref_pct) * np.log(tgt_pct / ref_pct)))
+    return 0.0 if psi == 0.0 else psi
+
+
 def _population_stability_index(
     ref_vals: NDArray[np.float64],
     tgt_vals: NDArray[np.float64],
     *,
     n_bins: int = 10,
 ) -> float | None:
-    """Compute Population Stability Index (PSI) with quantile bins learned strictly on reference."""
+    """Compute Population Stability Index (PSI) with bins learned strictly on reference.
+
+    Handles continuous, discrete/boolean (``2 <= unique_ref <= n_bins``), heavy point-mass
+    (``edges.size == 2``), and constant-reference distributions without silent ``0.0`` collapse.
+    """
     ref_fin = ref_vals[np.isfinite(ref_vals)]
     tgt_fin = tgt_vals[np.isfinite(tgt_vals)]
     if ref_fin.size < 10 or tgt_fin.size < 10:
         return None
-    quantiles = np.linspace(0.0, 1.0, n_bins + 1)
-    edges = np.unique(np.quantile(ref_fin, quantiles))
-    if edges.size < 3:
-        return 0.0
-    inner_edges = edges[1:-1]
+
+    ref_sorted = np.sort(ref_fin)
+    unique_ref = np.unique(ref_sorted)
+    ref_total = int(ref_fin.size)
+    tgt_total = int(tgt_fin.size)
+
+    # Case 1: constant reference — 0.0 only if target stays identical; else 2-bin support shift.
+    if unique_ref.size == 1:
+        const_val = float(unique_ref[0])
+        tgt_in = int(np.count_nonzero(tgt_fin == const_val))
+        tgt_out = tgt_total - tgt_in
+        if tgt_out == 0:
+            return 0.0
+        ref_counts = np.array([ref_total, 0], dtype=np.intp)
+        tgt_counts = np.array([tgt_in, tgt_out], dtype=np.intp)
+        return _psi_from_bin_counts(ref_counts, tgt_counts, ref_total, tgt_total)
+
+    # Case 2: discrete / boolean support (2 <= unique values <= n_bins) — overflow-safe midpoints.
+    if unique_ref.size <= n_bins:
+        mid = 0.5 * unique_ref[:-1] + 0.5 * unique_ref[1:]
+        mid = np.where(mid <= unique_ref[:-1], unique_ref[1:], mid)
+        inner_edges = np.unique(mid)
+    else:
+        # Case 3: continuous / high-cardinality reference — overflow-safe quantile edges.
+        quantiles = np.linspace(0.0, 1.0, n_bins + 1)
+        edges = np.unique(_safe_linear_quantiles(ref_sorted, quantiles.tolist()))
+        if edges.size >= 3:
+            inner_edges = edges[1:-1]
+        else:
+            # Heavy point mass (e.g., >90% zeros) collapsed interior quantiles onto endpoints:
+            # split cleanly between point mass and tail.
+            lo_mass = int(np.count_nonzero(ref_fin == edges[0]))
+            hi_mass = int(np.count_nonzero(ref_fin == edges[1]))
+            split_edge = (
+                float(np.nextafter(edges[0], np.inf))
+                if lo_mass >= hi_mass
+                else float(edges[1])
+            )
+            inner_edges = np.array([split_edge], dtype=np.float64)
+
     bins = np.concatenate([[-np.inf], inner_edges, [np.inf]])
     ref_counts, _ = np.histogram(ref_fin, bins=bins)
     tgt_counts, _ = np.histogram(tgt_fin, bins=bins)
-    eps = 1e-4
-    ref_pct = np.clip(ref_counts / max(1, ref_fin.size), eps, None)
-    tgt_pct = np.clip(tgt_counts / max(1, tgt_fin.size), eps, None)
-    ref_pct = ref_pct / ref_pct.sum()
-    tgt_pct = tgt_pct / tgt_pct.sum()
-    return float(np.sum((tgt_pct - ref_pct) * np.log(tgt_pct / ref_pct)))
+    return _psi_from_bin_counts(ref_counts, tgt_counts, ref_total, tgt_total)
 
 
 def compute_feature_deciles(
@@ -3120,7 +3202,7 @@ def compute_feature_deciles(
             float((total_rows - finite_count) / total_rows) if total_rows > 0 else None
         )
         if finite_count > 0:
-            q_vals = np.quantile(fin, quantile_points)
+            q_vals = _safe_linear_quantiles(np.sort(fin), quantile_points)
             deciles: dict[str, float | None] = {
                 label: float(val)
                 for (label, _), val in zip(_DECILE_SPEC, q_vals, strict=True)
@@ -3186,6 +3268,7 @@ def compute_train_test_feature_drift_summary(
 
     per_feature: dict[str, dict[str, float | int | None]] = {}
     finite_psis: list[float] = []
+    above_0_10: list[str] = []
     above_threshold: list[str] = []
 
     for feat in feature_list:
@@ -3197,6 +3280,8 @@ def compute_train_test_feature_drift_summary(
         )
         if psi_val is not None:
             finite_psis.append(psi_val)
+            if psi_val > PSI_MODERATE_DRIFT_THRESHOLD:
+                above_0_10.append(feat)
             if psi_val > threshold:
                 above_threshold.append(feat)
 
@@ -3233,7 +3318,8 @@ def compute_train_test_feature_drift_summary(
         "features": per_feature,
         "mean_psi": float(np.mean(finite_psis)) if finite_psis else None,
         "max_psi": float(np.max(finite_psis)) if finite_psis else None,
-        "features_above_0_10": sorted(above_threshold),
+        "features_above_0_10": sorted(above_0_10),
+        "features_above_threshold": sorted(above_threshold),
     }
 
 
