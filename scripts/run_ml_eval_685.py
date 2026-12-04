@@ -19,6 +19,7 @@ Executes:
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import importlib
 import json
@@ -27,6 +28,7 @@ import math
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -1006,6 +1008,50 @@ def _resolve_git_sha(repo_root: Path) -> str | None:
     return None
 
 
+CORE_EXTENSION_PORT_CATALOG_TABLES: frozenset[str] = frozenset(
+    {"regulatory_events", "market_prices"}
+)
+
+
+def _list_ducklake_main_tables(con: Any, catalog_alias: str) -> set[str]:
+    """List table names currently present in the DuckLake catalog's ``main`` schema."""
+    return {
+        str(r[0])
+        for r in con.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_catalog = ? AND table_schema = 'main'",
+            [catalog_alias],
+        ).fetchall()
+    }
+
+
+def _expected_extension_ports_after_publish(
+    pre_publish_tables: AbstractSet[str],
+) -> frozenset[str]:
+    """Return Extension Port tables that must survive ``publish_snapshot`` (B-03).
+
+    Always requires core ports (``regulatory_events``, ``market_prices``) plus any
+    optional V3 extension ports (e.g. bond/FX tables) already present pre-publish.
+    """
+    return frozenset(
+        (set(pre_publish_tables) & set(EXTENSION_PORT_CATALOG_TABLES))
+        | set(CORE_EXTENSION_PORT_CATALOG_TABLES)
+    )
+
+
+def _verify_preserved_extension_ports(
+    pre_publish_tables: AbstractSet[str],
+    post_publish_tables: AbstractSet[str],
+) -> None:
+    """Fail closed if any required or pre-existing Extension Port table was dropped."""
+    expected_ports = _expected_extension_ports_after_publish(pre_publish_tables)
+    missing_ports = sorted(expected_ports - set(post_publish_tables))
+    if missing_ports:
+        raise ContractViolationError(
+            f"Extension Port tables dropped during DuckLake publish: {missing_ports}"
+        )
+
+
 def publish_production_685_snapshot(
     *,
     facts: pl.DataFrame,
@@ -1334,6 +1380,28 @@ def publish_production_685_snapshot(
     )
     updated_quality_summary = run_blocking_publish_audits(bundle, run_id=run_id)
 
+    # Release intermediate dead frames before DuckDB builds latest_facts to keep
+    # peak memory bounded on 16 GB workstations (T3.6 Hotfix #2).
+    del (
+        market_prices_df,
+        periods,
+        ratios_calc,
+        ratios_rich,
+        icb_lookup,
+        classical_as_of,
+        eligible_quarters,
+        eligible_with_z,
+        eligible,
+        unsupervised_out,
+        supervised_out,
+        shap_out,
+        supervised_join,
+        classical_flagged,
+        diff,
+        bundle,
+    )
+    gc.collect()
+
     state_store = StateStore(data_root=publish_root)
     state_store.initialize()
     latest_facts = build_latest_facts_table(clean_facts, as_of=as_of)
@@ -1373,8 +1441,11 @@ def publish_production_685_snapshot(
                 f'CREATE OR REPLACE TABLE "{store.catalog_alias}"."market_prices" '
                 'AS SELECT * FROM "_port_px";'
             )
+            pre_publish_tables = _list_ducklake_main_tables(con, store.catalog_alias)
         finally:
             con.close()
+    del px_df
+    gc.collect()
 
     git_sha = _resolve_git_sha(WORKTREE_ROOT)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -1472,19 +1543,10 @@ def publish_production_685_snapshot(
     # Verify Extension Port tables survived DuckLake publish_snapshot (B-03)
     con_check = store._open_rw_connection()
     try:
-        dl_tables = {
-            str(r[0])
-            for r in con_check.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_catalog = ? AND table_schema = 'main'",
-                [store.catalog_alias],
-            ).fetchall()
-        }
-        missing_ports = sorted(EXTENSION_PORT_CATALOG_TABLES - dl_tables)
-        if missing_ports:
-            raise ContractViolationError(
-                f"Extension Port tables dropped during DuckLake publish: {missing_ports}"
-            )
+        post_publish_tables = _list_ducklake_main_tables(
+            con_check, store.catalog_alias
+        )
+        _verify_preserved_extension_ports(pre_publish_tables, post_publish_tables)
         reg_dl_count = int(
             con_check.execute(
                 f'SELECT COUNT(*) FROM "{store.catalog_alias}"."regulatory_events"'
@@ -3451,9 +3513,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         benchmarks_as_of=benchmarks_as_of,
     )
 
+    facts_raw_rows = int(raw_facts.height)
+    qg1_clean_facts = int(qg1.clean_facts.height)
+    qg1_critical_issuers = int(qg1.critical_issuers)
+    qg1_critical_ratio = float(qg1.critical_issuer_ratio)
+    global_feature_importance = export_global_feature_importance(
+        prod_tr_ex, _align_onset_cohort(prod_splits_ex["test"])
+    )
+
+    # Free dead Polars frames & intermediate models no longer needed before publish
+    # so DuckDB :memory: inside publish_production_685_snapshot stays well within RAM.
+    del (
+        base_facts,
+        raw_facts,
+        qg1,
+        periods,
+        ratios_calc,
+        scored_as_of,
+        benchmarks_as_of,
+        px_for_merton,
+        scored_with_merton,
+        q_all,
+        q_exact,
+        prod_splits_exp,
+        prod_tr_exp,
+        prod_tr_ex,
+    )
+
     ml_runs_dir = publish_root / "metadata" / "ml_runs" / run_id
     publish_info: dict[str, Any] | None = None
     if not args.skip_publish:
+        del prod_splits_ex
+        gc.collect()
         logger.info(
             "Publishing 685-issuer production DuckLake snapshot to %s...", publish_root
         )
@@ -3477,6 +3568,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _align_onset_cohort(prod_splits_ex["test"]),
             features=SECTOR_ADJUSTED_FEATURES,
         )
+        del prod_splits_ex
+        gc.collect()
         logger.info(
             "Persisted 23-feature train-vs-test PSI & decile artifacts to %s (--skip-publish; mean_psi=%s, max_psi=%s, >%.2f=%d)",
             ml_runs_dir,
@@ -3510,9 +3603,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "exact": select_champion_model(wf_exact),
         "expanded": select_champion_model(wf_expanded),
     }
-    global_feature_importance = export_global_feature_importance(
-        prod_tr_ex, _align_onset_cohort(prod_splits_ex["test"])
-    )
     prior_shift_calibration_diagnostics: dict[str, Any] = {
         "exact": wf_exact.get("pooled_prior_shift_calibration_diagnostics"),
         "expanded": wf_expanded.get("pooled_prior_shift_calibration_diagnostics"),
@@ -3526,11 +3616,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "as_of": as_of.isoformat(),
         "issuers_count": int(issuers.height),
         "exchange_counts": exchange_counts,
-        "facts_raw_rows": int(raw_facts.height),
+        "facts_raw_rows": facts_raw_rows,
         "stub_harmonized_rows": stub_rows,
-        "qg1_clean_facts": int(qg1.clean_facts.height),
-        "qg1_critical_issuers": int(qg1.critical_issuers),
-        "qg1_critical_ratio": float(qg1.critical_issuer_ratio),
+        "qg1_clean_facts": qg1_clean_facts,
+        "qg1_critical_issuers": qg1_critical_issuers,
+        "qg1_critical_ratio": qg1_critical_ratio,
         "reg_events_count": int(reg_events.height),
         "reg_positive_issuers": int(reg_events["issuer_id"].n_unique()),
         "reg_provenance_complete": reg_provenance_complete,
