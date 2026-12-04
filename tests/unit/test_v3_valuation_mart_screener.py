@@ -829,7 +829,7 @@ def test_v3_dictionary_and_lineage_include_ocf_to_total_liabilities(
         r_dict = client.get("/api/v2/meta/dictionary")
         assert r_dict.status_code == 200
         ratios_meta = r_dict.json()["ratios"]
-        assert len(ratios_meta) == 39
+        assert len(ratios_meta) == 40
         ocf_entry = next(
             (r for r in ratios_meta if r["ratio_name"] == "ocf_to_total_liabilities"),
             None,

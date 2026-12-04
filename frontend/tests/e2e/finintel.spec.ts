@@ -620,9 +620,9 @@ test.describe("FinIntel V2 Frontend Real-API E2E", () => {
       for (const pattern of FORBIDDEN_TECHNICAL_LEAKS) {
         expect(pattern.test(bodyText)).toBe(false);
       }
-      // Verify Dictionary tab still renders real 39 ratios & 10 red flags
+      // Verify Dictionary tab still renders real 40 ratios & 10 red flags
       await page.getByRole("tab", { name: "Từ điển chỉ số & Cờ đỏ" }).click();
-      await expect(page.getByText(/39 tỷ số tài chính chuẩn hóa/i)).toBeVisible();
+      await expect(page.getByText(/40 tỷ số tài chính chuẩn hóa/i)).toBeVisible();
       await expect(page.getByText(/10 quy tắc phát hiện bất thường kế toán/i)).toBeVisible();
     }
   });

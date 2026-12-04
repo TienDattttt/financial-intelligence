@@ -5090,7 +5090,37 @@ def test_compute_calibration_ece_rejects_out_of_domain_inputs() -> None:
     with pytest.raises(ContractViolationError, match="n_bins"):
         compute_calibration_ece(valid_y, valid_p, n_bins=-2)
 
-    # Non-finite prob entries continue to drop cleanly with positional y alignment.
+    # C3: +/-inf in prob, non-finite y masked by prob=NaN, nested mixed-bool / non-1D / 0-D inputs
+    for bad_inf_p in (
+        np.array([np.inf, 0.2, 0.8], dtype=np.float64),
+        np.array([-np.inf, 0.2, 0.8], dtype=np.float64),
+    ):
+        with pytest.raises(ContractViolationError):
+            compute_calibration_ece(np.array([1, 0, 1], dtype=np.int8), bad_inf_p)
+    for bad_nonfinite_y in (
+        np.array([np.nan, 0.0, 1.0], dtype=np.float64),
+        np.array([np.inf, 0.0, 1.0], dtype=np.float64),
+    ):
+        with pytest.raises(ContractViolationError):
+            compute_calibration_ece(
+                bad_nonfinite_y, np.array([np.nan, 0.2, 0.8], dtype=np.float64)
+            )
+    nested_bool_y: Any = [[True, 0]]
+    nested_bool_p: Any = [[True, 0.5]]
+    scalar_y: Any = 1
+    scalar_p: Any = 0.5
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(nested_bool_y, valid_p)
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(valid_y, nested_bool_p)
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(
+            np.array([[0, 1]], dtype=np.int8), np.array([[0.2, 0.8]], dtype=np.float64)
+        )
+    with pytest.raises(ContractViolationError):
+        compute_calibration_ece(scalar_y, scalar_p)
+
+    # NaN prob entries continue to drop cleanly with positional y alignment.
     res_nan = compute_calibration_ece(
         np.array([1, 0, 1], dtype=np.int8),
         np.array([np.nan, 0.2, 0.8], dtype=np.float64),
@@ -5104,6 +5134,8 @@ def test_evaluate_distress_models_n_bootstrap_zero_skips_bootstrap_preserving_me
     None
 ):
     """Action 3 (T3.2-D7): n_bootstrap=0 skips cluster bootstrap cleanly and preserves point metrics."""
+    from typing import Any
+
     from finintel.ml.supervised.train import (
         cluster_bootstrap_metrics,
         evaluate_distress_models,
@@ -5133,15 +5165,26 @@ def test_evaluate_distress_models_n_bootstrap_zero_skips_bootstrap_preserving_me
     }
 
     # Direct cluster_bootstrap_metrics(..., n_bootstrap=0) handles 0 draws cleanly.
+    sample_y = np.array([0, 1, 0, 1], dtype=np.int8)
+    sample_s = np.array([0.1, 0.9, 0.2, 0.8], dtype=np.float64)
+    sample_iss = np.array(["AAA", "BBB", "CCC", "DDD"])
     direct_zero = cluster_bootstrap_metrics(
-        np.array([0, 1, 0, 1], dtype=np.int8),
-        np.array([0.1, 0.9, 0.2, 0.8], dtype=np.float64),
-        np.array(["AAA", "BBB", "CCC", "DDD"]),
+        sample_y,
+        sample_s,
+        sample_iss,
         n_bootstrap=0,
     )
     assert direct_zero["n_bootstrap_valid"] == 0
     assert all(v is None for v in direct_zero["ci95"].values())
     assert direct_zero["point"]["roc_auc"] == pytest.approx(1.0)
+
+    # C2: negative, bool, and non-integer n_bootstrap fail closed with ContractViolationError.
+    invalid_bootstraps: tuple[Any, ...] = (-1, True, False, 2.5)
+    for bad_n in invalid_bootstraps:
+        with pytest.raises(ContractViolationError, match="n_bootstrap"):
+            evaluate_distress_models(trained, test_fold, n_bootstrap=bad_n)
+        with pytest.raises(ContractViolationError, match="n_bootstrap"):
+            cluster_bootstrap_metrics(sample_y, sample_s, sample_iss, n_bootstrap=bad_n)
 
 
 def test_walk_forward_card_and_dto_preserve_f2_ci95_and_per_event_type_recall() -> None:
