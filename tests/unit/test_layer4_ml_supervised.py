@@ -224,10 +224,29 @@ def test_ablation_feature_sets_all_have_monotone_definitions() -> None:
     # The Beaver branch's new ratio is its defining addition.
     assert "ocf_to_total_debt" in BEAVER_INSOLVENCY_ABLATION_FEATURES
     assert "ocf_to_total_debt" not in SECTOR_ADJUSTED_FEATURES
-    # The Shumway market branch is the already-evaluated Merton hybrid set
-    # (same three market variables); the eval script reuses its result
-    # instead of re-running the identical evaluation.
-    assert SHUMWAY_MARKET_ABLATION_FEATURES == MERTON_ABLATION_FEATURES
+    # T5.1: Shumway/Campbell market branch expands the Merton hybrid set (26)
+    # with the 5 PIT market & VN liquidity signals (31 features total), while
+    # keeping BASE_FEATURES / SECTOR_ADJUSTED_FEATURES untouched at 23.
+    from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
+
+    assert SHUMWAY_MARKET_ABLATION_FEATURES == (
+        *MERTON_ABLATION_FEATURES,
+        *MARKET_SIGNAL_FEATURES,
+    )
+    assert len(SHUMWAY_MARKET_ABLATION_FEATURES) == 31
+    assert len(SECTOR_ADJUSTED_FEATURES) == 23
+    shumway_cmap = dict(
+        zip(
+            SHUMWAY_MARKET_ABLATION_FEATURES,
+            _constraints(SHUMWAY_MARKET_ABLATION_FEATURES),
+            strict=True,
+        )
+    )
+    assert shumway_cmap["excess_return_12m"] == -1
+    assert shumway_cmap["idiosyncratic_volatility_1y"] == 1
+    assert shumway_cmap["drawdown_from_52w_high"] == 1
+    assert shumway_cmap["zero_volume_day_ratio_6m"] == 1
+    assert shumway_cmap["relative_market_cap_pct"] == 0
     # The parsimonious core is a strict subset of the 23-feature base.
     assert set(PARSIMONIOUS_VN_CORE_FEATURES) < set(SECTOR_ADJUSTED_FEATURES)
     assert len(PARSIMONIOUS_VN_CORE_FEATURES) < len(SECTOR_ADJUSTED_FEATURES)

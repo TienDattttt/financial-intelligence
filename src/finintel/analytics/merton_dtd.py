@@ -140,13 +140,13 @@ def _prepare_wide_debt_disclosures(
             if c in sub.columns
         ]
         latest = sub.sort(s_cols).unique(
-            subset=[*bk, "_disc", "metric_id"], keep="last"
+            subset=[*bk, "_disc", "metric_id"], keep="last", maintain_order=True
         )
         aggs = [
             val_f.filter(pl.col("metric_id") == m).last().alias(m) for m in _BS_METRICS
         ]
         wide = (
-            latest.group_by([*bk, "_disc"])
+            latest.group_by([*bk, "_disc"], maintain_order=True)
             .agg(*aggs)
             .rename({"_disc": "disclosure_available_at"})
         )
@@ -224,7 +224,11 @@ def _prepare_wide_debt_disclosures(
             est_sh.cast(pl.Float64).alias("_est_shares_bctc"),
         )
         .sort(["issuer_id", "disclosure_available_at", "period_end_date"])
-        .unique(subset=["issuer_id", "disclosure_available_at"], keep="last")
+        .unique(
+            subset=["issuer_id", "disclosure_available_at"],
+            keep="last",
+            maintain_order=True,
+        )
     )
 
 
@@ -351,7 +355,11 @@ def compute_merton_dtd_series(
         .rename({"trade_date": "effective_trade_date"})
         .select(*s1_schema)
         .sort(s1_sort)
-        .unique(subset=["issuer_id", "effective_trade_date"], keep="last")
+        .unique(
+            subset=["issuer_id", "effective_trade_date"],
+            keep="last",
+            maintain_order=True,
+        )
         .sort(["issuer_id", "effective_trade_date"])
         .filter(
             pl.col("period_end_date")

@@ -40,6 +40,11 @@ import shap  # type: ignore[import-untyped]
 from finintel.analytics.comparisons import benchmark_ratios
 from finintel.analytics.dupont import add_dupont
 from finintel.analytics.intermediates import prepare_periods
+from finintel.analytics.market_signals import (
+    MARKET_SIGNAL_FEATURES,
+    attach_pit_market_signals,
+    compute_market_signals_coverage_by_exchange,
+)
 from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.analytics.red_flags import detect_red_flags
@@ -2674,6 +2679,40 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 f"{pr_str} | {d_str} | {gate} |"
             )
 
+    mkt_cov = summary.get("market_signals_coverage_by_exchange")
+    if isinstance(mkt_cov, Mapping) and mkt_cov:
+        cov_rows: list[str] = []
+        for ex_key in ("HOSE", "HNX", "UPCOM", "ALL"):
+            ex_entry = mkt_cov.get(ex_key)
+            if not isinstance(ex_entry, Mapping):
+                continue
+            cov_map = ex_entry.get("coverage")
+            cov_dict = cov_map if isinstance(cov_map, Mapping) else {}
+            ex_rows_f = _finite_float(ex_entry.get("rows"))
+            ex_issuers_f = _finite_float(ex_entry.get("issuers"))
+            rows_str = f"{int(ex_rows_f):,}" if ex_rows_f is not None else "—"
+            iss_str = f"{int(ex_issuers_f):,}" if ex_issuers_f is not None else "—"
+            cov_cells = " | ".join(
+                _fmt_pct(cov_dict.get(feat), 1) for feat in MARKET_SIGNAL_FEATURES
+            )
+            ex_lbl = f"**`{ex_key}`**" if ex_key == "ALL" else f"`{ex_key}`"
+            cov_rows.append(
+                f"| {ex_lbl} | {rows_str} | {iss_str} | {cov_cells} |"
+            )
+        if cov_rows:
+            feat_hdrs = " | ".join(f"`{feat}`" for feat in MARKET_SIGNAL_FEATURES)
+            feat_align = " | ".join("---:" for _ in MARKET_SIGNAL_FEATURES)
+            lines.extend(
+                [
+                    "",
+                    "### 9.1. PIT Market & VN Liquidity Signal Coverage by Exchange (`HOSE / HNX / UPCOM`)",
+                    "",
+                    f"| Exchange | Rows | Issuers | {feat_hdrs} |",
+                    f"|---|---:|---:|{feat_align}|",
+                    *cov_rows,
+                ]
+            )
+
     # --- V1/V1.5 Diagnostics Sections (Action 4 / WB-02) ---
     # 10. Champion Model Selection & Paired OOS Comparisons
     sel_decisions = summary.get("model_selection_decision")
@@ -3045,11 +3084,28 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
     if isinstance(wf_merton, Mapping):
         skip_sources.append(("Merton Ablation (`EXACT`)", wf_merton))
     if isinstance(wf_t25, Mapping):
+        merton_feats_raw = (
+            wf_merton.get("features") if isinstance(wf_merton, Mapping) else None
+        )
+        merton_feats_tuple = (
+            tuple(merton_feats_raw)
+            if isinstance(merton_feats_raw, Sequence)
+            and not isinstance(merton_feats_raw, (str, bytes))
+            else MERTON_ABLATION_FEATURES
+        )
         for lbl, br in wf_t25.items():
-            if lbl == "shumway_market" and isinstance(wf_merton, Mapping):
+            if not isinstance(br, Mapping):
                 continue
-            if isinstance(br, Mapping):
-                skip_sources.append((f"T2.5 {_md_code_cell(lbl)}", br))
+            if lbl == "shumway_market" and isinstance(wf_merton, Mapping):
+                br_feats_raw = br.get("features")
+                is_legacy_merton_copy = br_feats_raw is None or (
+                    isinstance(br_feats_raw, Sequence)
+                    and not isinstance(br_feats_raw, (str, bytes))
+                    and tuple(br_feats_raw) == merton_feats_tuple
+                )
+                if is_legacy_merton_copy:
+                    continue
+            skip_sources.append((f"T2.5 {_md_code_cell(lbl)}", br))
     for arm_lbl, wf_obj in skip_sources:
         reasons_map = wf_obj.get("skipped_year_reasons")
         if isinstance(reasons_map, Mapping) and reasons_map:
@@ -3350,8 +3406,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     logger.info("Running Merton DTD Hybrid Ablation Walk-Forward 2021..2025...")
     px_for_merton = validate_market_prices(pl.read_parquet(px_path))
-    scored_with_merton = attach_merton_dtd_to_periods(
+    scored_with_market_signals = attach_pit_market_signals(
         scored_as_of,
+        px_for_merton,
+        as_of=as_of,
+    )
+    market_signals_coverage_by_exchange = compute_market_signals_coverage_by_exchange(
+        scored_with_market_signals.filter(
+            (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "QUARTER")
+        ),
+        issuers,
+    )
+    scored_with_merton = attach_merton_dtd_to_periods(
+        scored_with_market_signals,
         px_for_merton,
         financial_facts=qg1.clean_facts,
         as_of=as_of,
@@ -3373,23 +3441,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         precomputed_as_of_scored=scored_with_merton,
         strict_years=False,
         market_prices=px_for_merton,
-        # T2.5: pooled OOS scores are the pairing input for this branch's
-        # ΔPR-AUC vs the base run (it is the Shumway market branch).
         return_pooled_scores=True,
     )
     _assert_required_wf_years(wf_merton, REQUIRED_EXACT_WF_YEARS, label="wf_merton")
 
-    # T2.5: pre-registered ablation branches (PLAN_03) + the CONTROL
-    # re-check is_filed_late branch. Each branch runs the identical strict
-    # EXACT_FILING expanding Walk-Forward (2021–2025) on its feature list
-    # and is stored in full in eval_summary_685.json — no more "comment
-    # says fail but there are no numbers". The Shumway market branch is
-    # the MERTON_ABLATION_FEATURES set, already evaluated above: its
-    # result is reused (shallow copy) instead of re-running the identical
-    # evaluation. Every branch then gets its paired ΔPR-AUC (XGBoost) vs
-    # the base 23-feature run; the PLAN_03 gate is that CI excluding 0.
+    # T2.5 / T5.1: pre-registered ablation branches (PLAN_03 + PLAN_05) + the
+    # CONTROL re-check is_filed_late branch. Each branch runs the identical
+    # strict EXACT_FILING expanding Walk-Forward (2021–2025) on its feature
+    # list and is stored in full in eval_summary_685.json. Under T5.1, the
+    # Shumway market branch runs its own 31-feature evaluation
+    # (MERTON_ABLATION_FEATURES + 5 PIT market/VN liquidity signals).
     logger.info(
-        "Running T2.5 ablation branches (Beaver / Delta-4Q / Parsimonious-VN-Core / is_filed_late) Walk-Forward 2021..2025..."
+        "Running T2.5/T5.1 ablation branches (Beaver / Delta-4Q / Parsimonious-VN-Core / is_filed_late / Shumway-31) Walk-Forward 2021..2025..."
     )
     wf_t25_ablations: dict[str, dict[str, Any]] = {}
     for branch_label, branch_features in (
@@ -3421,7 +3484,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             REQUIRED_EXACT_WF_YEARS,
             label=f"wf_t25_ablations[{branch_label}]",
         )
-    wf_t25_ablations["shumway_market"] = dict(wf_merton)
+    wf_t25_ablations["shumway_market"] = run_expanding_walk_forward_evaluation(
+        qg1.clean_facts,
+        issuers,
+        as_of=as_of,
+        test_years=WALK_FORWARD_YEARS,
+        features=SHUMWAY_MARKET_ABLATION_FEATURES,
+        require_exact_filing=True,
+        statement_scope="CONSOLIDATED",
+        taxonomy_version="VAS_TT200_2014",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=reg_events,
+        min_unique_positive_issuers=3,
+        n_bootstrap=args.n_bootstrap,
+        seed=42,
+        precomputed_as_of_scored=scored_with_merton,
+        strict_years=False,
+        market_prices=px_for_merton,
+        return_pooled_scores=True,
+    )
+    _assert_required_wf_years(
+        wf_t25_ablations["shumway_market"],
+        REQUIRED_EXACT_WF_YEARS,
+        label="wf_t25_ablations[shumway_market]",
+    )
     for branch_label, branch_wf in wf_t25_ablations.items():
         branch_wf["branch"] = branch_label
         branch_wf["features"] = list(
@@ -3642,8 +3728,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "walk_forward_expanded_delay37": wf_expanded_delay37,
         "walk_forward_mode_a": wf_mode_a,
         "walk_forward_merton_ablation": wf_merton,
-        # T2.5: full per-branch WF results + paired ΔPR-AUC vs the base run.
+        # T2.5 / T5.1: full per-branch WF results + paired ΔPR-AUC vs the base run.
         "walk_forward_t25_ablations": wf_t25_ablations,
+        "market_signals_coverage_by_exchange": market_signals_coverage_by_exchange,
         "model_selection_decision": model_selection_decision,
         "global_feature_importance": global_feature_importance,
         "prior_shift_calibration_diagnostics": prior_shift_calibration_diagnostics,
