@@ -2347,9 +2347,40 @@ def test_extension_ports_preservation_fresh_and_existing_catalogs() -> None:
     finally:
         con.close()
 
+    # 6. Case-insensitive matching (DuckDB information_schema preserves creation case).
+    mixed_pre = {"Regulatory_Events", "Market_Prices", "Corporate_Bond_Signals"}
+    assert eval_mod._expected_extension_ports_after_publish(mixed_pre) == frozenset(
+        {"regulatory_events", "market_prices", "corporate_bond_signals"}
+    )
+    eval_mod._verify_preserved_extension_ports(
+        mixed_pre,
+        {"REGULATORY_EVENTS", "market_prices", "Corporate_Bond_Signals"},
+    )
+    with pytest.raises(ContractViolationError, match="corporate_bond_signals"):
+        eval_mod._verify_preserved_extension_ports(
+            mixed_pre,
+            {"Regulatory_Events", "Market_Prices"},
+        )
+
+    con_mc = duckdb.connect(":memory:")
+    try:
+        con_mc.execute("CREATE TABLE Regulatory_Events (id INTEGER);")
+        con_mc.execute("CREATE TABLE Market_Prices (id INTEGER);")
+        con_mc.execute("CREATE TABLE Corporate_Bond_Signals (id INTEGER);")
+        mc_pre = eval_mod._list_ducklake_main_tables(con_mc, "memory")
+        assert mc_pre == mixed_pre
+        eval_mod._verify_preserved_extension_ports(mc_pre, mc_pre)
+
+        con_mc.execute("DROP TABLE Corporate_Bond_Signals;")
+        mc_post = eval_mod._list_ducklake_main_tables(con_mc, "memory")
+        with pytest.raises(ContractViolationError, match="corporate_bond_signals"):
+            eval_mod._verify_preserved_extension_ports(mc_pre, mc_post)
+    finally:
+        con_mc.close()
+
 
 def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
-    """T3.6 Hotfix #2: verify publish helper wiring & dead-frame gc.collect() hygiene."""
+    """T3.6 Hotfix #2: verify atomic B-03 lock wiring, no `_` frame leak & per-branch del/gc hygiene."""
     import ast
     import inspect
     import textwrap
@@ -2385,30 +2416,65 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
             and call.func.attr == "collect"
         ]
 
-    def _deleted_names_in_range(
-        node: ast.AST, *, after_line: int, before_line: int
-    ) -> dict[str, int]:
-        deleted: dict[str, int] = {}
-        for stmt in ast.walk(node):
-            if isinstance(stmt, ast.Delete) and after_line < stmt.lineno < before_line:
-                for target in stmt.targets:
-                    for sub in ast.walk(target):
-                        if isinstance(sub, ast.Name):
-                            deleted[sub.id] = stmt.lineno
+    def _assert_per_path_last_load_before_delete(
+        stmts: Sequence[ast.stmt],
+    ) -> dict[str, tuple[int, int]]:
+        """Assert every deleted name on this path has strictly last_Load < Delete and no double-delete."""
+        deleted: dict[str, tuple[int, int]] = {}
+        max_load: dict[str, int] = {}
+        for top_stmt in stmts:
+            for node in ast.walk(top_stmt):
+                if isinstance(node, ast.Delete):
+                    del_start = node.lineno
+                    del_end = node.end_lineno if node.end_lineno is not None else del_start
+                    for target in node.targets:
+                        for sub in ast.walk(target):
+                            if isinstance(sub, ast.Name):
+                                assert sub.id not in deleted, (
+                                    f"Duplicate del for {sub.id!r} on execution path"
+                                )
+                                deleted[sub.id] = (del_start, del_end)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    prev = max_load.get(node.id, -1)
+                    if node.lineno > prev:
+                        max_load[node.id] = node.lineno
+        for name, (del_start, _del_end) in deleted.items():
+            assert name in max_load, f"Deleted variable {name!r} was never loaded"
+            assert max_load[name] < del_start, (
+                f"Variable {name!r} loaded at line {max_load[name]} >= del at line {del_start}"
+            )
         return deleted
 
-    def _loaded_names_after(node: ast.AST, *, after_line: int) -> set[str]:
-        return {
-            sub.id
-            for sub in ast.walk(node)
-            if isinstance(sub, ast.Name)
-            and isinstance(sub.ctx, ast.Load)
-            and sub.lineno > after_line
-        }
+    def _assert_no_underscore_unpack(tree: ast.AST, callee_name: str) -> None:
+        """Verify assignments calling `callee_name` never bind discarded DataFrames to local `_`."""
+        matching: list[ast.Assign] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _find_name_calls(node.value, callee_name):
+                matching.append(node)
+                for target in node.targets:
+                    bound_names = {
+                        sub.id for sub in ast.walk(target) if isinstance(sub, ast.Name)
+                    }
+                    assert "_" not in bound_names, (
+                        f"{callee_name} unpacked into local `_` at line {node.lineno}"
+                    )
+        assert len(matching) >= 1, f"Expected assignment calling {callee_name}"
+
+    def _assigned_name_for_call(tree: ast.AST, target_call: ast.Call) -> str | None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and target_call in list(ast.walk(node.value)):
+                if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                    return node.targets[0].id
+        return None
 
     # --- 1. publish_production_685_snapshot ---
     pub_src = inspect.getsource(eval_mod.publish_production_685_snapshot)
     pub_ast = ast.parse(textwrap.dedent(pub_src))
+    pub_func = pub_ast.body[0]
+    assert isinstance(pub_func, ast.FunctionDef)
+
+    # F1: compute_shap_explanations_float32_safe must NOT unpack dead frame into local `_`.
+    _assert_no_underscore_unpack(pub_ast, "compute_shap_explanations_float32_safe")
 
     # Must NOT subtract raw EXTENSION_PORT_CATALOG_TABLES - ... inside publish function.
     raw_sub = [
@@ -2422,17 +2488,85 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
     assert raw_sub == []
     assert "EXTENSION_PORT_CATALOG_TABLES - dl_tables" not in pub_src
 
-    publish_snap_calls = _find_attr_calls(pub_ast, "publish_snapshot")
+    # F2: ONE atomic pipeline_write_lock inside the try/FAILED block wrapping:
+    #     port writes + pre_publish_tables -> del px_df; gc.collect() -> publish_snapshot
+    #     -> _open_ro_connection + post_publish_tables + _verify_preserved_extension_ports,
+    #     ALL BEFORE finish_run(run_id, "SUCCEEDED", ...).
+    lock_withs = [
+        node
+        for node in ast.walk(pub_ast)
+        if isinstance(node, ast.With)
+        and any(
+            isinstance(item.context_expr, ast.Call)
+            and isinstance(item.context_expr.func, ast.Name)
+            and item.context_expr.func.id == "pipeline_write_lock"
+            for item in node.items
+        )
+    ]
+    assert len(lock_withs) == 1
+    lock_with = lock_withs[0]
+
+    publish_snap_calls = _find_attr_calls(lock_with, "publish_snapshot")
     assert len(publish_snap_calls) == 1
     pub_snap_line = publish_snap_calls[0].lineno
 
-    list_table_calls = _find_name_calls(pub_ast, "_list_ducklake_main_tables")
-    assert any(c.lineno < pub_snap_line for c in list_table_calls)
-    assert any(c.lineno > pub_snap_line for c in list_table_calls)
+    list_table_calls = _find_name_calls(lock_with, "_list_ducklake_main_tables")
+    pre_list_calls = [c for c in list_table_calls if c.lineno < pub_snap_line]
+    post_list_calls = [c for c in list_table_calls if c.lineno > pub_snap_line]
+    assert len(pre_list_calls) == 1
+    assert len(post_list_calls) == 1
+    assert _assigned_name_for_call(lock_with, pre_list_calls[0]) == "pre_publish_tables"
+    assert _assigned_name_for_call(lock_with, post_list_calls[0]) == "post_publish_tables"
 
-    verify_calls = _find_name_calls(pub_ast, "_verify_preserved_extension_ports")
+    # F3: read-only post-publish connection inside lock_with after publish_snapshot.
+    ro_conn_calls = [
+        c for c in _find_attr_calls(lock_with, "_open_ro_connection") if c.lineno > pub_snap_line
+    ]
+    assert len(ro_conn_calls) == 1
+
+    # F4b: exact argument order _verify_preserved_extension_ports(pre_publish_tables, post_publish_tables).
+    verify_calls = _find_name_calls(lock_with, "_verify_preserved_extension_ports")
     assert len(verify_calls) == 1
-    assert verify_calls[0].lineno > pub_snap_line
+    verify_call = verify_calls[0]
+    assert verify_call.lineno > pub_snap_line
+    if verify_call.args:
+        assert len(verify_call.args) == 2
+        assert ast.unparse(verify_call.args[0]) == "pre_publish_tables"
+        assert ast.unparse(verify_call.args[1]) == "post_publish_tables"
+    else:
+        kw_map = {kw.arg: ast.unparse(kw.value) for kw in verify_call.keywords}
+        assert kw_map == {
+            "pre_publish_tables": "pre_publish_tables",
+            "post_publish_tables": "post_publish_tables",
+        }
+
+    # F2 + F4d: B-03 verification runs inside try/FAILED block strictly BEFORE finish_run("SUCCEEDED").
+    finish_calls = _find_attr_calls(pub_ast, "finish_run")
+    succeeded_calls = [
+        c
+        for c in finish_calls
+        if any(
+            isinstance(arg, ast.Constant) and arg.value == "SUCCEEDED" for arg in c.args
+        )
+    ]
+    assert len(succeeded_calls) == 1
+    assert verify_call.lineno < succeeded_calls[0].lineno
+    enclosing_tries = [
+        node
+        for node in ast.walk(pub_ast)
+        if isinstance(node, ast.Try)
+        and lock_with in list(ast.walk(ast.Module(body=node.body, type_ignores=[])))
+        and any(
+            any(isinstance(a, ast.Constant) and a.value == "FAILED" for a in fc.args)
+            for handler in node.handlers
+            for fc in _find_attr_calls(handler, "finish_run")
+        )
+    ]
+    assert len(enclosing_tries) == 1
+
+    # F4a: Per-path last_Load < Delete for ALL deleted variables in publish_production_685_snapshot
+    #      (all 16 pre-latest_facts frames + px_df before publish_snapshot).
+    pub_all_deleted = _assert_per_path_last_load_before_delete(pub_func.body)
 
     audit_calls = _find_name_calls(pub_ast, "run_blocking_publish_audits")
     latest_calls = _find_name_calls(pub_ast, "build_latest_facts_table")
@@ -2455,19 +2589,29 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
         "classical_flagged",
         "bundle",
     }
-    pub_deleted = _deleted_names_in_range(
-        pub_ast, after_line=audit_line, before_line=latest_line
-    )
-    assert required_pub_freed <= set(pub_deleted)
-    max_pub_del_line = max(pub_deleted[name] for name in required_pub_freed)
+    assert required_pub_freed <= set(pub_all_deleted)
+    for name in required_pub_freed:
+        del_start, _del_end = pub_all_deleted[name]
+        assert audit_line < del_start < latest_line
+    max_pub_del_end = max(pub_all_deleted[name][1] for name in required_pub_freed)
     pub_gc_lines = [c.lineno for c in _find_gc_collect_calls(pub_ast)]
-    assert any(max_pub_del_line <= line < latest_line for line in pub_gc_lines)
-    # None of the freed dead frames may be loaded after build_latest_facts_table.
-    assert (set(pub_deleted) & _loaded_names_after(pub_ast, after_line=latest_line)) == set()
+    assert any(max_pub_del_end < line < latest_line for line in pub_gc_lines)
+
+    # px_df must be deleted + gc.collect() inside lock_with before publish_snapshot.
+    assert "px_df" in pub_all_deleted
+    px_del_start, px_del_end = pub_all_deleted["px_df"]
+    assert lock_with.lineno < px_del_start < pub_snap_line
+    lock_gc_lines = [c.lineno for c in _find_gc_collect_calls(lock_with)]
+    assert any(px_del_end < line < pub_snap_line for line in lock_gc_lines)
 
     # --- 2. main() ---
     main_src = inspect.getsource(eval_mod.main)
     main_ast = ast.parse(textwrap.dedent(main_src))
+    main_func = main_ast.body[0]
+    assert isinstance(main_func, ast.FunctionDef)
+
+    # F1: harmonize_stub_fiscal_year_start_dates must NOT unpack 689 MB frame into local `_`.
+    _assert_no_underscore_unpack(main_ast, "harmonize_stub_fiscal_year_start_dates")
 
     pub_call_nodes = _find_name_calls(main_ast, "publish_production_685_snapshot")
     assert len(pub_call_nodes) == 1
@@ -2476,6 +2620,23 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
     gfi_calls = _find_name_calls(main_ast, "export_global_feature_importance")
     assert len(gfi_calls) == 1
     assert gfi_calls[0].lineno < main_pub_line
+
+    skip_if_indices = [
+        idx
+        for idx, stmt in enumerate(main_func.body)
+        if isinstance(stmt, ast.If) and "skip_publish" in ast.unparse(stmt.test)
+    ]
+    assert len(skip_if_indices) == 1
+    skip_idx = skip_if_indices[0]
+    skip_if = main_func.body[skip_idx]
+    assert isinstance(skip_if, ast.If)
+    is_negated = isinstance(skip_if.test, ast.UnaryOp) and isinstance(
+        skip_if.test.op, ast.Not
+    )
+    publish_branch = skip_if.body if is_negated else skip_if.orelse
+    skip_branch = skip_if.orelse if is_negated else skip_if.body
+    before_stmts = main_func.body[:skip_idx]
+    after_stmts = main_func.body[skip_idx + 1 :]
 
     required_main_freed = {
         "base_facts",
@@ -2494,26 +2655,42 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
         "prod_splits_ex",
         "prod_tr_ex",
     }
-    main_deleted = _deleted_names_in_range(
-        main_ast, after_line=0, before_line=main_pub_line
-    )
-    assert required_main_freed <= set(main_deleted)
-    max_main_del_line = max(main_deleted[name] for name in required_main_freed)
-    main_gc_lines = [c.lineno for c in _find_gc_collect_calls(main_ast)]
-    assert any(max_main_del_line <= line < main_pub_line for line in main_gc_lines)
 
-    skip_if_nodes = [
-        stmt
-        for stmt in ast.walk(main_ast)
-        if isinstance(stmt, ast.If) and "skip_publish" in ast.unparse(stmt.test)
+    # Full-publish path: every deleted variable has last_Load < Delete; all 15 freed + gc before publish.
+    pub_path_deleted = _assert_per_path_last_load_before_delete(
+        [*before_stmts, *publish_branch, *after_stmts]
+    )
+    assert required_main_freed <= set(pub_path_deleted)
+    for name in required_main_freed:
+        assert pub_path_deleted[name][0] < main_pub_line
+    max_pub_path_del_end = max(pub_path_deleted[name][1] for name in required_main_freed)
+    pub_branch_gc_lines = [
+        c.lineno
+        for stmt in (*before_stmts, *publish_branch)
+        for c in _find_gc_collect_calls(stmt)
     ]
-    assert len(skip_if_nodes) == 1
-    skip_if_end = skip_if_nodes[0].end_lineno
-    assert skip_if_end is not None
-    # None of the freed dead frames may be loaded after the publish / --skip-publish branch.
-    assert (
-        required_main_freed & _loaded_names_after(main_ast, after_line=skip_if_end)
-    ) == set()
+    assert any(max_pub_path_del_end < line < main_pub_line for line in pub_branch_gc_lines)
+
+    # --skip-publish path: every deleted variable has last_Load < Delete; prod_splits_ex freed + gc
+    # AFTER persist_train_test_feature_drift_artifacts inside skip_branch.
+    skip_path_deleted = _assert_per_path_last_load_before_delete(
+        [*before_stmts, *skip_branch, *after_stmts]
+    )
+    assert required_main_freed <= set(skip_path_deleted)
+    skip_drift_calls = [
+        c
+        for stmt in skip_branch
+        for c in _find_name_calls(stmt, "persist_train_test_feature_drift_artifacts")
+    ]
+    assert len(skip_drift_calls) == 1
+    assert skip_path_deleted["prod_splits_ex"][0] > skip_drift_calls[0].lineno
+    skip_branch_gc_lines = [
+        c.lineno for stmt in skip_branch for c in _find_gc_collect_calls(stmt)
+    ]
+    assert any(
+        line > skip_path_deleted["prod_splits_ex"][1] for line in skip_branch_gc_lines
+    )
+
 
 
 
