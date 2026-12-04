@@ -450,6 +450,24 @@ def _normalize_metrics_dict(raw: Mapping[str, Any] | None) -> dict[str, float | 
     return {k: _finite_or_none(src.get(k)) for k in keys}
 
 
+def _parse_walk_forward_year_key(raw_key: object) -> int:
+    if isinstance(raw_key, bool):
+        raise ContractViolationError(
+            f"Walk-forward year keys must be integer years, got bool {raw_key!r}."
+        )
+    if isinstance(raw_key, int):
+        return raw_key
+    if isinstance(raw_key, str):
+        tok = raw_key.strip()
+        if tok and tok.isascii() and (
+            tok.isdigit() or (len(tok) > 1 and tok[0] == "-" and tok[1:].isdigit())
+        ):
+            return int(tok)
+    raise ContractViolationError(
+        f"Walk-forward year keys must be integer years, got {raw_key!r}."
+    )
+
+
 def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
     model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     per_year_raw = wf_raw.get("per_year", {})
@@ -556,24 +574,45 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
             )
         return out
 
-    raw_skip_reasons = wf_raw.get("skipped_year_reasons")
-    skipped_year_reasons: dict[str, str] = (
-        {
-            str(int(yr_key)): str(reason)
-            for yr_key, reason in sorted(
-                raw_skip_reasons.items(), key=lambda item: int(item[0])
-            )
-        }
-        if isinstance(raw_skip_reasons, Mapping)
-        else {}
+    raw_eval_years = wf_raw.get("evaluated_years")
+    if raw_eval_years is not None:
+        resolved_test_years = [_parse_walk_forward_year_key(y) for y in raw_eval_years]
+    else:
+        resolved_test_years = [
+            _parse_walk_forward_year_key(y) for y in wf_raw.get("test_years") or []
+        ]
+
+    skipped_years = sorted(
+        {_parse_walk_forward_year_key(y) for y in wf_raw.get("skipped_years") or []}
     )
 
+    raw_skip_reasons = wf_raw.get("skipped_year_reasons")
+    skipped_year_reasons: dict[str, str] = {}
+    if raw_skip_reasons is not None:
+        if not isinstance(raw_skip_reasons, Mapping):
+            raise ContractViolationError(
+                "skipped_year_reasons must be a mapping keyed by integer years."
+            )
+        parsed_reasons: dict[int, str] = {}
+        for yr_key, raw_reason in raw_skip_reasons.items():
+            yr_int = _parse_walk_forward_year_key(yr_key)
+            if yr_int in parsed_reasons:
+                raise ContractViolationError(
+                    f"Duplicate skipped_year_reasons key for year {yr_int}."
+                )
+            clean_reason = (
+                "unspecified reason"
+                if raw_reason is None
+                else (str(raw_reason).strip() or "unspecified reason")
+            )
+            parsed_reasons[yr_int] = clean_reason
+        skipped_year_reasons = {
+            str(yr): parsed_reasons[yr] for yr in sorted(parsed_reasons)
+        }
+
     return {
-        "test_years": [
-            int(y)
-            for y in wf_raw.get("evaluated_years") or wf_raw.get("test_years") or []
-        ],
-        "skipped_years": [int(y) for y in wf_raw.get("skipped_years") or []],
+        "test_years": resolved_test_years,
+        "skipped_years": skipped_years,
         "skipped_year_reasons": skipped_year_reasons,
         "pooled_reference_train_prevalence": _finite_or_none(
             wf_raw.get("pooled_reference_train_prevalence")

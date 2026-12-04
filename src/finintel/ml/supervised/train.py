@@ -2649,6 +2649,12 @@ def paired_cluster_bootstrap_delta_pr_auc(
     }
 
 
+def _format_exc_reason(exc: Exception) -> str:
+    """Format an exception without leaving a dangling colon when its message is empty."""
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 def run_expanding_walk_forward_evaluation(
     facts: pl.DataFrame,
     issuers: pl.DataFrame,
@@ -2676,7 +2682,7 @@ def run_expanding_walk_forward_evaluation(
     return_pooled_scores: bool = False,
 ) -> dict[str, Any]:
     """Execute 2-Way Purged Expanding Walk-Forward (2021..2025) with Cluster Bootstrap CI & Unseen Issuers."""
-    requested_years = [int(y) for y in test_years]
+    requested_years = list(dict.fromkeys(int(y) for y in test_years))
     skipped_years: list[int] = []
     skipped_year_reasons: dict[str, str] = {}
 
@@ -2706,11 +2712,13 @@ def run_expanding_walk_forward_evaluation(
                     f"test year start {date(y, 1, 1).isoformat()} exceeds PIT as_of {as_of.isoformat()}",
                 )
 
-    def _build_splits(years: Sequence[int]) -> dict[int, dict[str, pl.DataFrame]]:
-        return build_expanding_walk_forward_splits(
+    # Split construction stays strictly fail-closed regardless of strict_years:
+    # global schema, parameter, and PIT contract errors must never be swallowed.
+    splits_by_year = (
+        build_expanding_walk_forward_splits(
             facts,
             issuers,
-            test_years=years,
+            test_years=candidate_years,
             as_of=as_of,
             require_exact_filing=require_exact_filing,
             statement_scope=statement_scope,
@@ -2721,33 +2729,9 @@ def run_expanding_walk_forward_evaluation(
             statutory_delay_days=statutory_delay_days,
             market_prices=market_prices,
         )
-
-    splits_by_year: dict[int, dict[str, pl.DataFrame]] = {}
-    if candidate_years:
-        if strict_years:
-            splits_by_year = _build_splits(candidate_years)
-        else:
-            try:
-                splits_by_year = _build_splits(candidate_years)
-            except (InsufficientModelData, ContractViolationError) as exc:
-                if len(candidate_years) == 1:
-                    _record_skip(candidate_years[0], f"{type(exc).__name__}: {exc}")
-                else:
-                    for year in candidate_years:
-                        try:
-                            single = _build_splits((year,))
-                        except (
-                            InsufficientModelData,
-                            ContractViolationError,
-                        ) as year_exc:
-                            _record_skip(
-                                year, f"{type(year_exc).__name__}: {year_exc}"
-                            )
-                        else:
-                            if year in single:
-                                splits_by_year[year] = single[year]
-                            else:
-                                _record_skip(year, "missing walk-forward split")
+        if candidate_years
+        else {}
+    )
     model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     metric_keys = tuple(
         "roc_auc pr_auc brier_score brier_skill_score "
@@ -2778,25 +2762,50 @@ def run_expanding_walk_forward_evaluation(
         m: [] for m in model_names
     }
 
-    def _fit_and_evaluate_year(
-        year: int,
-        tr_df: pl.DataFrame,
-        te_df: pl.DataFrame,
-    ) -> tuple[
-        TrainingResult,
-        pl.DataFrame,
-        pl.DataFrame,
-        pl.DataFrame,
-        dict[str, Any],
-        dict[str, Any],
-        dict[str, Any],
-    ]:
-        trained = train_distress_model(
-            tr_df,
-            validation=None,
-            features=features,
-            min_unique_positive_issuers=min_unique_positive_issuers,
-        )
+    for year in candidate_years:
+        fold_pair = splits_by_year[year]
+        tr_df = fold_pair["train"]
+        te_df = fold_pair["test"]
+        empty_reason: str | None = None
+        if tr_df.is_empty() and te_df.is_empty():
+            empty_reason = "empty train and test folds"
+        elif tr_df.is_empty():
+            empty_reason = "empty train fold"
+        elif te_df.is_empty():
+            empty_reason = "empty test fold"
+
+        if not strict_years:
+            if empty_reason is not None:
+                _record_skip(year, empty_reason)
+                continue
+            try:
+                trained = train_distress_model(
+                    tr_df,
+                    validation=None,
+                    features=features,
+                    min_unique_positive_issuers=min_unique_positive_issuers,
+                )
+            except (InsufficientModelData, ContractViolationError) as exc:
+                _record_skip(year, _format_exc_reason(exc))
+                continue
+        else:
+            if tr_df.is_empty():
+                raise ContractViolationError(
+                    f"Walk-forward train fold for year {year} is empty."
+                )
+            if te_df.is_empty():
+                raise InsufficientModelData(
+                    f"Walk-forward test fold for year {year} is empty."
+                )
+            trained = train_distress_model(
+                tr_df,
+                validation=None,
+                features=features,
+                min_unique_positive_issuers=min_unique_positive_issuers,
+            )
+
+        # Post-training evaluation remains strictly fail-closed so non-corporate
+        # leakage or corrupt evaluation folds are never silently skipped.
         tr_prepared = _prepare_eval_fold(tr_df, target="distress_target")
         te_prepared = _prepare_eval_fold(te_df, target="distress_target")
         train_eval = evaluate_distress_models(
@@ -2826,68 +2835,6 @@ def run_expanding_walk_forward_evaluation(
             n_bootstrap=n_bootstrap,
             seed=seed,
         )
-        return (
-            trained,
-            tr_prepared,
-            te_prepared,
-            unseen_df,
-            train_eval,
-            test_eval,
-            unseen_eval,
-        )
-
-    for year in candidate_years:
-        if year not in splits_by_year:
-            if not strict_years:
-                if str(year) not in skipped_year_reasons:
-                    _record_skip(year, "missing walk-forward split")
-                continue
-        fold_pair = splits_by_year[year]
-        tr_df = fold_pair["train"]
-        te_df = fold_pair["test"]
-        empty_reason: str | None = None
-        if tr_df.is_empty() and te_df.is_empty():
-            empty_reason = "empty train and test folds"
-        elif tr_df.is_empty():
-            empty_reason = "empty train fold"
-        elif te_df.is_empty():
-            empty_reason = "empty test fold"
-
-        if not strict_years:
-            if empty_reason is not None:
-                _record_skip(year, empty_reason)
-                continue
-            try:
-                (
-                    trained,
-                    tr_prepared,
-                    te_prepared,
-                    unseen_df,
-                    train_eval,
-                    test_eval,
-                    unseen_eval,
-                ) = _fit_and_evaluate_year(year, tr_df, te_df)
-            except (InsufficientModelData, ContractViolationError) as exc:
-                _record_skip(year, f"{type(exc).__name__}: {exc}")
-                continue
-        else:
-            if tr_df.is_empty():
-                raise ContractViolationError(
-                    f"Walk-forward train fold for year {year} is empty."
-                )
-            if te_df.is_empty():
-                raise InsufficientModelData(
-                    f"Walk-forward test fold for year {year} is empty."
-                )
-            (
-                trained,
-                tr_prepared,
-                te_prepared,
-                unseen_df,
-                train_eval,
-                test_eval,
-                unseen_eval,
-            ) = _fit_and_evaluate_year(year, tr_df, te_df)
         fold_cutoffs = (
             tier_cutoffs if tier_cutoffs is not None else trained.risk_tier_cutoffs
         )
