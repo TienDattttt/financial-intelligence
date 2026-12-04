@@ -43,6 +43,7 @@ from sklearn.metrics import (  # type: ignore[import-untyped]
     precision_recall_curve,
     roc_auc_score,
 )
+from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
 from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
 from finintel.exceptions import ContractViolationError
 from finintel.ml.mrm_tt99 import (
@@ -107,6 +108,13 @@ ABLATION_CANDIDATE_MONOTONE_CONSTRAINTS: dict[str, int] = {
     "drawdown_from_52w_high": 1,
     "zero_volume_day_ratio_6m": 1,
     "relative_market_cap_pct": 0,
+    # T5.2: PIT leading governance, audit opinion (EXCEPT_FOR/GOING_CONCERN only)
+    # & exchange warning signals (ablation candidates only; zero Mode B overlap).
+    "prior_warning_active_at_t": 1,
+    "audit_qualified_or_gc_count_8q": 1,
+    "filing_extension_notice_count_4q": 1,
+    "auditor_change_count_8q": 1,
+    "key_exec_turnover_count_4q": 1,
 }
 BASE_FEATURES: tuple[str, ...] = tuple(
     sorted((NEGATIVE | POSITIVE | UNCONSTRAINED) - set(SECTOR_RAW_TO_Z.values()))
@@ -157,6 +165,13 @@ DELTA_4Q_ABLATION_FEATURES: tuple[str, ...] = (
 SHUMWAY_MARKET_ABLATION_FEATURES: tuple[str, ...] = (
     *MERTON_ABLATION_FEATURES,
     *MARKET_SIGNAL_FEATURES,
+)
+# Leading disclosure hypothesis (T5.2): 5 strictly PIT-causal governance,
+# audit-opinion (EXCEPT_FOR / GOING_CONCERN only) & exchange-warning signals
+# augment the 23 accounting ratios (28 features total; ablation candidate only).
+DISCLOSURE_LEADING_ABLATION_FEATURES: tuple[str, ...] = (
+    *SECTOR_ADJUSTED_FEATURES,
+    *DISCLOSURE_SIGNAL_FEATURES,
 )
 PARSIMONIOUS_VN_CORE_FEATURES: tuple[str, ...] = (
     # Parsimonious VN-core hypothesis: a 10-feature core carries the base
@@ -3502,6 +3517,7 @@ def run_expanding_walk_forward_evaluation(
     tier_cutoffs: tuple[float, float, float, float] | None = None,
     statutory_delay_days: int = 0,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
     # T2.5: when True, also return the pooled OOS row keys, labels and
     # per-model scores (JSON-safe plain lists) so the eval script can align
     # two runs and pair their ΔPR-AUC. Default False: existing callers see
@@ -3555,6 +3571,7 @@ def run_expanding_walk_forward_evaluation(
             precomputed_as_of_scored=precomputed_as_of_scored,
             statutory_delay_days=statutory_delay_days,
             market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
         )
         if candidate_years
         else {}
