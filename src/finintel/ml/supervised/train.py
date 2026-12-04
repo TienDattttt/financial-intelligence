@@ -248,7 +248,9 @@ def _sigmoid(z: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
 
 
 SLD_EM_PRIOR_EPS: float = 1e-6
+SLD_EM_DIAGNOSTIC_MAX_ITER: int = 500
 RECENT_PREVALENCE_QUARTERS: int = 8
+_FLOAT64_TINY: float = float(np.finfo(np.float64).tiny)
 
 
 def _stable_expit(z: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -260,6 +262,44 @@ def _stable_expit(z: NDArray[np.float64]) -> NDArray[np.float64]:
     exp_neg = np.exp(z[neg])
     out[neg] = exp_neg / (1.0 + exp_neg)
     return out
+
+
+def _adjust_log_odds(
+    p: NDArray[np.float64],
+    source_prior: float,
+    target_prior: float,
+) -> NDArray[np.float64]:
+    """Overflow- and underflow-free Bayes-odds shift on interior probabilities in (0, 1)."""
+    log_shift = (math.log(target_prior) - math.log1p(-target_prior)) - (
+        math.log(source_prior) - math.log1p(-source_prior)
+    )
+    return _stable_expit(np.log(p) - np.log1p(-p) + log_shift)
+
+
+def _adjust_interior_probs(
+    p_int: NDArray[np.float64],
+    one_minus_p_int: NDArray[np.float64],
+    *,
+    pi_source: float,
+    pi_target: float,
+) -> NDArray[np.float64]:
+    """Apply numerically exact Bayes-odds shift on pre-validated interior probs in (0, 1)."""
+    if pi_source == pi_target:
+        return p_int
+    a = pi_target * (1.0 - pi_source)
+    b = pi_source * (1.0 - pi_target)
+    if a >= _FLOAT64_TINY and b >= _FLOAT64_TINY:
+        num = a * p_int
+        term_b = b * one_minus_p_int
+        safe = (num >= _FLOAT64_TINY) & (term_b >= _FLOAT64_TINY)
+        if bool(np.all(safe)):
+            return num / (num + term_b)
+        adj_int = np.empty_like(p_int, dtype=np.float64)
+        if bool(np.any(safe)):
+            adj_int[safe] = num[safe] / (num[safe] + term_b[safe])
+        adj_int[~safe] = _adjust_log_odds(p_int[~safe], pi_source, pi_target)
+        return adj_int
+    return _adjust_log_odds(p_int, pi_source, pi_target)
 
 
 def _validate_strict_prior(value: object, name: str) -> float:
@@ -286,9 +326,9 @@ def _validate_probability_vector(
     allow_empty: bool = True,
 ) -> NDArray[np.float64]:
     """Validate a 1-D non-bool probability vector with finite values in [0.0, 1.0]."""
-    if isinstance(prob, (str, bytes)):
+    if isinstance(prob, (str, bytes, bytearray, memoryview)):
         raise ContractViolationError(
-            "prob must be a 1-D sequence or array of probabilities, not str/bytes."
+            "prob must be a 1-D numeric sequence or array of probabilities, not str/buffer."
         )
     if not isinstance(prob, np.ndarray) and isinstance(prob, Sequence):
         for item in prob:
@@ -296,7 +336,12 @@ def _validate_probability_vector(
                 raise ContractViolationError(
                     "prob must contain numeric probabilities, not booleans."
                 )
-    raw: NDArray[Any] = np.asarray(prob)
+    try:
+        raw: NDArray[Any] = np.asarray(prob)
+    except ValueError as exc:
+        raise ContractViolationError(
+            f"prob must be convertible to a regular 1-D numeric array: {exc}"
+        ) from exc
     if raw.ndim != 1:
         raise ContractViolationError(
             f"prob must be 1-D, got {raw.ndim}-D array with shape {raw.shape}."
@@ -338,37 +383,21 @@ def adjust_prior_shift_probabilities(
     """
     pi_source = _validate_strict_prior(source_prior, "source_prior")
     pi_target = _validate_strict_prior(target_prior, "target_prior")
-    arr = _validate_probability_vector(prob, allow_empty=True)
-    if arr.size == 0 or pi_source == pi_target:
-        return arr
+    out = _validate_probability_vector(prob, allow_empty=True)
+    if out.size == 0:
+        return out
+    out[out == 0.0] = 0.0
+    if pi_source == pi_target:
+        return out
 
-    out = arr.copy()
-    interior = np.isfinite(arr) & (arr > 0.0) & (arr < 1.0)
+    interior = np.isfinite(out) & (out > 0.0) & (out < 1.0)
     if not np.any(interior):
         return out
 
-    p_int = arr[interior]
-    a = pi_target * (1.0 - pi_source)
-    b = pi_source * (1.0 - pi_target)
-    if a > 0.0 and b > 0.0:
-        num = a * p_int
-        den = num + b * (1.0 - p_int)
-        safe = (num > 0.0) & (den > 0.0)
-        adj_int = np.empty_like(p_int, dtype=np.float64)
-        if np.any(safe):
-            adj_int[safe] = num[safe] / den[safe]
-        if not np.all(safe):
-            log_shift = (math.log(pi_target) - math.log1p(-pi_target)) - (
-                math.log(pi_source) - math.log1p(-pi_source)
-            )
-            p_fb = p_int[~safe]
-            adj_int[~safe] = _stable_expit(np.log(p_fb) - np.log1p(-p_fb) + log_shift)
-        out[interior] = adj_int
-    else:
-        log_shift = (math.log(pi_target) - math.log1p(-pi_target)) - (
-            math.log(pi_source) - math.log1p(-pi_source)
-        )
-        out[interior] = _stable_expit(np.log(p_int) - np.log1p(-p_int) + log_shift)
+    p_int = out[interior]
+    out[interior] = _adjust_interior_probs(
+        p_int, 1.0 - p_int, pi_source=pi_source, pi_target=pi_target
+    )
     return out
 
 
@@ -413,24 +442,36 @@ def estimate_sld_em_prior(
             "prob must contain at least one finite probability."
         )
     p_fin = prob_arr[finite_mask]
+    n_fin = float(p_fin.size)
+    n_ones = float(np.count_nonzero(p_fin == 1.0))
+    interior_fin = (p_fin > 0.0) & (p_fin < 1.0)
+    p_int = p_fin[interior_fin]
+    one_minus_p_int = 1.0 - p_int
 
     pi_cur = pi_source
     for _ in range(max_iter_int):
-        p_post = adjust_prior_shift_probabilities(
-            p_fin, source_prior=pi_source, target_prior=pi_cur
-        )
-        pi_next = float(
-            np.clip(float(np.mean(p_post)), SLD_EM_PRIOR_EPS, 1.0 - SLD_EM_PRIOR_EPS)
-        )
+        if p_int.size > 0:
+            p_int_post = _adjust_interior_probs(
+                p_int, one_minus_p_int, pi_source=pi_source, pi_target=pi_cur
+            )
+            mean_post = (float(np.sum(p_int_post)) + n_ones) / n_fin
+        else:
+            mean_post = n_ones / n_fin
+        pi_next = float(np.clip(mean_post, SLD_EM_PRIOR_EPS, 1.0 - SLD_EM_PRIOR_EPS))
         if abs(pi_next - pi_cur) <= tol_float:
             pi_cur = pi_next
             break
         pi_cur = pi_next
 
-    adjusted_prob = adjust_prior_shift_probabilities(
-        prob_arr, source_prior=pi_source, target_prior=pi_cur
-    )
-    return float(pi_cur), adjusted_prob
+    prob_arr[prob_arr == 0.0] = 0.0
+    if pi_cur != pi_source:
+        interior_all = finite_mask & (prob_arr > 0.0) & (prob_arr < 1.0)
+        if np.any(interior_all):
+            p_all_int = prob_arr[interior_all]
+            prob_arr[interior_all] = _adjust_interior_probs(
+                p_all_int, 1.0 - p_all_int, pi_source=pi_source, pi_target=pi_cur
+            )
+    return float(pi_cur), prob_arr
 
 
 def _solve_monotone_mle_intercept(
@@ -627,6 +668,7 @@ class TrainingResult:
         default_factory=dict
     )
     tt99_mrm_gate: dict[str, Any] = field(default_factory=dict)
+    calibration_prevalence: float | None = None
 
 
 def compute_ttc_risk_tier_cutoffs(
@@ -1664,6 +1706,7 @@ def train_distress_model(
             logit_platt_slope=calibrated_logit.slope,
             logit_platt_intercept=calibrated_logit.intercept,
             risk_tier_cutoffs=tier_cutoffs,
+            calibration_prevalence=float(y_cal.mean()),
         )
 
 
@@ -2844,6 +2887,22 @@ def _format_exc_reason(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
 
 
+def _as_date_expr(col_name: str, dtype: pl.DataType) -> pl.Expr:
+    """Safely coerce a Date, Datetime, or ISO date/datetime String column to pl.Date."""
+    if dtype == pl.Date:
+        return pl.col(col_name)
+    if isinstance(dtype, pl.Datetime):
+        return pl.col(col_name).dt.date()
+    if dtype in (pl.String, pl.Utf8):
+        return (
+            pl.col(col_name)
+            .str.strip_chars()
+            .str.slice(0, 10)
+            .str.to_date("%Y-%m-%d", strict=False)
+        )
+    return pl.col(col_name).cast(pl.Date)
+
+
 def _compute_recent_train_prevalence(
     train_fold: pl.DataFrame,
     *,
@@ -2851,7 +2910,16 @@ def _compute_recent_train_prevalence(
     target: str = "distress_target",
     n_quarters: int = RECENT_PREVALENCE_QUARTERS,
 ) -> tuple[float | None, dict[str, Any]]:
-    """Compute strictly PIT-historical empirical prevalence over the most recent ``n_quarters`` dates."""
+    """Compute strictly PIT-historical empirical prevalence over the most recent calendar quarters."""
+    if (
+        isinstance(n_quarters, (bool, np.bool_))
+        or not isinstance(n_quarters, numbers.Integral)
+        or int(n_quarters) < 1
+    ):
+        raise ContractViolationError(
+            f"n_quarters must be a non-bool integer >= 1, got {n_quarters!r}."
+        )
+    n_quarters_int = int(n_quarters)
     empty_meta: dict[str, Any] = {
         "quarters_count": 0,
         "sample_count": 0,
@@ -2866,41 +2934,57 @@ def _compute_recent_train_prevalence(
     ):
         return None, empty_meta
 
-    hist = train_fold.filter(
-        pl.col("period_end_date").cast(pl.Date) < test_start
-    ).filter(pl.col(target).is_not_null())
+    obs_expr = _as_date_expr("period_end_date", train_fold.schema["period_end_date"])
+    target_dtype = train_fold.schema[target]
+    target_valid = (
+        pl.col(target).is_not_null() & pl.col(target).is_finite()
+        if target_dtype.is_float()
+        else pl.col(target).is_not_null()
+    )
+    hist = train_fold.with_columns(obs_expr.alias("_recent_obs_date")).filter(
+        (pl.col("_recent_obs_date") < test_start) & target_valid
+    )
     if "_period_available_at" in hist.columns:
-        hist = hist.filter(pl.col("_period_available_at").cast(pl.Date) < test_start)
+        avail_expr = _as_date_expr(
+            "_period_available_at", hist.schema["_period_available_at"]
+        )
+        hist = hist.filter(avail_expr < test_start)
     if "label_available_at" in hist.columns:
-        hist = hist.filter(pl.col("label_available_at").cast(pl.Date) <= test_start)
+        label_expr = _as_date_expr(
+            "label_available_at", hist.schema["label_available_at"]
+        )
+        hist = hist.filter(label_expr <= test_start)
     if hist.is_empty():
         return None, empty_meta
 
-    distinct_dates = sorted(
-        d
-        for d in hist.get_column("period_end_date")
-        .cast(pl.Date)
-        .drop_nulls()
-        .unique()
-        .to_list()
-        if isinstance(d, date)
+    hist = hist.with_columns(
+        (
+            pl.col("_recent_obs_date").dt.year().cast(pl.Int32) * 4
+            + (pl.col("_recent_obs_date").dt.month().cast(pl.Int32) - 1) // 3
+        ).alias("_recent_cal_quarter")
     )
-    if not distinct_dates:
+    distinct_quarters = sorted(
+        int(q)
+        for q in hist.get_column("_recent_cal_quarter").drop_nulls().unique().to_list()
+    )
+    if not distinct_quarters:
         return None, empty_meta
-    recent_dates = distinct_dates[-n_quarters:]
-    recent = hist.filter(pl.col("period_end_date").cast(pl.Date).is_in(recent_dates))
+    recent_quarters = distinct_quarters[-n_quarters_int:]
+    recent = hist.filter(pl.col("_recent_cal_quarter").is_in(recent_quarters))
     y_recent = recent.get_column(target).to_numpy().astype(np.int8)
     sample_count = int(y_recent.size)
     if sample_count == 0:
         return None, empty_meta
     pos_count = int((y_recent == 1).sum())
     prevalence = float(y_recent.mean())
+    min_date = recent.get_column("_recent_obs_date").min()
+    max_date = recent.get_column("_recent_obs_date").max()
     meta: dict[str, Any] = {
-        "quarters_count": len(recent_dates),
+        "quarters_count": len(recent_quarters),
         "sample_count": sample_count,
         "positive_count": pos_count,
-        "window_start": recent_dates[0].isoformat(),
-        "window_end": recent_dates[-1].isoformat(),
+        "window_start": min_date.isoformat() if isinstance(min_date, date) else None,
+        "window_end": max_date.isoformat() if isinstance(max_date, date) else None,
     }
     return prevalence, meta
 
@@ -2990,6 +3074,7 @@ def _build_per_year_prior_shift_diagnostics(
     raw_probs_by_model: Mapping[str, NDArray[np.float64]],
     *,
     source_prior: float,
+    train_prevalence: float | None = None,
     recent_train_prevalence: float | None,
     recent_8q_window: Mapping[str, Any],
     model_names: tuple[str, ...],
@@ -3000,16 +3085,20 @@ def _build_per_year_prior_shift_diagnostics(
 ]:
     """Compute parallel per-year prior-shift calibration diagnostics without mutating raw scores."""
     source_prior_val = _finite_float_or_none(source_prior)
+    train_prev_val = (
+        _finite_float_or_none(train_prevalence)
+        if train_prevalence is not None
+        else source_prior_val
+    )
     valid_source_prior = source_prior_val is not None and 0.0 < source_prior_val < 1.0
     ref_prev = (
-        source_prior_val
-        if (source_prior_val is not None and source_prior_val > 0.0)
+        train_prev_val
+        if (train_prev_val is not None and train_prev_val > 0.0)
         else None
     )
+    recent_prior_val = _finite_float_or_none(recent_train_prevalence)
     valid_recent_prior = (
-        recent_train_prevalence is not None
-        and math.isfinite(recent_train_prevalence)
-        and 0.0 < recent_train_prevalence < 1.0
+        recent_prior_val is not None and 0.0 < recent_prior_val < 1.0
     )
 
     models_diag: dict[str, Any] = {}
@@ -3021,39 +3110,37 @@ def _build_per_year_prior_shift_diagnostics(
         raw_var = _evaluate_calibration_variant(
             y_common, p_raw, reference_prevalence=ref_prev
         )
+        has_finite_raw = p_raw.size > 0 and bool(np.any(np.isfinite(p_raw)))
 
         p_recent8q: NDArray[np.float64] | None = None
         if (
-            p_raw.size > 0
+            has_finite_raw
             and valid_source_prior
             and valid_recent_prior
             and source_prior_val is not None
-            and recent_train_prevalence is not None
+            and recent_prior_val is not None
         ):
             p_recent8q = adjust_prior_shift_probabilities(
                 p_raw,
                 source_prior=source_prior_val,
-                target_prior=recent_train_prevalence,
+                target_prior=recent_prior_val,
             )
         recent8q_var = _evaluate_calibration_variant(
             y_common,
             p_recent8q,
             reference_prevalence=ref_prev,
-            extra={"target_prior": recent_train_prevalence}
+            extra={"target_prior": recent_prior_val}
             if p_recent8q is not None
             else None,
         )
 
         sld_prior: float | None = None
         p_sld: NDArray[np.float64] | None = None
-        if (
-            p_raw.size > 0
-            and valid_source_prior
-            and source_prior_val is not None
-            and np.any(np.isfinite(p_raw))
-        ):
+        if has_finite_raw and valid_source_prior and source_prior_val is not None:
             sld_prior, p_sld = estimate_sld_em_prior(
-                p_raw, source_prior=source_prior_val
+                p_raw,
+                source_prior=source_prior_val,
+                max_iter=SLD_EM_DIAGNOSTIC_MAX_ITER,
             )
         sld_var = _evaluate_calibration_variant(
             y_common,
@@ -3066,7 +3153,8 @@ def _build_per_year_prior_shift_diagnostics(
         adj_sld_by_model[m] = p_sld
         models_diag[m] = {
             "source_prior": source_prior_val,
-            "recent_train_prevalence": recent_train_prevalence,
+            "train_prevalence": train_prev_val,
+            "recent_train_prevalence": recent_prior_val,
             "sld_em_estimated_prior": sld_prior,
             **_pack_calibration_comparison(raw_var, recent8q_var, sld_var),
         }
@@ -3374,6 +3462,15 @@ def run_expanding_walk_forward_evaluation(
                         ]
                     )
 
+        # Ruling R15: MarginPlattCalibrator fits unpenalized logistic regression on y_cal,
+        # so p_raw is anchored to calibration_prevalence (falling back to train_prevalence only
+        # when unavailable), while BSS climatology continues using trained.train_prevalence.
+        cal_prev_val = _finite_float_or_none(
+            getattr(trained, "calibration_prevalence", None)
+        )
+        saerens_source_prior = (
+            cal_prev_val if cal_prev_val is not None else trained.train_prevalence
+        )
         (
             per_year_prior_shift_diag,
             adj_recent8q_fold,
@@ -3381,7 +3478,8 @@ def run_expanding_walk_forward_evaluation(
         ) = _build_per_year_prior_shift_diagnostics(
             y_common_fold,
             raw_probs_fold,
-            source_prior=trained.train_prevalence,
+            source_prior=saerens_source_prior,
+            train_prevalence=trained.train_prevalence,
             recent_train_prevalence=recent_train_prevalence,
             recent_8q_window=recent_8q_window,
             model_names=model_names,
@@ -3432,6 +3530,7 @@ def run_expanding_walk_forward_evaluation(
                 ].n_unique()
             ),
             "train_prevalence": trained.train_prevalence,
+            "calibration_prevalence": cal_prev_val,
             "recent_train_prevalence": recent_train_prevalence,
             "oof_strategy": trained.oof_strategy,
             "best_n_estimators": trained.best_n_estimators,

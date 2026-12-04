@@ -6157,6 +6157,13 @@ def test_estimate_sld_em_prior_recovers_shifted_unlabeled_prevalence() -> None:
     assert isinstance(est_prior, float)
     assert abs(est_prior - true_target_prior) < 0.015
 
+    # F6: max_iter=1 stops after a single EM step and differs meaningfully from converged EM
+    est_1iter, _ = estimate_sld_em_prior(
+        p_raw, source_prior=source_prior, max_iter=1, tol=0.0
+    )
+    assert abs(est_1iter - est_prior) > 0.005
+    assert abs(est_prior - true_target_prior) < abs(est_1iter - true_target_prior)
+
     expected_p = adjust_prior_shift_probabilities(
         p_raw, source_prior=source_prior, target_prior=est_prior
     )
@@ -6299,6 +6306,9 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
         for m in model_names:
             m_diag = diag["models"][m]
             assert m_diag["source_prior"] == pytest.approx(
+                yr_block["calibration_prevalence"], abs=1e-12
+            )
+            assert m_diag["train_prevalence"] == pytest.approx(
                 yr_block["train_prevalence"], abs=1e-12
             )
             assert m_diag["recent_train_prevalence"] == pytest.approx(
@@ -6449,3 +6459,421 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
     )
     assert empty_wf["evaluated_years"] == []
     assert empty_wf["pooled_prior_shift_calibration_diagnostics"] == {}
+
+
+def test_adjust_prior_shift_subnormal_underflow_negative_zero_and_validation() -> None:
+    """T4.4 Fix Round 1 (F1, F3, F6): guards subnormal products (< finfo.tiny) and
+    b*(1-p) underflow so normal float64 probabilities never collapse ranking or lose
+    accuracy, normalizes -0.0 -> +0.0, and rejects ragged/buffer inputs with
+    ContractViolationError."""
+    import importlib
+    import math
+
+    expit = importlib.import_module("scipy.special").expit
+    from sklearn.metrics import roc_auc_score
+
+    from finintel.ml import adjust_prior_shift_probabilities, estimate_sld_em_prior
+
+    def _exact_expit_shift(
+        p: np.ndarray[tuple[int, ...], np.dtype[np.float64]],
+        pi_s: float,
+        pi_t: float,
+    ) -> np.ndarray[tuple[int, ...], np.dtype[np.float64]]:
+        log_shift = (math.log(pi_t) - math.log1p(-pi_t)) - (
+            math.log(pi_s) - math.log1p(-pi_s)
+        )
+        return np.asarray(expit(np.log(p) - np.log1p(-p) + log_shift), dtype=np.float64)
+
+    # Counterexample 1: normal float64 inputs whose a*p falls into subnormal quantization
+    p_rank = np.linspace(2.6e-164, 7.4e-164, 100, dtype=np.float64)
+    y_rank = np.array([0] * 50 + [1] * 50, dtype=np.int8)
+    adj_rank = adjust_prior_shift_probabilities(
+        p_rank, source_prior=1e-200, target_prior=1e-160
+    )
+    exact_rank = _exact_expit_shift(p_rank, 1e-200, 1e-160)
+    assert len(np.unique(adj_rank)) == 100
+    assert float(roc_auc_score(y_rank, adj_rank)) == pytest.approx(1.0, abs=1e-12)
+    assert float(np.max(np.abs(adj_rank - exact_rank))) < 1e-12
+
+    # Counterexample 2: b*(1-p) underflow with 0.3333 error if unguarded
+    p_uf = np.array([1.0 - 1.1102230246251565e-16], dtype=np.float64)
+    adj_uf = adjust_prior_shift_probabilities(
+        p_uf, source_prior=2.225e-308, target_prior=5e-324
+    )
+    exact_uf = _exact_expit_shift(p_uf, 2.225e-308, 5e-324)
+    assert abs(float(adj_uf[0]) - float(exact_uf[0])) < 1e-12
+
+    # Counterexample 3: subnormal a & b with 0.092 abs / >11% rel error if unguarded
+    p_sub = np.array([0.9999, 0.9], dtype=np.float64)
+    adj_sub = adjust_prior_shift_probabilities(
+        p_sub, source_prior=1e-320, target_prior=1e-323
+    )
+    exact_sub = _exact_expit_shift(p_sub, 1e-320, 1e-323)
+    assert float(np.max(np.abs(adj_sub - exact_sub))) < 1e-12
+
+    # Negative zero normalizes to +0.0 for both unequal and equal priors
+    for tgt in (0.0373, 0.0694):
+        out_nz = adjust_prior_shift_probabilities(
+            np.array([-0.0, 0.5], dtype=np.float64),
+            source_prior=0.0694,
+            target_prior=tgt,
+        )
+        assert out_nz[0] == 0.0
+        assert math.copysign(1.0, float(out_nz[0])) > 0.0
+
+    # Validation hardening: ragged sequence, bytearray, and memoryview fail closed
+    bad_inputs: list[Any] = [
+        [[0.1, 0.2], [0.3]],
+        bytearray(b"\x00\x01"),
+        memoryview(b"\x00\x01"),
+    ]
+    for bad in bad_inputs:
+        with pytest.raises(ContractViolationError):
+            adjust_prior_shift_probabilities(bad, source_prior=0.1, target_prior=0.05)
+        with pytest.raises(ContractViolationError):
+            estimate_sld_em_prior(bad, source_prior=0.1)
+
+
+def test_recent_train_prevalence_pit_calendar_quarters_and_json_sanitization() -> None:
+    """T4.4 Fix Round 1 (F4, F6): direct unit tests for _compute_recent_train_prevalence
+    PIT guards, calendar-quarter bucketing (off-cycle dates never compress 8Q), float NaN
+    target exclusion, n_quarters validation, ISO datetime string parsing, and strict JSON
+    sanitization of non-finite recent_train_prevalence."""
+    import json
+    import warnings
+
+    from finintel.ml.supervised.train import (
+        _build_per_year_prior_shift_diagnostics,
+        _compute_recent_train_prevalence,
+    )
+
+    cutoff = date(2025, 1, 1)
+
+    # 1. Unpurged future rows must be strictly excluded by all three PIT guards
+    unpurged = pl.DataFrame(
+        {
+            "period_end_date": [
+                date(2023, 3, 31),  # valid, y=0
+                date(2023, 6, 30),  # valid, y=1
+                date(2025, 3, 31),  # period_end_date >= cutoff -> EXCLUDE
+                date(2023, 9, 30),  # _period_available_at >= cutoff -> EXCLUDE
+                date(2023, 12, 31),  # label_available_at > cutoff -> EXCLUDE
+            ],
+            "_period_available_at": [
+                date(2023, 4, 30),
+                date(2023, 7, 31),
+                date(2024, 12, 1),
+                date(2025, 1, 1),  # == cutoff -> EXCLUDE
+                date(2024, 1, 31),
+            ],
+            "label_available_at": [
+                date(2024, 4, 30),
+                date(2024, 7, 31),
+                date(2024, 12, 31),
+                date(2024, 12, 31),
+                date(2025, 1, 2),  # > cutoff -> EXCLUDE
+            ],
+            "distress_target": [0, 1, 1, 1, 1],
+        }
+    )
+    prev_pit, meta_pit = _compute_recent_train_prevalence(unpurged, test_start=cutoff)
+    assert prev_pit == pytest.approx(0.5, abs=1e-12)
+    assert meta_pit["quarters_count"] == 2
+    assert meta_pit["sample_count"] == 2
+    assert meta_pit["positive_count"] == 1
+    assert meta_pit["window_start"] == "2023-03-31"
+    assert meta_pit["window_end"] == "2023-06-30"
+
+    # 2. Off-cycle fiscal date inside Q1 2022 does NOT displace Q1 2021 from an 8Q window
+    standard_8q = [
+        date(2021, 3, 31),
+        date(2021, 6, 30),
+        date(2021, 9, 30),
+        date(2021, 12, 31),
+        date(2022, 3, 31),
+        date(2022, 6, 30),
+        date(2022, 9, 30),
+        date(2022, 12, 31),
+    ]
+    off_cycle_df = pl.DataFrame(
+        {
+            "period_end_date": [*standard_8q, date(2022, 2, 28)],
+            "_period_available_at": [date(2023, 1, 1)] * 9,
+            "label_available_at": [date(2024, 1, 1)] * 9,
+            "distress_target": [1, 0, 0, 0, 0, 0, 0, 0, 0],
+        }
+    )
+    prev_oc, meta_oc = _compute_recent_train_prevalence(
+        off_cycle_df, test_start=cutoff, n_quarters=8
+    )
+    assert meta_oc["quarters_count"] == 8
+    assert meta_oc["sample_count"] == 9
+    assert meta_oc["positive_count"] == 1
+    assert meta_oc["window_start"] == "2021-03-31"
+    assert prev_oc == pytest.approx(1.0 / 9.0, abs=1e-12)
+
+    # 3. Float64 NaN targets are excluded cleanly with zero RuntimeWarning (never cast to 0)
+    nan_target_df = pl.DataFrame(
+        {
+            "period_end_date": [date(2023, 3, 31), date(2023, 6, 30), date(2023, 9, 30)],
+            "_period_available_at": [date(2023, 4, 30), date(2023, 7, 31), date(2023, 10, 31)],
+            "label_available_at": [date(2024, 4, 30), date(2024, 7, 31), date(2024, 10, 31)],
+            "distress_target": pl.Series([0.0, 1.0, float("nan")], dtype=pl.Float64),
+        }
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        prev_nan, meta_nan = _compute_recent_train_prevalence(
+            nan_target_df, test_start=cutoff
+        )
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert prev_nan == pytest.approx(0.5, abs=1e-12)
+    assert meta_nan["sample_count"] == 2
+    assert meta_nan["positive_count"] == 1
+
+    # 4. ISO datetime string dates parse cleanly
+    iso_df = pl.DataFrame(
+        {
+            "period_end_date": ["2023-03-31T00:00:00", "2023-06-30T00:00:00"],
+            "_period_available_at": ["2023-04-30T00:00:00", "2023-07-31T00:00:00"],
+            "label_available_at": ["2024-04-30T00:00:00", "2024-07-31T00:00:00"],
+            "distress_target": [0, 1],
+        }
+    )
+    prev_iso, meta_iso = _compute_recent_train_prevalence(iso_df, test_start=cutoff)
+    assert prev_iso == pytest.approx(0.5, abs=1e-12)
+    assert meta_iso["window_start"] == "2023-03-31"
+    assert meta_iso["window_end"] == "2023-06-30"
+
+    # 5. n_quarters <= 0 or bool raises ContractViolationError
+    bad_nq: list[Any] = [0, -3, False, True]
+    for nq in bad_nq:
+        with pytest.raises(ContractViolationError):
+            _compute_recent_train_prevalence(unpurged, test_start=cutoff, n_quarters=nq)
+
+    # 6. Non-finite recent_train_prevalence & all-NaN p_raw sanitize cleanly for strict JSON
+    model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    y_small = np.array([0, 1, 0, 1], dtype=np.int8)
+    p_small = np.array([0.1, 0.8, 0.2, 0.7], dtype=np.float64)
+    diag_nan, adj_r8_nan, _ = _build_per_year_prior_shift_diagnostics(
+        y_small,
+        {m: p_small for m in model_names},
+        source_prior=0.10,
+        recent_train_prevalence=float("nan"),
+        recent_8q_window=meta_pit,
+        model_names=model_names,
+    )
+    for m in model_names:
+        assert diag_nan["models"][m]["recent_train_prevalence"] is None
+        assert diag_nan["models"][m]["prior_adjusted_recent8q"] is None
+        assert adj_r8_nan[m] is None
+    assert json.dumps(diag_nan, allow_nan=False)
+
+    diag_all_nan, adj_r8_all_nan, adj_sld_all_nan = _build_per_year_prior_shift_diagnostics(
+        y_small,
+        {m: np.full(4, np.nan, dtype=np.float64) for m in model_names},
+        source_prior=0.10,
+        recent_train_prevalence=0.05,
+        recent_8q_window=meta_pit,
+        model_names=model_names,
+    )
+    for m in model_names:
+        assert adj_r8_all_nan[m] is None
+        assert adj_sld_all_nan[m] is None
+        assert diag_all_nan["models"][m]["prior_adjusted_recent8q"] is None
+        assert diag_all_nan["models"][m]["sld_em"] is None
+
+
+def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year_math() -> None:
+    """T4.4 Fix Round 1 (Ruling R15, F2, F5, F6): verifies TrainingResult.calibration_prevalence
+    equals mean(y_cal), is used as Saerens/SLD source_prior (while train_prevalence remains BSS
+    climatology), per-year and concatenated pooled prior-shift diagnostics match explicit calls
+    (max_iter=500) to < 1e-12 (killing no-op/swap/cross-year-peeking mutants), and full walk-
+    forward report serializes under strict json.dumps(..., allow_nan=False)."""
+    import json
+
+    from finintel.ml import adjust_prior_shift_probabilities, estimate_sld_em_prior
+    from finintel.ml.supervised.temporal_split import build_expanding_walk_forward_splits
+    from finintel.ml.supervised.train import (
+        SECTOR_ADJUSTED_FEATURES,
+        _metrics,
+        _prepare_eval_fold,
+        _score_three_models,
+        compute_calibration_ece,
+        run_expanding_walk_forward_evaluation,
+        train_distress_model,
+    )
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, _ = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    test_years = (2022, 2023)
+    model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+
+    wf = run_expanding_walk_forward_evaluation(
+        facts,
+        issuers,
+        as_of=as_of,
+        test_years=test_years,
+        require_exact_filing=False,
+        min_unique_positive_issuers=2,
+        n_bootstrap=20,
+        strict_years=False,
+    )
+    # Strict JSON compliance across the full walk-forward report
+    assert json.dumps(wf, allow_nan=False)
+
+    splits = build_expanding_walk_forward_splits(
+        facts,
+        issuers,
+        test_years=test_years,
+        as_of=as_of,
+        require_exact_filing=False,
+    )
+
+    exp_y_list: list[np.ndarray[tuple[int, ...], np.dtype[np.int8]]] = []
+    exp_ref_list: list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]] = []
+    exp_r8_by_model: dict[str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]] = {
+        m: [] for m in model_names
+    }
+    exp_sld_by_model: dict[str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]] = {
+        m: [] for m in model_names
+    }
+
+    for yr in test_years:
+        tr_df = splits[yr]["train"]
+        te_df = splits[yr]["test"]
+        trained = train_distress_model(
+            tr_df,
+            validation=None,
+            features=SECTOR_ADJUSTED_FEATURES,
+            min_unique_positive_issuers=2,
+        )
+        # Ruling R15: calibration_prevalence is strictly defined on the calibration window
+        assert trained.calibration_prevalence is not None
+        assert 0.0 < trained.calibration_prevalence < 1.0
+        cal_dates_raw = trained.temporal_validation_windows["calibration"]
+        assert isinstance(cal_dates_raw, list)
+        cal_dates = sorted(date.fromisoformat(d) for d in cal_dates_raw)
+        tr_cal = _prepare_eval_fold(tr_df, target="distress_target").filter(
+            pl.col("period_end_date").cast(pl.Date).is_in(cal_dates)
+            & pl.col("altman_z_double_prime").is_finite()
+        )
+        expected_cal_prev = float(tr_cal["distress_target"].to_numpy().mean())
+        assert trained.calibration_prevalence == pytest.approx(
+            expected_cal_prev, abs=1e-12
+        )
+        assert trained.calibration_prevalence != pytest.approx(
+            trained.train_prevalence, abs=1e-6
+        )
+
+        yr_block = wf["per_year"][str(yr)]
+        recent_prev = yr_block["recent_train_prevalence"]
+        assert isinstance(recent_prev, float) and 0.0 < recent_prev < 1.0
+
+        te_prep = _prepare_eval_fold(te_df, target="distress_target")
+        y_t, alt_p, log_p, xgb_p, common = _score_three_models(
+            trained, te_prep, target="distress_target"
+        )
+        y_c = y_t[common]
+        raw_map = {
+            "Baseline_1_AltmanZ": alt_p[common],
+            "Baseline_2_Logit": log_p[common],
+            "XGBoost": xgb_p[common],
+        }
+        exp_y_list.append(y_c)
+        exp_ref_list.append(
+            np.full(int(y_c.size), trained.train_prevalence, dtype=np.float64)
+        )
+
+        diag_models = yr_block["prior_shift_calibration_diagnostics"]["models"]
+        for m in model_names:
+            m_diag = diag_models[m]
+            # Ruling R15: source_prior is calibration_prevalence; train_prevalence also reported
+            assert m_diag["source_prior"] == pytest.approx(
+                trained.calibration_prevalence, abs=1e-12
+            )
+            assert m_diag["train_prevalence"] == pytest.approx(
+                trained.train_prevalence, abs=1e-12
+            )
+
+            p_raw = raw_map[m]
+            p_r8 = adjust_prior_shift_probabilities(
+                p_raw,
+                source_prior=trained.calibration_prevalence,
+                target_prior=recent_prev,
+            )
+            sld_pi, p_sld = estimate_sld_em_prior(
+                p_raw, source_prior=trained.calibration_prevalence, max_iter=500
+            )
+            exp_r8_by_model[m].append(p_r8)
+            exp_sld_by_model[m].append(p_sld)
+
+            ece_r8 = compute_calibration_ece(y_c, p_r8)
+            met_r8 = _metrics(y_c, p_r8, reference_prevalence=trained.train_prevalence)
+            ece_sld = compute_calibration_ece(y_c, p_sld)
+            met_sld = _metrics(y_c, p_sld, reference_prevalence=trained.train_prevalence)
+
+            assert m_diag["sld_em_estimated_prior"] == pytest.approx(sld_pi, abs=1e-12)
+            assert m_diag["ece_prior_adjusted_recent8q"] == pytest.approx(
+                ece_r8["ece_uniform"], abs=1e-12
+            )
+            assert m_diag["ece_quantile_prior_adjusted_recent8q"] == pytest.approx(
+                ece_r8["ece_quantile"], abs=1e-12
+            )
+            assert m_diag["brier_prior_adjusted_recent8q"] == pytest.approx(
+                met_r8["brier_score"], abs=1e-12
+            )
+            assert m_diag["bss_prior_adjusted_recent8q"] == pytest.approx(
+                met_r8["brier_skill_score"], abs=1e-12
+            )
+            assert m_diag["ece_sld_em"] == pytest.approx(
+                ece_sld["ece_uniform"], abs=1e-12
+            )
+            assert m_diag["ece_quantile_sld_em"] == pytest.approx(
+                ece_sld["ece_quantile"], abs=1e-12
+            )
+            assert m_diag["brier_sld_em"] == pytest.approx(
+                met_sld["brier_score"], abs=1e-12
+            )
+            assert m_diag["bss_sld_em"] == pytest.approx(
+                met_sld["brier_skill_score"], abs=1e-12
+            )
+
+    # Pooled exact parity: strictly concatenated per-year adjusted probabilities (zero cross-year peek)
+    all_y = np.concatenate(exp_y_list)
+    all_ref = np.concatenate(exp_ref_list)
+    pooled_diag = wf["pooled_prior_shift_calibration_diagnostics"]
+    for m in model_names:
+        p_r8_pool = np.concatenate(exp_r8_by_model[m])
+        p_sld_pool = np.concatenate(exp_sld_by_model[m])
+        ece_r8_p = compute_calibration_ece(all_y, p_r8_pool)
+        met_r8_p = _metrics(all_y, p_r8_pool, reference_prevalence=all_ref)
+        ece_sld_p = compute_calibration_ece(all_y, p_sld_pool)
+        met_sld_p = _metrics(all_y, p_sld_pool, reference_prevalence=all_ref)
+
+        p_diag = pooled_diag[m]
+        assert p_diag["ece_prior_adjusted_recent8q"] == pytest.approx(
+            ece_r8_p["ece_uniform"], abs=1e-12
+        )
+        assert p_diag["ece_quantile_prior_adjusted_recent8q"] == pytest.approx(
+            ece_r8_p["ece_quantile"], abs=1e-12
+        )
+        assert p_diag["brier_prior_adjusted_recent8q"] == pytest.approx(
+            met_r8_p["brier_score"], abs=1e-12
+        )
+        assert p_diag["bss_prior_adjusted_recent8q"] == pytest.approx(
+            met_r8_p["brier_skill_score"], abs=1e-12
+        )
+        assert p_diag["ece_sld_em"] == pytest.approx(
+            ece_sld_p["ece_uniform"], abs=1e-12
+        )
+        assert p_diag["ece_quantile_sld_em"] == pytest.approx(
+            ece_sld_p["ece_quantile"], abs=1e-12
+        )
+        assert p_diag["brier_sld_em"] == pytest.approx(
+            met_sld_p["brier_score"], abs=1e-12
+        )
+        assert p_diag["bss_sld_em"] == pytest.approx(
+            met_sld_p["brier_skill_score"], abs=1e-12
+        )
