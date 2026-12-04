@@ -87,6 +87,11 @@ Flag = RatioStatusFlag
 USABLE_FLAGS = [Flag.VALID.value, Flag.DERIVED_Q4_INPUT.value]
 MIN_REVENUE_DENOMINATOR_VND = 1_000_000_000.0
 MIN_INTEREST_DENOMINATOR_VND = 100_000_000.0
+# Minimum annual turnover (0.01x/year = 100-year / 36,500-day ceiling per
+# component) required to convert inventory/receivables/payables turnover into
+# DIO/DSO/DPO days. With each valid component bounded in (0, 36,500],
+# cash_conversion_cycle = DIO + DSO - DPO satisfies |CCC| <= 73,000 (< 100,000).
+MIN_TURNOVER_FOR_DAYS: float = 0.01
 
 
 def _has_bad_endpoint(name: str) -> pl.Expr:
@@ -178,6 +183,7 @@ def _growth(
     *inputs: str,
     universal: bool = False,
     cross_guard: pl.Expr | None = None,
+    tiny_floor: float | None = None,
 ) -> list[pl.Expr]:
     """Compute (current − prior)/prior from a known positive same-slot base."""
     current, prior = pl.col(amount), pl.col(f"{amount}_prior")
@@ -191,14 +197,16 @@ def _growth(
         universal=universal,
         boundary=(prior <= 0, Flag.NON_POSITIVE_BASE_PERIOD),
         cross_guard=cross_guard,
+        tiny_floor=tiny_floor,
     )
 
 
 def _days_and_cycle(frame: pl.DataFrame) -> pl.DataFrame:
     """Convert turnovers to 365/turnover and compute DIO + DSO − DPO.
 
-    Missing or nonpositive turnover produces null. Preserve offending input
-    status when the cycle cannot be computed.
+    Preserve upstream non-usable turnover flags first. Missing, non-finite,
+    nonpositive, or sub-floor (< MIN_TURNOVER_FOR_DAYS) turnovers produce null
+    days and cascade the offending status to cash_conversion_cycle.
     """
     c = pl.col
     days: list[pl.Expr] = []
@@ -207,18 +215,30 @@ def _days_and_cycle(frame: pl.DataFrame) -> pl.DataFrame:
         ("dso", "receivables_turnover"),
         ("dpo", "payables_turnover"),
     ):
-        value = c(turnover)
+        turnover_flag = c(f"{turnover}_flag")
+        value = c(turnover).cast(pl.Float64)
         quotient = 365.0 / value
         status = (
-            pl.when(value <= 0)
+            pl.when(turnover_flag.is_not_null() & ~turnover_flag.is_in(USABLE_FLAGS))
+            .then(turnover_flag)
+            .when(turnover_flag.is_null() | value.is_null())
+            .then(pl.lit(Flag.MISSING_INPUT.value))
+            .when(~value.is_finite())
+            .then(pl.lit(Flag.NUMERIC_OVERFLOW.value))
+            .when(value <= 0)
             .then(pl.lit(Flag.ZERO_OR_NEGATIVE_DENOMINATOR.value))
+            .when(value < MIN_TURNOVER_FOR_DAYS)
+            .then(pl.lit(Flag.TINY_DENOMINATOR.value))
             .when(~quotient.is_finite())
             .then(pl.lit(Flag.NUMERIC_OVERFLOW.value))
-            .otherwise(c(f"{turnover}_flag"))
+            .otherwise(turnover_flag)
         )
         days.extend(
             [
-                pl.when(status.is_in(USABLE_FLAGS)).then(quotient).alias(name),
+                pl.when(status.is_in(USABLE_FLAGS))
+                .then(quotient)
+                .cast(pl.Float64)
+                .alias(name),
                 status.alias(f"{name}_flag"),
             ]
         )
@@ -226,7 +246,10 @@ def _days_and_cycle(frame: pl.DataFrame) -> pl.DataFrame:
     errors = [pl.when(~flag.is_in(USABLE_FLAGS)).then(flag) for flag in flags]
     cycle = c("dio") + c("dso") - c("dpo")
     return frame.with_columns(days).with_columns(
-        pl.when(cycle.is_finite()).then(cycle).alias("cash_conversion_cycle"),
+        pl.when(cycle.is_finite())
+        .then(cycle)
+        .cast(pl.Float64)
+        .alias("cash_conversion_cycle"),
         pl.coalesce(
             *errors,
             pl.when(~cycle.is_finite()).then(pl.lit(Flag.NUMERIC_OVERFLOW.value)),
@@ -456,7 +479,14 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
                 prior=(PAYABLES,),
             ),
             *_ratio("ocf_to_net_income", cfo, earnings, CFO, EARNINGS),
-            *_ratio("fcf_to_revenue", c("fcf_ttm"), revenue, *FCF_INPUTS, REVENUE),
+            *_ratio(
+                "fcf_to_revenue",
+                c("fcf_ttm"),
+                revenue,
+                *FCF_INPUTS,
+                REVENUE,
+                tiny_floor=MIN_REVENUE_DENOMINATOR_VND,
+            ),
             *_ratio(
                 "accruals_to_assets",
                 earnings - cfo,
@@ -476,7 +506,12 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
             *_ratio(
                 "equity_to_assets", c(EQUITY), c(ASSETS), EQUITY, ASSETS, universal=True
             ),
-            *_growth("revenue_growth_yoy", REVENUE, REVENUE),
+            *_growth(
+                "revenue_growth_yoy",
+                REVENUE,
+                REVENUE,
+                tiny_floor=MIN_REVENUE_DENOMINATOR_VND,
+            ),
             *_growth(
                 "ebit_growth_yoy",
                 "ebit_ttm",
