@@ -1473,3 +1473,421 @@ def test_t35_fix_round1_discrete_point_mass_overflow_safety_threshold_and_mutant
     assert np_scalar_res["features"]["x"]["test_missing_rate"] == pytest.approx(2 / 20)
     assert np_scalar_res["features"]["x"]["psi"] is not None
     json.dumps(np_scalar_res, allow_nan=False)
+
+
+def test_render_report_markdown_surfaces_v3_diagnostics_and_handles_none_bss() -> None:
+    """Action 4: render_report_markdown surfaces all V1/V1.5 diagnostics, handles None BSS, and preserves strict JSON."""
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import MODEL_VERSION
+
+    # Also verify T3.5-D1 hardening: _align_onset_cohort filters non-CORPORATE rows when column exists.
+    mixed_regime = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE", "BANK", "SECURITIES", None, "CORPORATE"],
+            "already_distressed_at_t": [False, False, False, False, True],
+            "distress_target": [0, 1, 0, 1, 1],
+            "roa": [0.05, 0.01, 0.02, 0.03, -0.10],
+        }
+    )
+    corp_aligned = eval_mod._align_onset_cohort(mixed_regime)
+    assert corp_aligned.height == 1
+    assert corp_aligned["accounting_regime"].to_list() == ["CORPORATE"]
+
+    # Verify fail-closed required walk-forward year guard rejects missing trainable years.
+    assert eval_mod.REQUIRED_EXACT_WF_YEARS == (2022, 2023, 2024, 2025)
+    with pytest.raises(ContractViolationError, match="2023"):
+        eval_mod._assert_required_wf_years(
+            {
+                "evaluated_years": [2022, 2024, 2025],
+                "skipped_year_reasons": {"2023": "InsufficientModelData: missing"},
+            },
+            eval_mod.REQUIRED_EXACT_WF_YEARS,
+            label="wf_exact",
+        )
+
+    def _model_metrics(bss: float | None = 0.08) -> dict[str, float | None]:
+        return {
+            "roc_auc": 0.812,
+            "pr_auc": 0.245,
+            "brier_score": 0.0215,
+            "brier_skill_score": bss,
+            "f2_score": 0.362,
+            "recall_at_top_5_percent": 0.340,
+            "recall_at_top_10_percent": 0.520,
+        }
+
+    def _boot_block() -> dict[str, Any]:
+        return {
+            m: {
+                "point": _model_metrics(0.085),
+                "ci95": {
+                    "roc_auc": [0.740, 0.875],
+                    "pr_auc": [0.165, 0.335],
+                    "brier_score": [0.0180, 0.0250],
+                    "brier_skill_score": [0.015, 0.145],
+                    "f2_score": [0.275, 0.445],
+                    "recall_at_top_5_percent": [0.250, 0.430],
+                    "recall_at_top_10_percent": [0.420, 0.620],
+                },
+                "n_bootstrap_valid": 1000,
+                "n_clusters": 520,
+            }
+            for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+        }
+
+    yr_summary = {
+        m: {
+            "roc_auc": {"mean": 0.812, "std": 0.031, "n_years": 4},
+            "pr_auc": {"mean": 0.245, "std": 0.042, "n_years": 4},
+        }
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+
+    per_event_sample = {
+        "total_positive_count": 20,
+        "common_positive_count": 20,
+        "attributed_positive_count": 20,
+        "unattributed_positive_count": 0,
+        "per_event_type": {
+            "CONTROL": {
+                "support": 6,
+                "hits": {"Baseline_1_AltmanZ": 2, "Baseline_2_Logit": 3, "XGBoost": 4},
+                "recall": {
+                    "Baseline_1_AltmanZ": 2 / 6,
+                    "Baseline_2_Logit": 3 / 6,
+                    "XGBoost": 4 / 6,
+                },
+            },
+            "TRADING_RESTRICTION": {
+                "support": 5,
+                "hits": {"Baseline_1_AltmanZ": 1, "Baseline_2_Logit": 3, "XGBoost": 4},
+                "recall": {
+                    "Baseline_1_AltmanZ": 1 / 5,
+                    "Baseline_2_Logit": 3 / 5,
+                    "XGBoost": 4 / 5,
+                },
+            },
+            "SUSPENSION": {
+                "support": 3,
+                "hits": {"Baseline_1_AltmanZ": 1, "Baseline_2_Logit": 2, "XGBoost": 2},
+                "recall": {
+                    "Baseline_1_AltmanZ": 1 / 3,
+                    "Baseline_2_Logit": 2 / 3,
+                    "XGBoost": 2 / 3,
+                },
+            },
+            "FORCED_DELISTING": {
+                "support": 4,
+                "hits": {"Baseline_1_AltmanZ": 2, "Baseline_2_Logit": 2, "XGBoost": 3},
+                "recall": {
+                    "Baseline_1_AltmanZ": 2 / 4,
+                    "Baseline_2_Logit": 2 / 4,
+                    "XGBoost": 3 / 4,
+                },
+            },
+            "ADVERSE_OR_DISCLAIMER_AUDIT": {
+                "support": 2,
+                "hits": {"Baseline_1_AltmanZ": 0, "Baseline_2_Logit": 1, "XGBoost": 1},
+                "recall": {
+                    "Baseline_1_AltmanZ": 0.0,
+                    "Baseline_2_Logit": 0.5,
+                    "XGBoost": 0.5,
+                },
+            },
+        },
+    }
+
+    def _make_per_year(years: Sequence[int], *, all_none_bss: bool) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for yr in years:
+            bss_val = None if (all_none_bss or yr == 2025) else 0.075
+            models_y = {
+                m: _model_metrics(bss_val)
+                for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+            }
+            out[str(yr)] = {
+                "oof_strategy": "PURGED_TEMPORAL_OOF",
+                "best_n_estimators": 60 if yr == 2022 else 45,
+                "platt_slope": 1.35,
+                "train_rows": 4000 + (yr - 2021) * 1500,
+                "train_positive_rows": 120 + (yr - 2021) * 60,
+                "train_unique_positive_issuers": 45 + (yr - 2021) * 20,
+                "train_models": models_y,
+                "test": {
+                    "common_sample_count": 1200,
+                    "positive_count": 40,
+                    "unique_positive_issuers": 18,
+                    "unique_issuers": 412,
+                    "calibration_ece": {
+                        m: {
+                            "ece_uniform": 0.014,
+                            "ece_quantile": 0.011,
+                            "mean_predicted_prob": 0.032,
+                            "empirical_rate": 0.033,
+                            "pred_to_emp_ratio": 0.97,
+                        }
+                        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+                    },
+                    "cluster_bootstrap_ci95": _boot_block(),
+                    "models": models_y,
+                },
+                "true_unseen_issuers": {
+                    "common_sample_count": 900,
+                    "positive_count": 25,
+                    "unique_positive_issuers": 12,
+                    "unique_issuers": 350,
+                    "models": models_y,
+                },
+                "per_event_type_recall": per_event_sample,
+            }
+        return out
+
+    paired_block = {
+        "XGBoost_vs_Logit": {
+            "delta_point": {"pr_auc": 0.041, "roc_auc": 0.055, "brier_score": -0.0018},
+            "delta_ci95": {
+                "pr_auc": [0.012, 0.074],
+                "roc_auc": [0.020, 0.091],
+                "brier_score": [-0.0032, -0.0004],
+            },
+            "p_value_two_sided": {"pr_auc": 0.004, "roc_auc": 0.002, "brier_score": 0.012},
+            "n_bootstrap_valid": 1000,
+            "n_clusters": 520,
+        },
+        "XGBoost_vs_AltmanZ": {
+            "delta_point": {"pr_auc": 0.095, "roc_auc": 0.145, "brier_score": -0.0045},
+            "delta_ci95": {
+                "pr_auc": [0.048, 0.142],
+                "roc_auc": [0.092, 0.198],
+                "brier_score": [-0.0070, -0.0021],
+            },
+            "p_value_two_sided": {"pr_auc": 0.000, "roc_auc": 0.000, "brier_score": 0.001},
+            "n_bootstrap_valid": 1000,
+            "n_clusters": 520,
+        },
+        "Logit_vs_AltmanZ": {
+            "delta_point": {"pr_auc": 0.054, "roc_auc": 0.090, "brier_score": -0.0027},
+            "delta_ci95": {
+                "pr_auc": [0.015, 0.095],
+                "roc_auc": [0.045, 0.135],
+                "brier_score": [-0.0048, -0.0005],
+            },
+            "p_value_two_sided": {"pr_auc": 0.008, "roc_auc": 0.001, "brier_score": 0.018},
+            "n_bootstrap_valid": 1000,
+            "n_clusters": 520,
+        },
+    }
+
+    prior_shift_arm = {
+        m: {
+            "n_total_rows": 4800,
+            "ece_raw_platt": 0.015,
+            "ece_prior_adjusted_recent8q": 0.012,
+            "ece_sld_em": 0.018,
+            "ece_quantile_raw_platt": 0.011,
+            "ece_quantile_prior_adjusted_recent8q": 0.009,
+            "ece_quantile_sld_em": 0.014,
+            "brier_raw_platt": 0.0221,
+            "brier_prior_adjusted_recent8q": 0.0216,
+            "brier_sld_em": 0.0228,
+            "bss_raw_platt": 0.072,
+            "bss_prior_adjusted_recent8q": 0.091,
+            "bss_sld_em": 0.045,
+        }
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+
+    tiers_ok = [
+        {
+            "risk_tier": f"R{i}",
+            "count": 200,
+            "positive_count": i * 2,
+            "empirical_event_rate": 0.01 * i,
+        }
+        for i in range(1, 6)
+    ]
+
+    wf_exact = {
+        "test_years": [2021, 2022, 2023, 2024, 2025],
+        "evaluated_years": [2022, 2023, 2024, 2025],
+        "skipped_years": [2021],
+        "skipped_year_reasons": {
+            "2021": "InsufficientModelData: No temporal early-stopping window with both classes."
+        },
+        "per_year": _make_per_year((2022, 2023, 2024, 2025), all_none_bss=True),
+        "yearly_summary_all_oos": yr_summary,
+        "yearly_summary_true_unseen": yr_summary,
+        "pooled_oos_cluster_bootstrap": _boot_block(),
+        "pooled_true_unseen_cluster_bootstrap": _boot_block(),
+        "paired_oos_comparisons": paired_block,
+        "pooled_prior_shift_calibration_diagnostics": prior_shift_arm,
+        "pooled_oos_risk_tier_reliability": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+    }
+    wf_expanded = {
+        "test_years": [2021, 2022, 2023, 2024, 2025],
+        "evaluated_years": [2021, 2022, 2023, 2024, 2025],
+        "skipped_years": [],
+        "skipped_year_reasons": {},
+        "per_year": _make_per_year((2021, 2022, 2023, 2024, 2025), all_none_bss=False),
+        "yearly_summary_all_oos": yr_summary,
+        "yearly_summary_true_unseen": yr_summary,
+        "pooled_oos_cluster_bootstrap": _boot_block(),
+        "pooled_true_unseen_cluster_bootstrap": _boot_block(),
+        "paired_oos_comparisons": paired_block,
+        "pooled_prior_shift_calibration_diagnostics": prior_shift_arm,
+        "pooled_oos_risk_tier_reliability": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+    }
+
+    psi_ok = {
+        "reference_rows": 4000,
+        "target_rows": 1200,
+        "mean_feature_psi": 0.042,
+        "max_feature_psi": 0.115,
+        "features_psi_gt_0_25": [],
+        "mean_ref_missing_rate": 0.020,
+        "mean_tgt_missing_rate": 0.022,
+        "score_drift": {
+            "score_psi": 0.018,
+            "ref_r4_r5_share": 0.10,
+            "tgt_r4_r5_share": 0.11,
+            "r4_r5_share_delta": 0.01,
+        },
+    }
+
+    summary: dict[str, Any] = {
+        "run_id": "ml03b_685_v3_test_run",
+        "model_version": MODEL_VERSION,
+        "code_commit_sha": "0e5f6a3abcde",
+        "generated_at": "2026-12-04T06:30:00+00:00",
+        "as_of": "2026-11-22",
+        "issuers_count": 685,
+        "exchange_counts": {"HOSE": 280, "HNX": 110, "UPCOM": 295},
+        "facts_raw_rows": 100000,
+        "stub_harmonized_rows": 4,
+        "qg1_clean_facts": 99500,
+        "qg1_critical_issuers": 2,
+        "qg1_critical_ratio": 0.0029,
+        "reg_events_count": 1902,
+        "reg_positive_issuers": 255,
+        "reg_provenance_complete": True,
+        "industry_snapshot_backdated_count": 0,
+        "onset_by_year": [],
+        "walk_forward_exact": wf_exact,
+        "walk_forward_expanded": wf_expanded,
+        "walk_forward_expanded_delay37": wf_expanded,
+        "walk_forward_mode_a": wf_exact,
+        "model_selection_decision": {
+            "exact": {
+                "status": "XGB_WINS",
+                "selected_model": "XGBoost",
+                "baseline_challenger": "Baseline_2_Logit",
+                "min_practical_delta": 0.01,
+                "delta_pr_auc_point": 0.041,
+                "delta_pr_auc_ci95": [0.012, 0.074],
+                "p_value_two_sided": 0.004,
+                "tie_break_metrics": {},
+                "rationale": "XGBoost outperforms Baseline_2_Logit on pooled OOS PR-AUC.",
+            },
+            "expanded": {
+                "status": "XGB_WINS",
+                "selected_model": "XGBoost",
+                "baseline_challenger": "Baseline_2_Logit",
+                "min_practical_delta": 0.01,
+                "delta_pr_auc_point": 0.039,
+                "delta_pr_auc_ci95": [0.015, 0.068],
+                "p_value_two_sided": 0.002,
+                "tie_break_metrics": {},
+                "rationale": "XGBoost outperforms Baseline_2_Logit on expanded pooled OOS PR-AUC.",
+            },
+        },
+        "global_feature_importance": {
+            "total_gain": 1245.5,
+            "total_splits": 410,
+            "reference_rows": 1200,
+            "features": [
+                {
+                    "feature": "overdue_or_late_count_4q",
+                    "gain_share": 0.285,
+                    "split_share": 0.140,
+                    "mean_abs_shap": 0.421,
+                    "tree_coverage": 0.850,
+                },
+                {
+                    "feature": "altman_z_double_prime",
+                    "gain_share": 0.192,
+                    "split_share": 0.165,
+                    "mean_abs_shap": 0.318,
+                    "tree_coverage": 0.780,
+                },
+            ],
+        },
+        "prior_shift_calibration_diagnostics": {
+            "exact": prior_shift_arm,
+            "expanded": prior_shift_arm,
+        },
+        "train_vs_test_23feat_psi": {
+            "feature_count": 23,
+            "train_rows": 9859,
+            "test_rows": 1291,
+            "n_bins": 10,
+            "alert_threshold": 0.10,
+            "mean_psi": 0.058,
+            "max_psi": 0.184,
+            "features_above_0_10": ["overdue_or_late_count_4q"],
+            "features_above_threshold": ["overdue_or_late_count_4q"],
+            "features": {
+                "overdue_or_late_count_4q": {
+                    "psi": 0.184,
+                    "train_missing_rate": 0.000,
+                    "test_missing_rate": 0.002,
+                    "missing_rate_delta": 0.002,
+                }
+            },
+        },
+        "production_oof_reliability": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+        "reliability_exact_2022_2025": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+        "psi_exact": psi_ok,
+        "psi_expanded": psi_ok,
+        "case_studies": [],
+        "publish_info": None,
+    }
+
+    # Strict JSON validation (zero NaN / Infinity).
+    json.dumps(summary, allow_nan=False)
+
+    md = eval_mod.render_report_markdown(summary)
+    assert MODEL_VERSION in md
+    assert "0e5f6a3abcde" in md
+    assert "ml03b_685_v3_test_run" in md
+    assert "Pooled F2 [95% CI]" in md
+    assert "0.362 [0.275, 0.445]" in md
+    assert "XGB_WINS" in md
+    assert "XGBoost_vs_Logit" in md
+    assert "XGBoost_vs_AltmanZ" in md
+    assert "Logit_vs_AltmanZ" in md
+    assert "raw_platt" in md
+    assert "prior_adjusted_recent8q" in md
+    assert "sld_em" in md
+    assert "412" in md  # Test 2025 unique_issuers
+    assert "CONTROL" in md
+    assert "TRADING_RESTRICTION" in md
+    assert "SUSPENSION" in md
+    assert "FORCED_DELISTING" in md
+    assert "ADVERSE_OR_DISCLAIMER_AUDIT" in md
+    assert "overdue_or_late_count_4q" in md
+    assert "85.0%" in md or "0.850" in md  # tree_coverage
+    assert "0.058" in md and "0.184" in md  # train_vs_test_23feat_psi mean/max
+    assert "No temporal early-stopping window with both classes." in md
+

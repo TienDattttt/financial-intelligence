@@ -780,6 +780,10 @@ def build_model_card_payload(
     # unlabeled target rows) before computing global booster + TreeSHAP
     # importance; export_global_feature_importance itself stays pure.
     eval_reference = reference_frame
+    if "accounting_regime" in eval_reference.columns:
+        eval_reference = eval_reference.filter(
+            pl.col("accounting_regime").eq("CORPORATE").fill_null(False)
+        )
     if "already_distressed_at_t" in eval_reference.columns:
         eval_reference = eval_reference.filter(
             ~pl.col("already_distressed_at_t").fill_null(True)

@@ -222,6 +222,7 @@ XGB_MAX_ESTIMATORS = 400
 XGB_EARLY_STOPPING_ROUNDS = 25
 XGB_MIN_ESTIMATORS = 15
 XGB_MAX_REFIT_ESTIMATORS = 300
+XGB_DEFAULT_N_ESTIMATORS: int = 60
 # Constant target weighted odds ratio r = (pos * spw) / neg across inner OOF folds & full train.
 # Anchoring base_score = r / (1 + r) keeps the initial log-odds origin invariant across expanding
 # folds (preventing XGBoost 2.x base_score=y_tr.mean() drift from distorting Platt calibration)
@@ -573,6 +574,7 @@ class MarginPlattCalibrator:
         *,
         groups: NDArray[Any] | list[Any] | None = None,
         temporal_frame: pl.DataFrame | None = None,
+        already_purged_oof: bool = False,
     ) -> "MarginPlattCalibrator":
         """Fit OOF and full-fold unpenalized Platt scaling directly on a 1D raw_margin vector."""
         margins = np.asarray(raw_margin, dtype=np.float64).reshape(-1)
@@ -586,21 +588,28 @@ class MarginPlattCalibrator:
             raise InsufficientModelData(
                 "Probability calibration requires at least two observations per class in validation."
             )
-
-        oof_prob = np.full(len(targets), np.nan, dtype=np.float64)
-        if temporal_frame is not None:
-            if temporal_frame.height != len(targets):
-                raise ContractViolationError(
-                    "Calibration temporal frame must align with margins."
-                )
-            _, split_indices = _build_inner_oof_folds(
-                temporal_frame, targets, calibration=True
+        if temporal_frame is not None and temporal_frame.height != len(targets):
+            raise ContractViolationError(
+                "Calibration temporal frame must align with margins."
             )
-            for tr_idx, te_idx in split_indices:
-                fold_a, fold_b = _fit_platt_params(margins[tr_idx], targets[tr_idx])
-                oof_prob[te_idx] = _sigmoid(fold_a * margins[te_idx] + fold_b)
 
-        self.slope, self.intercept = _fit_platt_params(margins, targets)
+        slope, intercept = _fit_platt_params(margins, targets)
+        oof_prob: NDArray[np.float64] = np.full(len(targets), np.nan, dtype=np.float64)
+        if temporal_frame is not None:
+            try:
+                _, split_indices = _build_inner_oof_folds(
+                    temporal_frame, targets, calibration=True
+                )
+            except InsufficientModelData:
+                if not already_purged_oof:
+                    raise
+                oof_prob = _sigmoid(slope * margins + intercept)
+            else:
+                for tr_idx, te_idx in split_indices:
+                    fold_a, fold_b = _fit_platt_params(margins[tr_idx], targets[tr_idx])
+                    oof_prob[te_idx] = _sigmoid(fold_a * margins[te_idx] + fold_b)
+
+        self.slope, self.intercept = slope, intercept
         self.oof_probabilities = oof_prob
         self._is_fitted = True
         return self
@@ -664,7 +673,7 @@ class TrainingResult:
     logit_platt_slope: float = 1.0
     logit_platt_intercept: float = 0.0
     risk_tier_cutoffs: tuple[float, float, float, float] = DEFAULT_RISK_TIER_CUTOFFS
-    temporal_validation_windows: dict[str, list[str] | int] = field(
+    temporal_validation_windows: dict[str, list[str] | int | str] = field(
         default_factory=dict
     )
     tt99_mrm_gate: dict[str, Any] = field(default_factory=dict)
@@ -1032,13 +1041,25 @@ def _select_valid_stopping_folds(
     ``max_stopping_folds`` folds satisfying all three conditions: (1) the
     validation block holds both classes, (2) the training block has at least
     one finite observed value per feature (so ``CrossSectionalPreprocessor.fit``
-    can learn medians), and (3) at least one later fold still has
-    ``period_end_date`` at or after the stopping fold's label maturity, so a
-    calibration window survives. Never falls back to random, shuffled, or
-    grouped CV: folds that fail any condition are skipped, and an empty result
-    stays fail-closed at the caller.
+    can learn medians), and (3) at least one later fold has ``min(period_end_date)``
+    at or after the stopping fold's label maturity, so a calibration window
+    survives.
+
+    When a late-filing outlier drags the full fold's ``max(label_available_at)``
+    past all remaining folds, the timely-filer PIT path (Ruling R16) walks
+    candidate later folds in chronological order and restricts the stopping
+    validation block strictly to rows whose ``label_available_at <= cal_start``
+    (requiring both classes with at least 2 observations per class), guaranteeing
+    zero lookahead (``max(early_stopping.label_available_at) <= min(calibration.period_end_date)``).
+    Never falls back to random, shuffled, or grouped CV: folds that fail any
+    condition are skipped, and an empty result stays fail-closed at the caller.
     """
     selected: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
+    label_avail_dates: list[date | None] = (
+        train.get_column("label_available_at").to_list()
+        if "label_available_at" in train.columns
+        else [None] * train.height
+    )
     for fold_idx, (tr_idx, va_idx) in enumerate(inner_folds):
         if len(selected) >= max_stopping_folds:
             break
@@ -1046,17 +1067,50 @@ def _select_valid_stopping_folds(
             continue
         if not _has_observed_feature_medians(train[tr_idx.tolist()], features):
             continue
-        stop_label_cutoff = train[va_idx.tolist()]["label_available_at"].max()
-        if not isinstance(stop_label_cutoff, date):
+        later_folds = inner_folds[fold_idx + 1 :]
+        if not later_folds:
             continue
-        has_later_calibration_fold = any(
-            train[later_va.tolist()]["period_end_date"].max() >= stop_label_cutoff
-            and np.unique(y_train[later_va]).size >= 1
-            for _, later_va in inner_folds[fold_idx + 1 :]
-        )
-        if not has_later_calibration_fold:
-            continue
-        selected.append((tr_idx, va_idx))
+
+        # Fast path: entire stopping fold matures at or before at least one later fold.
+        full_cutoff = train[va_idx.tolist()]["label_available_at"].max()
+        if isinstance(full_cutoff, date):
+            has_later_calibration_fold = any(
+                isinstance(
+                    (later_min := train[later_va.tolist()]["period_end_date"].min()),
+                    date,
+                )
+                and later_min >= full_cutoff
+                and np.unique(y_train[later_va]).size >= 1
+                for _, later_va in later_folds
+            )
+            if has_later_calibration_fold:
+                selected.append((tr_idx, va_idx))
+                continue
+
+        # Timely-filer PIT path (Ruling R16): exclude late-filing outliers whose
+        # label maturity exceeds cal_start, preserving strict zero-lookahead order.
+        for _, later_va in later_folds:
+            cal_start = train[later_va.tolist()]["period_end_date"].min()
+            if not isinstance(cal_start, date) or np.unique(y_train[later_va]).size < 1:
+                continue
+            timely_va_idx = np.asarray(
+                [
+                    idx
+                    for idx in va_idx.tolist()
+                    if isinstance(label_avail_dates[idx], date)
+                    and label_avail_dates[idx] <= cal_start
+                ],
+                dtype=np.intp,
+            )
+            if timely_va_idx.size == 0:
+                continue
+            y_timely = y_train[timely_va_idx]
+            if (
+                np.unique(y_timely).size == 2
+                and min(int((y_timely == 0).sum()), int((y_timely == 1).sum())) >= 2
+            ):
+                selected.append((tr_idx, timely_va_idx))
+                break
     return selected
 
 
@@ -1446,48 +1500,64 @@ def train_distress_model(
     stopping_folds = _select_valid_stopping_folds(
         train, y_train, inner_folds, features=features
     )
+    stop_label_cutoff: date | None = None
     if not stopping_folds:
-        raise InsufficientModelData(
-            "No temporal early-stopping window with both classes."
-        )
-    best_iterations, stopping_valid_folds = _run_pass1(stopping_folds)
-    if not best_iterations:
-        raise InsufficientModelData("No valid purged temporal early-stopping window.")
-    stop_label_cutoff = train[stopping_valid_folds[0][1].tolist()][
-        "label_available_at"
-    ].max()
-    if not isinstance(stop_label_cutoff, date):
-        raise InsufficientModelData(
-            "Early-stopping labels require known maturity dates."
-        )
-    valid_inner_folds = (
-        [
+        valid_oof_folds = [
             (tr, va)
             for tr, va in inner_folds
-            if train[va.tolist()]
-            .filter(pl.col("period_end_date") < stop_label_cutoff)
-            .height
-            == 0
+            if _has_observed_feature_medians(train[tr.tolist()], features)
         ]
-        if validation is None
-        else stopping_valid_folds
-    )
-    if not valid_inner_folds:
-        raise InsufficientModelData(
-            "Calibration must follow maturity of early-stopping labels."
+        if not valid_oof_folds:
+            raise InsufficientModelData(
+                "No temporal early-stopping window with both classes."
+            )
+        # Ruling R16 Part 3: short history has >= 1 valid 365d-purged inner OOF fold
+        # with observed feature medians, but cannot fit two sequential 365d windows.
+        # Skip Pass 1 tuning (0 tuned degrees of freedom -> zero leakage) and reserve
+        # all valid purged OOF folds purely for Pass 2 Platt calibration & F2 threshold.
+        best_iterations: list[int] = []
+        stopping_valid_folds: list[tuple[NDArray[np.intp], NDArray[np.intp]]] = []
+        valid_inner_folds = valid_oof_folds
+        early_stopping_mode = "FIXED_BASELINE_NO_TUNING"
+    else:
+        best_iterations, stopping_valid_folds = _run_pass1(stopping_folds)
+        if not best_iterations:
+            raise InsufficientModelData("No valid purged temporal early-stopping window.")
+        raw_cutoff = train[stopping_valid_folds[0][1].tolist()][
+            "label_available_at"
+        ].max()
+        if not isinstance(raw_cutoff, date):
+            raise InsufficientModelData(
+                "Early-stopping labels require known maturity dates."
+            )
+        stop_label_cutoff = raw_cutoff
+        valid_inner_folds = (
+            [
+                (tr, va)
+                for tr, va in inner_folds
+                if train[va.tolist()]
+                .filter(pl.col("period_end_date") < stop_label_cutoff)
+                .height
+                == 0
+            ]
+            if validation is None
+            else stopping_valid_folds
         )
-    temporal_windows = {
-        "early_stop_fold_count": len(stopping_valid_folds),
-        "calibration_fold_count": len(valid_inner_folds),
-        "early_stopping_labels_available_at": [str(stop_label_cutoff)],
-        "early_stopping": sorted(
-            {
-                str(day)
-                for _, va in stopping_valid_folds
-                for day in train[va.tolist()]["period_end_date"].to_list()
-            }
-        ),
-        "calibration": sorted(
+        if not valid_inner_folds:
+            raise InsufficientModelData(
+                "Calibration must follow maturity of early-stopping labels."
+            )
+        early_stopping_mode = "PURGED_TEMPORAL_EARLY_STOPPING"
+
+    early_stopping_dates: list[str] = sorted(
+        {
+            str(day)
+            for _, va in stopping_valid_folds
+            for day in train[va.tolist()]["period_end_date"].to_list()
+        }
+    )
+    calibration_dates: list[str] = (
+        sorted(
             {
                 str(day)
                 for _, va in valid_inner_folds
@@ -1495,9 +1565,19 @@ def train_distress_model(
             }
         )
         if validation is None
-        else sorted({str(day) for day in validation["period_end_date"].to_list()}),
+        else sorted({str(day) for day in validation["period_end_date"].to_list()})
+    )
+    temporal_windows: dict[str, list[str] | int | str] = {
+        "early_stop_fold_count": len(stopping_valid_folds),
+        "calibration_fold_count": len(valid_inner_folds),
+        "early_stopping_labels_available_at": (
+            [str(stop_label_cutoff)] if stop_label_cutoff is not None else []
+        ),
+        "early_stopping": early_stopping_dates,
+        "calibration": calibration_dates,
+        "early_stopping_mode": early_stopping_mode,
     }
-    if max(temporal_windows["early_stopping"]) >= min(temporal_windows["calibration"]):
+    if early_stopping_dates and max(early_stopping_dates) >= min(calibration_dates):
         raise ContractViolationError(
             "Early-stopping and calibration windows must be disjoint and chronological."
         )
@@ -1511,7 +1591,7 @@ def train_distress_model(
             )
         )
         if best_iterations
-        else 60
+        else XGB_DEFAULT_N_ESTIMATORS
     )
 
     x_train = prep.transform(train).select(model_features).to_numpy()
@@ -1596,12 +1676,14 @@ def train_distress_model(
             y_cal,
             groups=cal_groups,
             temporal_frame=train[all_cal_indices],
+            already_purged_oof=True,
         )
         calibrated_logit = MarginPlattCalibrator(None).fit_margins(
             oof_logit_margin[cal_mask],
             y_cal,
             groups=cal_groups,
             temporal_frame=train[all_cal_indices],
+            already_purged_oof=True,
         )
         alt_cal_mask = cal_mask & np.isfinite(oof_altman_margin)
         y_alt_cal = y_train[alt_cal_mask]
@@ -1616,6 +1698,7 @@ def train_distress_model(
                 y_alt_cal,
                 groups=alt_groups,
                 temporal_frame=train[np.flatnonzero(alt_cal_mask).tolist()],
+                already_purged_oof=True,
             )
             if int(min((y_alt_cal == 0).sum(), (y_alt_cal == 1).sum())) >= 2
             else None
@@ -2882,14 +2965,13 @@ def paired_cluster_bootstrap_delta(
     iss_fin = iss[finite]
     point_a = _metrics(y_fin, a_fin)
     point_b = _metrics(y_fin, b_fin)
-    delta_point: dict[str, float | None] = {
-        k: (
-            float(point_a[k] - point_b[k])
-            if point_a[k] is not None and point_b[k] is not None
-            else None
+    delta_point: dict[str, float | None] = {}
+    for k in _PAIRED_DELTA_METRIC_KEYS:
+        pa = point_a[k]
+        pb = point_b[k]
+        delta_point[k] = (
+            float(pa - pb) if pa is not None and pb is not None else None
         )
-        for k in _PAIRED_DELTA_METRIC_KEYS
-    }
     if (
         y_fin.size == 0
         or np.unique(y_fin).size < 2
@@ -2917,13 +2999,20 @@ def paired_cluster_bootstrap_delta(
             continue
         m_a = _metrics(y_b, a_fin[idx])
         m_b = _metrics(y_b, b_fin[idx])
-        vals_a = [m_a[k] for k in _PAIRED_DELTA_METRIC_KEYS]
-        vals_b = [m_b[k] for k in _PAIRED_DELTA_METRIC_KEYS]
-        if any(v is None or not np.isfinite(v) for v in vals_a + vals_b):
+        pairs: list[tuple[str, float, float]] = []
+        all_finite = True
+        for k in _PAIRED_DELTA_METRIC_KEYS:
+            va = m_a[k]
+            vb = m_b[k]
+            if va is None or vb is None or not (np.isfinite(va) and np.isfinite(vb)):
+                all_finite = False
+                break
+            pairs.append((k, float(va), float(vb)))
+        if not all_finite:
             continue
         valid_draws += 1
-        for k, va, vb in zip(_PAIRED_DELTA_METRIC_KEYS, vals_a, vals_b, strict=True):
-            samples[k].append(float(va - vb))
+        for k, fa, fb in pairs:
+            samples[k].append(fa - fb)
 
     delta_ci95: dict[str, list[float] | None] = {}
     p_value_two_sided: dict[str, float | None] = {}
