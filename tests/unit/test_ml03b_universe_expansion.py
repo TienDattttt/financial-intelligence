@@ -1880,14 +1880,362 @@ def test_render_report_markdown_surfaces_v3_diagnostics_and_handles_none_bss() -
     assert "raw_platt" in md
     assert "prior_adjusted_recent8q" in md
     assert "sld_em" in md
-    assert "412" in md  # Test 2025 unique_issuers
+    assert "| **2025** | 412 |" in md  # Test 2025 unique_issuers
     assert "CONTROL" in md
     assert "TRADING_RESTRICTION" in md
     assert "SUSPENSION" in md
     assert "FORCED_DELISTING" in md
     assert "ADVERSE_OR_DISCLAIMER_AUDIT" in md
     assert "overdue_or_late_count_4q" in md
-    assert "85.0%" in md or "0.850" in md  # tree_coverage
+    assert "| 85.0% |" in md  # tree_coverage
     assert "0.058" in md and "0.184" in md  # train_vs_test_23feat_psi mean/max
     assert "No temporal early-stopping window with both classes." in md
+
+
+def test_sanitize_json_payload_warns_on_non_finite_handles_sets_and_rejects_key_collisions(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fix Round 1 (F3/I3): _sanitize_json_payload logs warning on NaN/Inf, sorts sets, rejects key collisions."""
+    import logging
+
+    import numpy as np
+
+    import scripts.run_ml_eval_685 as eval_mod
+
+    payload: dict[str, Any] = {
+        "nan_val": float("nan"),
+        "inf_val": float("inf"),
+        "np_ninf": np.float64("-inf"),
+        "ok_float": 1.25,
+        "my_set": {3, 1, 2},
+        "my_frozenset": frozenset({"b", "a"}),
+        "arr": np.array([1.0, float("nan")]),
+    }
+    with caplog.at_level(logging.WARNING, logger="finintel.ml_eval_685"):
+        cleaned = eval_mod._sanitize_json_payload(payload)
+
+    assert cleaned["nan_val"] is None
+    assert cleaned["inf_val"] is None
+    assert cleaned["np_ninf"] is None
+    assert cleaned["ok_float"] == pytest.approx(1.25)
+    assert cleaned["my_set"] == [1, 2, 3]
+    assert cleaned["my_frozenset"] == ["a", "b"]
+    assert cleaned["arr"] == [1.0, None]
+    json.dumps(cleaned, allow_nan=False)
+    warn_msgs = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warn_msgs) >= 4
+    assert any("non-finite" in m.lower() for m in warn_msgs)
+
+    # Stringified dict key collision MUST fail closed with ContractViolationError.
+    with pytest.raises(ContractViolationError, match="collision"):
+        eval_mod._sanitize_json_payload({2021: "int_val", "2021": "str_val"})
+
+
+def test_render_report_markdown_degenerate_inputs_gfm_pipes_sec14_escaping_and_2021_case_fallback() -> (
+    None
+):
+    """Fix Round 1 (F2/F4/I5): GFM pipes, Sec 14 sort & NaN delta, cell escaping, degenerate inputs, dynamic prose, 2021 fallback arm."""
+    import scripts.run_ml_eval_685 as eval_mod
+    from finintel.ml.supervised.train import MODEL_VERSION, format_walk_forward_summary_table
+
+    # 1. Case-study 2021 fallback arm-label contract (direct production helper).
+    assert (
+        eval_mod._resolve_case_study_arm_for_row(False, 2021, {2021}) == "STATUTORY_WF"
+    )
+    assert eval_mod._resolve_case_study_arm_for_row(False, 2022, {2021}) == "EXACT_WF"
+    assert (
+        eval_mod._resolve_case_study_arm_for_row(True, 2022, {2021}) == "STATUTORY_WF"
+    )
+    assert (
+        eval_mod._resolve_case_study_arm_for_row(False, 2020, {2021})
+        == "STATUTORY_PRE2020_WF"
+    )
+
+    # 2. format_walk_forward_summary_table handles explicit None sub-mappings without AttributeError.
+    wf_none_sub = {
+        "yearly_summary_all_oos": {"XGBoost": {"roc_auc": None, "pr_auc": None}},
+        "pooled_oos_cluster_bootstrap": {"XGBoost": {"point": None, "ci95": None}},
+        "yearly_summary_true_unseen": None,
+        "pooled_true_unseen_cluster_bootstrap": None,
+    }
+    flat_none = format_walk_forward_summary_table(wf_none_sub)
+    assert len(flat_none) == 6
+    assert all(r["pooled_roc_auc"] is None for r in flat_none)
+
+    # 3. Rich summary checking GFM Section 13 pipes, Section 14 sort & NaN delta, escaping,
+    #    shumway_market Section 15 dedup, and honest dynamic prose when 2021 skipped / 0 positive BSS.
+    tiers_ok = [
+        {
+            "risk_tier": f"R{i}",
+            "count": 100,
+            "positive_count": i,
+            "empirical_event_rate": 0.01 * i,
+        }
+        for i in range(1, 6)
+    ]
+    m_none_bss = {
+        "roc_auc": 0.80,
+        "pr_auc": 0.25,
+        "brier_score": 0.02,
+        "brier_skill_score": None,
+        "f2_score": 0.35,
+        "recall_at_top_5_percent": 0.30,
+        "recall_at_top_10_percent": 0.50,
+    }
+    models_none_bss = {
+        m: dict(m_none_bss)
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+    boot_ok = {
+        m: {
+            "point": dict(m_none_bss),
+            "ci95": {
+                "roc_auc": [0.70, 0.88],
+                "pr_auc": [0.15, 0.35],
+                "brier_skill_score": None,
+                "f2_score": [0.25, 0.45],
+            },
+        }
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+    yr_sum = {
+        m: {
+            "roc_auc": {"mean": 0.80, "std": 0.02},
+            "pr_auc": {"mean": 0.25, "std": 0.03},
+        }
+        for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
+    }
+    per_year_ex = {
+        str(yr): {
+            "oof_strategy": "PURGED_TEMPORAL_OOF",
+            "best_n_estimators": 60,
+            "platt_slope": 1.4,
+            "train_rows": 4000,
+            "train_positive_rows": 120,
+            "train_unique_positive_issuers": 40,
+            "train_models": models_none_bss,
+            "test": {
+                "common_sample_count": 1000,
+                "positive_count": 30,
+                "unique_positive_issuers": 15,
+                "unique_issuers": 412,
+                "models": models_none_bss,
+            },
+            "true_unseen_issuers": {
+                "common_sample_count": 800,
+                "positive_count": 20,
+                "unique_positive_issuers": 10,
+                "models": models_none_bss,
+            },
+        }
+        for yr in (2022, 2023, 2024, 2025)
+    }
+    wf_ex = {
+        "evaluated_years": [2022, 2023, 2024, 2025],
+        "skipped_years": [2021],
+        "skipped_year_reasons": {"2021": "Line1 | pipe\nLine2"},
+        "per_year": per_year_ex,
+        "yearly_summary_all_oos": yr_sum,
+        "yearly_summary_true_unseen": yr_sum,
+        "pooled_oos_cluster_bootstrap": boot_ok,
+        "pooled_true_unseen_cluster_bootstrap": boot_ok,
+        "pooled_oos_risk_tier_reliability": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+    }
+    wf_merton = dict(wf_ex)
+    psi_ok = {
+        "reference_rows": 100,
+        "target_rows": 50,
+        "mean_feature_psi": 0.05,
+        "max_feature_psi": 0.12,
+        "features_psi_gt_0_25": [],
+        "mean_ref_missing_rate": 0.01,
+        "mean_tgt_missing_rate": 0.01,
+        "score_drift": {
+            "score_psi": 0.02,
+            "ref_r4_r5_share": 0.10,
+            "tgt_r4_r5_share": 0.11,
+            "r4_r5_share_delta": 0.01,
+        },
+    }
+    summary_rich: dict[str, Any] = {
+        "run_id": "run_r1_fix",
+        "model_version": MODEL_VERSION,
+        "code_commit_sha": "bc3220c",
+        "generated_at": "2026-12-04T07:00:00+00:00",
+        "as_of": "2026-11-22",
+        "issuers_count": 685,
+        "exchange_counts": {"HOSE": 280, "HNX": 110, "UPCOM": 295},
+        "facts_raw_rows": 100000,
+        "stub_harmonized_rows": 0,
+        "qg1_clean_facts": 99000,
+        "qg1_critical_issuers": 0,
+        "qg1_critical_ratio": 0.0,
+        "reg_events_count": 1902,
+        "reg_positive_issuers": 255,
+        "reg_provenance_complete": True,
+        "industry_snapshot_backdated_count": 0,
+        "onset_by_year": [],
+        "walk_forward_exact": wf_ex,
+        "walk_forward_expanded": wf_ex,
+        "walk_forward_expanded_delay37": wf_ex,
+        "walk_forward_mode_a": wf_ex,
+        "walk_forward_merton_ablation": wf_merton,
+        "walk_forward_t25_ablations": {
+            "shumway_market": dict(wf_merton),
+        },
+        "model_selection_decision": {
+            "exact": {
+                "status": None,
+                "selected_model": "XGBoost",
+                "baseline_challenger": "Baseline_2_Logit",
+                "delta_pr_auc_point": None,
+                "delta_pr_auc_ci95": None,
+                "p_value_two_sided": None,
+                "rationale": "Part A | Part B\nLine 2",
+            }
+        },
+        "global_feature_importance": {
+            "total_gain": 500.0,
+            "total_splits": 100,
+            "reference_rows": 500,
+            "features": [
+                {
+                    "feature": "roa",
+                    "gain_share": 0.50,
+                    "split_share": 0.40,
+                    "mean_abs_shap": 0.25,
+                    "tree_coverage": 0.85,
+                }
+            ],
+        },
+        "train_vs_test_23feat_psi": {
+            "train_rows": 1000,
+            "test_rows": 500,
+            "mean_psi": 0.0,
+            "max_psi": 0.0,
+            "alert_threshold": 0.10,
+            "features_above_0_10": [],
+            "features": {
+                "a_none_psi": {
+                    "psi": None,
+                    "train_missing_rate": 0.10,
+                    "test_missing_rate": 0.20,
+                    "missing_rate_delta": float("nan"),
+                },
+                "b_none_delta": {
+                    "psi": 0.05,
+                    "train_missing_rate": None,
+                    "test_missing_rate": None,
+                    "missing_rate_delta": None,
+                },
+                "z_zero_psi": {
+                    "psi": 0.0,
+                    "train_missing_rate": 0.0,
+                    "test_missing_rate": 0.0,
+                    "missing_rate_delta": 0.0,
+                },
+            },
+        },
+        "production_oof_reliability": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+        "reliability_exact_2022_2025": {
+            "tiers": tiers_ok,
+            "is_monotone_non_decreasing": True,
+        },
+        "psi_exact": psi_ok,
+        "psi_expanded": psi_ok,
+        "case_studies": [],
+        "publish_info": None,
+    }
+    md_rich = eval_mod.render_report_markdown(summary_rich)
+    # GFM Section 13 header pipe count must match delimiter pipe count (7 pipes = 6 cols).
+    sec13_lines = md_rich.splitlines()
+    sec13_hdr_idx = next(
+        i for i, line in enumerate(sec13_lines) if "| Rank | Feature |" in line
+    )
+    assert sec13_lines[sec13_hdr_idx].count("|") == sec13_lines[
+        sec13_hdr_idx + 1
+    ].count("|")
+    assert "| 1 | `roa` | 50.00% | 40.00% | 0.2500 | 85.0% |" in md_rich
+    # Section 14: z_zero_psi (0.0) must sort BEFORE a_none_psi (None), and NaN/None delta must be "—" (not "+0.00 pp" or "— pp").
+    assert md_rich.index("`z_zero_psi`") < md_rich.index("`a_none_psi`")
+    assert "| `a_none_psi` | — | 10.00% | 20.00% | — |" in md_rich
+    assert "| `b_none_delta` | 0.0500 | — | — | — |" in md_rich
+    assert "— pp" not in md_rich
+    # Cell escaping & None status guard & Section 15 shumway_market dedup.
+    assert "`None`" not in md_rich
+    assert r"Part A \| Part B Line 2" in md_rich
+    assert r"Line1 \| pipe Line2" in md_rich
+    assert "T2.5 `shumway_market`" not in md_rich
+    # Honest dynamic prose: must NOT claim strictly positive BSS across 2021–2025 when 0/4 positive & 2021 skipped.
+    assert "strictly **positive Brier Skill Score across test years (`2021–2025`)" not in md_rich
+    assert "Branch 1 (`EXACT`, `2022–2025` Pooled)" in md_rich
+
+    # 4. Degenerate summary (empty per_year, None reliability, None ci95/point, empty decision/paired/prior-shift,
+    #    bad string global_feature_importance['features'], empty skipped_year_reasons) must NEVER crash
+    #    and must NOT emit dangling empty table headers in Sections 10/11/13/15.
+    wf_empty = {
+        "evaluated_years": [],
+        "skipped_years": [],
+        "skipped_year_reasons": {},
+        "per_year": {},
+        "yearly_summary_all_oos": {"XGBoost": {"roc_auc": None, "pr_auc": None}},
+        "yearly_summary_true_unseen": None,
+        "pooled_oos_cluster_bootstrap": {"XGBoost": {"point": None, "ci95": None}},
+        "pooled_true_unseen_cluster_bootstrap": None,
+        "paired_oos_comparisons": {"XGBoost_vs_Logit": None},
+        "pooled_prior_shift_calibration_diagnostics": {"XGBoost": None},
+        "pooled_oos_risk_tier_reliability": None,
+    }
+    summary_degen: dict[str, Any] = {
+        **summary_rich,
+        "walk_forward_exact": wf_empty,
+        "walk_forward_expanded": wf_empty,
+        "walk_forward_expanded_delay37": None,
+        "walk_forward_mode_a": wf_empty,
+        "walk_forward_merton_ablation": None,
+        "walk_forward_t25_ablations": None,
+        "model_selection_decision": {"exact": None, "expanded": None},
+        "global_feature_importance": {"features": "not_a_list"},
+        "prior_shift_calibration_diagnostics": {
+            "exact": {"XGBoost": None},
+            "expanded": {},
+        },
+        "train_vs_test_23feat_psi": None,
+        "production_oof_reliability": None,
+        "reliability_exact_2022_2025": None,
+        "psi_exact": {
+            "reference_rows": 0,
+            "target_rows": 0,
+            "mean_feature_psi": None,
+            "max_feature_psi": None,
+            "features_psi_gt_0_25": [],
+            "mean_ref_missing_rate": None,
+            "mean_tgt_missing_rate": None,
+            "score_drift": None,
+        },
+        "psi_expanded": {
+            "reference_rows": 0,
+            "target_rows": 0,
+            "mean_feature_psi": None,
+            "max_feature_psi": None,
+            "features_psi_gt_0_25": [],
+            "mean_ref_missing_rate": None,
+            "mean_tgt_missing_rate": None,
+            "score_drift": None,
+        },
+    }
+    md_degen = eval_mod.render_report_markdown(summary_degen)
+    assert "## 10." not in md_degen
+    assert "## 11." not in md_degen
+    assert "## 12." not in md_degen
+    assert "## 13." not in md_degen
+    assert "## 14." not in md_degen
+    assert "## 15." not in md_degen
+
 
