@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,7 @@ from typing import Any, Literal, cast
 import duckdb
 import polars as pl
 import pytest
+from polars.testing import assert_frame_equal
 
 from finintel.exceptions import ContractViolationError
 from finintel.pipeline.cli import load_settings
@@ -59,7 +61,10 @@ from finintel.storage.ducklake_store import (
     reconcile_postgres_active_snapshot_on_startup,
     upsert_postgres_active_snapshot,
 )
-from finintel.storage.manifest_export import build_latest_facts_table
+from finintel.storage.manifest_export import (
+    _resolve_pit_latest_facts,
+    build_latest_facts_table,
+)
 from finintel.storage.schemas import (
     AUDIT_QUARANTINE_SCHEMA,
     AUDIT_QUARANTINE_TABLE,
@@ -1352,6 +1357,144 @@ def test_build_latest_facts_table_preserves_multi_source_ttm_and_provenance() ->
     assert q4_row["comparable_across_taxonomy"].to_list() == [True]
     assert q4_row["source_filing_ids"].to_list() == [["fhsc-q4"]]
     assert q4_row["is_filed_late"].to_list() == [False]
+
+
+def test_build_latest_facts_table_enforces_duckdb_runtime_limits_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PIT latest-facts resolution must apply and fail-closed on DuckDB runtime env limits."""
+    facts_df = _sample_facts()
+    for env_key in (
+        "FININTEL_DUCKDB_THREADS",
+        "FININTEL_DUCKDB_MEMORY_LIMIT",
+        "FININTEL_DUCKDB_TEMP_DIR",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    for bad_threads in ("not-a-number", "0", "65"):
+        monkeypatch.setenv("FININTEL_DUCKDB_THREADS", bad_threads)
+        with pytest.raises(ContractViolationError, match="FININTEL_DUCKDB_THREADS"):
+            build_latest_facts_table(facts_df, as_of=date(2026, 2, 1))
+    monkeypatch.delenv("FININTEL_DUCKDB_THREADS", raising=False)
+
+    for bad_mem in ("64M", "invalid"):
+        monkeypatch.setenv("FININTEL_DUCKDB_MEMORY_LIMIT", bad_mem)
+        with pytest.raises(
+            ContractViolationError, match="FININTEL_DUCKDB_MEMORY_LIMIT"
+        ):
+            _resolve_pit_latest_facts(facts_df, as_of=date(2026, 2, 1))
+    monkeypatch.delenv("FININTEL_DUCKDB_MEMORY_LIMIT", raising=False)
+
+    explicit_tmp = tmp_path / "explicit_pit_spill_dir"
+    assert not explicit_tmp.exists()
+    monkeypatch.setenv("FININTEL_DUCKDB_THREADS", "2")
+    monkeypatch.setenv("FININTEL_DUCKDB_MEMORY_LIMIT", "128MB")
+    monkeypatch.setenv("FININTEL_DUCKDB_TEMP_DIR", str(explicit_tmp))
+
+    latest = build_latest_facts_table(facts_df, as_of=date(2026, 2, 1))
+    assert latest.height == 3
+    assert explicit_tmp.is_dir()
+
+
+def test_resolve_pit_latest_facts_bounded_memory_spills_cleanly_with_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tight 64MB memory limit spills cleanly to a managed temp dir with 100% output parity."""
+    isolated_tmp = tmp_path / "isolated_sys_tmp"
+    isolated_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(isolated_tmp))
+    for env_key in (
+        "FININTEL_DUCKDB_THREADS",
+        "FININTEL_DUCKDB_MEMORY_LIMIT",
+        "FININTEL_DUCKDB_TEMP_DIR",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    # 200 issuers x 10 quarters x 20 metrics x 3 provider/revision variants = 120,000 rows
+    # (>100k threshold) with padded string payloads to exercise DuckDB 64MB spill path.
+    n_issuers = 200
+    n_quarters = 10
+    n_metrics = 20
+    base_count = n_issuers * n_quarters * n_metrics
+    quarter_ends = [
+        date(2023 + q // 4, ((q % 4) + 1) * 3, 28) for q in range(n_quarters)
+    ]
+    issuers = [f"ISS{i:04d}" for i in range(n_issuers)]
+    metrics = [f"IS_METRIC_{m:02d}" for m in range(n_metrics)]
+
+    base_issuer = [issuers[i // (n_quarters * n_metrics)] for i in range(base_count)]
+    base_q_idx = [(i // n_metrics) % n_quarters for i in range(base_count)]
+    base_period_end = [quarter_ends[q] for q in base_q_idx]
+    base_fy_start = [date(d.year, 1, 1) for d in base_period_end]
+    base_metric = [metrics[i % n_metrics] for i in range(base_count)]
+    padding = "X" * 160
+
+    frames: list[pl.DataFrame] = []
+    for variant_idx, (provider, rev_no, avail_day, val_bias) in enumerate(
+        (
+            ("vndirect_finfo", 1, date(2025, 11, 10), 1.0),
+            ("fhsc", 1, date(2025, 11, 12), 2.0),
+            ("fhsc", 2, date(2025, 11, 20), 3.0),
+        )
+    ):
+        frames.append(
+            pl.DataFrame(
+                {
+                    "issuer_id": base_issuer,
+                    "statement_scope": ["CONSOLIDATED"] * base_count,
+                    "period_type": ["QUARTER"] * base_count,
+                    "fiscal_year_start_date": base_fy_start,
+                    "period_end_date": base_period_end,
+                    "metric_id": base_metric,
+                    "taxonomy_version": ["VAS_TT200_2014"] * base_count,
+                    "source_provider": [provider] * base_count,
+                    "revision_no": [rev_no] * base_count,
+                    "filing_id": [
+                        f"{provider}-r{rev_no}-{idx:06d}-{padding}"
+                        for idx in range(base_count)
+                    ],
+                    "published_at": [avail_day] * base_count,
+                    "published_at_basis": ["EXACT_FILING"] * base_count,
+                    "effective_available_at": [avail_day] * base_count,
+                    "value": [
+                        float(idx % 97) + val_bias + float(variant_idx)
+                        for idx in range(base_count)
+                    ],
+                }
+            )
+        )
+    panel = pl.concat(frames, how="vertical")
+    assert panel.height == 120_000
+
+    sort_keys = [
+        "issuer_id",
+        "statement_scope",
+        "period_type",
+        "fiscal_year_start_date",
+        "period_end_date",
+        "metric_id",
+        "taxonomy_version",
+    ]
+    as_of = date(2026, 2, 1)
+
+    unbounded = _resolve_pit_latest_facts(panel, as_of=as_of).sort(sort_keys)
+    assert unbounded.height == base_count
+    assert unbounded["source_provider"].unique().to_list() == ["fhsc"]
+    assert unbounded["revision_no"].unique().to_list() == [2]
+    assert list(isolated_tmp.iterdir()) == []
+
+    monkeypatch.setenv("FININTEL_DUCKDB_MEMORY_LIMIT", "64MB")
+    monkeypatch.setenv("FININTEL_DUCKDB_THREADS", "2")
+    bounded = _resolve_pit_latest_facts(panel, as_of=as_of).sort(sort_keys)
+    assert_frame_equal(bounded, unbounded)
+    assert list(isolated_tmp.iterdir()) == []
+
+    custom_spill = tmp_path / "custom_spill_64mb"
+    monkeypatch.setenv("FININTEL_DUCKDB_TEMP_DIR", str(custom_spill))
+    bounded_custom = _resolve_pit_latest_facts(panel, as_of=as_of).sort(sort_keys)
+    assert custom_spill.is_dir()
+    assert list(isolated_tmp.iterdir()) == []
+    assert_frame_equal(bounded_custom, unbounded)
 
 
 # ---------------------------------------------------------------------------
