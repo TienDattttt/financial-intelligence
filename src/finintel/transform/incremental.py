@@ -32,7 +32,7 @@ import os
 import pickle
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import MISSING, dataclass, fields, replace
 from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -155,6 +155,68 @@ class PersistedMLArtifactBundle:
     regulatory_events: pl.DataFrame | None = None
     prior_shift_calibration: PriorShiftCalibrationMode = "none"
     leading_disclosure_events: pl.DataFrame | None = None
+
+    def __getstate__(self) -> tuple[Any, ...]:
+        """Serialize all declared slots in declaration order for pickle compatibility."""
+        return tuple(getattr(self, f.name) for f in fields(self))
+
+    def __setstate__(self, state: object) -> None:
+        """Hydrate missing defaulted slots when unpickling legacy 16-/17-slot bundles."""
+        bundle_fields = fields(self)
+        if (
+            isinstance(state, tuple)
+            and len(state) == 2
+            and (state[0] is None or isinstance(state[0], Mapping))
+            and isinstance(state[1], Mapping)
+        ):
+            slot_map: dict[str, Any] = {str(k): v for k, v in state[1].items()}
+            if isinstance(state[0], Mapping):
+                for k, v in state[0].items():
+                    slot_map.setdefault(str(k), v)
+            for f in bundle_fields:
+                if f.name in slot_map:
+                    val: Any = slot_map[f.name]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        if isinstance(state, Mapping):
+            for f in bundle_fields:
+                if f.name in state:
+                    val = state[f.name]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        if isinstance(state, (tuple, list)):
+            for idx, f in enumerate(bundle_fields):
+                if idx < len(state):
+                    val = state[idx]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        raise TypeError(
+            f"Unsupported PersistedMLArtifactBundle pickle state type: {type(state).__name__}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,6 +495,68 @@ def _hash_market_shares_per_issuer(
     for key, sub_df in partitions.items():
         issuer_hashes[str(key[0])] = _sha256_frame(sub_df, schema_header=schema_header)
 
+    ordered_hashes = dict(sorted(issuer_hashes.items()))
+    digest = hashlib.sha256(
+        json.dumps(ordered_hashes, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    return ordered_hashes, digest
+
+
+def _hash_market_prices_pit(
+    market_prices: pl.DataFrame | None, *, as_of: date
+) -> str:
+    """Compute deterministic SHA-256 over PIT-visible EOD market prices, volume, and shares."""
+    if market_prices is None or market_prices.is_empty():
+        return hashlib.sha256(b"[]").hexdigest()
+    if {"issuer_id", "trade_date"} - set(market_prices.columns):
+        return hashlib.sha256(b"[]").hexdigest()
+    exprs: list[pl.Expr] = [
+        pl.col("issuer_id").cast(pl.String),
+        pl.col("trade_date").cast(pl.Date),
+    ]
+    for col_name in ("close_adj", "close_raw", "volume", "shares_outstanding_market"):
+        if col_name in market_prices.columns:
+            exprs.append(pl.col(col_name).cast(pl.Float64))
+        else:
+            exprs.append(pl.lit(None, dtype=pl.Float64).alias(col_name))
+    visible = market_prices.select(exprs).filter(pl.col("trade_date") <= as_of)
+    if visible.is_empty():
+        return hashlib.sha256(b"[]").hexdigest()
+    normalized = _canonicalize_for_hash(visible).sort(
+        ["issuer_id", "trade_date"], nulls_last=True
+    )
+    return _sha256_frame(normalized)
+
+
+def _hash_leading_disclosure_events_per_issuer(
+    leading_disclosure_events: pl.DataFrame | None, *, as_of: date
+) -> tuple[dict[str, str], str]:
+    """Compute deterministic per-issuer SHA-256 digests over PIT-visible leading disclosures."""
+    if leading_disclosure_events is None or leading_disclosure_events.is_empty():
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    if {"issuer_id", "event_date"} - set(leading_disclosure_events.columns):
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    visible = leading_disclosure_events.with_columns(
+        pl.col("issuer_id").cast(pl.String),
+        pl.col("event_date").cast(pl.Date),
+    ).filter(pl.col("event_date") <= as_of)
+    if visible.is_empty():
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    normalized = _canonicalize_for_hash(visible)
+    sort_cols = [
+        col
+        for col in normalized.columns
+        if not isinstance(normalized.schema[col], (pl.List, pl.Struct))
+    ]
+    if sort_cols:
+        normalized = normalized.sort(sort_cols, nulls_last=True)
+    schema_header = _schema_header_bytes(normalized)
+    partitions = normalized.partition_by("issuer_id", as_dict=True, maintain_order=True)
+    issuer_hashes: dict[str, str] = {}
+    for key, sub_df in partitions.items():
+        issuer_hashes[str(key[0])] = _sha256_frame(sub_df, schema_header=schema_header)
     ordered_hashes = dict(sorted(issuer_hashes.items()))
     digest = hashlib.sha256(
         json.dumps(ordered_hashes, sort_keys=True, separators=(",", ":")).encode(
@@ -1169,12 +1293,12 @@ def _train_ml_with_bundle(
 ]:
     from datetime import UTC, datetime
 
-    from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
     from finintel.ml.classical_scores import add_classical_scores
     from finintel.ml.supervised.temporal_split import (
         attach_multimodal_features_for_serving,
         attach_pit_sector_z_features,
         build_pit_ml_splits,
+        resolve_multimodal_inputs_for_features,
         resolve_peer_standardization_mode,
     )
     from finintel.ml.supervised.train import (
@@ -1199,8 +1323,12 @@ def _train_ml_with_bundle(
     resolved_prior_shift = validate_prior_shift_calibration(
         ml_config.prior_shift_calibration
     )
-    include_forensic_proxies = bool(
-        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=ml_config.leading_disclosure_events,
+        )
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1228,8 +1356,8 @@ def _train_ml_with_bundle(
         target_mode=ml_config.target_mode,
         regulatory_events=ml_config.regulatory_events,
         precomputed_as_of_scored=classical_as_of,
-        market_prices=market_prices,
-        leading_disclosure_events=ml_config.leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
@@ -1243,7 +1371,7 @@ def _train_ml_with_bundle(
         features=selected_features,
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
         prior_shift_calibration=resolved_prior_shift,
-        calibration_cutoff=ml_config.test_start,
+        calibration_cutoff=ml_config.validation_start or ml_config.test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1297,8 +1425,8 @@ def _train_ml_with_bundle(
         facts=clean_facts,
         as_of=as_of,
         features=selected_features,
-        market_prices=market_prices,
-        leading_disclosure_events=ml_config.leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         statement_scope=ml_config.statement_scope,
     )
 
@@ -1323,8 +1451,8 @@ def _train_ml_with_bundle(
         require_exact_filing=ml_config.require_exact_filing,
         regulatory_events=ml_config.regulatory_events,
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
-        market_prices=market_prices,
-        leading_disclosure_events=ml_config.leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         prior_shift_calibration=resolved_prior_shift,
     )
     scores_table = _assemble_ml_scores_table(
@@ -1420,8 +1548,8 @@ def _train_ml_with_bundle(
         # the evaluation (test) fold. Required by build_model_card_payload.
         reference_frame=splits["test"],
         prior_shift_calibration=resolved_prior_shift,
-        market_prices=market_prices,
-        leading_disclosure_events=ml_config.leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
     )
     model_card_meta = build_model_card_meta_table(model_card)
     bundle = PersistedMLArtifactBundle(
@@ -1618,18 +1746,21 @@ def _merge_incremental_ml_scores(
     *,
     known_filings: pl.DataFrame,
     artifact_model_version: str,
+    artifact_trained_run_id: str | None = None,
+    preserve_walk_forward: bool = True,
 ) -> pl.DataFrame:
     """Merge rescored rows into previous ML scores, preserving history.
 
     A dirty-issuer rescore regenerates that issuer's history with the
     persisted artifact, which can only label pre-test_start quarters
     ``IN_SAMPLE_TRAIN`` (B-08). A previous row already scored as
-    ``OUT_OF_SAMPLE_WALK_FORWARD`` with this model version therefore keeps
-    its role, version, calibrated probability, risk tier and SHAP drivers
-    verbatim instead of being downgraded, while refreshing
-    ``active_regulatory_distress`` from ``new_ml`` when that key was
-    rescored; every other previous row whose join key was rescored is
-    replaced by the new row, and previous rows with unknown filings drop.
+    ``OUT_OF_SAMPLE_WALK_FORWARD`` with this exact model version and
+    ``trained_run_id`` therefore keeps its role, version, calibrated
+    probability, risk tier and SHAP drivers verbatim instead of being
+    downgraded, while refreshing ``active_regulatory_distress`` from
+    ``new_ml`` when that key was rescored; every other previous row whose
+    join key was rescored is replaced by the new row, and previous rows
+    with unknown filings drop.
     """
     keys = list(ML_SCORES_KEY)
     previous = previous_ml_scores.select(ML_SCORES_SCHEMA.names()).join(
@@ -1640,10 +1771,15 @@ def _merge_incremental_ml_scores(
         if not new_ml.is_empty()
         else pl.DataFrame(schema=ML_SCORES_SCHEMA)
     )
-    preserved = previous.filter(
-        (pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD")
-        & (pl.col("model_version") == artifact_model_version)
-    )
+    if preserve_walk_forward:
+        wf_cond = (pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD") & (
+            pl.col("model_version") == artifact_model_version
+        )
+        if artifact_trained_run_id is not None:
+            wf_cond = wf_cond & (pl.col("run_id") == artifact_trained_run_id)
+        preserved = previous.filter(wf_cond)
+    else:
+        preserved = pl.DataFrame(schema=ML_SCORES_SCHEMA)
     new_kept = new.join(preserved.select(keys), on=keys, how="anti")
     previous_kept = previous.join(new_kept.select(keys), on=keys, how="anti")
     if not new.is_empty() and not previous_kept.is_empty():
@@ -1749,6 +1885,7 @@ def run_incremental_analytics_transform(
     issuer_market_shares_sha256, market_shares_sha256 = _hash_market_shares_per_issuer(
         market_prices, as_of=as_of
     )
+    market_prices_sha256 = _hash_market_prices_pit(market_prices, as_of=as_of)
     issuers_metadata_sha256 = _hash_issuers_metadata(issuers, as_of=as_of)
     transform_config_sha256 = _hash_transform_config(
         quality_config=effective_qg,
@@ -1956,6 +2093,11 @@ def run_incremental_analytics_transform(
     ml_run_manifest: dict[str, Any] | None = None
     ml_artifact_payload: PersistedMLArtifactBundle | None = None
     model_card_meta: pl.DataFrame | None = None
+    active_ml_artifact_sha256: str | None = None
+    active_ml_trained_run_id: str | None = None
+    state_leading_disclosure_events: pl.DataFrame | None = (
+        effective_ml.leading_disclosure_events
+    )
     # Provenance for the inline run manifests below (retrain resolves its own
     # inside _train_ml_with_bundle; the incremental_score branches share this one).
     code_commit_sha: str | None = None
@@ -1984,6 +2126,8 @@ def run_incremental_analytics_transform(
                 precomputed_ratios_as_of=precomputed_ml_ratios,
                 market_prices=market_prices,
             )
+            active_ml_artifact_sha256 = ml_artifact_payload.artifact_sha256
+            active_ml_trained_run_id = ml_artifact_payload.trained_run_id
         else:
             from finintel.ml.tables import build_ml_artifacts
 
@@ -2015,6 +2159,14 @@ def run_incremental_analytics_transform(
             evaluation_report = ml_artifacts.evaluation_report
             ml_run_manifest = ml_artifacts.run_manifest
             model_card_meta = ml_artifacts.model_card_meta
+            if (
+                isinstance(ml_artifacts.model_card, Mapping)
+                and ml_artifacts.model_card.get("artifact_sha256") is not None
+            ):
+                active_ml_artifact_sha256 = str(
+                    ml_artifacts.model_card["artifact_sha256"]
+                )
+            active_ml_trained_run_id = run_id
     elif effective_ml_mode == "incremental_score":
         ml_usable = (
             previous_ml_scores is not None
@@ -2043,9 +2195,91 @@ def run_incremental_analytics_transform(
                 else None
             )
         )
+        state_leading_disclosure_events = effective_leading_events
+        issuer_lde_sha256, _ = _hash_leading_disclosure_events_per_issuer(
+            effective_leading_events, as_of=as_of
+        )
 
         if loaded_artifact is not None:
-            if not full_rebuild and not dirty_issuers and ml_usable:
+            from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+            from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
+            from finintel.ml.supervised.temporal_split import MERTON_FEATURES
+            from finintel.ml.supervised.train import resolve_feature_set
+
+            active_ml_artifact_sha256 = loaded_artifact.artifact_sha256
+            active_ml_trained_run_id = loaded_artifact.trained_run_id
+            artifact_features = set(resolve_feature_set(loaded_artifact.feature_set))
+            artifact_uses_market = bool(
+                artifact_features & (set(MARKET_SIGNAL_FEATURES) | set(MERTON_FEATURES))
+            )
+            artifact_uses_disclosure = bool(
+                artifact_features & set(DISCLOSURE_SIGNAL_FEATURES)
+            )
+
+            prev_artifact_sha = (
+                loaded_prev_state.get("ml_artifact_sha256")
+                if loaded_prev_state is not None
+                else None
+            )
+            prev_trained_run_id = (
+                loaded_prev_state.get("ml_trained_run_id")
+                if loaded_prev_state is not None
+                else None
+            )
+            artifact_changed = False
+            if loaded_prev_state is None:
+                artifact_changed = True
+            elif prev_artifact_sha is not None or prev_trained_run_id is not None:
+                if (
+                    loaded_artifact.artifact_sha256 is not None
+                    and prev_artifact_sha != loaded_artifact.artifact_sha256
+                ) or prev_trained_run_id != loaded_artifact.trained_run_id:
+                    artifact_changed = True
+            elif ml_usable:
+                assert previous_ml_scores is not None
+                prev_run_ids = set(
+                    previous_ml_scores["run_id"].drop_nulls().unique().to_list()
+                )
+                if prev_run_ids and prev_run_ids != {loaded_artifact.trained_run_id}:
+                    artifact_changed = True
+
+            prev_market_prices_sha = (
+                loaded_prev_state.get("market_prices_sha256")
+                if loaded_prev_state is not None
+                else None
+            )
+            market_prices_changed = artifact_uses_market and (
+                prev_market_prices_sha != market_prices_sha256
+            )
+
+            disclosure_dirty: set[str] = set()
+            disclosure_full_rescore = False
+            if artifact_uses_disclosure:
+                prev_issuer_lde = (
+                    loaded_prev_state.get("issuer_leading_disclosure_sha256")
+                    if loaded_prev_state is not None
+                    else None
+                )
+                if not isinstance(prev_issuer_lde, Mapping):
+                    disclosure_full_rescore = True
+                else:
+                    prev_lde_map = {str(k): str(v) for k, v in prev_issuer_lde.items()}
+                    disclosure_dirty = {
+                        iid
+                        for iid in (set(issuer_lde_sha256) | set(prev_lde_map))
+                        if issuer_lde_sha256.get(iid) != prev_lde_map.get(iid)
+                    }
+
+            ml_full_rescore = (
+                full_rebuild
+                or not ml_usable
+                or artifact_changed
+                or market_prices_changed
+                or disclosure_full_rescore
+            )
+            ml_dirty_issuers = tuple(sorted(set(dirty_issuers) | disclosure_dirty))
+
+            if not ml_full_rescore and not ml_dirty_issuers:
                 assert previous_ml_scores is not None
                 kept_ml = (
                     previous_ml_scores.select(ML_SCORES_SCHEMA.names())
@@ -2063,9 +2297,9 @@ def run_incremental_analytics_transform(
                     if effective_reg_events is not None
                     else kept_ml
                 )
-            elif ml_usable and not full_rebuild:
+            elif not ml_full_rescore:
                 assert previous_ml_scores is not None
-                issuers_to_score = sorted(set(dirty_issuers) & curr_ids)
+                issuers_to_score = sorted(set(ml_dirty_issuers) & curr_ids)
                 if issuers_to_score:
                     dirty_ml_facts = qg1.clean_facts.filter(
                         pl.col("issuer_id").is_in(issuers_to_score)
@@ -2098,6 +2332,8 @@ def run_incremental_analytics_transform(
                         new_ml,
                         known_filings=known_filings,
                         artifact_model_version=loaded_artifact.model_version,
+                        artifact_trained_run_id=loaded_artifact.trained_run_id,
+                        preserve_walk_forward=not artifact_changed,
                     )
                 ).sort(list(ML_SCORES_KEY))
                 if effective_reg_events is not None:
@@ -2219,6 +2455,23 @@ def run_incremental_analytics_transform(
     else:
         ml_scores = pl.DataFrame(schema=ML_SCORES_SCHEMA)
 
+    issuer_leading_disclosure_sha256, leading_disclosure_sha256 = (
+        _hash_leading_disclosure_events_per_issuer(
+            state_leading_disclosure_events, as_of=as_of
+        )
+    )
+    if (
+        effective_ml_mode == "incremental_score"
+        and loaded_artifact is None
+        and loaded_prev_state is not None
+    ):
+        prev_sha_carry = loaded_prev_state.get("ml_artifact_sha256")
+        prev_run_carry = loaded_prev_state.get("ml_trained_run_id")
+        if isinstance(prev_sha_carry, str):
+            active_ml_artifact_sha256 = prev_sha_carry
+        if isinstance(prev_run_carry, str):
+            active_ml_trained_run_id = prev_run_carry
+
     next_transform_state: dict[str, object] = {
         "schema_version": TRANSFORM_STATE_SCHEMA_VERSION,
         "snapshot_id": None,
@@ -2227,10 +2480,15 @@ def run_incremental_analytics_transform(
         "issuers_metadata_sha256": issuers_metadata_sha256,
         "transform_config_sha256": transform_config_sha256,
         "ml_config_sha256": ml_config_sha256,
+        "ml_artifact_sha256": active_ml_artifact_sha256,
+        "ml_trained_run_id": active_ml_trained_run_id,
         "facts_sha256": facts_sha256,
         "issuer_facts_sha256": issuer_facts_sha256,
         "market_shares_sha256": market_shares_sha256,
         "issuer_market_shares_sha256": issuer_market_shares_sha256,
+        "market_prices_sha256": market_prices_sha256,
+        "leading_disclosure_sha256": leading_disclosure_sha256,
+        "issuer_leading_disclosure_sha256": issuer_leading_disclosure_sha256,
     }
     if persist_state and state_path is not None:
         write_transform_state(state_path, next_transform_state)

@@ -74,7 +74,11 @@ from finintel.pipeline.runner import (
     TriggerMode,
 )
 from finintel.pipeline.state_store import StateStore
-from finintel.analytics.disclosure_signals import validate_leading_disclosure_events
+from finintel.analytics.disclosure_signals import (
+    DISCLOSURE_SIGNAL_FEATURES,
+    validate_leading_disclosure_events,
+)
+from finintel.ml.supervised.train import resolve_feature_set
 from finintel.ports.market_prices import validate_market_prices
 from finintel.ports.regulatory import validate_regulatory_events
 from finintel.quality.io import write_quarantine_forensics
@@ -557,6 +561,13 @@ def _resolve_ml_config(
         regulatory_events_df = validate_regulatory_events(raw_reg)
 
     leading_disclosure_events_df: pl.DataFrame | None = None
+    needs_optional_lde_autoload = effective_mode == "incremental_score" or (
+        effective_mode == "retrain"
+        and bool(
+            set(resolve_feature_set(effective_feature_set))
+            & set(DISCLOSURE_SIGNAL_FEATURES)
+        )
+    )
     if config.leading_disclosure_events_path is not None:
         lde_path = _resolve_confined_regulatory_events_path(
             config.leading_disclosure_events_path, paths
@@ -568,7 +579,7 @@ def _resolve_ml_config(
                 "PublishMartsConfig.leading_disclosure_events_path must point to a readable Parquet file."
             ) from exc
         leading_disclosure_events_df = validate_leading_disclosure_events(raw_lde)
-    elif paths is not None:
+    elif paths is not None and needs_optional_lde_autoload:
         leading_disclosure_events_df = (
             _load_optional_leading_disclosure_events_from_data_root(
                 paths.resolved_data_root()
@@ -1148,10 +1159,6 @@ def published_financial_marts(
                     break
             leading_disclosure_events_df: pl.DataFrame | None = (
                 ml_cfg.leading_disclosure_events
-                if ml_cfg.leading_disclosure_events is not None
-                else _load_optional_leading_disclosure_events_from_data_root(
-                    paths.resolved_data_root()
-                )
             )
 
             if (

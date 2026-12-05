@@ -21,7 +21,11 @@ from typing import Literal, NoReturn, cast
 
 import polars as pl
 
-from finintel.analytics.disclosure_signals import validate_leading_disclosure_events
+from finintel.analytics.disclosure_signals import (
+    DISCLOSURE_SIGNAL_FEATURES,
+    validate_leading_disclosure_events,
+)
+from finintel.ml.supervised.train import resolve_feature_set
 from finintel.analytics.tables import (
     BENCHMARKS_TABLE,
     RATIOS_TABLE,
@@ -203,7 +207,14 @@ class AnalyticsHandler:
         leading_disclosure_events_df: pl.DataFrame | None = (
             ml_cfg.leading_disclosure_events
         )
-        if leading_disclosure_events_df is None:
+        needs_optional_lde_autoload = ml_cfg.mode == "incremental_score" or (
+            ml_cfg.enabled
+            and bool(
+                set(resolve_feature_set(ml_cfg.feature_set))
+                & set(DISCLOSURE_SIGNAL_FEATURES)
+            )
+        )
+        if leading_disclosure_events_df is None and needs_optional_lde_autoload:
             reg_dir = data_root / "regulatory_ledger"
             for lde_name in (
                 "leading_disclosure_events_685.parquet",

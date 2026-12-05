@@ -90,6 +90,44 @@ MERTON_FEATURES: tuple[str, ...] = (
     "equity_volatility_1y",
     "naive_edf",
 )
+_MERTON_SENTINEL_COLUMNS: tuple[str, ...] = (*MERTON_FEATURES, "dtd_flag")
+
+
+def resolve_multimodal_inputs_for_features(
+    features: Sequence[str],
+    *,
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame | None, pl.DataFrame | None, bool]:
+    """Gate multimodal PIT inputs by ``features`` and fail closed when required inputs are absent.
+
+    Returns ``(gated_market_prices, gated_leading_disclosure_events, needs_forensic_proxies)``:
+    - Fails closed with ``ContractViolationError`` if any disclosure feature is requested
+      with ``leading_disclosure_events is None``, or any market/Merton feature is requested
+      with ``market_prices is None`` (Ruling R14).
+    - Returns ``None`` for unrequested groups so 23-feature ``sector_adjusted`` / ``base``
+      pipelines never invoke ``attach_merton_dtd_to_periods`` (which forward-advances
+      weekend/holiday ``_period_available_at``) or compute discarded multimodal columns.
+    """
+    requested = set(features)
+    needs_forensic = bool(requested & set(FORENSIC_PROXY_FEATURES))
+    needs_disclosure = bool(requested & set(DISCLOSURE_SIGNAL_FEATURES))
+    needs_market_or_merton = bool(
+        requested & (set(MARKET_SIGNAL_FEATURES) | set(MERTON_FEATURES))
+    )
+    if needs_disclosure and leading_disclosure_events is None:
+        raise ContractViolationError(
+            "Requested disclosure features require leading_disclosure_events (got None)."
+        )
+    if needs_market_or_merton and market_prices is None:
+        raise ContractViolationError(
+            "Requested market/Merton features require market_prices (got None)."
+        )
+    return (
+        market_prices if needs_market_or_merton else None,
+        leading_disclosure_events if needs_disclosure else None,
+        needs_forensic,
+    )
 
 
 def attach_multimodal_features_for_serving(
@@ -108,22 +146,30 @@ def attach_multimodal_features_for_serving(
     Strictly preserves the canonical PIT attachment order:
     ``forensic_proxies -> disclosure_signals -> market_signals -> merton_dtd``,
     failing closed when a requested multimodal feature group lacks its required input frame
-    or when ``merton_dtd`` was already attached before earlier-stage features.
+    or when any Merton column (``merton_dtd``, ``equity_volatility_1y``, ``naive_edf``,
+    ``dtd_flag``) was already attached before earlier-stage features.
+
+    Note (Ruling R21 — Weekend-Filing ``sector_z_*`` Ordering):
+        ``build_pit_two_way_split`` keeps Gate 8B's pre-registered order
+        (``merton_dtd -> attach_pit_sector_z_features``) frozen so Gate 8B walk-forward
+        benchmarks remain exact. Serving and DBSP incremental scoring deliberately run
+        ``attach_pit_sector_z_features`` on unrolled filing ``_period_available_at``
+        before this helper so ``retrain == incremental_score`` DBSP parity and
+        ``active_regulatory_distress`` alignment with Layer 4A ``financial_ratios.available_at``
+        are preserved 100%.
     """
+    gated_market_prices, gated_leading_events, needs_forensic = (
+        resolve_multimodal_inputs_for_features(
+            features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
+    )
     requested = set(features)
-    needs_forensic = bool(requested & set(FORENSIC_PROXY_FEATURES))
-    needs_disclosure = bool(requested & set(DISCLOSURE_SIGNAL_FEATURES))
+    needs_disclosure = gated_leading_events is not None
     needs_market = bool(requested & set(MARKET_SIGNAL_FEATURES))
     needs_merton = bool(requested & set(MERTON_FEATURES))
 
-    if needs_disclosure and leading_disclosure_events is None:
-        raise ContractViolationError(
-            "Requested disclosure features require leading_disclosure_events (got None)."
-        )
-    if (needs_market or needs_merton) and market_prices is None:
-        raise ContractViolationError(
-            "Requested market/Merton features require market_prices (got None)."
-        )
     if not (needs_forensic or needs_disclosure or needs_market or needs_merton):
         return frame
 
@@ -136,7 +182,7 @@ def attach_multimodal_features_for_serving(
     missing_market = needs_market and not set(MARKET_SIGNAL_FEATURES).issubset(
         frame.columns
     )
-    if "merton_dtd" in frame.columns and (
+    if any(c in frame.columns for c in _MERTON_SENTINEL_COLUMNS) and (
         missing_forensic or missing_disclosure or missing_market
     ):
         raise ContractViolationError(
@@ -154,25 +200,37 @@ def attach_multimodal_features_for_serving(
             statutory_delay_days=statutory_delay_days,
         )
     if missing_disclosure:
-        assert leading_disclosure_events is not None
+        assert gated_leading_events is not None
         out = attach_pit_disclosure_signals(
             out,
-            leading_disclosure_events,
+            gated_leading_events,
             as_of=as_of,
         )
     if missing_market:
-        assert market_prices is not None
+        assert gated_market_prices is not None
+        # Cross-sectional market signals require full-universe market_prices.
         out = attach_pit_market_signals(
             out,
-            market_prices,
+            gated_market_prices,
             as_of=as_of,
         )
     if needs_merton and not set(MERTON_FEATURES).issubset(out.columns):
-        assert market_prices is not None
+        assert gated_market_prices is not None
+        # Merton DTD is strictly per-issuer; slice prices & facts to out's issuers
+        # AFTER full-universe market signals to avoid O(N_universe) incremental cost.
+        if out.is_empty():
+            merton_prices = gated_market_prices.head(0)
+            merton_facts = facts.head(0)
+        else:
+            out_issuers = out["issuer_id"].unique().to_list()
+            merton_prices = gated_market_prices.filter(
+                pl.col("issuer_id").is_in(out_issuers)
+            )
+            merton_facts = facts.filter(pl.col("issuer_id").is_in(out_issuers))
         out = attach_merton_dtd_to_periods(
             out,
-            market_prices,
-            financial_facts=facts,
+            merton_prices,
+            financial_facts=merton_facts,
             statement_scope=statement_scope,
             as_of=as_of,
         )
@@ -1011,22 +1069,25 @@ def _materialize_pit_scored_frame(
     # F1: a precomputed frame that already ran attach_merton_dtd_to_periods has
     # forward-advanced weekend/holiday _period_available_at dates; re-materialize
     # cleanly from facts so forensic, disclosure & market signals run BEFORE Merton DTD.
+    has_merton_sentinel = precomputed_scored is not None and any(
+        c in precomputed_scored.columns for c in _MERTON_SENTINEL_COLUMNS
+    )
     merton_without_market = (
         precomputed_scored is not None
         and market_prices is not None
-        and "merton_dtd" in precomputed_scored.columns
+        and has_merton_sentinel
         and not set(MARKET_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
     )
     merton_without_disclosure = (
         precomputed_scored is not None
         and leading_disclosure_events is not None
-        and "merton_dtd" in precomputed_scored.columns
+        and has_merton_sentinel
         and not set(DISCLOSURE_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
     )
     merton_without_forensic = (
         precomputed_scored is not None
         and include_forensic_proxies
-        and "merton_dtd" in precomputed_scored.columns
+        and has_merton_sentinel
         and not set(FORENSIC_PROXY_FEATURES).issubset(precomputed_scored.columns)
     )
     if (
@@ -1069,7 +1130,7 @@ def _materialize_pit_scored_frame(
                 market_prices,
                 as_of=cutoff,
             )
-        if "merton_dtd" not in scored.columns:
+        if not set(MERTON_FEATURES).issubset(scored.columns):
             scored = attach_merton_dtd_to_periods(
                 scored,
                 market_prices,

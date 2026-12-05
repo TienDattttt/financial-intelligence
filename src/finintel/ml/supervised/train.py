@@ -26,7 +26,7 @@ import math
 import numbers
 import subprocess
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -56,6 +56,7 @@ from finintel.ml.supervised.temporal_split import (
     SECTOR_RAW_TO_Z,
     PeerStandardizationMode,
     build_expanding_walk_forward_splits,
+    resolve_multimodal_inputs_for_features,
     validate_min_cluster_peers,
     validate_peer_standardization_mode,
 )
@@ -721,13 +722,11 @@ class MarginPlattCalibrator:
     def set_prior_shift(
         self, source_prior: float, target_prior: float
     ) -> "MarginPlattCalibrator":
-        """Attach Saerens (2002) prior-shift anchors strictly in (0.0, 1.0)."""
-        self.prior_shift_source_prior = _validate_strict_prior(
-            source_prior, "source_prior"
-        )
-        self.prior_shift_target_prior = _validate_strict_prior(
-            target_prior, "target_prior"
-        )
+        """Attach Saerens (2002) prior-shift anchors strictly in (0.0, 1.0) atomically."""
+        validated_source = _validate_strict_prior(source_prior, "source_prior")
+        validated_target = _validate_strict_prior(target_prior, "target_prior")
+        self.prior_shift_source_prior = validated_source
+        self.prior_shift_target_prior = validated_target
         return self
 
     def predict_margin_proba(
@@ -817,6 +816,25 @@ class TrainingResult:
     prior_shift_applied: bool = False
     prior_shift_target_prior: float | None = None
     prior_shift_recent_8q_window: dict[str, Any] = field(default_factory=dict)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Hydrate missing defaulted fields when unpickling legacy TrainingResult artifacts."""
+        if not isinstance(state, Mapping):
+            raise TypeError(
+                f"Unsupported TrainingResult pickle state type: {type(state).__name__}"
+            )
+        for f in fields(self):
+            if f.name in state:
+                val: Any = state[f.name]
+            elif f.default is not MISSING:
+                val = f.default
+            elif f.default_factory is not MISSING:
+                val = f.default_factory()
+            else:
+                raise ValueError(
+                    f"Legacy TrainingResult pickle missing required field {f.name!r}."
+                )
+            object.__setattr__(self, f.name, val)
 
 
 def compute_ttc_risk_tier_cutoffs(
@@ -3798,11 +3816,18 @@ def run_expanding_walk_forward_evaluation(
 
     # Split construction stays strictly fail-closed on ContractViolationError
     # regardless of strict_years (Ruling R14): global schema, parameter, and PIT
-    # contract errors must never be swallowed. Under strict_years=False, per-year
-    # InsufficientModelData (e.g., < 4 corporate rows for PIT_ACCOUNTING_CLUSTER
-    # on a sparse early year) skips only that year cleanly.
+    # contract errors must never be swallowed. Gate multimodal inputs upfront so
+    # missing required inputs fail closed before the per-year loop and 23-feature
+    # pipelines never invoke Merton DTD or discard unused multimodal columns.
+    ml_market_prices, ml_leading_events, needs_forensic = (
+        resolve_multimodal_inputs_for_features(
+            features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
+    )
     effective_include_forensic = (
-        any(f in FORENSIC_PROXY_FEATURES for f in features)
+        needs_forensic
         if include_forensic_proxies is None
         else bool(include_forensic_proxies)
     )
@@ -3820,8 +3845,8 @@ def run_expanding_walk_forward_evaluation(
                 regulatory_events=regulatory_events,
                 precomputed_as_of_scored=precomputed_as_of_scored,
                 statutory_delay_days=statutory_delay_days,
-                market_prices=market_prices,
-                leading_disclosure_events=leading_disclosure_events,
+                market_prices=ml_market_prices,
+                leading_disclosure_events=ml_leading_events,
                 include_forensic_proxies=effective_include_forensic,
                 peer_standardization_mode=validated_peer_mode,
                 min_cluster_peers=validated_min_cluster_peers,
@@ -3845,8 +3870,8 @@ def run_expanding_walk_forward_evaluation(
                     regulatory_events=regulatory_events,
                     precomputed_as_of_scored=precomputed_as_of_scored,
                     statutory_delay_days=statutory_delay_days,
-                    market_prices=market_prices,
-                    leading_disclosure_events=leading_disclosure_events,
+                    market_prices=ml_market_prices,
+                    leading_disclosure_events=ml_leading_events,
                     include_forensic_proxies=effective_include_forensic,
                     peer_standardization_mode=validated_peer_mode,
                     min_cluster_peers=validated_min_cluster_peers,
