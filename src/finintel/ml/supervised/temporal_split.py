@@ -14,12 +14,15 @@ Verified Sources:
 
 from __future__ import annotations
 
+import logging
+import numbers
 from collections.abc import Sequence
 from datetime import date, timedelta
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import polars as pl
+from numpy.typing import NDArray
 
 from finintel.analytics.comparisons import benchmark_ratios
 from finintel.analytics.disclosure_signals import (
@@ -40,8 +43,34 @@ from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
 from finintel.ml.supervised.target import build_distress_targets, resolve_target_mode
+from finintel.ml.unsupervised import UNSUPERVISED_FEATURE_SET, FinancialArchetypes
 
-PeerStandardizationMode = Literal["PIT_ICB", "PIT_REGIME_SYMMETRIC"]
+logger = logging.getLogger(__name__)
+
+PIT_PEER_CLUSTER_COL = "pit_peer_cluster_id"
+PeerStandardizationMode = Literal[
+    "PIT_ICB",
+    "PIT_REGIME_SYMMETRIC",
+    "PIT_ACCOUNTING_CLUSTER",
+    "STATIC_ICB_ABLATION_ONLY",
+]
+_VALID_PEER_STANDARDIZATION_MODES: frozenset[str] = frozenset(
+    {
+        "PIT_ICB",
+        "PIT_REGIME_SYMMETRIC",
+        "PIT_ACCOUNTING_CLUSTER",
+        "STATIC_ICB_ABLATION_ONLY",
+    }
+)
+_CLUSTER_ZERO_SPREAD_IQR_EPS = 1e-12
+_COHORT_PARTITION_COLS: tuple[str, ...] = (
+    "accounting_regime",
+    "statement_scope",
+    "period_type",
+    "period_end_date",
+    "fiscal_year",
+    "fiscal_quarter",
+)
 _PIT_ICB_COVERAGE_THRESHOLD = 0.80
 # B-06: Q4 statement publication + audit window under TT96 for all quarters
 # < test_end. Historical test-fold features are materialized at
@@ -75,10 +104,61 @@ def _pit_icb_coverage(frame: pl.DataFrame) -> float:
     return float(mean_val) if mean_val is not None else 0.0
 
 
+def _validate_peer_standardization_mode(mode: str) -> PeerStandardizationMode:
+    """Validate an explicit peer_standardization_mode fail-closed."""
+    if not isinstance(mode, str) or mode not in _VALID_PEER_STANDARDIZATION_MODES:
+        raise ContractViolationError(
+            f"Unsupported peer_standardization_mode {mode!r}; expected one of "
+            f"{sorted(_VALID_PEER_STANDARDIZATION_MODES)}."
+        )
+    return cast(PeerStandardizationMode, mode)
+
+
+def _validate_min_cluster_peers(min_cluster_peers: int) -> int:
+    """Validate min_cluster_peers is a non-bool integer >= 1."""
+    if (
+        isinstance(min_cluster_peers, (bool, np.bool_))
+        or not isinstance(min_cluster_peers, numbers.Integral)
+        or int(min_cluster_peers) < 1
+    ):
+        raise ContractViolationError(
+            f"min_cluster_peers must be a non-bool integer >= 1, got {min_cluster_peers!r}."
+        )
+    return int(min_cluster_peers)
+
+
+def _unique_internal_row_idx_col(columns: Sequence[str]) -> str:
+    """Return a temporary row-index column name guaranteed not to collide with frame columns."""
+    col_set = set(columns)
+    candidate = "_pit_z_row_idx"
+    while candidate in col_set:
+        candidate = f"_{candidate}"
+    return candidate
+
+
+def _extract_finite_metric_values(
+    frame: pl.DataFrame,
+    raw_name: str,
+) -> list[float | None]:
+    """Extract finite float values for a metric column, mapping nulls/bools/non-finite to None."""
+    out: list[float | None] = []
+    for value in frame[raw_name].to_list():
+        if (
+            value is not None
+            and not isinstance(value, (bool, np.bool_))
+            and isinstance(value, (int, float))
+        ):
+            fval = float(value)
+            out.append(fval if np.isfinite(fval) else None)
+        else:
+            out.append(None)
+    return out
+
+
 def resolve_peer_standardization_mode(
     train: pl.DataFrame,
     validation: pl.DataFrame | None = None,
-) -> PeerStandardizationMode:
+) -> Literal["PIT_ICB", "PIT_REGIME_SYMMETRIC"]:
     """Select PIT_ICB when PIT-visible ICB coverage >= 80% on train (and validation if provided)."""
     train_cov = _pit_icb_coverage(train)
     if validation is None:
@@ -97,7 +177,7 @@ def resolve_peer_standardization_mode(
 
 
 def _quantiles_after_removal(
-    sorted_arr: np.ndarray, remove_pos: int
+    sorted_arr: NDArray[np.float64], remove_pos: int
 ) -> tuple[float, float, float]:
     """Exact (q25, median, q75) of ``sorted_arr`` with the element at ``remove_pos`` dropped.
 
@@ -137,7 +217,9 @@ def _quantiles_after_removal(
     return _q(0.25), _q(0.50), _q(0.75)
 
 
-def _compute_leave_one_out_z(value: float, pool_sorted: np.ndarray) -> float | None:
+def _compute_leave_one_out_z(
+    value: float, pool_sorted: NDArray[np.float64]
+) -> float | None:
     """Robust z of ``value`` against ``pool_sorted`` excluding one occurrence of ``value`` (B-07).
 
     ``pool_sorted`` is the sorted peer pool INCLUDING the row's own value; exactly one
@@ -167,10 +249,43 @@ def _compute_leave_one_out_z(value: float, pool_sorted: np.ndarray) -> float | N
     return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
 
 
+def _compute_cluster_leave_one_out_z(
+    value: float,
+    pool_sorted: NDArray[np.float64],
+    *,
+    min_cluster_peers: int,
+) -> float | None:
+    """Robust leave-one-out z inside a peer cluster, returning None for global fallback.
+
+    Returns ``None`` whenever the leave-one-out cluster peer pool has fewer than
+    ``min_cluster_peers`` peers OR its leave-one-out IQR (``q75 - q25``) is
+    ``<= 1e-12`` (zero-spread cluster guard), signaling the caller to fall back
+    to the cohort-wide leave-one-out pool.
+    """
+    if pool_sorted.size == 0:
+        return None
+    pos = int(np.searchsorted(pool_sorted, value, side="left"))
+    if pos >= pool_sorted.size or pool_sorted[pos] != value:
+        raise ContractViolationError(
+            "_compute_cluster_leave_one_out_z: value not in pool -- caller contract "
+            "violated (the row's own value must be in the pool)"
+        )
+    loo_size = pool_sorted.size - 1
+    if loo_size < min_cluster_peers:
+        return None
+    q25, med, q75 = _quantiles_after_removal(pool_sorted, pos)
+    iqr = float(q75 - q25)
+    if not np.isfinite(iqr) or iqr <= _CLUSTER_ZERO_SPREAD_IQR_EPS:
+        return None
+    scale = max(iqr * 0.7413011, 1e-6)
+    return float(np.clip((value - float(med)) / scale, -5.0, 5.0))
+
+
 def _compute_pit_sector_z_by_availability(
     base_frame: pl.DataFrame,
     *,
     mode: PeerStandardizationMode,
+    min_cluster_peers: int = 10,
 ) -> pl.DataFrame:
     """Compute ``sector_z_*`` using only peers with ``_period_available_at <= row._period_available_at`` (P2-10).
 
@@ -182,42 +297,39 @@ def _compute_pit_sector_z_by_availability(
     plus O(1) index arithmetic in _compute_leave_one_out_z -- never an O(N^2) scan over the
     full panel.
     """
-    cohort_cols = [
-        col
-        for col in (
-            "accounting_regime",
-            "statement_scope",
-            "period_type",
-            "period_end_date",
-            "fiscal_year",
-            "fiscal_quarter",
-        )
-        if col in base_frame.columns
-    ]
+    use_icb = mode in ("PIT_ICB", "STATIC_ICB_ABLATION_ONLY")
+    use_cluster = mode == "PIT_ACCOUNTING_CLUSTER"
+    cohort_cols = [col for col in _COHORT_PARTITION_COLS if col in base_frame.columns]
     n_rows = base_frame.height
     z_arrays: dict[str, list[float | None]] = {
         z_name: [None] * n_rows for z_name in SECTOR_RAW_TO_Z.values()
     }
     icb3_col = (
         base_frame["icb_code_level3"].cast(pl.String).to_list()
-        if mode == "PIT_ICB" and "icb_code_level3" in base_frame.columns
+        if use_icb and "icb_code_level3" in base_frame.columns
         else [None] * n_rows
     )
     icb2_col = (
         base_frame["icb_code_level2"].cast(pl.String).to_list()
-        if mode == "PIT_ICB" and "icb_code_level2" in base_frame.columns
+        if use_icb and "icb_code_level2" in base_frame.columns
+        else [None] * n_rows
+    )
+    cluster_col = (
+        base_frame[PIT_PEER_CLUSTER_COL].cast(pl.String).to_list()
+        if use_cluster and PIT_PEER_CLUSTER_COL in base_frame.columns
         else [None] * n_rows
     )
 
-    staged = base_frame.with_row_index("_row_idx")
+    row_idx_col = _unique_internal_row_idx_col(base_frame.columns)
+    staged = base_frame.with_row_index(row_idx_col)
+    present_metrics = [
+        (raw_name, z_name)
+        for raw_name, z_name in SECTOR_RAW_TO_Z.items()
+        if raw_name in base_frame.columns
+    ]
     raw_cols = {
-        raw_name: [
-            float(v)
-            if v is not None and isinstance(v, (int, float)) and np.isfinite(float(v))
-            else None
-            for v in base_frame[raw_name].to_list()
-        ]
-        for raw_name in SECTOR_Z_RAW_METRICS
+        raw_name: _extract_finite_metric_values(base_frame, raw_name)
+        for raw_name, _ in present_metrics
     }
 
     valid_avail = staged.filter(pl.col("_period_available_at").is_not_null())
@@ -228,16 +340,17 @@ def _compute_pit_sector_z_by_availability(
     )
 
     for sub in partitions:
-        sub_sorted = sub.sort(["_period_available_at", "_row_idx"])
+        sub_sorted = sub.sort(["_period_available_at", row_idx_col])
         dates_list = sub_sorted["_period_available_at"].to_list()
-        idxs_list = sub_sorted["_row_idx"].to_list()
+        idxs_list = sub_sorted[row_idx_col].to_list()
         m_len = len(idxs_list)
-        for raw_name, z_name in SECTOR_RAW_TO_Z.items():
+        for raw_name, z_name in present_metrics:
             vals_for_metric = raw_cols[raw_name]
             # Sorted prior pools (rows with an EARLIER availability date only).
-            prior_all = np.empty(0, dtype=np.float64)
-            prior_icb2: dict[str, np.ndarray] = {}
-            prior_icb3: dict[str, np.ndarray] = {}
+            prior_all: NDArray[np.float64] = np.empty(0, dtype=np.float64)
+            prior_icb2: dict[str, NDArray[np.float64]] = {}
+            prior_icb3: dict[str, NDArray[np.float64]] = {}
+            prior_cluster: dict[str, NDArray[np.float64]] = {}
             pos = 0
             while pos < m_len:
                 cur_d = dates_list[pos]
@@ -251,14 +364,20 @@ def _compute_pit_sector_z_by_availability(
                     for k in range(pos, end)
                     if vals_for_metric[int(idxs_list[k])] is not None
                 ]
-                full_all = np.sort(
-                    np.concatenate([prior_all, np.asarray(day_vals, dtype=np.float64)])
-                    if day_vals
-                    else prior_all
+                full_all: NDArray[np.float64] = np.asarray(
+                    np.sort(
+                        np.concatenate(
+                            [prior_all, np.asarray(day_vals, dtype=np.float64)]
+                        )
+                        if day_vals
+                        else prior_all
+                    ),
+                    dtype=np.float64,
                 )
-                full_icb2: dict[str, np.ndarray] = {}
-                full_icb3: dict[str, np.ndarray] = {}
-                if mode == "PIT_ICB":
+                full_icb2: dict[str, NDArray[np.float64]] = {}
+                full_icb3: dict[str, NDArray[np.float64]] = {}
+                full_cluster: dict[str, NDArray[np.float64]] = {}
+                if use_icb:
                     for col, prior, full in (
                         (icb2_col, prior_icb2, full_icb2),
                         (icb3_col, prior_icb3, full_icb3),
@@ -274,18 +393,43 @@ def _compute_pit_sector_z_by_availability(
                                 day_by_code.setdefault(code, []).append(v)
                         for code, vals in day_by_code.items():
                             base = prior.get(code, np.empty(0, dtype=np.float64))
-                            full[code] = np.sort(
+                            full[code] = np.asarray(
+                                np.sort(
+                                    np.concatenate(
+                                        [base, np.asarray(vals, dtype=np.float64)]
+                                    )
+                                ),
+                                dtype=np.float64,
+                            )
+                elif use_cluster:
+                    day_by_cluster: dict[str, list[float]] = {}
+                    for k in range(pos, end):
+                        r_idx = int(idxs_list[k])
+                        v = vals_for_metric[r_idx]
+                        if v is None:
+                            continue
+                        cid_raw = cluster_col[r_idx]
+                        if isinstance(cid_raw, str):
+                            cid = cid_raw.strip()
+                            if cid:
+                                day_by_cluster.setdefault(cid, []).append(v)
+                    for cid, vals in day_by_cluster.items():
+                        base = prior_cluster.get(cid, np.empty(0, dtype=np.float64))
+                        full_cluster[cid] = np.asarray(
+                            np.sort(
                                 np.concatenate(
                                     [base, np.asarray(vals, dtype=np.float64)]
                                 )
-                            )
+                            ),
+                            dtype=np.float64,
+                        )
                 for k in range(pos, end):
                     r_idx = int(idxs_list[k])
                     v = vals_for_metric[r_idx]
                     if v is None:
                         continue
                     z: float | None = None
-                    if mode == "PIT_ICB":
+                    if use_icb:
                         c3 = icb3_col[r_idx]
                         # Thresholds apply to the LEAVE-ONE-OUT pool (peers only):
                         # the row itself does not count toward the >= 8 / >= 5 minimum.
@@ -303,15 +447,100 @@ def _compute_pit_sector_z_by_availability(
                                 and len(full_icb2.get(c2, ())) - 1 >= 5
                             ):
                                 z = _compute_leave_one_out_z(v, full_icb2[c2])
+                    elif use_cluster:
+                        cid_raw = cluster_col[r_idx]
+                        cid = cid_raw.strip() if isinstance(cid_raw, str) else ""
+                        if cid and cid in full_cluster:
+                            z = _compute_cluster_leave_one_out_z(
+                                v,
+                                full_cluster[cid],
+                                min_cluster_peers=min_cluster_peers,
+                            )
                     if z is None:
                         z = _compute_leave_one_out_z(v, full_all)
                     z_arrays[z_name][r_idx] = z
                 prior_all = full_all
-                # NB: update, not replace -- codes with prior rows but no rows today
+                # NB: update, not replace -- codes/clusters with prior rows but no rows today
                 # must stay in the prior pool.
                 prior_icb2.update(full_icb2)
                 prior_icb3.update(full_icb3)
+                prior_cluster.update(full_cluster)
                 pos = end
+
+    return base_frame.with_columns(
+        *(
+            pl.Series(z_name, z_arrays[z_name], dtype=pl.Float64)
+            for z_name in SECTOR_RAW_TO_Z.values()
+        )
+    )
+
+
+def _compute_static_cluster_sector_z(
+    base_frame: pl.DataFrame,
+    *,
+    min_cluster_peers: int = 10,
+) -> pl.DataFrame:
+    """Compute cross-sectional leave-one-out cluster z-scores when _period_available_at is absent/null."""
+    cohort_cols = [col for col in _COHORT_PARTITION_COLS if col in base_frame.columns]
+    n_rows = base_frame.height
+    z_arrays: dict[str, list[float | None]] = {
+        z_name: [None] * n_rows for z_name in SECTOR_RAW_TO_Z.values()
+    }
+    cluster_col = base_frame[PIT_PEER_CLUSTER_COL].cast(pl.String).to_list()
+    row_idx_col = _unique_internal_row_idx_col(base_frame.columns)
+    staged = base_frame.with_row_index(row_idx_col)
+    present_metrics = [
+        (raw_name, z_name)
+        for raw_name, z_name in SECTOR_RAW_TO_Z.items()
+        if raw_name in base_frame.columns
+    ]
+    raw_cols = {
+        raw_name: _extract_finite_metric_values(base_frame, raw_name)
+        for raw_name, _ in present_metrics
+    }
+    partitions = (
+        staged.partition_by(cohort_cols, maintain_order=False)
+        if cohort_cols
+        else [staged]
+    )
+
+    for sub in partitions:
+        idxs_list = [int(i) for i in sub[row_idx_col].to_list()]
+        for raw_name, z_name in present_metrics:
+            vals_for_metric = raw_cols[raw_name]
+            all_vals: list[float] = []
+            by_cluster: dict[str, list[float]] = {}
+            for r_idx in idxs_list:
+                v = vals_for_metric[r_idx]
+                if v is None:
+                    continue
+                all_vals.append(v)
+                cid_raw = cluster_col[r_idx]
+                if isinstance(cid_raw, str):
+                    cid = cid_raw.strip()
+                    if cid:
+                        by_cluster.setdefault(cid, []).append(v)
+            if not all_vals:
+                continue
+            full_all = np.sort(np.asarray(all_vals, dtype=np.float64))
+            full_cluster = {
+                cid: np.sort(np.asarray(vals, dtype=np.float64))
+                for cid, vals in by_cluster.items()
+            }
+            for r_idx in idxs_list:
+                v = vals_for_metric[r_idx]
+                if v is None:
+                    continue
+                z: float | None = None
+                cid_raw = cluster_col[r_idx]
+                cid = cid_raw.strip() if isinstance(cid_raw, str) else ""
+                if cid and cid in full_cluster:
+                    z = _compute_cluster_leave_one_out_z(
+                        v, full_cluster[cid], min_cluster_peers=min_cluster_peers
+                    )
+                if z is None:
+                    z = _compute_leave_one_out_z(v, full_all)
+                z_arrays[z_name][r_idx] = z
 
     return base_frame.with_columns(
         *(
@@ -325,10 +554,40 @@ def attach_pit_sector_z_features(
     frame: pl.DataFrame,
     *,
     mode: PeerStandardizationMode = "PIT_REGIME_SYMMETRIC",
+    min_cluster_peers: int = 10,
 ) -> pl.DataFrame:
     """Compute the 4 sector_z_* features strictly within the provided PIT snapshot slice."""
+    validated_mode = _validate_peer_standardization_mode(mode)
+    validated_min_peers = _validate_min_cluster_peers(min_cluster_peers)
     existing_z = [col for col in SECTOR_RAW_TO_Z.values() if col in frame.columns]
     base_frame = frame.drop(*existing_z) if existing_z else frame
+
+    if validated_mode == "PIT_ACCOUNTING_CLUSTER":
+        if PIT_PEER_CLUSTER_COL not in base_frame.columns:
+            raise ContractViolationError(
+                f"Mode 'PIT_ACCOUNTING_CLUSTER' requires column {PIT_PEER_CLUSTER_COL!r}."
+            )
+        if base_frame.is_empty():
+            return base_frame.with_columns(
+                *(
+                    pl.lit(None, dtype=pl.Float64).alias(z_col)
+                    for z_col in SECTOR_RAW_TO_Z.values()
+                )
+            )
+        if (
+            "_period_available_at" in base_frame.columns
+            and base_frame["_period_available_at"].null_count() < base_frame.height
+        ):
+            return _compute_pit_sector_z_by_availability(
+                base_frame,
+                mode="PIT_ACCOUNTING_CLUSTER",
+                min_cluster_peers=validated_min_peers,
+            )
+        return _compute_static_cluster_sector_z(
+            base_frame,
+            min_cluster_peers=validated_min_peers,
+        )
+
     if base_frame.is_empty() or (set(SECTOR_Z_RAW_METRICS) - set(base_frame.columns)):
         return base_frame.with_columns(
             *(
@@ -343,9 +602,13 @@ def attach_pit_sector_z_features(
         and {"accounting_regime", "statement_scope", "period_type", "period_end_date"}
         <= set(base_frame.columns)
     ):
-        return _compute_pit_sector_z_by_availability(base_frame, mode=mode)
+        return _compute_pit_sector_z_by_availability(
+            base_frame,
+            mode=validated_mode,
+            min_cluster_peers=validated_min_peers,
+        )
 
-    if mode == "PIT_REGIME_SYMMETRIC":
+    if validated_mode == "PIT_REGIME_SYMMETRIC":
         bench_input = base_frame.with_columns(
             pl.lit(None, dtype=pl.String).alias("icb_code_level2"),
             pl.lit(None, dtype=pl.String).alias("icb_code_level3"),
@@ -383,6 +646,108 @@ def attach_pit_sector_z_features(
             validate="1:1",
         )
     return result
+
+
+def attach_pit_cluster_peer_features(
+    train_df: pl.DataFrame,
+    test_df: pl.DataFrame,
+    *,
+    min_cluster_peers: int = 10,
+    fit_frame: pl.DataFrame | None = None,
+) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Attach strictly train-fitted PIT accounting peer clusters and cluster-level ``sector_z_*``.
+
+    Implements Hoberg & Phillips (2016, JPE) dynamic peer clustering via ``FinancialArchetypes``
+    fit exclusively on corporate rows of ``fit_frame`` (default: ``train_df``) using purely
+    accounting inputs (zero future-ICB or test-fold leakage). Cluster assignments
+    (``pit_peer_cluster_id``) and leave-one-out ``sector_z_*`` are attached separately to
+    ``train_df`` and ``test_df`` with global cohort fallback when a cluster pool has
+    ``< min_cluster_peers`` peers or zero spread (``IQR <= 1e-12``).
+    """
+    validated_min_peers = _validate_min_cluster_peers(min_cluster_peers)
+    fit_source = fit_frame if fit_frame is not None else train_df
+    required_cols = {"accounting_regime", *UNSUPERVISED_FEATURE_SET}
+    for label, frame in (
+        ("fit_frame" if fit_frame is not None else "train_df", fit_source),
+        ("train_df", train_df),
+        ("test_df", test_df),
+    ):
+        missing = required_cols - set(frame.columns)
+        if missing:
+            raise ContractViolationError(
+                f"PIT accounting peer clustering {label} is missing columns: {sorted(missing)}"
+            )
+
+    def _accounting_only_cols(frame: pl.DataFrame) -> list[str]:
+        optional = ("interest_coverage_flag", "ebit_ttm")
+        return [
+            "accounting_regime",
+            *UNSUPERVISED_FEATURE_SET,
+            *(col for col in optional if col in frame.columns),
+        ]
+
+    fit_corp = fit_source.filter(pl.col("accounting_regime") == "CORPORATE").select(
+        _accounting_only_cols(fit_source)
+    )
+    archetypes = FinancialArchetypes().fit(fit_corp)
+
+    def _assign_clusters(frame: pl.DataFrame) -> pl.DataFrame:
+        drop_cols = [
+            col
+            for col in (PIT_PEER_CLUSTER_COL, *SECTOR_RAW_TO_Z.values())
+            if col in frame.columns
+        ]
+        cleaned = frame.drop(*drop_cols) if drop_cols else frame
+        regimes = cleaned.get_column("accounting_regime").to_list()
+        corp_indices = [idx for idx, reg in enumerate(regimes) if reg == "CORPORATE"]
+        cluster_ids: list[str | None] = [None] * cleaned.height
+        if corp_indices:
+            corp_slice = cleaned[corp_indices].select(_accounting_only_cols(cleaned))
+            assigned = archetypes.transform(corp_slice).get_column("cluster_id").to_list()
+            for row_i, cid in zip(corp_indices, assigned, strict=True):
+                cluster_ids[row_i] = f"cluster_{int(cid)}"
+        return cleaned.with_columns(
+            pl.Series(PIT_PEER_CLUSTER_COL, cluster_ids, dtype=pl.String)
+        )
+
+    train_clustered = _assign_clusters(train_df)
+    test_clustered = _assign_clusters(test_df)
+    train_out = attach_pit_sector_z_features(
+        train_clustered,
+        mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=validated_min_peers,
+    )
+    test_out = attach_pit_sector_z_features(
+        test_clustered,
+        mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=validated_min_peers,
+    )
+    return train_out, test_out
+
+
+def _attach_static_icb_ablation_only(
+    frame: pl.DataFrame,
+    issuers: pl.DataFrame,
+) -> pl.DataFrame:
+    """Attach static issuer ICB codes ignoring industry_snapshot_date (ABLATION ONLY)."""
+    icb_cols = ("icb_code_level2", "icb_code_level3")
+    base = frame.drop(*[col for col in icb_cols if col in frame.columns])
+    static_icb = issuers.select(
+        pl.col("issuer_id"),
+        *(
+            pl.col(col).cast(pl.String).alias(col)
+            if col in issuers.columns
+            else pl.lit(None, dtype=pl.String).alias(col)
+            for col in icb_cols
+        ),
+    ).unique(subset=["issuer_id"], keep="first")
+    return base.join(
+        static_icb,
+        on="issuer_id",
+        how="left",
+        maintain_order="left",
+        validate="m:1",
+    )
 
 
 def purged_walk_forward_split(
@@ -534,6 +899,8 @@ def build_pit_two_way_split(
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
     include_forensic_proxies: bool = False,
+    peer_standardization_mode: PeerStandardizationMode | None = None,
+    min_cluster_peers: int = 10,
 ) -> dict[str, pl.DataFrame]:
     """Construct a 2-way PIT split (Train_OOF at ``test_start`` -> Test at ``as_of``) (B-02).
 
@@ -543,11 +910,26 @@ def build_pit_two_way_split(
     use ``as_of`` (12-month horizon kept). A precomputed as-of scored frame cannot be un-leaked,
     so it is ignored for the test split when ``test_end`` is set and the test features are
     re-materialized from facts at the cutoff instead.
+
+    Peer standardization modes:
+      - ``None`` (default): preserves existing automatic PIT mode selection
+        (``resolve_peer_standardization_mode(pre_train, None)``).
+      - ``"PIT_ACCOUNTING_CLUSTER"``: fits ``FinancialArchetypes`` strictly on ``pre_train``
+        (``<= test_start``) and computes cluster-level leave-one-out ``sector_z_*``.
+      - ``"STATIC_ICB_ABLATION_ONLY"``: **ABLATION-ONLY** — joins static issuer ICB codes
+        ignoring ``industry_snapshot_date`` to quantify historical ICB value. NEVER use for
+        production serving.
     """
     if test_start > as_of:
         raise ContractViolationError("Test start must not exceed the PIT as_of date.")
     if test_end is not None and test_start >= test_end:
         raise ContractViolationError("test_start must precede test_end.")
+    explicit_peer_mode = (
+        _validate_peer_standardization_mode(peer_standardization_mode)
+        if peer_standardization_mode is not None
+        else None
+    )
+    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
 
     def _materialize_at(
@@ -657,10 +1039,33 @@ def build_pit_two_way_split(
         test_end=test_end,
         require_exact_filing=require_exact_filing,
     )["train"]
-    peer_mode = resolve_peer_standardization_mode(pre_train, None)
+    peer_mode: PeerStandardizationMode = (
+        explicit_peer_mode
+        if explicit_peer_mode is not None
+        else resolve_peer_standardization_mode(pre_train, None)
+    )
 
-    train_snapshot = attach_pit_sector_z_features(train_raw, mode=peer_mode)
-    test_snapshot = attach_pit_sector_z_features(test_raw, mode=peer_mode)
+    if peer_mode == "PIT_ACCOUNTING_CLUSTER":
+        train_snapshot, test_snapshot = attach_pit_cluster_peer_features(
+            train_raw,
+            test_raw,
+            min_cluster_peers=validated_min_cluster_peers,
+            fit_frame=pre_train,
+        )
+    elif peer_mode == "STATIC_ICB_ABLATION_ONLY":
+        logger.warning(
+            "peer_standardization_mode='STATIC_ICB_ABLATION_ONLY' enabled for test_start=%s: "
+            "joining static issuer ICB codes ignoring industry_snapshot_date. "
+            "ABLATION-ONLY — NEVER use for production serving.",
+            test_start.isoformat(),
+        )
+        train_static = _attach_static_icb_ablation_only(train_raw, issuers)
+        test_static = _attach_static_icb_ablation_only(test_raw, issuers)
+        train_snapshot = attach_pit_sector_z_features(train_static, mode="PIT_ICB")
+        test_snapshot = attach_pit_sector_z_features(test_static, mode="PIT_ICB")
+    else:
+        train_snapshot = attach_pit_sector_z_features(train_raw, mode=peer_mode)
+        test_snapshot = attach_pit_sector_z_features(test_raw, mode=peer_mode)
 
     train = purged_two_way_split(
         train_snapshot,
@@ -693,10 +1098,18 @@ def build_expanding_walk_forward_splits(
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
     include_forensic_proxies: bool = False,
+    peer_standardization_mode: PeerStandardizationMode | None = None,
+    min_cluster_peers: int = 10,
 ) -> dict[int, dict[str, pl.DataFrame]]:
     """Build 2-way Purged Expanding Walk-Forward PIT splits across ``test_years`` (B-02)."""
     if not test_years:
         raise ContractViolationError("test_years must be a nonempty sequence of years.")
+    validated_peer_mode = (
+        _validate_peer_standardization_mode(peer_standardization_mode)
+        if peer_standardization_mode is not None
+        else None
+    )
+    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
     # B-06: every walk-forward fold has an explicit test_end, so build_pit_two_way_split
     # always re-materializes features at train/test PIT cutoffs without reading
     # precomputed_as_of_scored. Avoid running a wasted as_of prepare/market/Merton pass.
@@ -721,6 +1134,8 @@ def build_expanding_walk_forward_splits(
             market_prices=market_prices,
             leading_disclosure_events=leading_disclosure_events,
             include_forensic_proxies=include_forensic_proxies,
+            peer_standardization_mode=validated_peer_mode,
+            min_cluster_peers=validated_min_cluster_peers,
         )
     return folds
 
