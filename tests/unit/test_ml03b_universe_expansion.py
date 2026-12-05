@@ -3062,16 +3062,31 @@ def test_reconcile_delisted_universe_identifies_missing_forced_delistings() -> N
 
     excluded = report["non_forced_excluded_summary"]
     assert excluded["total_non_forced_records"] == 4
-    assert excluded["by_category"]["BOARD_TRANSFER"] == {"count": 1, "tickers": ["BSR"]}
+    assert excluded["total_non_forced_unique_tickers"] == 4
+    assert excluded["by_category"]["BOARD_TRANSFER"] == {
+        "count": 1,
+        "record_count": 1,
+        "unique_ticker_count": 1,
+        "tickers": ["BSR"],
+    }
     assert excluded["by_category"]["MERGER_OR_RESTRUCTURE"] == {
         "count": 1,
+        "record_count": 1,
+        "unique_ticker_count": 1,
         "tickers": ["TC6"],
     }
     assert excluded["by_category"]["VOLUNTARY_OR_STATUS_CHANGE"] == {
         "count": 1,
+        "record_count": 1,
+        "unique_ticker_count": 1,
         "tickers": ["PME"],
     }
-    assert excluded["by_category"]["UNKNOWN"] == {"count": 1, "tickers": ["IDN"]}
+    assert excluded["by_category"]["UNKNOWN"] == {
+        "count": 1,
+        "record_count": 1,
+        "unique_ticker_count": 1,
+        "tickers": ["IDN"],
+    }
 
     v3_check = report["v3_ledger_cross_check"]
     assert v3_check is not None
@@ -3239,6 +3254,495 @@ def test_reconcile_delisted_universe_fail_closed_and_edge_cases() -> None:
         validate_survivorship_url("https://user:pass@api.hsx.vn/test")
     with pytest.raises(ContractViolationError, match="443"):
         validate_survivorship_url("https://api.hsx.vn:8443/test")
+
+
+def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
+    tmp_path: Path,
+) -> None:
+    """T5.6 Fix Round 1 (C1-C4, I1-I6, R20): classifier FNs/FPs, R20 parity, ReDoS, security."""
+    import time
+
+    from scripts.audit_survivorship_delistings import (
+        PoliteReceiptHttpClient,
+        _extract_delisting_date_from_headlines,
+        _guard_output_path,
+        _guard_receipts_dir,
+        _load_archived_regulatory_headlines,
+        _parse_cafef_headlines_in_window,
+        classify_delisting_reason,
+        reconcile_delisted_universe,
+        validate_survivorship_url,
+    )
+
+    # --- [C1] BOARD_TRANSFER demotion hijacking (CTX, DNM) & lateral transfer phrasing ---
+    assert (
+        classify_delisting_reason(
+            'DNM: Thông báo chuyển sàn giao dịch ; Ngành dược "lên đời", '
+            "vì sao cổ phiếu DNM sẽ bị hủy niêm yết bắt buộc? ; "
+            "DNM: Ngày 24/07/2023, ngày hủy niêm yết cổ phiếu của TỔNG CÔNG TY CỔ PHẦN Y TẾ DANAMECO"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "CTX: Thông báo chuyển sàn giao dịch ; "
+            "Gần 79 triệu cổ phiếu CTX sẽ bị huỷ niêm yết từ ngày 12/12 ; "
+            "CTX: Ngày 12/12/2023, ngày hủy niêm yết cổ phiếu"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "chuyển sàn từ HOSE xuống UPCoM sau khi bị hủy niêm yết bắt buộc"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "chuyển sàn giao dịch sang UPCoM sau khi bị hủy niêm yết bắt buộc"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "Chuyển niêm yết từ sàn HNX sang sàn HOSE",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "BOARD_TRANSFER"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết để chuyển sàn",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "BOARD_TRANSFER"
+    )
+
+    # --- [C2] MERGER subsidiary hijacking (HLG, TEC) & consolidated FS / hợp nhất ---
+    assert (
+        classify_delisting_reason(
+            "Vi phạm công bố thông tin, Tập đoàn Hoàng Long (HLG) bị hủy niêm yết cổ phiếu ; "
+            "HLG: Quyết định về việc hủy niêm yết cổ phiếu HLG ; "
+            "HLG: Quyết định của HĐQT về việc sáp nhập Công ty TNHH MTV Công nghệ &TM về HLG"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "TEC: Ngày 11/07/2022, hủy ĐKGD cổ phiếu ; "
+            "TEC: Thông báo về việc hủy tư cách công ty đại chúng ; "
+            "TEC: Quyết định về việc sáp nhập đơn vị trực thuộc"
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    assert (
+        classify_delisting_reason(
+            "BCTC kiểm toán năm 2023 hợp nhất Công ty ; "
+            "Cổ phiếu XYZ bị hủy niêm yết bắt buộc do lỗ lũy kế vượt vốn điều lệ"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason("Hủy niêm yết bắt buộc do thực hiện hợp nhất")
+        == "MERGER_OR_RESTRUCTURE"
+    )
+    assert (
+        classify_delisting_reason("Hủy niêm yết bắt buộc do việc hợp nhất")
+        == "MERGER_OR_RESTRUCTURE"
+    )
+
+    # --- [I2] Warning/negation FPs, voluntary phrasing FNs, 4+-year losses (LGM/RGC) ---
+    assert (
+        classify_delisting_reason("Cảnh báo nguy cơ cổ phiếu ABC bị hủy niêm yết")
+        == "UNKNOWN"
+    )
+    assert classify_delisting_reason("Cảnh báo bị hủy niêm yết bắt buộc") == "UNKNOWN"
+    assert (
+        classify_delisting_reason("Cổ phiếu ABC có thể bị hủy niêm yết") == "UNKNOWN"
+    )
+    assert (
+        classify_delisting_reason("Cổ phiếu ABC không bị hủy niêm yết") == "UNKNOWN"
+    )
+    assert classify_delisting_reason("Thoát án bị hủy niêm yết") == "UNKNOWN"
+    assert (
+        classify_delisting_reason(
+            "Cảnh báo nguy cơ hủy niêm yết do thua lỗ 3 năm liên tiếp"
+        )
+        == "UNKNOWN"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết cổ phiếu tự nguyện theo Nghị quyết ĐHĐCĐ",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    assert (
+        classify_delisting_reason(
+            "Tự nguyện xin hủy niêm yết trên HOSE",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    assert (
+        classify_delisting_reason(
+            "LGM: Thông báo hủy tư cách công ty đại chúng ; "
+            "Thua lỗ 6 năm liên tiếp, âm vốn gần 80 tỷ: Doanh nghiệp phải tạm ngừng sản xuất"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason("RGC: Lỗ liên tiếp 10 năm, ngừng hoạt động kinh doanh")
+        == "FORCED_DELISTING"
+    )
+    # Paired HNX explanation demand / "có thể bị rơi vào diện hủy niêm yết" + execution notice (SGO, NHP).
+    assert (
+        classify_delisting_reason(
+            "SGO: Ngày 20/12/2019, ngày hủy niêm yết cổ phiếu của CTCP Dầu thực vật Sài Gòn ; "
+            "SGO: Yêu cầu doanh nghiệp giải trình nguyên nhân hủy niêm yết"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "NHP: Ngày 24/06/2021, ngày hủy niêm yết cổ phiếu của CTCP NHP ; "
+            "NHP: Yêu cầu báo cáo giải trình tình trạng có thể bị rơi vào diện hủy niêm yết bắt buộc"
+        )
+        == "FORCED_DELISTING"
+    )
+
+    # --- [C3 / Ruling R20] Multi-year double-delisting parity, disjoint excluded,
+    #     [I3] VN_<TICKER>, and [I6] boundary / precedence mutation killers ---
+    r20_delistings = pl.DataFrame(
+        {
+            "ticker": [
+                "AAA",  # 2021 HOSE forced (canonical earliest forced event)
+                "AAA",  # 2024 UPCOM forced (2nd forced year -> MUST NOT double-count in by_year/by_exchange!)
+                "FLC",  # 2023 HOSE forced
+                "FLC",  # 2025 UPCOM voluntary -> MUST NOT appear in non_forced_excluded_summary!
+                "KSA",  # 2018 start_year boundary forced (kills start_year < year mutation!)
+                "PREC1",  # 2022 forced vs voluntary same year -> FORCED wins!
+                "PREC1",
+                "PREC2",  # 2022 merger vs board transfer same year -> MERGER wins!
+                "PREC2",
+                "DUPUNK",  # 2022 UNKNOWN
+                "DUPUNK",  # 2024 UNKNOWN (2 records, 1 unique ticker!)
+            ],
+            "exchange": [
+                "HOSE",
+                "UPCOM",
+                "HOSE",
+                "UPCOM",
+                "HOSE",
+                "HNX",
+                "HNX",
+                "HNX",
+                "HNX",
+                "UPCOM",
+                "UPCOM",
+            ],
+            "delisting_date": [
+                date(2021, 5, 10),
+                date(2024, 9, 1),
+                date(2023, 2, 20),
+                date(2025, 12, 31),
+                date(2018, 8, 2),
+                date(2022, 6, 1),
+                date(2022, 6, 2),
+                date(2022, 7, 1),
+                date(2022, 7, 2),
+                date(2022, 3, 1),
+                date(2024, 3, 1),
+            ],
+            "delisting_category": [
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+                "VOLUNTARY_OR_STATUS_CHANGE",
+                "FORCED_DELISTING",
+                "VOLUNTARY_OR_STATUS_CHANGE",
+                "FORCED_DELISTING",
+                "BOARD_TRANSFER",
+                "MERGER_OR_RESTRUCTURE",
+                "UNKNOWN",
+                "UNKNOWN",
+            ],
+        }
+    )
+    r20_catalog = pl.DataFrame({"ticker": ["KSA", "KSA", "FPT"]})
+    r20_v3 = pl.DataFrame(
+        {
+            "issuer_id": ["VN_KSA", "VN_AAA"],
+            "event_date": [date(2018, 7, 23), date(2021, 5, 1)],
+            "event_type": ["FORCED_DELISTING", "FORCED_DELISTING"],
+        }
+    )
+
+    rep_r20 = reconcile_delisted_universe(
+        r20_delistings,
+        r20_catalog,
+        start_year=2018,
+        end_year=2025,
+        v3_ledger=r20_v3,
+    )
+    json.dumps(rep_r20, allow_nan=False)
+
+    assert rep_r20["catalog_issuer_count"] == 2
+    assert rep_r20["category_counts"]["FORCED_DELISTING"] == 5  # (ticker, year) records
+    assert rep_r20["category_counts"]["MERGER_OR_RESTRUCTURE"] == 1  # PREC2: MERGER > BOARD
+    assert rep_r20["category_counts"]["BOARD_TRANSFER"] == 0
+
+    fsum = rep_r20["forced_delisting_summary"]
+    assert fsum["total_forced_delisted_tickers"] == 4  # AAA, FLC, KSA, PREC1
+    assert fsum["covered_in_catalog_tickers"] == ["KSA"]
+    assert fsum["missing_delisted_tickers"] == ["AAA", "FLC", "PREC1"]
+    # R20 mathematical parity invariants: sums across by_year AND by_exchange MUST match totals!
+    assert sum(v["total_forced"] for v in fsum["by_year"].values()) == 4
+    assert sum(v["missing"] for v in fsum["by_year"].values()) == 3
+    assert sum(v["covered"] for v in fsum["by_year"].values()) == 1
+    assert sum(v["total_forced"] for v in fsum["by_exchange"].values()) == 4
+    assert sum(v["missing"] for v in fsum["by_exchange"].values()) == 3
+    assert sum(v["covered"] for v in fsum["by_exchange"].values()) == 1
+    # AAA canonical forced event is earliest (2021, HOSE), NOT 2024 UPCOM.
+    assert "2024" not in fsum["by_year"]
+    assert "UPCOM" not in fsum["by_exchange"]
+    assert "2018" in fsum["by_year"]  # KSA start_year boundary
+
+    # R20 disjoint non_forced_excluded_summary: FLC excluded completely; DUPUNK record_count=2, unique=1.
+    excl = rep_r20["non_forced_excluded_summary"]
+    all_excl_tickers = {
+        t for cat_info in excl["by_category"].values() for t in cat_info["tickers"]
+    }
+    assert all_excl_tickers.isdisjoint({"AAA", "FLC", "KSA", "PREC1"})
+    assert excl["by_category"]["VOLUNTARY_OR_STATUS_CHANGE"]["tickers"] == []
+    assert excl["by_category"]["VOLUNTARY_OR_STATUS_CHANGE"]["record_count"] == 0
+    assert excl["by_category"]["UNKNOWN"] == {
+        "count": 1,
+        "record_count": 2,
+        "unique_ticker_count": 1,
+        "tickers": ["DUPUNK"],
+    }
+
+    # [I3] VN_<TICKER> normalization & 2018 start_year boundary in v3_ledger_cross_check.
+    v3c = rep_r20["v3_ledger_cross_check"]
+    assert v3c is not None
+    assert v3c["v3_forced_delisting_in_window_count"] == 2
+    assert v3c["overlap_with_external_forced_tickers"] == ["AAA", "KSA"]
+
+    # [I6] start_year == end_year single-year window works cleanly (kills > -> >= mutation).
+    single_year_rep = reconcile_delisted_universe(
+        r20_delistings, r20_catalog, start_year=2018, end_year=2018
+    )
+    assert single_year_rep["forced_delisting_summary"]["total_forced_delisted_tickers"] == 1
+    assert single_year_rep["forced_delisting_summary"]["covered_in_catalog_tickers"] == ["KSA"]
+
+    # [I4 & I6] Strict ISO date validation (reject garbage suffix), bool years, null ticker/exchange.
+    with pytest.raises(ContractViolationError, match="delisting_date"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": ["HOSE"],
+                    "delisting_date": ["2023-02-20GARBAGE"],
+                    "delisting_category": ["FORCED_DELISTING"],
+                }
+            ),
+            r20_catalog,
+        )
+    # Full ISO datetime with Z is accepted cleanly.
+    iso_dt_rep = reconcile_delisted_universe(
+        pl.DataFrame(
+            {
+                "ticker": ["FLC"],
+                "exchange": ["HOSE"],
+                "delisting_date": ["2023-02-20T00:00:00Z"],
+                "delisting_category": ["FORCED_DELISTING"],
+            }
+        ),
+        r20_catalog,
+    )
+    assert iso_dt_rep["forced_delisting_summary"]["missing_delisted_tickers"] == ["FLC"]
+
+    with pytest.raises(ContractViolationError, match="start_year"):
+        reconcile_delisted_universe(
+            r20_delistings, r20_catalog, start_year=True, end_year=2025
+        )
+    with pytest.raises(ContractViolationError, match="ticker"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": [None],
+                    "exchange": ["HOSE"],
+                    "delisting_date": [date(2023, 2, 20)],
+                    "delisting_category": ["FORCED_DELISTING"],
+                },
+                schema={
+                    "ticker": pl.String,
+                    "exchange": pl.String,
+                    "delisting_date": pl.Date,
+                    "delisting_category": pl.String,
+                },
+            ),
+            r20_catalog,
+        )
+    with pytest.raises(ContractViolationError, match="exchange"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": [None],
+                    "delisting_date": [date(2023, 2, 20)],
+                    "delisting_category": ["FORCED_DELISTING"],
+                },
+                schema={
+                    "ticker": pl.String,
+                    "exchange": pl.String,
+                    "delisting_date": pl.Date,
+                    "delisting_category": pl.String,
+                },
+            ),
+            r20_catalog,
+        )
+
+    # --- [C4] O(N) HTMLParser CafeF parsing (must stay fast on 4,000 unclosed tags!) ---
+    adversarial_html = (
+        ("<li><span class='timeTitle'>10/06/2024</span><a href='/x'>" * 4000)
+        + "<li><span class='timeTitle'>10/06/2024 10:00</span>"
+        "<a href='/ok'>CAV: Thông báo hủy tư cách công ty đại chúng</a></li>"
+    ).encode("utf-8")
+    t0 = time.monotonic()
+    parsed_hits = _parse_cafef_headlines_in_window(
+        adversarial_html,
+        window_start=date(2024, 1, 1),
+        window_end=date(2024, 12, 31),
+        ticker="CAV",
+    )
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.5, f"CafeF HTML parser took {elapsed:.3f}s (possible quadratic ReDoS)"
+    assert "CAV: Thông báo hủy tư cách công ty đại chúng" in parsed_hits
+
+    # --- [I1] HNX delisting date extraction prevents cross-year shift (VAT 2021 vs 2022) ---
+    vat_date = _extract_delisting_date_from_headlines(
+        [
+            "VAT: Ngày 24/12/2021, ngày hủy niêm yết cổ phiếu của CTCP VT Vạn Xuân",
+            "VAT: Quyết định chấp thuận đăng ký giao dịch trên UPCoM ngày 07/01/2022",
+        ],
+        fallback_date=date(2022, 1, 7),
+    )
+    assert vat_date == date(2021, 12, 24)
+
+    # --- [I5] Security: write guards, .. traversal, glob injection, URL hardening, non-200 cache ---
+    for forbidden_dir in (
+        Path("data/universe_600_800/raw_regulatory"),
+        Path("data/universe_600_800/curated"),
+        Path("data/universe_600_800/metadata"),
+        Path("data/raw"),
+    ):
+        with pytest.raises(ContractViolationError):
+            _guard_receipts_dir(forbidden_dir)
+
+    with pytest.raises(ContractViolationError):
+        _guard_output_path(Path("data/universe_600_800/metadata/report.json"))
+    # Explicitly opted-in metadata/ output is allowed, while curated/raw ALWAYS stay blocked.
+    _guard_output_path(
+        Path("data/universe_600_800/metadata/report.json"), allow_data_metadata=True
+    )
+    with pytest.raises(ContractViolationError):
+        _guard_output_path(
+            Path("data/universe_600_800/curated/report.json"), allow_data_metadata=True
+        )
+
+    # Malformed ports / IPv6 / control chars MUST raise ContractViolationError (not ValueError).
+    for bad_url in (
+        "https://api.hsx.vn:abc/test",
+        "https://api.hsx.vn:99999/test",
+        "https://[::1/test",
+        "https://api.hsx.vn/test\x00evil",
+    ):
+        with pytest.raises(ContractViolationError):
+            validate_survivorship_url(bad_url)
+
+    # .. path traversal inside raw_receipts_dir MUST be blocked.
+    client = PoliteReceiptHttpClient(tmp_path / "receipts", reuse_existing_receipts=True)
+    with pytest.raises(ContractViolationError, match="traversal|escapes|\\.{2}"):
+        client.fetch_and_record(
+            "https://api.hsx.vn/l/api/v1/1/securities/cancel?pageIndex=1&pageSize=1&year=2024",
+            "vietcap_news/../hsx/cancel_2024_p1.json",
+        )
+
+    # Glob injection on archived regulatory ticker lookup MUST fail closed.
+    with pytest.raises(ContractViolationError, match="ticker"):
+        _load_archived_regulatory_headlines(
+            tmp_path, "*", window_start=date(2020, 1, 1), window_end=date(2025, 12, 31)
+        )
+
+    # Archived Vietcap JSONs MUST filter cross-ticker headlines via _is_other_ticker_headline.
+    vc_arch = tmp_path / "raw_reg" / "vietcap_iq"
+    vc_arch.mkdir(parents=True)
+    (vc_arch / "BCO_news_p0.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "content": [
+                        {
+                            "publicDate": "2024-12-27T10:00:00",
+                            "newsTitle": "TKG và KTT bị hủy niêm yết bắt buộc từ ngày 27/12",
+                        },
+                        {
+                            "publicDate": "2024-12-28T10:00:00",
+                            "newsTitle": "TC6: Thông báo hủy niêm yết bắt buộc",
+                        },
+                        {
+                            "publicDate": "2024-12-30T10:00:00",
+                            "newsTitle": "BCO: Ngày 31/12/2024, ngày hủy ĐKGD cổ phiếu",
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    arch_hits = _load_archived_regulatory_headlines(
+        tmp_path / "raw_reg",
+        "BCO",
+        window_start=date(2024, 1, 1),
+        window_end=date(2025, 1, 31),
+    )
+    assert arch_hits == ["BCO: Ngày 31/12/2024, ngày hủy ĐKGD cổ phiếu"]
+
+    # Non-200 cached file recorded in receipts_manifest.json MUST NOT be replayed as HTTP 200.
+    cache_dir = tmp_path / "err_cache"
+    (cache_dir / "cafef_events").mkdir(parents=True)
+    (cache_dir / "cafef_events" / "BAD__HNX_2023-01-01.html").write_bytes(
+        b"<html>500 Internal Server Error</html>"
+    )
+    (cache_dir / "receipts_manifest.json").write_text(
+        json.dumps(
+            {
+                "receipt_count": 1,
+                "fetch_error_count": 0,
+                "generated_at_utc": "2026-12-05T00:00:00Z",
+                "receipts": [
+                    {
+                        "receipt_file": "cafef_events/BAD__HNX_2023-01-01.html",
+                        "source_url": "https://cafef.vn/du-lieu/Ajax/Events_RelatedNews_New.aspx?symbol=BAD",
+                        "fetched_at_utc": "2026-12-05T00:00:00Z",
+                        "http_status": 500,
+                        "payload_sha256": "0" * 64,
+                        "byte_length": 38,
+                    }
+                ],
+                "fetch_errors": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    err_client = PoliteReceiptHttpClient(cache_dir, reuse_existing_receipts=True)
+    assert not err_client._is_reusable_cached_receipt(
+        "cafef_events/BAD__HNX_2023-01-01.html",
+        cache_dir / "cafef_events" / "BAD__HNX_2023-01-01.html",
+    )
+
 
 
 
