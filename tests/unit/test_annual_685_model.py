@@ -1317,3 +1317,566 @@ def test_annual_model_resolution_boundaries_all_skipped_and_parameter_guards() -
             seed=False,
         )
 
+
+def test_fix_r1_i1_i2_m3_fail_closed_keys_empty_issuers_and_pit_parity() -> None:
+    """Fix Round 1 [I1, I2, M3]: fail-closed key guards, empty/null issuers, PIT parity & input validation."""
+    reg_pos = _reg_events_df(
+        [
+            {
+                "issuer_id": "K1",
+                "event_date": date(2022, 6, 1),
+                "effective_from": date(2022, 6, 1),
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            }
+        ]
+    )
+    # I1(a): pl.Null-typed issuer_id on corporate ANNUAL row must fail closed with ContractViolationError.
+    null_id_periods = pl.DataFrame(
+        {
+            "issuer_id": [None],
+            "statement_scope": ["CONSOLIDATED"],
+            "period_type": ["ANNUAL"],
+            "fiscal_year": [2021],
+            "period_end_date": [date(2021, 12, 31)],
+            "accounting_regime": ["CORPORATE"],
+            "_period_available_at": [date(2022, 3, 30)],
+        }
+    )
+    with pytest.raises(ContractViolationError):
+        build_annual_distress_targets(
+            null_id_periods, regulatory_events=reg_pos, as_of=date(2025, 1, 1)
+        )
+
+    # I1(b): String-typed statement_scope=None or blank must fail closed (never flip 1 -> 0!).
+    for bad_scope in (None, "", "   "):
+        bad_scope_periods = pl.DataFrame(
+            {
+                "issuer_id": ["K1"],
+                "statement_scope": pl.Series([bad_scope], dtype=pl.String),
+                "period_type": ["ANNUAL"],
+                "fiscal_year": [2021],
+                "period_end_date": [date(2021, 12, 31)],
+                "accounting_regime": ["CORPORATE"],
+                "_period_available_at": [date(2022, 3, 30)],
+            }
+        )
+        with pytest.raises(ContractViolationError):
+            build_annual_distress_targets(
+                bad_scope_periods, regulatory_events=reg_pos, as_of=date(2025, 1, 1)
+            )
+
+    # I1(c): String-typed issuer_id=None or blank must fail closed.
+    for bad_id in (None, "", "   "):
+        bad_id_periods = pl.DataFrame(
+            {
+                "issuer_id": pl.Series([bad_id], dtype=pl.String),
+                "statement_scope": ["CONSOLIDATED"],
+                "period_type": ["ANNUAL"],
+                "fiscal_year": [2021],
+                "period_end_date": [date(2021, 12, 31)],
+                "accounting_regime": ["CORPORATE"],
+                "_period_available_at": [date(2022, 3, 30)],
+            }
+        )
+        with pytest.raises(ContractViolationError):
+            build_annual_distress_targets(
+                bad_id_periods, regulatory_events=reg_pos, as_of=date(2025, 1, 1)
+            )
+
+    # I2(a): Untyped empty issuers and all-null issuer_id must return frozenset() cleanly (no SchemaError).
+    sample_facts = _facts_df(
+        [
+            _fact_row(
+                "A1",
+                "BS_TOTAL_ASSETS",
+                100.0,
+                period_type="ANNUAL",
+                fiscal_year=2022,
+                effective_available_at=date(2023, 3, 30),
+            )
+        ]
+    )
+    empty_untyped_issuers = pl.DataFrame({"issuer_id": [], "accounting_regime": []})
+    assert (
+        identify_annual_only_issuers(
+            sample_facts, empty_untyped_issuers, as_of=date(2024, 1, 1)
+        )
+        == frozenset()
+    )
+    all_null_issuers = pl.DataFrame(
+        {"issuer_id": [None], "accounting_regime": ["CORPORATE"]}
+    )
+    assert (
+        identify_annual_only_issuers(
+            sample_facts, all_null_issuers, as_of=date(2024, 1, 1)
+        )
+        == frozenset()
+    )
+
+    # I2(b): Non-String revision_reason fails closed with ContractViolationError (not Polars ComputeError).
+    bad_rev_facts = sample_facts.with_columns(pl.lit(123, dtype=pl.Int64).alias("revision_reason"))
+    valid_issuers = pl.DataFrame(
+        {
+            "issuer_id": ["A1", "A_EXACT_NULL", "A_DELAY", "A_RESTATE_RC", "A_FUT_PEND"],
+            "ticker": ["A1", "AEN", "AD", "ARC", "AFP"],
+            "accounting_regime": ["CORPORATE"] * 5,
+            "exchange": ["UPCOM"] * 5,
+        }
+    )
+    with pytest.raises(ContractViolationError):
+        identify_annual_only_issuers(
+            bad_rev_facts, valid_issuers, as_of=date(2024, 1, 1)
+        )
+
+    # I2(c) + I5(M3/M4): EXACT_FILING with published_at=None -> not visible;
+    # STATUTORY_LAG + statutory_delay_days > 0 shifts visibility;
+    # RESTATED_REGIME_CHANGE QUARTER does not disqualify;
+    # period_end_date > as_of (even if effective_available_at <= as_of) does not qualify/disqualify.
+    pit_rows = [
+        # A_EXACT_NULL: valid ANNUAL + EXACT_FILING QUARTER with published_at=None -> QUARTER invisible!
+        _fact_row(
+            "A_EXACT_NULL",
+            "BS_TOTAL_ASSETS",
+            100.0,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+        ),
+        {
+            **_fact_row(
+                "A_EXACT_NULL",
+                "BS_TOTAL_ASSETS",
+                105.0,
+                period_type="QUARTER",
+                fiscal_year=2023,
+                fiscal_quarter=1,
+                effective_available_at=date(2023, 4, 20),
+                published_at_basis="EXACT_FILING",
+            ),
+            "published_at": None,
+        },
+        # A_DELAY: ANNUAL on 2023-03-30, STATUTORY_LAG QUARTER effective_available_at=2023-06-20
+        # -> visible at as_of=2023-06-30 with delay=0, pushed to 2023-07-20 (> as_of) with delay=30!
+        _fact_row(
+            "A_DELAY",
+            "BS_TOTAL_ASSETS",
+            100.0,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+        ),
+        _fact_row(
+            "A_DELAY",
+            "BS_TOTAL_ASSETS",
+            105.0,
+            period_type="QUARTER",
+            fiscal_year=2023,
+            fiscal_quarter=1,
+            effective_available_at=date(2023, 6, 20),
+            published_at_basis="STATUTORY_LAG",
+        ),
+        # A_RESTATE_RC: ANNUAL + RESTATED_REGIME_CHANGE QUARTER -> QUARTER ignored -> stays annual-only.
+        _fact_row(
+            "A_RESTATE_RC",
+            "BS_TOTAL_ASSETS",
+            100.0,
+            period_type="ANNUAL",
+            fiscal_year=2022,
+            effective_available_at=date(2023, 3, 30),
+        ),
+        {
+            **_fact_row(
+                "A_RESTATE_RC",
+                "BS_TOTAL_ASSETS",
+                105.0,
+                period_type="QUARTER",
+                fiscal_year=2023,
+                fiscal_quarter=1,
+                effective_available_at=date(2023, 4, 20),
+            ),
+            "revision_reason": "RESTATED_REGIME_CHANGE",
+        },
+        # A_FUT_PEND: ANNUAL with period_end_date=2023-12-31 (> as_of=2023-06-30) even though
+        # effective_available_at=2023-05-01 <= as_of -> MUST NOT qualify!
+        _fact_row(
+            "A_FUT_PEND",
+            "BS_TOTAL_ASSETS",
+            100.0,
+            period_type="ANNUAL",
+            fiscal_year=2023,
+            period_end_date=date(2023, 12, 31),
+            effective_available_at=date(2023, 5, 1),
+        ),
+    ]
+    pit_facts = _facts_df(pit_rows)
+    ao_delay0 = identify_annual_only_issuers(
+        pit_facts, valid_issuers, as_of=date(2023, 6, 30), statutory_delay_days=0
+    )
+    assert ao_delay0 == frozenset({"A_EXACT_NULL", "A_RESTATE_RC"})
+    ao_delay30 = identify_annual_only_issuers(
+        pit_facts, valid_issuers, as_of=date(2023, 6, 30), statutory_delay_days=30
+    )
+    assert ao_delay30 == frozenset({"A_EXACT_NULL", "A_DELAY", "A_RESTATE_RC"})
+
+    # M3 Polish: non-iterable test_years/features, yr >= 9999, non-bool flags -> ContractViolationError.
+    bad_years: Any = 2022
+    with pytest.raises(ContractViolationError):
+        build_annual_pit_splits(
+            sample_facts, valid_issuers, reg_pos, test_years=bad_years, as_of=date(2025, 1, 1)
+        )
+    bad_feats: Any = 123
+    with pytest.raises(ContractViolationError):
+        evaluate_annual_walk_forward(
+            sample_facts,
+            valid_issuers,
+            reg_pos,
+            test_years=(2022,),
+            as_of=date(2025, 1, 1),
+            features=bad_feats,
+        )
+    with pytest.raises(ContractViolationError):
+        build_annual_pit_splits(
+            sample_facts,
+            valid_issuers,
+            reg_pos,
+            test_years=(9999,),
+            as_of=date(9999, 12, 31),
+        )
+    bad_bool: Any = "false"
+    with pytest.raises(ContractViolationError):
+        build_annual_pit_splits(
+            sample_facts,
+            valid_issuers,
+            reg_pos,
+            test_years=(2022,),
+            as_of=date(2025, 1, 1),
+            require_exact_filing=bad_bool,
+        )
+    with pytest.raises(ContractViolationError):
+        evaluate_annual_walk_forward(
+            sample_facts,
+            valid_issuers,
+            reg_pos,
+            test_years=(2022,),
+            as_of=date(2025, 1, 1),
+            strict_years=bad_bool,
+        )
+
+
+def test_fix_r1_i5_mutation_killers_boundaries_continuation_b06_tight_and_r14_loop() -> None:
+    """Fix Round 1 [I5]: kill M1 (event_date==a_t), M2 (CONTINUATION), M6 (B-06 120d vs 121d), M9 (R14 inside loop)."""
+    # M1 & M2: FIRST_ENTRY at exact event_date == a_t + CONTINUATION (active and future).
+    a_t = date(2022, 3, 30)
+    periods = pl.DataFrame(
+        {
+            "issuer_id": ["FE_SAME_DAY", "CONT_ACTIVE_AND_FUT", "CONT_FUT_ONLY"],
+            "statement_scope": ["CONSOLIDATED"] * 3,
+            "period_type": ["ANNUAL"] * 3,
+            "fiscal_year": [2021, 2021, 2021],
+            "period_end_date": [date(2021, 12, 31)] * 3,
+            "accounting_regime": ["CORPORATE"] * 3,
+            "_period_available_at": [a_t] * 3,
+            "_exact_filing_basis": [True] * 3,
+        }
+    )
+    reg = _reg_events_df(
+        [
+            # M1: FIRST_ENTRY on exact a_t -> active distress, NOT future onset (window is (a_t, a_t+365d]).
+            {
+                "issuer_id": "FE_SAME_DAY",
+                "event_date": a_t,
+                "effective_from": a_t,
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            # M2(a): Active CONTINUATION at a_t + future CONTINUATION in (a_t, a_t+365d].
+            {
+                "issuer_id": "CONT_ACTIVE_AND_FUT",
+                "event_date": date(2022, 1, 10),
+                "effective_from": date(2022, 1, 10),
+                "resolution_date": date(2023, 1, 10),
+                "event_type": "CONTROL",
+                "event_stage": "CONTINUATION",
+            },
+            {
+                "issuer_id": "CONT_ACTIVE_AND_FUT",
+                "event_date": date(2022, 8, 10),
+                "effective_from": date(2022, 8, 10),
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "CONTINUATION",
+            },
+            # M2(b): Future CONTINUATION ONLY in (a_t, a_t+365d] -> already_distressed=False, distress_target=0!
+            {
+                "issuer_id": "CONT_FUT_ONLY",
+                "event_date": date(2022, 9, 1),
+                "effective_from": date(2022, 9, 1),
+                "resolution_date": None,
+                "event_type": "TRADING_RESTRICTION",
+                "event_stage": "CONTINUATION",
+            },
+        ]
+    )
+    out = build_annual_distress_targets(
+        periods, regulatory_events=reg, as_of=date(2025, 1, 1)
+    )
+    by_id = {r["issuer_id"]: r for r in out.to_dicts()}
+    assert by_id["FE_SAME_DAY"]["already_distressed_at_t"] is True
+    assert by_id["FE_SAME_DAY"]["distress_target"] == 0
+    assert by_id["CONT_ACTIVE_AND_FUT"]["already_distressed_at_t"] is True
+    assert by_id["CONT_ACTIVE_AND_FUT"]["distress_target"] == 0
+    assert by_id["CONT_FUT_ONLY"]["already_distressed_at_t"] is False
+    assert by_id["CONT_FUT_ONLY"]["distress_target"] == 0
+
+    # M6: Tight B-06 boundary on test_year=2022 (test_end = 2023-01-01 -> cutoff = 2023-05-01 = +120d).
+    #   - Restatement at test_end + 120d (2023-05-01) MUST be visible.
+    #   - Restatement at test_end + 121d (2023-05-02) MUST be blocked!
+    b06_issuers = pl.DataFrame(
+        {
+            "issuer_id": ["B06_TIGHT"],
+            "ticker": ["B06T"],
+            "accounting_regime": ["CORPORATE"],
+            "exchange": ["UPCOM"],
+        }
+    )
+    b06_rows: list[dict[str, Any]] = []
+    # FY2021 opening base
+    _append_period_facts(
+        b06_rows,
+        issuer_id="B06_TIGHT",
+        period_type="ANNUAL",
+        fiscal_year=2021,
+        fiscal_quarter=None,
+        metrics=_metric_bundle(assets=100.0 * BILLION),
+        effective_available_at=date(2022, 3, 25),
+        revision_no=1,
+    )
+    # FY2022 rev 1 (2023-03-25): healthy NI
+    _append_period_facts(
+        b06_rows,
+        issuer_id="B06_TIGHT",
+        period_type="ANNUAL",
+        fiscal_year=2022,
+        fiscal_quarter=None,
+        metrics=_metric_bundle(assets=100.0 * BILLION),
+        effective_available_at=date(2023, 3, 25),
+        revision_no=1,
+    )
+    # FY2022 rev 2 (exact test_end + 120d = 2023-05-01): distinct higher assets (200B) -> MUST be visible!
+    _append_period_facts(
+        b06_rows,
+        issuer_id="B06_TIGHT",
+        period_type="ANNUAL",
+        fiscal_year=2022,
+        fiscal_quarter=None,
+        metrics=_metric_bundle(assets=200.0 * BILLION, distressed_profile=False),
+        effective_available_at=date(2023, 5, 1),
+        revision_no=2,
+        filing_id="B06_REV2_120D",
+    )
+    # FY2022 rev 3 (test_end + 121d = 2023-05-02): distressed profile (negative NI) -> MUST be blocked!
+    _append_period_facts(
+        b06_rows,
+        issuer_id="B06_TIGHT",
+        period_type="ANNUAL",
+        fiscal_year=2022,
+        fiscal_quarter=None,
+        metrics=_metric_bundle(assets=200.0 * BILLION, distressed_profile=True),
+        effective_available_at=date(2023, 5, 2),
+        revision_no=3,
+        filing_id="B06_REV3_121D",
+    )
+    b06_splits = build_annual_pit_splits(
+        _facts_df(b06_rows),
+        b06_issuers,
+        _reg_events_df([]),
+        test_years=(2022,),
+        as_of=date(2026, 11, 22),
+        require_exact_filing=True,
+    )
+    b06_row = b06_splits[2022]["test"].row(0, named=True)
+    assert b06_row["BS_TOTAL_ASSETS"] == pytest.approx(200.0 * BILLION)
+    assert b06_row["roa"] > 0.0  # rev 2 (120d) visible; rev 3 (121d) blocked!
+    assert b06_row["_period_available_at"] == date(2023, 5, 1)
+
+    # M9: Ruling R14 — ContractViolationError raised INSIDE train_distress_model under strict_years=False
+    # MUST propagate (never swallowed!). Passing taxonomy_version=None with mixed TT200 + TT99 rows in
+    # train passes all upfront guards & build_annual_pit_splits, then fails inside train_distress_model.
+    facts_p, issuers_p, reg_p = _build_walk_forward_panel(include_annual_only=False)
+    mixed_tax_facts = facts_p.with_columns(
+        pl.when((pl.col("issuer_id") == "QA00") & (pl.col("fiscal_year") == 2018))
+        .then(pl.lit("VAS_TT99_2025"))
+        .otherwise(pl.col("taxonomy_version"))
+        .alias("taxonomy_version")
+    )
+    with pytest.raises(ContractViolationError, match="taxonomy_version"):
+        evaluate_annual_walk_forward(
+            mixed_tax_facts,
+            issuers_p,
+            reg_p,
+            test_years=(2022,),
+            as_of=date(2025, 12, 31),
+            taxonomy_version=None,
+            n_bootstrap=0,
+            strict_years=False,
+        )
+
+
+def test_fix_r1_i3_i4_ruling_r19_pit_graduation_and_missing_altman_unique_issuers() -> None:
+    """Fix Round 1 [I3, I4 / Ruling R19]: PIT per-fold annual-only graduation + common-sample unique_issuers parity."""
+    facts_base, issuers_base, reg_base = _build_walk_forward_panel(
+        include_annual_only=True
+    )
+
+    # I4 (Ruling R19): Add GRAD_AO — strictly annual-only through FY2023 (2024-05-01 cutoff),
+    # then graduates to QUARTER reporting on 2024-07-25 (before FY2024 cutoff 2025-05-01 & terminal as_of).
+    # Also add FY2024 ANNUAL rows for all existing issuers so test_years=(2022, 2023, 2024) all evaluate!
+    extra_issuer = pl.DataFrame(
+        {
+            "issuer_id": ["GRAD_AO"],
+            "ticker": ["GRAD"],
+            "accounting_regime": ["CORPORATE"],
+            "exchange": ["UPCOM"],
+            "industry_snapshot_date": [date(2025, 11, 19)],
+            "icb_code_level2": ["2700"],
+            "icb_code_level3": ["2720"],
+        }
+    )
+    issuers_grad = pl.concat([issuers_base, extra_issuer])
+
+    extra_rows: list[dict[str, Any]] = []
+    # Add FY2024 ANNUAL rows for existing 28 issuers.
+    for idx, row in enumerate(issuers_base.to_dicts()):
+        iid = str(row["issuer_id"])
+        _append_period_facts(
+            extra_rows,
+            issuer_id=iid,
+            period_type="ANNUAL",
+            fiscal_year=2024,
+            fiscal_quarter=None,
+            metrics=_metric_bundle(
+                assets=(100.0 + idx * 15.0) * BILLION,
+                distressed_profile=(iid in {"QA17", "AO09"}),
+                scale_jitter=1.35 + 0.01 * (idx % 5),
+            ),
+            effective_available_at=date(2025, 3, 20 + (idx % 7)),
+        )
+    # Add GRAD_AO FY2014..FY2024 ANNUAL rows + Q2 FY2024 QUARTER filing on 2024-07-25.
+    for yr in range(2014, 2025):
+        _append_period_facts(
+            extra_rows,
+            issuer_id="GRAD_AO",
+            period_type="ANNUAL",
+            fiscal_year=yr,
+            fiscal_quarter=None,
+            metrics=_metric_bundle(
+                assets=250.0 * BILLION,
+                distressed_profile=(yr == 2022),
+                scale_jitter=1.0 + 0.03 * (yr - 2014),
+            ),
+            effective_available_at=date(yr + 1, 3, 24),
+        )
+    _append_period_facts(
+        extra_rows,
+        issuer_id="GRAD_AO",
+        period_type="QUARTER",
+        fiscal_year=2024,
+        fiscal_quarter=2,
+        metrics=_metric_bundle(assets=250.0 * BILLION),
+        effective_available_at=date(2024, 7, 25),
+    )
+
+    extra_reg = _reg_events_df(
+        [
+            {
+                "issuer_id": "GRAD_AO",
+                "event_date": date(2023, 8, 1),
+                "effective_from": date(2023, 8, 1),
+                "resolution_date": date(2023, 12, 1),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            {
+                "issuer_id": "QA17",
+                "event_date": date(2025, 7, 10),
+                "effective_from": date(2025, 7, 10),
+                "resolution_date": date(2025, 12, 10),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+            {
+                "issuer_id": "AO09",
+                "event_date": date(2025, 7, 15),
+                "effective_from": date(2025, 7, 15),
+                "resolution_date": date(2025, 12, 15),
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            },
+        ]
+    )
+    facts_grad = pl.concat([facts_base, _facts_df(extra_rows)])
+    reg_grad = pl.concat([reg_base, extra_reg])
+
+    # I3: Also drop BS_RETAINED_EARNINGS on AO00 & AO01 in FY2022 so Altman Z'' is missing on 2 AO rows!
+    facts_grad = facts_grad.filter(
+        ~(
+            pl.col("issuer_id").is_in(["AO00", "AO01"])
+            & (pl.col("period_type") == "ANNUAL")
+            & (pl.col("fiscal_year") == 2022)
+            & (pl.col("metric_id") == "BS_RETAINED_EARNINGS")
+        )
+    )
+
+    report = evaluate_annual_walk_forward(
+        facts_grad,
+        issuers_grad,
+        reg_grad,
+        test_years=(2022, 2023, 2024),
+        as_of=date(2026, 11, 22),
+        features=ANNUAL_SECTOR_ADJUSTED_FEATURES,
+        require_exact_filing=True,
+        min_unique_positive_issuers=3,
+        n_bootstrap=20,
+        seed=42,
+        strict_years=False,
+    )
+    assert report["evaluated_years"] == [2022, 2023, 2024]
+
+    ao = report["annual_only_issuers"]
+    # Terminal as_of (2026-11-22) excludes GRAD_AO (10 issuers), while PIT union includes GRAD_AO (11 issuers)!
+    assert ao["issuer_count"] == 10
+    assert ao["pit_union_issuer_count"] == 11
+    assert ao["evaluated_issuer_count"] == 11
+
+    # FY2022 (cutoff 2023-05-01): 11 PIT annual-only issuers (10 AO* + GRAD_AO); 2 missing Altman -> 9 common!
+    ao_2022 = ao["per_year"]["2022"]
+    assert ao_2022["pit_annual_only_issuer_count"] == 11
+    assert ao_2022["total_rows"] == 11
+    assert ao_2022["n_rows"] == 9
+    assert ao_2022["unique_issuers"] == 9  # I3: common-sample unique_issuers <= n_rows (never 11!)
+    assert ao_2022["unique_issuers"] <= ao_2022["n_rows"]
+    assert ao_2022["n_positives"] == 2  # AO07 + GRAD_AO
+
+    # FY2023 (cutoff 2024-05-01): GRAD_AO has not filed Q2 2024 yet (2024-07-25) -> still 11 PIT annual-only!
+    ao_2023 = ao["per_year"]["2023"]
+    assert ao_2023["pit_annual_only_issuer_count"] == 11
+    assert ao_2023["n_rows"] == 11
+    assert ao_2023["unique_issuers"] == 11
+
+    # FY2024 (cutoff 2025-05-01): GRAD_AO filed Q2 2024 on 2024-07-25 -> graduated! Excluded from FY2024 AO slice!
+    ao_2024 = ao["per_year"]["2024"]
+    assert ao_2024["pit_annual_only_issuer_count"] == 10
+    assert ao_2024["n_rows"] == 10
+    assert ao_2024["unique_issuers"] == 10
+
+    # All-issuers FY2022 also enforces common-sample unique_issuers <= n_rows (29 total - 2 missing Altman = 27).
+    all_2022 = report["all_issuers"]["per_year"]["2022"]
+    assert all_2022["total_rows"] == 29
+    assert all_2022["n_rows"] == 27
+    assert all_2022["unique_issuers"] == 27
+    assert all_2022["unique_issuers"] <= all_2022["n_rows"]
+
+
