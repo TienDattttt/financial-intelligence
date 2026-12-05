@@ -2614,3 +2614,70 @@ def test_preprocessor_peer_group_col_custom_blank_fallback_and_fail_closed() -> 
     )
     assert int_prep.impute(int_test)["roa"][0] == pytest.approx(0.26, abs=1e-6)
 
+    # Reserved preprocessing columns must be rejected fail-closed.
+    for reserved in (
+        "accounting_regime",
+        "interest_coverage_flag",
+        "ebit_ttm",
+        "roa_industry_median",
+        "roa_missing",
+    ):
+        with pytest.raises(ContractViolationError):
+            CrossSectionalPreprocessor(("roa",), peer_group_col=reserved)
+
+    # Float peer_group_col non-finite values (NaN / ±inf) must map to None, not literal "NaN"/"inf" groups.
+    float_train = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"] * 9,
+            "peer_float": [
+                1.0,
+                1.0,
+                1.0,
+                2.0,
+                2.0,
+                2.0,
+                float("nan"),
+                float("inf"),
+                float("-inf"),
+            ],
+            "roa": [0.02, 0.04, 0.06, 0.30, 0.32, 0.34, 0.90, 0.92, 0.94],
+        }
+    )
+    float_prep = CrossSectionalPreprocessor(
+        ("roa",), peer_group_col="peer_float"
+    ).fit(float_train)
+    assert float_prep._industry is not None
+    assert float_prep._industry["peer_float"].to_list() == ["1.0", "2.0"]
+    float_global_med = float_prep._medians["roa"]
+    assert float_global_med is not None
+    float_probe = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"] * 4,
+            "peer_float": [1.0, float("nan"), float("inf"), float("-inf")],
+            "roa": pl.Series([None] * 4, dtype=pl.Float64),
+        }
+    )
+    float_imputed = float_prep.impute(float_probe)["roa"].to_list()
+    assert float_imputed[0] == pytest.approx(0.04, abs=1e-6)
+    assert float_imputed[1] == pytest.approx(float_global_med, abs=1e-6)
+    assert float_imputed[2] == pytest.approx(float_global_med, abs=1e-6)
+    assert float_imputed[3] == pytest.approx(float_global_med, abs=1e-6)
+
+    # Nested dtypes (List, Struct, Array) for peer_group_col must fail closed with ContractViolationError.
+    for nested_series in (
+        pl.Series("nested_peer", [["a"], ["b"], ["a"]], dtype=pl.List(pl.String)),
+        pl.Series("nested_peer", [{"k": "a"}, {"k": "b"}, {"k": "a"}]),
+        pl.Series("nested_peer", [[1, 2], [3, 4], [1, 2]], dtype=pl.Array(pl.Int64, 2)),
+    ):
+        nested_df = pl.DataFrame(
+            {
+                "accounting_regime": ["CORPORATE"] * 3,
+                "roa": [0.1, 0.2, 0.3],
+            }
+        ).with_columns(nested_series)
+        with pytest.raises(ContractViolationError):
+            CrossSectionalPreprocessor(("roa",), peer_group_col="nested_peer").fit(
+                nested_df
+            )
+
+

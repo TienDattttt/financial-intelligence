@@ -18,6 +18,7 @@ import logging
 import numbers
 from collections.abc import Sequence
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Literal, cast
 
 import numpy as np
@@ -104,7 +105,7 @@ def _pit_icb_coverage(frame: pl.DataFrame) -> float:
     return float(mean_val) if mean_val is not None else 0.0
 
 
-def _validate_peer_standardization_mode(mode: str) -> PeerStandardizationMode:
+def validate_peer_standardization_mode(mode: str) -> PeerStandardizationMode:
     """Validate an explicit peer_standardization_mode fail-closed."""
     if not isinstance(mode, str) or mode not in _VALID_PEER_STANDARDIZATION_MODES:
         raise ContractViolationError(
@@ -114,7 +115,7 @@ def _validate_peer_standardization_mode(mode: str) -> PeerStandardizationMode:
     return cast(PeerStandardizationMode, mode)
 
 
-def _validate_min_cluster_peers(min_cluster_peers: int) -> int:
+def validate_min_cluster_peers(min_cluster_peers: int) -> int:
     """Validate min_cluster_peers is a non-bool integer >= 1."""
     if (
         isinstance(min_cluster_peers, (bool, np.bool_))
@@ -141,12 +142,21 @@ def _extract_finite_metric_values(
     raw_name: str,
 ) -> list[float | None]:
     """Extract finite float values for a metric column, mapping nulls/bools/non-finite to None."""
+    series = frame[raw_name]
+    if series.dtype == pl.Boolean:
+        return [None] * frame.height
+    if series.dtype.is_numeric():
+        cast_series = series.cast(pl.Float64)
+        return [
+            float(value) if value is not None and np.isfinite(float(value)) else None
+            for value in cast_series.to_list()
+        ]
     out: list[float | None] = []
-    for value in frame[raw_name].to_list():
+    for value in series.to_list():
         if (
             value is not None
             and not isinstance(value, (bool, np.bool_))
-            and isinstance(value, (int, float))
+            and isinstance(value, (int, float, Decimal))
         ):
             fval = float(value)
             out.append(fval if np.isfinite(fval) else None)
@@ -557,8 +567,8 @@ def attach_pit_sector_z_features(
     min_cluster_peers: int = 10,
 ) -> pl.DataFrame:
     """Compute the 4 sector_z_* features strictly within the provided PIT snapshot slice."""
-    validated_mode = _validate_peer_standardization_mode(mode)
-    validated_min_peers = _validate_min_cluster_peers(min_cluster_peers)
+    validated_mode = validate_peer_standardization_mode(mode)
+    validated_min_peers = validate_min_cluster_peers(min_cluster_peers)
     existing_z = [col for col in SECTOR_RAW_TO_Z.values() if col in frame.columns]
     base_frame = frame.drop(*existing_z) if existing_z else frame
 
@@ -664,7 +674,7 @@ def attach_pit_cluster_peer_features(
     ``train_df`` and ``test_df`` with global cohort fallback when a cluster pool has
     ``< min_cluster_peers`` peers or zero spread (``IQR <= 1e-12``).
     """
-    validated_min_peers = _validate_min_cluster_peers(min_cluster_peers)
+    validated_min_peers = validate_min_cluster_peers(min_cluster_peers)
     fit_source = fit_frame if fit_frame is not None else train_df
     required_cols = {"accounting_regime", *UNSUPERVISED_FEATURE_SET}
     for label, frame in (
@@ -686,9 +696,18 @@ def attach_pit_cluster_peer_features(
             *(col for col in optional if col in frame.columns),
         ]
 
-    fit_corp = fit_source.filter(pl.col("accounting_regime") == "CORPORATE").select(
-        _accounting_only_cols(fit_source)
+    sort_key_candidates = (
+        "issuer_id",
+        "period_end_date",
+        "statement_scope",
+        "period_type",
+        *UNSUPERVISED_FEATURE_SET,
     )
+    fit_corp_raw = fit_source.filter(pl.col("accounting_regime") == "CORPORATE")
+    sort_cols = [col for col in sort_key_candidates if col in fit_corp_raw.columns]
+    if sort_cols:
+        fit_corp_raw = fit_corp_raw.sort(sort_cols, nulls_last=True)
+    fit_corp = fit_corp_raw.select(_accounting_only_cols(fit_corp_raw))
     archetypes = FinancialArchetypes().fit(fit_corp)
 
     def _assign_clusters(frame: pl.DataFrame) -> pl.DataFrame:
@@ -731,16 +750,18 @@ def _attach_static_icb_ablation_only(
 ) -> pl.DataFrame:
     """Attach static issuer ICB codes ignoring industry_snapshot_date (ABLATION ONLY)."""
     icb_cols = ("icb_code_level2", "icb_code_level3")
-    base = frame.drop(*[col for col in icb_cols if col in frame.columns])
+    base = frame.drop(*[col for col in icb_cols if col in frame.columns]).with_columns(
+        pl.col("issuer_id").cast(pl.String)
+    )
     static_icb = issuers.select(
-        pl.col("issuer_id"),
+        pl.col("issuer_id").cast(pl.String),
         *(
             pl.col(col).cast(pl.String).alias(col)
             if col in issuers.columns
             else pl.lit(None, dtype=pl.String).alias(col)
             for col in icb_cols
         ),
-    ).unique(subset=["issuer_id"], keep="first")
+    ).unique(subset=["issuer_id"], keep="first", maintain_order=True)
     return base.join(
         static_icb,
         on="issuer_id",
@@ -925,11 +946,11 @@ def build_pit_two_way_split(
     if test_end is not None and test_start >= test_end:
         raise ContractViolationError("test_start must precede test_end.")
     explicit_peer_mode = (
-        _validate_peer_standardization_mode(peer_standardization_mode)
+        validate_peer_standardization_mode(peer_standardization_mode)
         if peer_standardization_mode is not None
         else None
     )
-    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
+    validated_min_cluster_peers = validate_min_cluster_peers(min_cluster_peers)
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
 
     def _materialize_at(
@@ -1105,11 +1126,11 @@ def build_expanding_walk_forward_splits(
     if not test_years:
         raise ContractViolationError("test_years must be a nonempty sequence of years.")
     validated_peer_mode = (
-        _validate_peer_standardization_mode(peer_standardization_mode)
+        validate_peer_standardization_mode(peer_standardization_mode)
         if peer_standardization_mode is not None
         else None
     )
-    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
+    validated_min_cluster_peers = validate_min_cluster_peers(min_cluster_peers)
     # B-06: every walk-forward fold has an explicit test_end, so build_pit_two_way_split
     # always re-materializes features at train/test PIT cutoffs without reading
     # precomputed_as_of_scored. Avoid running a wasted as_of prepare/market/Merton pass.

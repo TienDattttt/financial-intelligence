@@ -72,6 +72,13 @@ _SECTOR_Z_MARKET_DISPLAY_NAME_VN: dict[str, str] = {
     "sector_z_ebit_margin": "Biên EBIT chuẩn hóa toàn thị trường (Z-Score)",
 }
 
+_SECTOR_Z_CLUSTER_DISPLAY_NAME_VN: dict[str, str] = {
+    "sector_z_asset_turnover": "Vòng quay tài sản chuẩn hóa cụm đồng đẳng kế toán (PIT, Z-Score)",
+    "sector_z_cash_conversion_cycle": "Chu kỳ tiền mặt chuẩn hóa cụm đồng đẳng kế toán (PIT, Z-Score)",
+    "sector_z_debt_to_equity": "Đòn bẩy D/E chuẩn hóa cụm đồng đẳng kế toán (PIT, Z-Score)",
+    "sector_z_ebit_margin": "Biên EBIT chuẩn hóa cụm đồng đẳng kế toán (PIT, Z-Score)",
+}
+
 
 def get_feature_display_names(
     peer_standardization_mode: PeerStandardizationMode = "PIT_REGIME_SYMMETRIC",
@@ -81,6 +88,13 @@ def get_feature_display_names(
         return dict(_FEATURE_DISPLAY_NAME_VN)
     if peer_standardization_mode == "PIT_REGIME_SYMMETRIC":
         return {**_FEATURE_DISPLAY_NAME_VN, **_SECTOR_Z_MARKET_DISPLAY_NAME_VN}
+    if peer_standardization_mode == "PIT_ACCOUNTING_CLUSTER":
+        return {**_FEATURE_DISPLAY_NAME_VN, **_SECTOR_Z_CLUSTER_DISPLAY_NAME_VN}
+    if peer_standardization_mode == "STATIC_ICB_ABLATION_ONLY":
+        raise ContractViolationError(
+            "peer_standardization_mode='STATIC_ICB_ABLATION_ONLY' is ablation-only and "
+            "must never be used for live SHAP explanations or serving."
+        )
     raise ContractViolationError(
         f"Unsupported peer_standardization_mode {peer_standardization_mode!r}."
     )
