@@ -44,6 +44,7 @@ from finintel.analytics.disclosure_signals import (
     validate_leading_disclosure_events,
 )
 from finintel.analytics.dupont import add_dupont
+from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.market_signals import (
     MARKET_SIGNAL_FEATURES,
@@ -56,6 +57,7 @@ from finintel.analytics.red_flags import detect_red_flags
 from finintel.domain.schemas import EMPIRICAL_STATUTORY_DELAY_P90_DAYS
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
+from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
 from finintel.ml.supervised.explain import (
     export_global_feature_importance,
     get_feature_display_names,
@@ -66,6 +68,7 @@ from finintel.ml.supervised.target import (
 )
 from finintel.ml.supervised.temporal_split import (
     PeerStandardizationMode,
+    attach_multimodal_features_for_serving,
     attach_pit_sector_z_features,
     build_expanding_walk_forward_splits,
     build_pit_ml_splits,
@@ -84,6 +87,8 @@ from finintel.ml.supervised.train import (
     PLATT_MIN_SLOPE,
     SECTOR_ADJUSTED_FEATURES,
     SHUMWAY_MARKET_ABLATION_FEATURES,
+    MLFeatureSet,
+    PriorShiftCalibrationMode,
     TrainingResult,
     _prepare_eval_fold,
     assign_risk_tiers,
@@ -94,11 +99,14 @@ from finintel.ml.supervised.train import (
     evaluate_risk_tier_reliability,
     format_walk_forward_summary_table,
     paired_cluster_bootstrap_delta_pr_auc,
+    resolve_feature_set,
     resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
     select_champion_model,
     train_distress_model,
+    validate_feature_set,
+    validate_prior_shift_calibration,
 )
 from finintel.ml.tables import (
     DEFAULT_CASE_STUDY_TICKERS,
@@ -1077,9 +1085,18 @@ def publish_production_685_snapshot(
     as_of: date,
     run_id: str,
     n_bootstrap: int = 1000,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    feature_set: MLFeatureSet = "sector_adjusted",
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
 ) -> dict[str, Any]:
     """Build full Layer 4A+4B marts & publish 685-issuer DuckLake snapshot (ARCH-06/ML-08)."""
     _assert_safe_publish_root(publish_root)
+    resolved_feature_set = validate_feature_set(feature_set)
+    selected_features = resolve_feature_set(resolved_feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    include_forensic_proxies = bool(
+        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    )
 
     qg1 = evaluate_quality_gate(
         facts,
@@ -1175,14 +1192,19 @@ def publish_production_685_snapshot(
         target_mode="REGULATORY_DISTRESS",
         regulatory_events=regulatory_events,
         precomputed_as_of_scored=classical_as_of,
+        market_prices=market_prices_df,
+        leading_disclosure_events=leading_disclosure_events,
+        include_forensic_proxies=include_forensic_proxies,
     )
     peer_mode = resolve_peer_standardization_mode(splits["train"], None)
     archetypes = FinancialArchetypes().fit(splits["train"])
     training = train_distress_model(
         splits["train"],
         None,
-        features=SECTOR_ADJUSTED_FEATURES,
+        features=selected_features,
         min_unique_positive_issuers=3,
+        prior_shift_calibration=resolved_prior_shift,
+        calibration_cutoff=PRODUCTION_TEST_START,
     )
     evaluation_report = build_evaluation_report(
         training, train=splits["train"], validation=None, test=splits["test"]
@@ -1191,14 +1213,17 @@ def publish_production_685_snapshot(
         {
             "scored_taxonomies": ["VAS_TT200_2014", "VAS_TT99_2025"],
             "scored_period_types": ["QUARTER"],
-            "feature_set": "sector_adjusted",
-            "feature_count": len(SECTOR_ADJUSTED_FEATURES),
-            "selected_features": list(SECTOR_ADJUSTED_FEATURES),
+            "feature_set": resolved_feature_set,
+            "feature_count": len(selected_features),
+            "selected_features": list(selected_features),
             "peer_standardization_mode": peer_mode,
             "target_mode": "REGULATORY_DISTRESS",
             "split_mode": "TWO_WAY_PURGED_OOF",
             "platt_slope": training.platt_slope,
             "platt_intercept": training.platt_intercept,
+            "prior_shift_calibration": training.prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
             "risk_tier_cutoffs": {
                 "R2_min_pd": training.risk_tier_cutoffs[0],
                 "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1216,6 +1241,18 @@ def publish_production_685_snapshot(
     )
     eligible_with_z = attach_pit_sector_z_features(eligible_quarters, mode=peer_mode)
     eligible = eligible_with_z.filter(pl.col("_exact_filing_basis").fill_null(False))
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=clean_facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=market_prices_df,
+        leading_disclosure_events=leading_disclosure_events,
+        statement_scope="CONSOLIDATED",
+    )
+    evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
+        training, eligible, features=tuple(selected_features)
+    )
 
     unsupervised_out = archetypes.transform(eligible)
     supervised_out, shap_out = score_and_explain_with_pit_roles(
@@ -1227,7 +1264,7 @@ def publish_production_685_snapshot(
         peer_medians=industry_benchmarks,
         as_of=as_of,
         test_start=PRODUCTION_TEST_START,
-        selected_features=SECTOR_ADJUSTED_FEATURES,
+        selected_features=selected_features,
         statement_scope="CONSOLIDATED",
         taxonomy_version="VAS_TT200_2014",
         target_mode="REGULATORY_DISTRESS",
@@ -1235,6 +1272,9 @@ def publish_production_685_snapshot(
         require_exact_filing=True,
         regulatory_events=regulatory_events,
         min_unique_positive_issuers=3,
+        market_prices=market_prices_df,
+        leading_disclosure_events=leading_disclosure_events,
+        prior_shift_calibration=resolved_prior_shift,
     )
     shap_max_residual = compute_shap_explanations_float32_safe(
         training,
@@ -1280,8 +1320,8 @@ def publish_production_685_snapshot(
         scores_table=ml_scores,
         as_of=as_of,
         run_id=run_id,
-        feature_set="sector_adjusted",
-        selected_features=SECTOR_ADJUSTED_FEATURES,
+        feature_set=resolved_feature_set,
+        selected_features=selected_features,
         statement_scope="CONSOLIDATED",
         taxonomy_version="VAS_TT200_2014",
         target_mode="REGULATORY_DISTRESS",
@@ -1293,6 +1333,9 @@ def publish_production_685_snapshot(
         artifact_sha256=artifact_sha,
         walk_forward_n_bootstrap=n_bootstrap,
         reference_frame=splits["test"],
+        prior_shift_calibration=resolved_prior_shift,
+        market_prices=market_prices_df,
+        leading_disclosure_events=leading_disclosure_events,
     )
     model_card_meta = build_model_card_meta_table(model_card)
 
@@ -1303,8 +1346,11 @@ def publish_production_685_snapshot(
         test_start=PRODUCTION_TEST_START,
         approved_target=True,
         require_exact_filing=True,
+        feature_set=resolved_feature_set,
+        prior_shift_calibration=resolved_prior_shift,
         target_mode="REGULATORY_DISTRESS",
         regulatory_events=regulatory_events,
+        leading_disclosure_events=leading_disclosure_events,
     )
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
@@ -1324,13 +1370,16 @@ def publish_production_685_snapshot(
         "taxonomy_version": "VAS_TT200_2014",
         "scored_taxonomies": ["VAS_TT200_2014", "VAS_TT99_2025"],
         "scored_period_types": ["QUARTER"],
-        "feature_set": "sector_adjusted",
-        "feature_count": len(SECTOR_ADJUSTED_FEATURES),
-        "selected_features": list(SECTOR_ADJUSTED_FEATURES),
+        "feature_set": resolved_feature_set,
+        "feature_count": len(selected_features),
+        "selected_features": list(selected_features),
         "peer_standardization_mode": peer_mode,
         "target_mode": "REGULATORY_DISTRESS",
         "platt_slope": training.platt_slope,
         "platt_intercept": training.platt_intercept,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "shap_max_float32_residual": shap_max_residual,
         "risk_tier_cutoffs": {
             "R2_min_pd": training.risk_tier_cutoffs[0],
@@ -1426,6 +1475,17 @@ def publish_production_685_snapshot(
     reg_dest = publish_root / "regulatory_ledger" / "regulatory_events.parquet"
     reg_dest.parent.mkdir(parents=True, exist_ok=True)
     validate_regulatory_events(regulatory_events).write_parquet(reg_dest)
+
+    if leading_disclosure_events is not None:
+        lde_dest = (
+            publish_root
+            / "regulatory_ledger"
+            / "leading_disclosure_events_685.parquet"
+        )
+        lde_dest.parent.mkdir(parents=True, exist_ok=True)
+        validate_leading_disclosure_events(leading_disclosure_events).write_parquet(
+            lde_dest
+        )
 
     px_df = validate_market_prices(pl.read_parquet(market_prices_path))
     px_dest = publish_root / "market_prices" / "market_prices.parquet"
@@ -1539,7 +1599,7 @@ def publish_production_685_snapshot(
     )
     artifact_bundle = PersistedMLArtifactBundle(
         model_version=MODEL_VERSION,
-        feature_set="sector_adjusted",
+        feature_set=resolved_feature_set,
         statement_scope="CONSOLIDATED",
         taxonomy_version="VAS_TT200_2014",
         scored_taxonomies=("VAS_TT200_2014", "VAS_TT99_2025"),
@@ -1555,6 +1615,8 @@ def publish_production_685_snapshot(
         model_card=model_card,
         artifact_sha256=artifact_sha,
         regulatory_events=regulatory_events,
+        prior_shift_calibration=resolved_prior_shift,
+        leading_disclosure_events=leading_disclosure_events,
     )
     write_ml_artifact_bundle(publish_root / "metadata" / "ml_models", artifact_bundle)
 
@@ -1572,10 +1634,11 @@ def publish_production_685_snapshot(
         ml_runs_dir,
         _align_onset_cohort(splits["train"]),
         _align_onset_cohort(splits["test"]),
-        features=SECTOR_ADJUSTED_FEATURES,
+        features=selected_features,
     )
     logger.info(
-        "Persisted 23-feature train-vs-test PSI & decile artifacts to %s (mean_psi=%s, max_psi=%s, >%.2f=%d)",
+        "Persisted %d-feature train-vs-test PSI & decile artifacts to %s (mean_psi=%s, max_psi=%s, >%.2f=%d)",
+        len(selected_features),
         ml_runs_dir,
         train_vs_test_23feat_psi["mean_psi"],
         train_vs_test_23feat_psi["max_psi"],
@@ -1612,6 +1675,10 @@ def publish_production_685_snapshot(
         },
         "served_model_card_run_id": served_card.get("run_id"),
         "served_model_card_features": served_card.get("feature_count"),
+        "serving_feature_set": resolved_feature_set,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "served_hbc_overlay_price_points": len(overlay_hbc.get("price_series", [])),
         "served_hbc_overlay_reg_markers": len(
             overlay_hbc.get("regulatory_markers", [])
@@ -1939,10 +2006,12 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         and len(psi_gt_025) == 0
     )
 
+    expected_served_features = len(
+        resolve_feature_set(str(summary.get("serving_feature_set") or "sector_adjusted"))
+    )
     g6_pass = (
         isinstance(pub, Mapping)
-        and int(pub.get("served_model_card_features") or 0)
-        == len(SECTOR_ADJUSTED_FEATURES)
+        and int(pub.get("served_model_card_features") or 0) == expected_served_features
         and int(
             (pub.get("extension_ports_in_ducklake") or {}).get("regulatory_events_rows")
             or 0
@@ -3318,6 +3387,42 @@ def _filter_leading_disclosure_events_for_universe(
     )
 
 
+def _load_leading_disclosure_events_for_eval(
+    args: argparse.Namespace,
+    universe_dir: Path,
+    issuers: pl.DataFrame,
+    *,
+    as_of: date,
+) -> tuple[pl.DataFrame | None, dict[str, Any] | None]:
+    """Load, validate, and filter PIT leading disclosure events for the evaluation universe."""
+    leading_disclosure_events: pl.DataFrame | None = None
+    if args.leading_disclosure_events_path is not None:
+        leading_disclosure_events = pl.read_parquet(
+            args.leading_disclosure_events_path.resolve()
+        )
+    elif (
+        universe_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    ).is_file():
+        leading_disclosure_events = pl.read_parquet(
+            universe_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+        )
+    elif (universe_dir / "raw_regulatory").is_dir():
+        logger.info(
+            "Extracting PIT leading disclosure signals from %s...",
+            universe_dir / "raw_regulatory",
+        )
+        leading_disclosure_events = load_leading_disclosure_events_from_raw_dir(
+            universe_dir / "raw_regulatory",
+            issuer_id_by_ticker=_build_issuer_id_by_ticker(issuers),
+        )
+    if leading_disclosure_events is None:
+        return None, None
+    filtered = _filter_leading_disclosure_events_for_universe(
+        leading_disclosure_events, issuers, as_of=as_of
+    )
+    return filtered, summarize_leading_disclosure_events(filtered)
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -3355,8 +3460,345 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--as-of", type=str, default="2026-11-22")
     parser.add_argument("--n-bootstrap", type=int, default=1000)
+    parser.add_argument(
+        "--serving-feature-set",
+        type=str,
+        choices=("sector_adjusted", "base", "v2_parsimonious_multimodal"),
+        default="sector_adjusted",
+    )
+    parser.add_argument(
+        "--prior-shift-calibration",
+        type=str,
+        choices=("none", "prior_adjusted_recent8q"),
+        default="none",
+    )
+    parser.add_argument("--publish-only", action="store_true")
     parser.add_argument("--skip-publish", action="store_true")
     return parser.parse_args(argv)
+
+
+def _run_publish_only_mode(
+    *,
+    args: argparse.Namespace,
+    facts: pl.DataFrame,
+    issuers: pl.DataFrame,
+    reg_events: pl.DataFrame,
+    universe_dir: Path,
+    publish_root: Path,
+    px_path: Path,
+    as_of: date,
+    run_id: str,
+    ml_runs_dir: Path,
+    serving_feature_set: MLFeatureSet,
+    selected_serving_features: tuple[str, ...],
+    prior_shift_calibration: PriorShiftCalibrationMode,
+) -> int:
+    """Execute ``--publish-only`` (or ``--publish-only --skip-publish``) for the promoted champion."""
+    leading_disclosure_events, leading_disclosure_event_counts = (
+        _load_leading_disclosure_events_for_eval(
+            args, universe_dir, issuers, as_of=as_of
+        )
+    )
+    publish_info_po: dict[str, Any] | None = None
+    if not args.skip_publish:
+        logger.info(
+            "Running --publish-only DuckLake refresh (%s, %s) to %s...",
+            serving_feature_set,
+            prior_shift_calibration,
+            publish_root,
+        )
+        publish_info_po = publish_production_685_snapshot(
+            facts=facts,
+            issuers=issuers,
+            regulatory_events=reg_events,
+            market_prices_path=px_path,
+            publish_root=publish_root,
+            as_of=as_of,
+            run_id=run_id,
+            n_bootstrap=args.n_bootstrap,
+            leading_disclosure_events=leading_disclosure_events,
+            feature_set=serving_feature_set,
+            prior_shift_calibration=prior_shift_calibration,
+        )
+        train_vs_test_psi = json.loads(
+            (ml_runs_dir / "train_vs_test_23feat_psi.json").read_text(encoding="utf-8")
+        )
+        eval_report = json.loads(
+            (ml_runs_dir / "evaluation_report.json").read_text(encoding="utf-8")
+        )
+        summary_po: dict[str, Any] = {
+            "run_id": run_id,
+            "model_version": MODEL_VERSION,
+            "code_commit_sha": resolve_git_commit_sha(),
+            "generated_at": datetime.now(UTC).isoformat(),
+            "as_of": as_of.isoformat(),
+            "publish_only": True,
+            "skip_publish": False,
+            "serving_feature_set": serving_feature_set,
+            "feature_count": len(selected_serving_features),
+            "selected_features": list(selected_serving_features),
+            "prior_shift_calibration": prior_shift_calibration,
+            "issuers_count": int(issuers.height),
+            "leading_disclosure_event_counts": leading_disclosure_event_counts,
+            "evaluation_report": eval_report,
+            "train_vs_test_23feat_psi": train_vs_test_psi,
+            "publish_info": publish_info_po,
+        }
+    else:
+        logger.info(
+            "Running --publish-only --skip-publish (%s, %s) Walk-Forward, Model Card & drift artifacts...",
+            serving_feature_set,
+            prior_shift_calibration,
+        )
+        qg1 = evaluate_quality_gate(
+            facts,
+            issuers=issuers,
+            config=QualityGateConfig(),
+            checked_at=datetime.now(UTC),
+            run_id=run_id,
+        )
+        market_prices_df = (
+            validate_market_prices(pl.read_parquet(px_path))
+            if px_path.is_file()
+            else None
+        )
+        include_forensic = bool(
+            set(selected_serving_features) & set(FORENSIC_PROXY_FEATURES)
+        )
+        periods = prepare_periods(
+            qg1.clean_facts,
+            issuers,
+            as_of=as_of,
+            include_ml_inputs=True,
+            market_prices=market_prices_df,
+        )
+        ratios_calc = calculate_ratios(periods)
+        classical_as_of = add_classical_scores(ratios_calc)
+        benchmarks_as_of = benchmark_ratios(ratios_calc)
+        splits = build_pit_ml_splits(
+            qg1.clean_facts,
+            issuers,
+            validation_start=None,
+            test_start=PRODUCTION_TEST_START,
+            as_of=as_of,
+            require_exact_filing=True,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=reg_events,
+            precomputed_as_of_scored=classical_as_of,
+            market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=include_forensic,
+        )
+        peer_mode = resolve_peer_standardization_mode(splits["train"], None)
+        archetypes = FinancialArchetypes().fit(splits["train"])
+        training = train_distress_model(
+            splits["train"],
+            None,
+            features=selected_serving_features,
+            min_unique_positive_issuers=3,
+            prior_shift_calibration=prior_shift_calibration,
+            calibration_cutoff=PRODUCTION_TEST_START,
+        )
+        eval_report = build_evaluation_report(
+            training, train=splits["train"], validation=None, test=splits["test"]
+        )
+        eligible_quarters = classical_as_of.filter(
+            (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "QUARTER")
+            & pl.col("taxonomy_version").is_in(["VAS_TT200_2014", "VAS_TT99_2025"])
+        )
+        eligible = attach_pit_sector_z_features(
+            eligible_quarters, mode=peer_mode
+        ).filter(pl.col("_exact_filing_basis").fill_null(False))
+        eligible = attach_multimodal_features_for_serving(
+            eligible,
+            facts=qg1.clean_facts,
+            as_of=as_of,
+            features=selected_serving_features,
+            market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events,
+            statement_scope="CONSOLIDATED",
+        )
+        eval_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
+            training, eligible, features=tuple(selected_serving_features)
+        )
+        unsupervised_out = archetypes.transform(eligible)
+        supervised_out, shap_out = score_and_explain_with_pit_roles(
+            training=training,
+            eligible=eligible,
+            facts=qg1.clean_facts,
+            issuers=issuers,
+            classical_as_of=classical_as_of,
+            peer_medians=benchmarks_as_of,
+            as_of=as_of,
+            test_start=PRODUCTION_TEST_START,
+            selected_features=selected_serving_features,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            peer_standardization_mode=peer_mode,
+            require_exact_filing=True,
+            regulatory_events=reg_events,
+            min_unique_positive_issuers=3,
+            market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events,
+            prior_shift_calibration=prior_shift_calibration,
+        )
+        join_keys = list(ML_SCORES_KEY)
+        classical_flagged = attach_active_regulatory_distress(
+            classical_as_of, reg_events, as_of=as_of
+        )
+        ml_scores = (
+            classical_flagged.join(
+                unsupervised_out, on=join_keys, how="left", validate="1:1"
+            )
+            .join(
+                supervised_out.rename({"model_role": "_supervised_model_role"}),
+                on=join_keys,
+                how="left",
+                validate="1:1",
+            )
+            .join(shap_out, on=join_keys, how="left", validate="1:1")
+            .with_columns(
+                pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+                pl.lit(run_id, dtype=pl.String).alias("run_id"),
+            )
+            .select(
+                *(
+                    pl.col(name).cast(dtype, strict=True).alias(name)
+                    for name, dtype in ML_SCORES_SCHEMA.items()
+                )
+            )
+            .sort(join_keys)
+        )
+        validate_analytics_table(ML_SCORES_TABLE, ml_scores)
+        wf_promoted = run_expanding_walk_forward_evaluation(
+            qg1.clean_facts,
+            issuers,
+            as_of=as_of,
+            test_years=WALK_FORWARD_YEARS,
+            features=selected_serving_features,
+            require_exact_filing=True,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=reg_events,
+            min_unique_positive_issuers=3,
+            n_bootstrap=args.n_bootstrap,
+            seed=42,
+            strict_years=False,
+            market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=include_forensic,
+            prior_shift_calibration=prior_shift_calibration,
+        )
+        _assert_required_wf_years(
+            wf_promoted, REQUIRED_EXACT_WF_YEARS, label="wf_promoted"
+        )
+        artifact_sha = _compute_training_artifact_sha256(training)
+        model_card = build_model_card_payload(
+            training=training,
+            evaluation_report=eval_report,
+            facts=qg1.clean_facts,
+            issuers=issuers,
+            eligible_scored_quarters=eligible,
+            scores_table=ml_scores,
+            as_of=as_of,
+            run_id=run_id,
+            feature_set=serving_feature_set,
+            selected_features=selected_serving_features,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            peer_standardization_mode=peer_mode,
+            require_exact_filing=True,
+            regulatory_events=reg_events,
+            min_unique_positive_issuers=3,
+            precomputed_as_of_scored=classical_as_of,
+            artifact_sha256=artifact_sha,
+            walk_forward_n_bootstrap=args.n_bootstrap,
+            reference_frame=splits["test"],
+            prior_shift_calibration=prior_shift_calibration,
+            market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events,
+        )
+        train_vs_test_psi = persist_train_test_feature_drift_artifacts(
+            ml_runs_dir,
+            _align_onset_cohort(splits["train"]),
+            _align_onset_cohort(splits["test"]),
+            features=selected_serving_features,
+        )
+        ml_runs_dir.mkdir(parents=True, exist_ok=True)
+        (ml_runs_dir / "evaluation_report.json").write_text(
+            json.dumps(
+                _sanitize_json_payload(eval_report),
+                ensure_ascii=False,
+                sort_keys=True,
+                indent=2,
+                allow_nan=False,
+            ),
+            encoding="utf-8",
+        )
+        (ml_runs_dir / "model_card.json").write_text(
+            json.dumps(
+                _sanitize_json_payload(model_card),
+                ensure_ascii=False,
+                sort_keys=True,
+                indent=2,
+                allow_nan=False,
+            ),
+            encoding="utf-8",
+        )
+        summary_po = {
+            "run_id": run_id,
+            "model_version": MODEL_VERSION,
+            "code_commit_sha": resolve_git_commit_sha(),
+            "generated_at": datetime.now(UTC).isoformat(),
+            "as_of": as_of.isoformat(),
+            "publish_only": True,
+            "skip_publish": True,
+            "serving_feature_set": serving_feature_set,
+            "feature_count": len(selected_serving_features),
+            "selected_features": list(selected_serving_features),
+            "prior_shift_calibration": prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
+            "issuers_count": int(issuers.height),
+            "leading_disclosure_event_counts": leading_disclosure_event_counts,
+            "walk_forward_exact": wf_promoted,
+            "model_selection_decision": {"exact": select_champion_model(wf_promoted)},
+            "prior_shift_calibration_diagnostics": {
+                "exact": wf_promoted.get("pooled_prior_shift_calibration_diagnostics")
+            },
+            "evaluation_report": eval_report,
+            "model_card": model_card,
+            "train_vs_test_23feat_psi": train_vs_test_psi,
+            "publish_info": None,
+        }
+
+    summary_out = ml_runs_dir / "eval_summary_685.json"
+    summary_out.parent.mkdir(parents=True, exist_ok=True)
+    summary_out.write_text(
+        json.dumps(
+            _sanitize_json_payload(summary_po),
+            ensure_ascii=False,
+            indent=2,
+            allow_nan=False,
+        ),
+        encoding="utf-8",
+    )
+    print(
+        json.dumps(
+            {
+                "summary_json": str(summary_out),
+                "publish_info": publish_info_po,
+            },
+            indent=2,
+        )
+    )
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -3394,8 +3836,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         pl.lit(CATALOG_COLLECTION_DATE).cast(pl.Date).alias("industry_snapshot_date")
     )
     reg_events = validate_regulatory_events(pl.read_parquet(reg_path))
+    serving_feature_set = validate_feature_set(args.serving_feature_set)
+    selected_serving_features = resolve_feature_set(serving_feature_set)
+    prior_shift_calibration = validate_prior_shift_calibration(
+        args.prior_shift_calibration
+    )
 
     run_id = f"ml03b_685_eval_{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    ml_runs_dir = publish_root / "metadata" / "ml_runs" / run_id
+    if args.publish_only:
+        return _run_publish_only_mode(
+            args=args,
+            facts=facts,
+            issuers=issuers,
+            reg_events=reg_events,
+            universe_dir=universe_dir,
+            publish_root=publish_root,
+            px_path=px_path,
+            as_of=as_of,
+            run_id=run_id,
+            ml_runs_dir=ml_runs_dir,
+            serving_feature_set=serving_feature_set,
+            selected_serving_features=selected_serving_features,
+            prior_shift_calibration=prior_shift_calibration,
+        )
+
     qg1 = evaluate_quality_gate(
         facts,
         issuers=issuers,
@@ -3603,34 +4068,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         label="wf_t25_ablations[shumway_market]",
     )
 
-    leading_disclosure_events: pl.DataFrame | None = None
-    leading_disclosure_event_counts: dict[str, Any] | None = None
-    if args.leading_disclosure_events_path is not None:
-        leading_disclosure_events = pl.read_parquet(
-            args.leading_disclosure_events_path.resolve()
+    leading_disclosure_events, leading_disclosure_event_counts = (
+        _load_leading_disclosure_events_for_eval(
+            args, universe_dir, issuers, as_of=as_of
         )
-    elif (universe_dir / "raw_regulatory").is_dir():
-        logger.info(
-            "Extracting PIT leading disclosure signals from %s...",
-            universe_dir / "raw_regulatory",
-        )
-        leading_disclosure_events = load_leading_disclosure_events_from_raw_dir(
-            universe_dir / "raw_regulatory",
-            issuer_id_by_ticker=_build_issuer_id_by_ticker(issuers),
-        )
+    )
     if leading_disclosure_events is not None:
-        leading_disclosure_events = _filter_leading_disclosure_events_for_universe(
-            leading_disclosure_events, issuers, as_of=as_of
-        )
-        leading_disclosure_event_counts = summarize_leading_disclosure_events(
-            leading_disclosure_events
-        )
         if leading_disclosure_events.is_empty():
             logger.info(
                 "Skipping T5.2 Disclosure-Leading Ablation: 0 in-universe events <= %s.",
                 as_of.isoformat(),
             )
         else:
+            assert leading_disclosure_event_counts is not None
             logger.info(
                 "Running T5.2 Disclosure-Leading Ablation (28 features) Walk-Forward 2021..2025 (%d events / %d issuers)...",
                 leading_disclosure_event_counts["total_events"],
@@ -3775,6 +4225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Free dead Polars frames & intermediate models no longer needed before publish
     # so DuckDB :memory: inside publish_production_685_snapshot stays well within RAM.
+    # Keep leading_disclosure_events alive for publish_production_685_snapshot!
     del (
         base_facts,
         raw_facts,
@@ -3786,7 +4237,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         px_for_merton,
         scored_with_market_signals,
         scored_with_merton,
-        leading_disclosure_events,
         q_all,
         q_exact,
         prod_splits_exp,
@@ -3794,13 +4244,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         prod_tr_ex,
     )
 
-    ml_runs_dir = publish_root / "metadata" / "ml_runs" / run_id
     publish_info: dict[str, Any] | None = None
     if not args.skip_publish:
         del prod_splits_ex
         gc.collect()
         logger.info(
-            "Publishing 685-issuer production DuckLake snapshot to %s...", publish_root
+            "Publishing 685-issuer production DuckLake snapshot (%s, %s) to %s...",
+            serving_feature_set,
+            prior_shift_calibration,
+            publish_root,
         )
         publish_info = publish_production_685_snapshot(
             facts=facts,
@@ -3811,11 +4263,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             as_of=as_of,
             run_id=run_id,
             n_bootstrap=args.n_bootstrap,
+            leading_disclosure_events=leading_disclosure_events,
+            feature_set=serving_feature_set,
+            prior_shift_calibration=prior_shift_calibration,
         )
+        del leading_disclosure_events
+        gc.collect()
         train_vs_test_23feat_psi = json.loads(
             (ml_runs_dir / "train_vs_test_23feat_psi.json").read_text(encoding="utf-8")
         )
     else:
+        del leading_disclosure_events
         train_vs_test_23feat_psi = persist_train_test_feature_drift_artifacts(
             ml_runs_dir,
             _align_onset_cohort(prod_splits_ex["train"]),
@@ -3868,6 +4326,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "code_commit_sha": resolve_git_commit_sha(),
         "generated_at": datetime.now(UTC).isoformat(),
         "as_of": as_of.isoformat(),
+        "serving_feature_set": serving_feature_set,
+        "prior_shift_calibration": prior_shift_calibration,
         "issuers_count": int(issuers.height),
         "exchange_counts": exchange_counts,
         "facts_raw_rows": facts_raw_rows,

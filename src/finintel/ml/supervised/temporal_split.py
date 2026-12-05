@@ -85,6 +85,98 @@ SECTOR_RAW_TO_Z: dict[str, str] = {
     "ebit_margin": "sector_z_ebit_margin",
 }
 SECTOR_Z_RAW_METRICS: tuple[str, ...] = tuple(SECTOR_RAW_TO_Z.keys())
+MERTON_FEATURES: tuple[str, ...] = (
+    "merton_dtd",
+    "equity_volatility_1y",
+    "naive_edf",
+)
+
+
+def attach_multimodal_features_for_serving(
+    frame: pl.DataFrame,
+    *,
+    facts: pl.DataFrame,
+    as_of: date,
+    features: Sequence[str],
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    statement_scope: str = "CONSOLIDATED",
+    statutory_delay_days: int = 0,
+) -> pl.DataFrame:
+    """Attach requested multimodal PIT features in canonical order for serving & incremental scoring.
+
+    Strictly preserves the canonical PIT attachment order:
+    ``forensic_proxies -> disclosure_signals -> market_signals -> merton_dtd``,
+    failing closed when a requested multimodal feature group lacks its required input frame
+    or when ``merton_dtd`` was already attached before earlier-stage features.
+    """
+    requested = set(features)
+    needs_forensic = bool(requested & set(FORENSIC_PROXY_FEATURES))
+    needs_disclosure = bool(requested & set(DISCLOSURE_SIGNAL_FEATURES))
+    needs_market = bool(requested & set(MARKET_SIGNAL_FEATURES))
+    needs_merton = bool(requested & set(MERTON_FEATURES))
+
+    if needs_disclosure and leading_disclosure_events is None:
+        raise ContractViolationError(
+            "Requested disclosure features require leading_disclosure_events (got None)."
+        )
+    if (needs_market or needs_merton) and market_prices is None:
+        raise ContractViolationError(
+            "Requested market/Merton features require market_prices (got None)."
+        )
+    if not (needs_forensic or needs_disclosure or needs_market or needs_merton):
+        return frame
+
+    missing_forensic = needs_forensic and not set(FORENSIC_PROXY_FEATURES).issubset(
+        frame.columns
+    )
+    missing_disclosure = needs_disclosure and not set(
+        DISCLOSURE_SIGNAL_FEATURES
+    ).issubset(frame.columns)
+    missing_market = needs_market and not set(MARKET_SIGNAL_FEATURES).issubset(
+        frame.columns
+    )
+    if "merton_dtd" in frame.columns and (
+        missing_forensic or missing_disclosure or missing_market
+    ):
+        raise ContractViolationError(
+            "Cannot attach forensic/disclosure/market signals after merton_dtd has already "
+            "mutated _period_available_at; attach in canonical order "
+            "forensic -> disclosure -> market_signals -> merton_dtd."
+        )
+
+    out = frame
+    if missing_forensic:
+        out = attach_pit_q4_audit_adjustment_and_fscore(
+            out,
+            facts,
+            as_of=as_of,
+            statutory_delay_days=statutory_delay_days,
+        )
+    if missing_disclosure:
+        assert leading_disclosure_events is not None
+        out = attach_pit_disclosure_signals(
+            out,
+            leading_disclosure_events,
+            as_of=as_of,
+        )
+    if missing_market:
+        assert market_prices is not None
+        out = attach_pit_market_signals(
+            out,
+            market_prices,
+            as_of=as_of,
+        )
+    if needs_merton and not set(MERTON_FEATURES).issubset(out.columns):
+        assert market_prices is not None
+        out = attach_merton_dtd_to_periods(
+            out,
+            market_prices,
+            financial_facts=facts,
+            statement_scope=statement_scope,
+            as_of=as_of,
+        )
+    return out
 
 
 def _pit_icb_coverage(frame: pl.DataFrame) -> float:
@@ -903,6 +995,91 @@ def purged_two_way_split(
     return {"train": train, "test": test}
 
 
+def _materialize_pit_scored_frame(
+    facts: pl.DataFrame,
+    issuers: pl.DataFrame,
+    *,
+    cutoff: date,
+    precomputed_scored: pl.DataFrame | None,
+    statutory_delay_days: int,
+    statement_scope: str,
+    market_prices: pl.DataFrame | None,
+    leading_disclosure_events: pl.DataFrame | None,
+    include_forensic_proxies: bool,
+) -> pl.DataFrame:
+    """Materialize PIT classical + optional multimodal features in canonical order at ``cutoff``."""
+    # F1: a precomputed frame that already ran attach_merton_dtd_to_periods has
+    # forward-advanced weekend/holiday _period_available_at dates; re-materialize
+    # cleanly from facts so forensic, disclosure & market signals run BEFORE Merton DTD.
+    merton_without_market = (
+        precomputed_scored is not None
+        and market_prices is not None
+        and "merton_dtd" in precomputed_scored.columns
+        and not set(MARKET_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
+    )
+    merton_without_disclosure = (
+        precomputed_scored is not None
+        and leading_disclosure_events is not None
+        and "merton_dtd" in precomputed_scored.columns
+        and not set(DISCLOSURE_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
+    )
+    merton_without_forensic = (
+        precomputed_scored is not None
+        and include_forensic_proxies
+        and "merton_dtd" in precomputed_scored.columns
+        and not set(FORENSIC_PROXY_FEATURES).issubset(precomputed_scored.columns)
+    )
+    if (
+        precomputed_scored is not None
+        and not merton_without_market
+        and not merton_without_disclosure
+        and not merton_without_forensic
+    ):
+        scored = precomputed_scored
+    else:
+        periods = prepare_periods(
+            facts,
+            issuers,
+            as_of=cutoff,
+            include_ml_inputs=True,
+            statutory_delay_days=statutory_delay_days,
+        )
+        scored = add_classical_scores(calculate_ratios(periods))
+    if include_forensic_proxies and not set(FORENSIC_PROXY_FEATURES).issubset(
+        scored.columns
+    ):
+        scored = attach_pit_q4_audit_adjustment_and_fscore(
+            scored,
+            facts,
+            as_of=cutoff,
+            statutory_delay_days=statutory_delay_days,
+        )
+    if leading_disclosure_events is not None and not set(
+        DISCLOSURE_SIGNAL_FEATURES
+    ).issubset(scored.columns):
+        scored = attach_pit_disclosure_signals(
+            scored,
+            leading_disclosure_events,
+            as_of=cutoff,
+        )
+    if market_prices is not None:
+        if not set(MARKET_SIGNAL_FEATURES).issubset(scored.columns):
+            scored = attach_pit_market_signals(
+                scored,
+                market_prices,
+                as_of=cutoff,
+            )
+        if "merton_dtd" not in scored.columns:
+            scored = attach_merton_dtd_to_periods(
+                scored,
+                market_prices,
+                financial_facts=facts,
+                statement_scope=statement_scope,
+                as_of=cutoff,
+            )
+    return scored
+
+
 def build_pit_two_way_split(
     facts: pl.DataFrame,
     issuers: pl.DataFrame,
@@ -960,75 +1137,17 @@ def build_pit_two_way_split(
         precomputed_scored: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
         """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
-        # F1: a precomputed frame that already ran attach_merton_dtd_to_periods has
-        # forward-advanced weekend/holiday _period_available_at dates; re-materialize
-        # cleanly from facts so disclosure & market signals run BEFORE Merton DTD.
-        merton_without_market = (
-            precomputed_scored is not None
-            and market_prices is not None
-            and "merton_dtd" in precomputed_scored.columns
-            and not set(MARKET_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
+        scored = _materialize_pit_scored_frame(
+            facts,
+            issuers,
+            cutoff=cutoff,
+            precomputed_scored=precomputed_scored,
+            statutory_delay_days=statutory_delay_days,
+            statement_scope=statement_scope,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=include_forensic_proxies,
         )
-        merton_without_disclosure = (
-            precomputed_scored is not None
-            and leading_disclosure_events is not None
-            and "merton_dtd" in precomputed_scored.columns
-            and not set(DISCLOSURE_SIGNAL_FEATURES).issubset(precomputed_scored.columns)
-        )
-        merton_without_forensic = (
-            precomputed_scored is not None
-            and include_forensic_proxies
-            and "merton_dtd" in precomputed_scored.columns
-            and not set(FORENSIC_PROXY_FEATURES).issubset(precomputed_scored.columns)
-        )
-        if (
-            precomputed_scored is not None
-            and not merton_without_market
-            and not merton_without_disclosure
-            and not merton_without_forensic
-        ):
-            scored = precomputed_scored
-        else:
-            periods = prepare_periods(
-                facts,
-                issuers,
-                as_of=cutoff,
-                include_ml_inputs=True,
-                statutory_delay_days=statutory_delay_days,
-            )
-            scored = add_classical_scores(calculate_ratios(periods))
-        if include_forensic_proxies and not set(FORENSIC_PROXY_FEATURES).issubset(
-            scored.columns
-        ):
-            scored = attach_pit_q4_audit_adjustment_and_fscore(
-                scored,
-                facts,
-                as_of=cutoff,
-                statutory_delay_days=statutory_delay_days,
-            )
-        if leading_disclosure_events is not None and not set(
-            DISCLOSURE_SIGNAL_FEATURES
-        ).issubset(scored.columns):
-            scored = attach_pit_disclosure_signals(
-                scored,
-                leading_disclosure_events,
-                as_of=cutoff,
-            )
-        if market_prices is not None:
-            if not set(MARKET_SIGNAL_FEATURES).issubset(scored.columns):
-                scored = attach_pit_market_signals(
-                    scored,
-                    market_prices,
-                    as_of=cutoff,
-                )
-            if "merton_dtd" not in scored.columns:
-                scored = attach_merton_dtd_to_periods(
-                    scored,
-                    market_prices,
-                    financial_facts=facts,
-                    statement_scope=statement_scope,
-                    as_of=cutoff,
-                )
         scoped = scored.filter(pl.col("statement_scope") == statement_scope)
         if taxonomy_version is not None:
             scoped = scoped.filter(pl.col("taxonomy_version") == taxonomy_version)
@@ -1176,6 +1295,9 @@ def build_pit_ml_splits(
     regulatory_events: pl.DataFrame | None = None,
     precomputed_as_of_scored: pl.DataFrame | None = None,
     statutory_delay_days: int = 0,
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    include_forensic_proxies: bool = False,
 ) -> dict[str, pl.DataFrame]:
     """Construct fold-specific PIT feature/label snapshots without restatement or future-ICB leakage.
 
@@ -1203,6 +1325,9 @@ def build_pit_ml_splits(
             regulatory_events=regulatory_events,
             precomputed_as_of_scored=precomputed_as_of_scored,
             statutory_delay_days=statutory_delay_days,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=include_forensic_proxies,
         )
     if validation_start >= test_start:
         raise ContractViolationError("Validation start must precede test start.")
@@ -1217,13 +1342,17 @@ def build_pit_ml_splits(
         precomputed_scored: pl.DataFrame | None = None,
     ) -> pl.DataFrame:
         """Materialize features at ``cutoff`` and labels at ``label_as_of`` (default: ``cutoff``)."""
-        if precomputed_scored is not None:
-            scored = precomputed_scored
-        else:
-            periods = prepare_periods(
-                facts, issuers, as_of=cutoff, include_ml_inputs=True
-            )
-            scored = add_classical_scores(calculate_ratios(periods))
+        scored = _materialize_pit_scored_frame(
+            facts,
+            issuers,
+            cutoff=cutoff,
+            precomputed_scored=precomputed_scored,
+            statutory_delay_days=statutory_delay_days,
+            statement_scope=statement_scope,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+            include_forensic_proxies=include_forensic_proxies,
+        )
         scoped = scored.filter(pl.col("statement_scope") == statement_scope)
         if taxonomy_version is not None:
             scoped = scoped.filter(pl.col("taxonomy_version") == taxonomy_version)

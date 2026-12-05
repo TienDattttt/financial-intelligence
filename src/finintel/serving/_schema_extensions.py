@@ -338,6 +338,9 @@ class ModelCardResponse(BaseModel):
     artifact_sha256: str
     platt_slope: float
     platt_intercept: float
+    prior_shift_calibration: str | None = None
+    prior_shift_applied: bool | None = None
+    prior_shift_target_prior: float | None = None
     train_prevalence: float
     risk_tier_cutoffs: RiskTierCutoffsItem
     f2_thresholds: dict[str, float]

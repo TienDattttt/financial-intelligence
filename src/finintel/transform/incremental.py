@@ -32,7 +32,7 @@ import os
 import pickle
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -97,6 +97,16 @@ _ISSUER_METADATA_COLUMNS: tuple[tuple[str, pl.DataType], ...] = (
 )
 
 
+MLFeatureSet = Literal["sector_adjusted", "base", "v2_parsimonious_multimodal"]
+PriorShiftCalibrationMode = Literal["none", "prior_adjusted_recent8q"]
+_VALID_ML_FEATURE_SETS: frozenset[str] = frozenset(
+    {"sector_adjusted", "base", "v2_parsimonious_multimodal"}
+)
+_VALID_PRIOR_SHIFT_MODES: frozenset[str] = frozenset(
+    {"none", "prior_adjusted_recent8q"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MLTransformConfig:
     """Explicit guardrail configuration for optional Layer 4B ML execution."""
@@ -109,7 +119,7 @@ class MLTransformConfig:
     statement_scope: str = "CONSOLIDATED"
     taxonomy_version: str = "VAS_TT200_2014"
     scored_taxonomies: tuple[str, ...] = ("VAS_TT200_2014", "VAS_TT99_2025")
-    feature_set: Literal["sector_adjusted", "base"] = "sector_adjusted"
+    feature_set: MLFeatureSet = "sector_adjusted"
     target_mode: Literal["FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"] = (
         "FUNDAMENTAL_DISTRESS"
     )
@@ -118,6 +128,8 @@ class MLTransformConfig:
     mode: Literal["disabled", "incremental_score", "retrain"] | None = None
     model_artifact_dir: Path | None = None
     model_run_id: str | None = None
+    prior_shift_calibration: PriorShiftCalibrationMode = "none"
+    leading_disclosure_events: pl.DataFrame | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +137,7 @@ class PersistedMLArtifactBundle:
     """Versioned trained ML artifact bundle persisted for incremental scoring."""
 
     model_version: str
-    feature_set: Literal["sector_adjusted", "base"]
+    feature_set: MLFeatureSet
     statement_scope: str
     taxonomy_version: str
     scored_taxonomies: tuple[str, ...]
@@ -141,6 +153,8 @@ class PersistedMLArtifactBundle:
     model_card: dict[str, Any] | None = None
     artifact_sha256: str | None = None
     regulatory_events: pl.DataFrame | None = None
+    prior_shift_calibration: PriorShiftCalibrationMode = "none"
+    leading_disclosure_events: pl.DataFrame | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,9 +270,21 @@ def _validate_ml_config(ml_config: MLTransformConfig) -> None:
         raise ContractViolationError(
             "MLTransformConfig.scored_taxonomies must be a nonempty tuple of strings."
         )
-    if ml_config.feature_set not in ("sector_adjusted", "base"):
+    if (
+        not isinstance(ml_config.feature_set, str)
+        or ml_config.feature_set not in _VALID_ML_FEATURE_SETS
+    ):
         raise ContractViolationError(
-            "MLTransformConfig.feature_set must be 'sector_adjusted' or 'base'."
+            "MLTransformConfig.feature_set must be one of "
+            f"{sorted(_VALID_ML_FEATURE_SETS)}."
+        )
+    if (
+        not isinstance(ml_config.prior_shift_calibration, str)
+        or ml_config.prior_shift_calibration not in _VALID_PRIOR_SHIFT_MODES
+    ):
+        raise ContractViolationError(
+            "MLTransformConfig.prior_shift_calibration must be one of "
+            f"{sorted(_VALID_PRIOR_SHIFT_MODES)}."
         )
     if ml_config.target_mode not in ("FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"):
         raise ContractViolationError(
@@ -470,19 +496,26 @@ def _hash_transform_config(
     ).hexdigest()
 
 
+def _hash_optional_events_frame(frame: pl.DataFrame | None) -> str | None:
+    if frame is None:
+        return None
+    df = _canonicalize_for_hash(frame)
+    sort_cols = [
+        col
+        for col in df.columns
+        if not isinstance(df.schema[col], (pl.List, pl.Struct))
+    ]
+    if not df.is_empty() and sort_cols:
+        df = df.sort(sort_cols, nulls_last=True)
+    return _sha256_frame(df)
+
+
 def _hash_ml_config(ml_config: MLTransformConfig) -> str:
     """Hash supervised ML algorithm configuration separately from Layer 4A transform config."""
-    reg_events_sha: str | None = None
-    if ml_config.regulatory_events is not None:
-        reg_df = _canonicalize_for_hash(ml_config.regulatory_events)
-        reg_sort_cols = [
-            col
-            for col in reg_df.columns
-            if not isinstance(reg_df.schema[col], (pl.List, pl.Struct))
-        ]
-        if not reg_df.is_empty() and reg_sort_cols:
-            reg_df = reg_df.sort(reg_sort_cols, nulls_last=True)
-        reg_events_sha = _sha256_frame(reg_df)
+    reg_events_sha = _hash_optional_events_frame(ml_config.regulatory_events)
+    leading_events_sha = _hash_optional_events_frame(
+        ml_config.leading_disclosure_events
+    )
 
     payload: dict[str, object] = {
         "validation_start": (
@@ -500,9 +533,11 @@ def _hash_ml_config(ml_config: MLTransformConfig) -> str:
         "taxonomy_version": ml_config.taxonomy_version,
         "scored_taxonomies": list(ml_config.scored_taxonomies),
         "feature_set": ml_config.feature_set,
+        "prior_shift_calibration": ml_config.prior_shift_calibration,
         "target_mode": ml_config.target_mode,
         "min_unique_positive_issuers": ml_config.min_unique_positive_issuers,
         "regulatory_events_sha256": reg_events_sha,
+        "leading_disclosure_events_sha256": leading_events_sha,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -845,6 +880,7 @@ def write_ml_artifact_bundle(
         "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
+        "prior_shift_calibration": getattr(artifact, "prior_shift_calibration", "none"),
         "statement_scope": artifact.statement_scope,
         "taxonomy_version": artifact.taxonomy_version,
         "scored_taxonomies": list(artifact.scored_taxonomies),
@@ -876,6 +912,7 @@ def write_ml_artifact_bundle(
         "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
+        "prior_shift_calibration": getattr(artifact, "prior_shift_calibration", "none"),
         "statement_scope": artifact.statement_scope,
         "taxonomy_version": artifact.taxonomy_version,
         "scored_taxonomies": list(artifact.scored_taxonomies),
@@ -1132,19 +1169,21 @@ def _train_ml_with_bundle(
 ]:
     from datetime import UTC, datetime
 
+    from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
     from finintel.ml.classical_scores import add_classical_scores
     from finintel.ml.supervised.temporal_split import (
+        attach_multimodal_features_for_serving,
         attach_pit_sector_z_features,
         build_pit_ml_splits,
         resolve_peer_standardization_mode,
     )
     from finintel.ml.supervised.train import (
-        BASE_FEATURES,
         MODEL_VERSION,
-        SECTOR_ADJUSTED_FEATURES,
         build_evaluation_report,
+        resolve_feature_set,
         resolve_git_commit_sha,
         train_distress_model,
+        validate_prior_shift_calibration,
     )
     from finintel.ml.tables import (
         _compute_training_artifact_sha256,
@@ -1156,10 +1195,12 @@ def _train_ml_with_bundle(
     from finintel.ml.unsupervised import FinancialArchetypes
 
     assert ml_config.test_start is not None
-    selected_features = (
-        SECTOR_ADJUSTED_FEATURES
-        if ml_config.feature_set == "sector_adjusted"
-        else BASE_FEATURES
+    selected_features = resolve_feature_set(ml_config.feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(
+        ml_config.prior_shift_calibration
+    )
+    include_forensic_proxies = bool(
+        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1187,6 +1228,9 @@ def _train_ml_with_bundle(
         target_mode=ml_config.target_mode,
         regulatory_events=ml_config.regulatory_events,
         precomputed_as_of_scored=classical_as_of,
+        market_prices=market_prices,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
+        include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
     peer_standardization_mode = resolve_peer_standardization_mode(
@@ -1198,6 +1242,8 @@ def _train_ml_with_bundle(
         validation_fold,
         features=selected_features,
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
+        prior_shift_calibration=resolved_prior_shift,
+        calibration_cutoff=ml_config.test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1213,11 +1259,16 @@ def _train_ml_with_bundle(
             "scored_taxonomies": list(ml_config.scored_taxonomies),
             "scored_period_types": ["QUARTER"],
             "feature_set": ml_config.feature_set,
+            "feature_count": len(selected_features),
+            "selected_features": list(selected_features),
             "peer_standardization_mode": peer_standardization_mode,
             "target_mode": ml_config.target_mode,
             "split_mode": split_mode,
             "platt_slope": training.platt_slope,
             "platt_intercept": training.platt_intercept,
+            "prior_shift_calibration": training.prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
             "risk_tier_cutoffs": {
                 "R2_min_pd": training.risk_tier_cutoffs[0],
                 "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1241,6 +1292,15 @@ def _train_ml_with_bundle(
         if ml_config.require_exact_filing
         else eligible_with_z
     )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=clean_facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=market_prices,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
+        statement_scope=ml_config.statement_scope,
+    )
 
     evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
         training, eligible, features=tuple(selected_features)
@@ -1263,6 +1323,9 @@ def _train_ml_with_bundle(
         require_exact_filing=ml_config.require_exact_filing,
         regulatory_events=ml_config.regulatory_events,
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
+        market_prices=market_prices,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
+        prior_shift_calibration=resolved_prior_shift,
     )
     scores_table = _assemble_ml_scores_table(
         classical_as_of,
@@ -1294,6 +1357,8 @@ def _train_ml_with_bundle(
         "scored_taxonomies": list(ml_config.scored_taxonomies),
         "scored_period_types": ["QUARTER"],
         "feature_set": ml_config.feature_set,
+        "feature_count": len(selected_features),
+        "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
         "target_mode": ml_config.target_mode,
         "oof_strategy": training.oof_strategy,
@@ -1301,6 +1366,9 @@ def _train_ml_with_bundle(
         "train_prevalence": training.train_prevalence,
         "platt_slope": training.platt_slope,
         "platt_intercept": training.platt_intercept,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "risk_tier_cutoffs": {
             "R2_min_pd": training.risk_tier_cutoffs[0],
             "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1351,6 +1419,9 @@ def _train_ml_with_bundle(
         # T3.3 (B-11): same reference frame as the build_ml_artifacts path —
         # the evaluation (test) fold. Required by build_model_card_payload.
         reference_frame=splits["test"],
+        prior_shift_calibration=resolved_prior_shift,
+        market_prices=market_prices,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
     )
     model_card_meta = build_model_card_meta_table(model_card)
     bundle = PersistedMLArtifactBundle(
@@ -1371,6 +1442,8 @@ def _train_ml_with_bundle(
         model_card=model_card,
         artifact_sha256=artifact_sha256,
         regulatory_events=ml_config.regulatory_events,
+        prior_shift_calibration=resolved_prior_shift,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
     )
     return scores_table, evaluation_report, run_manifest, bundle, model_card_meta
 
@@ -1386,6 +1459,7 @@ def _score_ml_with_bundle(
     market_prices: pl.DataFrame | None = None,
     context_facts: pl.DataFrame | None = None,
     regulatory_events: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Score only ``facts_subset`` (dirty issuers) using a persisted model artifact."""
     if facts_subset.is_empty():
@@ -1393,10 +1467,20 @@ def _score_ml_with_bundle(
 
     from finintel.ml.classical_scores import add_classical_scores
     from finintel.ml.supervised.explain import explain_distress
-    from finintel.ml.supervised.train import score_distress_model
+    from finintel.ml.supervised.temporal_split import (
+        attach_multimodal_features_for_serving,
+    )
+    from finintel.ml.supervised.train import resolve_feature_set, score_distress_model
 
+    selected_features = resolve_feature_set(artifact.feature_set)
+    effective_leading_events = (
+        leading_disclosure_events
+        if leading_disclosure_events is not None
+        else getattr(artifact, "leading_disclosure_events", None)
+    )
+    scoring_facts = context_facts if context_facts is not None else facts_subset
     periods_sub = prepare_periods(
-        context_facts if context_facts is not None else facts_subset,
+        scoring_facts,
         issuers,
         as_of=as_of,
         include_ml_inputs=True,
@@ -1430,6 +1514,15 @@ def _score_ml_with_bundle(
         eligible_with_z.filter(pl.col("_exact_filing_basis").fill_null(False))
         if artifact.require_exact_filing
         else eligible_with_z
+    )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=scoring_facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=market_prices,
+        leading_disclosure_events=effective_leading_events,
+        statement_scope=artifact.statement_scope,
     )
     raw_test_start = (
         artifact.run_manifest.get("test_start")
@@ -1598,6 +1691,7 @@ def run_incremental_analytics_transform(
     quality_config: QualityGateConfig | None = None,
     on_quarantine: Callable[[pl.DataFrame], None] | None = None,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
     persist_state: bool = False,
 ) -> TransformBundle:
     """Run QG1, DBSP incremental Layer 4A ratios/red_flags/benchmarks, and gated Layer 4B ML.
@@ -1614,6 +1708,13 @@ def run_incremental_analytics_transform(
         raise ContractViolationError("persist_state=True requires state_path.")
 
     effective_ml = ml_config or MLTransformConfig()
+    if (
+        leading_disclosure_events is not None
+        and effective_ml.leading_disclosure_events is None
+    ):
+        effective_ml = replace(
+            effective_ml, leading_disclosure_events=leading_disclosure_events
+        )
     _validate_ml_config(effective_ml)
     effective_qg = quality_config or QualityGateConfig()
 
@@ -1898,6 +1999,7 @@ def run_incremental_analytics_transform(
                 taxonomy_version=effective_ml.taxonomy_version,
                 scored_taxonomies=effective_ml.scored_taxonomies,
                 feature_set=effective_ml.feature_set,
+                prior_shift_calibration=effective_ml.prior_shift_calibration,
                 target_mode=effective_ml.target_mode,
                 regulatory_events=effective_ml.regulatory_events,
                 min_unique_positive_issuers=effective_ml.min_unique_positive_issuers,
@@ -1906,6 +2008,7 @@ def run_incremental_analytics_transform(
                 issuers_sha256=diff.issuers_metadata_sha256,
                 precomputed_ratios_as_of=precomputed_ml_ratios,
                 market_prices=market_prices,
+                leading_disclosure_events=effective_ml.leading_disclosure_events,
                 run_id=run_id,
             )
             ml_scores = ml_artifacts.scores_table
@@ -1927,6 +2030,15 @@ def run_incremental_analytics_transform(
             if effective_ml.regulatory_events is not None
             else (
                 getattr(loaded_artifact, "regulatory_events", None)
+                if loaded_artifact is not None
+                else None
+            )
+        )
+        effective_leading_events: pl.DataFrame | None = (
+            effective_ml.leading_disclosure_events
+            if effective_ml.leading_disclosure_events is not None
+            else (
+                getattr(loaded_artifact, "leading_disclosure_events", None)
                 if loaded_artifact is not None
                 else None
             )
@@ -1958,9 +2070,9 @@ def run_incremental_analytics_transform(
                     dirty_ml_facts = qg1.clean_facts.filter(
                         pl.col("issuer_id").is_in(issuers_to_score)
                     )
-                    dirty_ml_prices = _filter_market_prices(
-                        market_prices, issuers_to_score
-                    )
+                    # Pass full-universe market_prices (never filtered to dirty_issuers)
+                    # so cross-sectional market signals (excess_return_12m, idio vol,
+                    # relative_market_cap_pct) preserve 100% DBSP parity with full rebuild.
                     new_ml = _score_ml_with_bundle(
                         dirty_ml_facts,
                         issuers,
@@ -1968,9 +2080,10 @@ def run_incremental_analytics_transform(
                         artifact=loaded_artifact,
                         financial_ratios=financial_ratios,
                         industry_benchmarks=industry_benchmarks,
-                        market_prices=dirty_ml_prices,
+                        market_prices=market_prices,
                         context_facts=qg1.clean_facts,
                         regulatory_events=effective_reg_events,
+                        leading_disclosure_events=effective_leading_events,
                     )
                 else:
                     new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -2006,6 +2119,7 @@ def run_incremental_analytics_transform(
                     industry_benchmarks=industry_benchmarks,
                     market_prices=market_prices,
                     regulatory_events=effective_reg_events,
+                    leading_disclosure_events=effective_leading_events,
                 )
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if loaded_artifact.model_card is not None:
