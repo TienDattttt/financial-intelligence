@@ -17,6 +17,7 @@ and leading disclosure receipts (no synthetic distress histories, no mocks):
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import json
 import pickle
 import shutil
@@ -91,7 +92,12 @@ from finintel.pipeline.analytics import AnalyticsHandler
 from finintel.pipeline.state_store import StateStore
 from finintel.ports.market_prices import validate_market_prices
 from finintel.serving._schema_extensions import ModelCardResponse
-from finintel.storage.schemas import ML_SCORES_KEY, canonicalize_financial_facts
+from finintel.storage.repository import ParquetRepository
+from finintel.storage.schemas import (
+    ML_SCORES_KEY,
+    PIT_VALUATION_MART_TABLE,
+    canonicalize_financial_facts,
+)
 from finintel.transform.incremental import (
     TRANSFORM_STATE_FILENAME,
     MLTransformConfig,
@@ -1055,6 +1061,12 @@ def test_part5_eval_script_cli_and_publish_28feat(tmp_path: Path) -> None:
         / "walk_forward_exact.json"
     ).is_file()
 
+    # Fix Round 2: pit_valuation_mart is preserved in DuckLake snapshot & non-empty on read-back
+    pub_repo = ParquetRepository(data_root=publish_root, backend="ducklake")
+    pit_val_df = pub_repo.read_table(PIT_VALUATION_MART_TABLE)
+    assert pit_val_df.height > 0
+    assert pub_info["pit_valuation_mart_rows"] == pit_val_df.height
+
 
 # ---------------------------------------------------------------------------
 # Fix Round 1 Regression & Mutation-Killer Tests (F1-F8)
@@ -1559,6 +1571,161 @@ def test_f2_dbsp_incremental_score_artifact_swap_disclosure_and_eod_price_parity
         atol=1e-12,
     )
 
+    # Fix Round 2 (I1): Daily EOD market_prices update starting from V2-28 retrain bundle
+    # MUST preserve 100% of OUT_OF_SAMPLE_WALK_FORWARD rows while updating OUT_OF_SAMPLE_LIVE PDs
+    v2_wf_before = v2_bundle.ml_scores.filter(
+        pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD"
+    ).sort(list(ML_SCORES_KEY))
+    assert v2_wf_before.height > 0
+    eod_shock_px = market_prices.with_columns(
+        pl.when(
+            (pl.col("issuer_id") == "FPT") & (pl.col("trade_date") >= date(2025, 1, 1))
+        )
+        .then(pl.col("close_adj") * 0.25)
+        .otherwise(pl.col("close_adj"))
+        .alias("close_adj"),
+        pl.when(
+            (pl.col("issuer_id") == "FPT") & (pl.col("trade_date") >= date(2025, 1, 1))
+        )
+        .then(pl.col("close_raw") * 0.25)
+        .otherwise(pl.col("close_raw"))
+        .alias("close_raw"),
+        pl.when(
+            (pl.col("issuer_id") == "FPT") & (pl.col("trade_date") >= date(2025, 1, 1))
+        )
+        .then(pl.col("volume") * 0.10)
+        .otherwise(pl.col("volume"))
+        .alias("volume"),
+    )
+    inc_eod_wf = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_i1_eod_from_v2_retrain",
+        previous_ratios=v2_bundle.financial_ratios,
+        previous_benchmarks=v2_bundle.industry_benchmarks,
+        previous_red_flags=v2_bundle.accounting_red_flags,
+        previous_ml_scores=v2_bundle.ml_scores,
+        previous_model_card_meta=v2_bundle.model_card_meta,
+        previous_state=v2_bundle.next_transform_state,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=eod_shock_px,
+        leading_disclosure_events=leading_disclosures,
+    )
+    full_eod_ref = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_i1_full_eod_ref",
+        previous_state=None,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=eod_shock_px,
+        leading_disclosure_events=leading_disclosures,
+    )
+    assert inc_eod_wf.diff.full_rebuild is False
+    assert inc_eod_wf.diff.dirty_issuers == ()
+    v2_wf_after = inc_eod_wf.ml_scores.filter(
+        pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD"
+    ).sort(list(ML_SCORES_KEY))
+    assert v2_wf_after.height == v2_wf_before.height
+    assert np.allclose(
+        v2_wf_after["calibrated_distress_prob"].to_numpy(),
+        v2_wf_before["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    assert v2_wf_after["risk_tier"].to_list() == v2_wf_before["risk_tier"].to_list()
+    assert (
+        v2_wf_after["shap_top_drivers_json"].to_list()
+        == v2_wf_before["shap_top_drivers_json"].to_list()
+    )
+    assert (
+        v2_wf_after["active_regulatory_distress"].to_list()
+        == v2_wf_before["active_regulatory_distress"].to_list()
+    )
+    inc_eod_live = inc_eod_wf.ml_scores.filter(
+        (pl.col("model_role") == "OUT_OF_SAMPLE_LIVE")
+        & pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    full_eod_live = full_eod_ref.ml_scores.filter(
+        (pl.col("model_role") == "OUT_OF_SAMPLE_LIVE")
+        & pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    assert inc_eod_live.height > 0
+    assert inc_eod_live.height == full_eod_live.height
+    assert np.allclose(
+        inc_eod_live["calibrated_distress_prob"].to_numpy(),
+        full_eod_live["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # Fix Round 2 (I2): classical_screening_pending_model (run_id=None on all rows)
+    # -> deploying first Base-23 artifact MUST trigger scoring with non-null PDs > 0
+    base_model_dir = tmp_path / "base23_ml_models"
+    classical_only = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_i2_classical_pending",
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=base_model_dir,
+        ),
+        market_prices=market_prices,
+    )
+    assert classical_only.ml_run_manifest is not None
+    assert (
+        classical_only.ml_run_manifest["cadence_mode"]
+        == "classical_screening_pending_model"
+    )
+    assert classical_only.ml_scores.height > 0
+    assert classical_only.ml_scores["run_id"].drop_nulls().is_empty()
+    assert classical_only.ml_scores["calibrated_distress_prob"].drop_nulls().is_empty()
+    assert classical_only.next_transform_state.get("ml_artifact_sha256") is None
+    assert classical_only.next_transform_state.get("ml_trained_run_id") is None
+
+    write_ml_artifact_bundle(base_model_dir, base_bundle.ml_artifact_payload)
+    first_deploy = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_i2_first_base23_deploy",
+        previous_ratios=classical_only.financial_ratios,
+        previous_benchmarks=classical_only.industry_benchmarks,
+        previous_red_flags=classical_only.accounting_red_flags,
+        previous_ml_scores=classical_only.ml_scores,
+        previous_model_card_meta=classical_only.model_card_meta,
+        previous_state=classical_only.next_transform_state,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=base_model_dir,
+        ),
+        market_prices=market_prices,
+    )
+    assert first_deploy.diff.full_rebuild is False
+    assert first_deploy.diff.dirty_issuers == ()
+    assert first_deploy.ml_run_manifest is not None
+    assert set(first_deploy.ml_run_manifest["scored_issuers"]) == set(
+        first_deploy.clean_facts["issuer_id"].unique().to_list()
+    )
+    assert len(first_deploy.ml_run_manifest["scored_issuers"]) > 0
+    deployed_scored = first_deploy.ml_scores.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    )
+    assert deployed_scored.height > 0
+    assert set(deployed_scored["run_id"].unique().to_list()) == {"t61_c2_base23"}
+
 
 def test_f3_f7_legacy_pickle_hydration_calibrator_reset_sha_and_3way_cutoff(
     tmp_path: Path,
@@ -1662,6 +1829,29 @@ def test_f3_f7_legacy_pickle_hydration_calibrator_reset_sha_and_3way_cutoff(
     reloaded_legacy = load_ml_artifact_bundle(written_dir)
     assert reloaded_legacy is not None
     assert reloaded_legacy.prior_shift_calibration == "none"
+
+    # Fix Round 2 (M3d): Python 3.11+ default slot pickle format (None, dict_16)
+    legacy_16_dict = {
+        f.name: getattr(full_bundle, f.name)
+        for f in dataclasses.fields(full_bundle)[:16]
+    }
+    legacy_dict_bundle = object.__new__(PersistedMLArtifactBundle)
+    legacy_dict_bundle.__setstate__((None, legacy_16_dict))
+    assert legacy_dict_bundle.regulatory_events is None
+    assert legacy_dict_bundle.prior_shift_calibration == "none"
+    assert legacy_dict_bundle.leading_disclosure_events is None
+    assert "legacy_16slot_run" in repr(legacy_dict_bundle)
+    assert legacy_dict_bundle == legacy_bundle
+    replaced_dict = dataclasses.replace(
+        legacy_dict_bundle, trained_run_id="hydrated_dict_run"
+    )
+    assert replaced_dict.trained_run_id == "hydrated_dict_run"
+    written_dict_dir = write_ml_artifact_bundle(
+        tmp_path / "legacy_dict_out", legacy_dict_bundle
+    )
+    reloaded_dict_legacy = load_ml_artifact_bundle(written_dict_dir)
+    assert reloaded_dict_legacy is not None
+    assert reloaded_dict_legacy.prior_shift_calibration == "none"
 
     # Blind spot #3 (C3): Legacy TrainingResult pickle missing prior_shift_* fields
     legacy_tr_state = dict(m_raw.__dict__)
@@ -1840,6 +2030,60 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
     assert loaded_fb is not None
     assert loaded_fb.height > 0
 
+    # Fix Round 2 (I3 & M2): Shared source-path resolver used by main() & _run_publish_only_mode(),
+    # plus same_lde_path & same_reg_path self-overwrite guards
+    assert eval_mod._resolve_leading_disclosure_source_path(args_default, u_dir) is None
+    assert (
+        eval_mod._resolve_leading_disclosure_source_path(args_explicit, u_dir)
+        == explicit_path.resolve()
+    )
+    assert (
+        eval_mod._resolve_leading_disclosure_source_path(args_default, u_fallback)
+        == fb_path.resolve()
+    )
+    assert (
+        eval_mod._resolve_leading_disclosure_source_path(
+            args_default, tmp_path / "empty_universe"
+        )
+        is None
+    )
+    main_src = inspect.getsource(eval_mod.main)
+    assert "_resolve_leading_disclosure_source_path(" in main_src
+    assert "leading_disclosure_events_source_path=" in main_src
+    assert "regulatory_events_source_path=" in main_src
+
+    same_root = tmp_path / "same_path_publish"
+    same_reg_dest = same_root / "regulatory_ledger" / "regulatory_events.parquet"
+    same_lde_dest = (
+        same_root / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    )
+    same_reg_dest.parent.mkdir(parents=True, exist_ok=True)
+    regulatory.write_parquet(same_reg_dest)
+    leading_disclosures.write_parquet(same_lde_dest)
+    reg_bytes_before = same_reg_dest.read_bytes()
+    lde_bytes_before = same_lde_dest.read_bytes()
+    # Passing truncated subsets with src == dest MUST skip overwriting original files
+    eval_mod._materialize_extension_port_parquets(
+        publish_root=same_root,
+        regulatory_events=regulatory.head(1),
+        regulatory_events_source_path=same_reg_dest,
+        leading_disclosure_events=leading_disclosures.head(1),
+        leading_disclosure_events_source_path=same_lde_dest,
+    )
+    assert same_reg_dest.read_bytes() == reg_bytes_before
+    assert same_lde_dest.read_bytes() == lde_bytes_before
+    # Distinct publish_root writes both atomically
+    diff_root = tmp_path / "diff_path_publish"
+    reg_out, lde_out = eval_mod._materialize_extension_port_parquets(
+        publish_root=diff_root,
+        regulatory_events=regulatory.head(2),
+        regulatory_events_source_path=same_reg_dest,
+        leading_disclosure_events=leading_disclosures.head(3),
+        leading_disclosure_events_source_path=same_lde_dest,
+    )
+    assert reg_out.is_file() and pl.read_parquet(reg_out).height == 2
+    assert lde_out is not None and lde_out.is_file() and pl.read_parquet(lde_out).height == 3
+
     # 2. _run_publish_only_mode (--publish-only --skip-publish) writes full schema + metadata
     px_path = tmp_path / "market_prices.parquet"
     market_prices.write_parquet(px_path)
@@ -1929,6 +2173,15 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
         ),
         "psi_exact": {"mean_feature_psi": 0.05, "features_psi_gt_0_25": []},
         "psi_expanded": {"mean_feature_psi": 0.05, "features_psi_gt_0_25": []},
+        "train_vs_test_23feat_psi": {
+            "feature_count": 28,
+            "train_rows": 100,
+            "test_rows": 50,
+            "mean_psi": 0.05,
+            "max_psi": 0.12,
+            "features_above_0_10": ["merton_dtd"],
+            "features": {},
+        },
         "onset_by_year": [],
         "case_studies": [],
         "publish_info": {
@@ -1959,3 +2212,5 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
     md = eval_mod.render_report_markdown(synthetic_summary)
     assert "`V2_PARSIMONIOUS_MULTIMODAL_FEATURES` (`28`" in md
     assert "across `28` ML-05 features" in md
+    assert "## 14. 28-Feature Train-vs-Test PSI (`train_vs_test_23feat_psi`)" in md
+    assert "## 14. 23-Feature Train-vs-Test PSI" not in md
