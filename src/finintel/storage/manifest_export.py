@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 from datetime import date
 from pathlib import Path
 from typing import cast
@@ -24,9 +26,32 @@ from finintel.exceptions import ContractViolationError
 from finintel.normalization.mapper import FACT_SCHEMA
 from finintel.normalization.periods import compute_ttm
 from finintel.pipeline.state_store import StateStore
+from finintel.storage._duckdb_runtime import apply_duckdb_runtime_limits
 from finintel.storage.schemas import (
     FILINGS_MANIFEST_KEY,
     FILINGS_MANIFEST_SCHEMA,
+)
+
+_LARGE_PIT_FACTS_ROW_THRESHOLD = 100_000
+_LARGE_PIT_DEFAULT_THREADS = 2
+_PIT_BUCKET_TARGET_ROWS = 50_000
+_PIT_BUCKET_TARGET_MB = 8.0
+_PIT_MAX_BUCKETS = 64
+_PIT_ROW_INDEX_COL = "__finintel_pit_row_idx"
+_PIT_BUCKET_COL = "__finintel_pit_bucket"
+_PIT_PARTITION_COLUMNS: tuple[str, ...] = (
+    "issuer_id",
+    "statement_scope",
+    "period_type",
+    "fiscal_year_start_date",
+    "period_end_date",
+    "metric_id",
+    "taxonomy_version",
+)
+_PIT_ORDER_COLUMNS: tuple[str, ...] = (
+    "effective_available_at",
+    "revision_no",
+    "filing_id",
 )
 
 
@@ -116,6 +141,64 @@ def build_pit_facts_sql(
     """
 
 
+def _build_pit_narrow_partitions(
+    facts: pl.DataFrame,
+    *,
+    require_exact_filing_date: bool,
+    has_provider: bool,
+    has_value: bool,
+) -> list[pl.DataFrame] | None:
+    """Project only PIT key/order columns and hash-bucket by the full PIT partition key.
+
+    Both ``per_provider`` and ``ranked`` windows in ``build_pit_facts_sql`` partition by
+    ``_PIT_PARTITION_COLUMNS``, so bucketing by a hash of those exact columns preserves
+    100% mathematical parity while bounding per-bucket DuckDB window memory.
+    """
+    required_cols: list[str] = [*_PIT_PARTITION_COLUMNS, *_PIT_ORDER_COLUMNS]
+    if require_exact_filing_date:
+        required_cols.extend(("published_at", "published_at_basis"))
+    if has_provider:
+        required_cols.append("source_provider")
+    if any(col not in facts.columns for col in required_cols):
+        return None
+
+    select_exprs: list[pl.Expr] = [
+        pl.int_range(pl.len(), dtype=pl.UInt32).alias(_PIT_ROW_INDEX_COL),
+        *(pl.col(col) for col in required_cols),
+    ]
+    if has_value:
+        # build_pit_facts_sql only inspects `(value IS NULL) ASC`; a nullable Boolean
+        # preserves SQL NULL vs non-NULL (including NaN) semantics at 1/64th the width.
+        select_exprs.append(
+            pl.when(pl.col("value").is_null())
+            .then(pl.lit(None, dtype=pl.Boolean))
+            .otherwise(pl.lit(True))
+            .alias("value")
+        )
+
+    narrow = facts.select(select_exprs)
+    buckets_by_rows = (
+        facts.height + _PIT_BUCKET_TARGET_ROWS - 1
+    ) // _PIT_BUCKET_TARGET_ROWS
+    buckets_by_bytes = int(narrow.estimated_size("mb") // _PIT_BUCKET_TARGET_MB) + 1
+    n_buckets = min(_PIT_MAX_BUCKETS, max(1, buckets_by_rows, buckets_by_bytes))
+    if n_buckets <= 1:
+        return [narrow]
+
+    hash_exprs = [
+        pl.lit(0, dtype=pl.UInt8).alias(col)
+        if narrow.schema[col] == pl.Null
+        else pl.col(col)
+        for col in _PIT_PARTITION_COLUMNS
+    ]
+    bucketed = narrow.with_columns(
+        (pl.struct(hash_exprs).hash() % n_buckets).alias(_PIT_BUCKET_COL)
+    )
+    return bucketed.partition_by(
+        _PIT_BUCKET_COL, maintain_order=False, include_key=False
+    )
+
+
 def _resolve_pit_latest_facts(
     facts: pl.DataFrame,
     *,
@@ -130,21 +213,61 @@ def _resolve_pit_latest_facts(
     if facts.is_empty():
         return facts
 
+    has_provider = "source_provider" in facts.columns
+    has_value = "value" in facts.columns
     query = build_pit_facts_sql(
         "_in_memory_facts",
         require_exact_filing_date=require_exact_filing_date,
-        has_provider="source_provider" in facts.columns,
-        has_value="value" in facts.columns,
+        has_provider=has_provider,
+        has_value=has_value,
     )
-    try:
-        with duckdb.connect(":memory:") as connection:
-            connection.register("_in_memory_facts", facts)
-            arrow = connection.execute(query, [as_of]).fetch_arrow_table()
-    except duckdb.Error as exc:
-        raise ContractViolationError(
-            "Unable to resolve point-in-time latest facts in memory."
-        ) from exc
-    return cast(pl.DataFrame, pl.from_arrow(arrow))
+    narrow_partitions = _build_pit_narrow_partitions(
+        facts,
+        require_exact_filing_date=require_exact_filing_date,
+        has_provider=has_provider,
+        has_value=has_value,
+    )
+    with tempfile.TemporaryDirectory(prefix="finintel_pit_duckdb_") as spill_dir:
+        escaped_tmp = Path(spill_dir).resolve().as_posix().replace("'", "''")
+        try:
+            with duckdb.connect(":memory:") as connection:
+                connection.execute(f"SET temp_directory = '{escaped_tmp}';")
+                connection.execute("SET preserve_insertion_order = false;")
+                if (
+                    facts.height > _LARGE_PIT_FACTS_ROW_THRESHOLD
+                    and not os.getenv("FININTEL_DUCKDB_THREADS", "").strip()
+                ):
+                    connection.execute(f"SET threads = {_LARGE_PIT_DEFAULT_THREADS};")
+                apply_duckdb_runtime_limits(connection)
+                if narrow_partitions is not None:
+                    idx_query = (
+                        f"SELECT {_PIT_ROW_INDEX_COL} FROM ({query}) AS _pit_winners"
+                    )
+                    idx_parts: list[pl.Series] = []
+                    for part in narrow_partitions:
+                        connection.register("_in_memory_facts", part)
+                        try:
+                            arrow = connection.execute(
+                                idx_query, [as_of]
+                            ).fetch_arrow_table()
+                        finally:
+                            connection.unregister("_in_memory_facts")
+                        if arrow.num_rows > 0:
+                            idx_frame = cast(pl.DataFrame, pl.from_arrow(arrow))
+                            idx_parts.append(idx_frame[_PIT_ROW_INDEX_COL])
+                    if not idx_parts:
+                        return facts.head(0)
+                    winning_idx = (
+                        idx_parts[0] if len(idx_parts) == 1 else pl.concat(idx_parts)
+                    )
+                    return facts[winning_idx]
+                connection.register("_in_memory_facts", facts)
+                arrow = connection.execute(query, [as_of]).fetch_arrow_table()
+                return cast(pl.DataFrame, pl.from_arrow(arrow))
+        except duckdb.Error as exc:
+            raise ContractViolationError(
+                "Unable to resolve point-in-time latest facts in memory."
+            ) from exc
 
 
 def build_latest_facts_table(
