@@ -16,8 +16,10 @@ and leading disclosure receipts (no synthetic distress histories, no mocks):
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import pickle
+import shutil
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -54,6 +56,7 @@ from finintel.ml.supervised.temporal_split import (
     attach_multimodal_features_for_serving,
     attach_pit_sector_z_features,
     build_pit_ml_splits,
+    resolve_multimodal_inputs_for_features,
 )
 from finintel.ml.supervised.train import (
     BASE_FEATURES,
@@ -62,6 +65,7 @@ from finintel.ml.supervised.train import (
     SECTOR_ADJUSTED_FEATURES,
     V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
     MarginPlattCalibrator,
+    TrainingResult,
     adjust_prior_shift_probabilities,
     compute_calibration_ece,
     evaluate_distress_models,
@@ -71,7 +75,12 @@ from finintel.ml.supervised.train import (
     train_distress_model,
     validate_prior_shift_calibration,
 )
-from finintel.ml.tables import build_ml_artifacts
+from finintel.ml.tables import (
+    _compute_training_artifact_sha256,
+    build_ml_artifacts,
+    build_model_card_payload,
+    score_and_explain_with_pit_roles,
+)
 from finintel.orchestration.assets import (
     PublishMartsConfig,
     _load_optional_leading_disclosure_events_from_data_root,
@@ -1035,3 +1044,918 @@ def test_part5_eval_script_cli_and_publish_28feat(tmp_path: Path) -> None:
     assert reloaded_bundle is not None
     assert reloaded_bundle.feature_set == "v2_parsimonious_multimodal"
     assert reloaded_bundle.prior_shift_calibration == "prior_adjusted_recent8q"
+    assert (
+        publish_root / "metadata" / "ml_runs" / "t61_pub_28feat_001" / "model_card.json"
+    ).is_file()
+    assert (
+        publish_root
+        / "metadata"
+        / "ml_runs"
+        / "t61_pub_28feat_001"
+        / "walk_forward_exact.json"
+    ).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Fix Round 1 Regression & Mutation-Killer Tests (F1-F8)
+# ---------------------------------------------------------------------------
+
+
+def test_f1_base23_invariance_with_market_prices_and_upfront_fail_closed_guards() -> (
+    None
+):
+    """F1: Base-23 stays bit-for-bit invariant when market_prices is passed; missing multimodal inputs fail closed upfront."""
+    facts, issuers, regulatory, market_prices, leading_disclosures = (
+        _load_real_multimodal_fixture()
+    )
+
+    # 1. Unified gating helper returns None for unrequested groups and fails closed on missing inputs
+    mp_gated, lde_gated, need_for = resolve_multimodal_inputs_for_features(
+        SECTOR_ADJUSTED_FEATURES,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+    assert mp_gated is None
+    assert lde_gated is None
+    assert need_for is False
+
+    mp_base, lde_base, need_for_base = resolve_multimodal_inputs_for_features(
+        BASE_FEATURES,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+    assert mp_base is None
+    assert lde_base is None
+    assert need_for_base is False
+
+    mp_v2, lde_v2, need_for_v2 = resolve_multimodal_inputs_for_features(
+        V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+    assert mp_v2 is market_prices
+    assert lde_v2 is leading_disclosures
+    assert need_for_v2 is True
+
+    with pytest.raises(ContractViolationError):
+        resolve_multimodal_inputs_for_features(
+            V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            market_prices=None,
+            leading_disclosure_events=leading_disclosures,
+        )
+    with pytest.raises(ContractViolationError):
+        resolve_multimodal_inputs_for_features(
+            V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            market_prices=market_prices,
+            leading_disclosure_events=None,
+        )
+
+    # 2. C1: Base-23 build_ml_artifacts with market_prices matches market_prices=None bit-for-bit
+    art_no_px = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        prior_shift_calibration="none",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory,
+        market_prices=None,
+        leading_disclosure_events=None,
+        min_unique_positive_issuers=2,
+        include_model_card=False,
+    )
+    art_with_px = build_ml_artifacts(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        validation_start=None,
+        test_start=date(2025, 1, 1),
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        prior_shift_calibration="none",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+        min_unique_positive_issuers=2,
+        include_model_card=False,
+    )
+    assert art_with_px.evaluation_report["platt_slope"] == pytest.approx(
+        art_no_px.evaluation_report["platt_slope"], abs=1e-12
+    )
+    assert art_with_px.evaluation_report["platt_intercept"] == pytest.approx(
+        art_no_px.evaluation_report["platt_intercept"], abs=1e-12
+    )
+    assert art_with_px.evaluation_report["risk_tier_cutoffs"] == (
+        art_no_px.evaluation_report["risk_tier_cutoffs"]
+    )
+    s_no_px = art_no_px.scores_table.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    s_with_px = art_with_px.scores_table.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    assert s_with_px.height == s_no_px.height
+    assert np.allclose(
+        s_with_px["calibrated_distress_prob"].to_numpy(),
+        s_no_px["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # 3. I1/I4 (Ruling R14): Upfront fail-closed guards across WF(strict_years=False),
+    #    build_ml_artifacts, score_and_explain_with_pit_roles, and build_model_card_payload
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=_AS_OF,
+            test_years=(2024, 2025),
+            features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            require_exact_filing=True,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=False,
+            market_prices=None,
+            leading_disclosure_events=leading_disclosures,
+        )
+    with pytest.raises(ContractViolationError):
+        run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=_AS_OF,
+            test_years=(2024, 2025),
+            features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            require_exact_filing=True,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory,
+            min_unique_positive_issuers=2,
+            n_bootstrap=10,
+            strict_years=False,
+            market_prices=market_prices,
+            leading_disclosure_events=None,
+        )
+    with pytest.raises(ContractViolationError):
+        build_ml_artifacts(
+            facts,
+            issuers,
+            as_of=_AS_OF,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            approved_target=True,
+            require_exact_filing=True,
+            feature_set="v2_parsimonious_multimodal",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory,
+            market_prices=None,
+            leading_disclosure_events=leading_disclosures,
+            min_unique_positive_issuers=2,
+            include_model_card=False,
+        )
+
+    splits_v2 = _load_real_multimodal_splits(date(2024, 1, 1))
+    trained_v2 = train_distress_model(
+        splits_v2["train"],
+        None,
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        min_unique_positive_issuers=2,
+    )
+    periods = prepare_periods(facts, issuers, as_of=_AS_OF, include_ml_inputs=True)
+    ratios = calculate_ratios(periods)
+    classical = add_classical_scores(ratios)
+    eligible = attach_pit_sector_z_features(
+        classical.filter(
+            (pl.col("statement_scope") == "CONSOLIDATED")
+            & (pl.col("period_type") == "QUARTER")
+        ),
+        mode="PIT_REGIME_SYMMETRIC",
+    )
+    eligible_v2 = attach_multimodal_features_for_serving(
+        eligible,
+        facts=facts,
+        as_of=_AS_OF,
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+    with pytest.raises(ContractViolationError):
+        score_and_explain_with_pit_roles(
+            training=trained_v2,
+            eligible=eligible_v2,
+            facts=facts,
+            issuers=issuers,
+            classical_as_of=classical,
+            peer_medians=pl.DataFrame(),
+            as_of=_AS_OF,
+            test_start=date(2025, 1, 1),
+            selected_features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+            require_exact_filing=True,
+            regulatory_events=regulatory,
+            min_unique_positive_issuers=2,
+            market_prices=market_prices,
+            leading_disclosure_events=None,
+        )
+    with pytest.raises(ContractViolationError):
+        build_model_card_payload(
+            training=trained_v2,
+            evaluation_report=art_no_px.evaluation_report,
+            facts=facts,
+            issuers=issuers,
+            eligible_scored_quarters=eligible_v2,
+            scores_table=art_no_px.scores_table,
+            as_of=_AS_OF,
+            run_id="t61_fail_closed_mc",
+            feature_set="v2_parsimonious_multimodal",
+            selected_features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+            statement_scope="CONSOLIDATED",
+            taxonomy_version="VAS_TT200_2014",
+            target_mode="REGULATORY_DISTRESS",
+            peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+            require_exact_filing=True,
+            reference_frame=splits_v2["test"],
+            regulatory_events=regulatory,
+            market_prices=None,
+            leading_disclosure_events=leading_disclosures,
+        )
+
+    # 4. B-M2: Post-merton_dtd AND post-dtd_flag order guard in attach_multimodal_features_for_serving
+    for sentinel_col in ("merton_dtd", "equity_volatility_1y", "naive_edf", "dtd_flag"):
+        poisoned = eligible.with_columns(
+            pl.lit(1.0 if sentinel_col != "dtd_flag" else "OK").alias(sentinel_col)
+        )
+        with pytest.raises(ContractViolationError, match="canonical order"):
+            attach_multimodal_features_for_serving(
+                poisoned,
+                facts=facts,
+                as_of=_AS_OF,
+                features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+                market_prices=market_prices,
+                leading_disclosure_events=leading_disclosures,
+            )
+
+
+def test_f2_dbsp_incremental_score_artifact_swap_disclosure_and_eod_price_parity(
+    tmp_path: Path,
+) -> None:
+    """F2 (C2): incremental_score stays DBSP-identical under artifact promotion, new disclosures, and EOD price edits."""
+    facts, issuers, regulatory, market_prices, leading_disclosures = (
+        _load_real_multimodal_fixture()
+    )
+    model_dir = tmp_path / "ml_models"
+
+    # Step A: Retrain Base-23 (sector_adjusted, prior_shift=none)
+    base_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_base23",
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            test_start=date(2025, 1, 1),
+            feature_set="sector_adjusted",
+            prior_shift_calibration="none",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory,
+            min_unique_positive_issuers=2,
+        ),
+        market_prices=market_prices,
+    )
+    assert base_bundle.ml_artifact_payload is not None
+    assert base_bundle.next_transform_state.get("ml_artifact_sha256") == (
+        base_bundle.ml_artifact_payload.artifact_sha256
+    )
+    assert base_bundle.next_transform_state.get("ml_trained_run_id") == "t61_c2_base23"
+
+    # Step B: Promote model_artifact_dir to V2-28 (same MODEL_VERSION, different artifact_sha256/run_id)
+    v2_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_v2_28",
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            test_start=date(2025, 1, 1),
+            feature_set="v2_parsimonious_multimodal",
+            prior_shift_calibration="prior_adjusted_recent8q",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory,
+            leading_disclosure_events=leading_disclosures,
+            min_unique_positive_issuers=2,
+        ),
+        market_prices=market_prices,
+    )
+    assert v2_bundle.ml_artifact_payload is not None
+    write_ml_artifact_bundle(model_dir, v2_bundle.ml_artifact_payload)
+
+    # Full V2-28 bundle reference score (no previous_state)
+    full_v2_ref = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_full_v2_ref",
+        previous_state=None,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+
+    # C2.1: incremental_score starting from Base-23 state with unchanged facts (dirty_issuers == ())
+    # MUST NOT rebuild Layer 4A, MUST rescore full ML universe with promoted V2-28 bundle,
+    # and MUST NOT retain old Base-23 OUT_OF_SAMPLE_WALK_FORWARD rows!
+    promoted_inc = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_inc_after_promo",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=base_bundle.ml_scores,
+        previous_model_card_meta=base_bundle.model_card_meta,
+        previous_state=base_bundle.next_transform_state,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+    )
+    assert promoted_inc.diff.full_rebuild is False
+    assert promoted_inc.diff.dirty_issuers == ()
+    promo_scored = promoted_inc.ml_scores.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    ref_scored = full_v2_ref.ml_scores.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    assert promo_scored.height == ref_scored.height
+    assert set(promo_scored["run_id"].unique().to_list()) == {"t61_c2_v2_28"}
+    assert np.allclose(
+        promo_scored["calibrated_distress_prob"].to_numpy(),
+        ref_scored["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    assert np.allclose(
+        promo_scored["market_base_rate"].to_numpy(),
+        ref_scored["market_base_rate"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # C2.2: New leading_disclosure_events for 1 issuer ("FPT") with unchanged facts/prices
+    new_lde_row = leading_disclosures.head(1).with_columns(
+        pl.lit("FPT", dtype=pl.String).alias("issuer_id"),
+        pl.lit("FPT", dtype=pl.String).alias("ticker"),
+        pl.lit(date(2025, 2, 15), dtype=pl.Date).alias("event_date"),
+        pl.lit("https://iq.vietcap.com.vn/news/t61-test-ext", dtype=pl.String).alias(
+            "source_url"
+        ),
+        pl.lit("a" * 64, dtype=pl.String).alias("payload_sha256"),
+        pl.lit("Gia han nop BCTC kiem toan", dtype=pl.String).alias("raw_headline"),
+    )
+    updated_lde = pl.concat([leading_disclosures, new_lde_row], how="vertical")
+    inc_lde = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_inc_lde",
+        previous_ratios=promoted_inc.financial_ratios,
+        previous_benchmarks=promoted_inc.industry_benchmarks,
+        previous_red_flags=promoted_inc.accounting_red_flags,
+        previous_ml_scores=promoted_inc.ml_scores,
+        previous_model_card_meta=promoted_inc.model_card_meta,
+        previous_state=promoted_inc.next_transform_state,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=market_prices,
+        leading_disclosure_events=updated_lde,
+    )
+    full_lde = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_full_lde",
+        previous_state=None,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=market_prices,
+        leading_disclosure_events=updated_lde,
+    )
+    assert inc_lde.diff.full_rebuild is False
+    assert inc_lde.diff.dirty_issuers == ()
+    assert inc_lde.ml_run_manifest is not None
+    assert inc_lde.ml_run_manifest["scored_issuers"] == ["FPT"]
+    inc_lde_fpt = inc_lde.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT")
+        & pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    full_lde_fpt = full_lde.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT")
+        & pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    assert np.allclose(
+        inc_lde_fpt["calibrated_distress_prob"].to_numpy(),
+        full_lde_fpt["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+    # C2.3: Updated EOD close_adj/volume (shares_outstanding_market & facts UNCHANGED)
+    updated_px = market_prices.with_columns(
+        pl.when(
+            (pl.col("issuer_id") == "FPT") & (pl.col("trade_date") >= date(2025, 1, 1))
+        )
+        .then(pl.col("close_adj") * 0.70)
+        .otherwise(pl.col("close_adj"))
+        .alias("close_adj"),
+        pl.when(
+            (pl.col("issuer_id") == "FPT") & (pl.col("trade_date") >= date(2025, 1, 1))
+        )
+        .then(pl.col("volume") * 0.50)
+        .otherwise(pl.col("volume"))
+        .alias("volume"),
+    )
+    inc_px = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_inc_px",
+        previous_ratios=inc_lde.financial_ratios,
+        previous_benchmarks=inc_lde.industry_benchmarks,
+        previous_red_flags=inc_lde.accounting_red_flags,
+        previous_ml_scores=inc_lde.ml_scores,
+        previous_model_card_meta=inc_lde.model_card_meta,
+        previous_state=inc_lde.next_transform_state,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=updated_px,
+        leading_disclosure_events=updated_lde,
+    )
+    full_px = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=_AS_OF,
+        run_id="t61_c2_full_px",
+        previous_state=None,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+        ),
+        market_prices=updated_px,
+        leading_disclosure_events=updated_lde,
+    )
+    assert inc_px.diff.full_rebuild is False
+    assert inc_px.diff.dirty_issuers == ()
+    inc_px_all = inc_px.ml_scores.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    full_px_all = full_px.ml_scores.filter(
+        pl.col("calibrated_distress_prob").is_not_null()
+    ).sort(list(ML_SCORES_KEY))
+    assert inc_px_all.height == full_px_all.height
+    assert np.allclose(
+        inc_px_all["calibrated_distress_prob"].to_numpy(),
+        full_px_all["calibrated_distress_prob"].to_numpy(),
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+
+def test_f3_f7_legacy_pickle_hydration_calibrator_reset_sha_and_3way_cutoff(
+    tmp_path: Path,
+) -> None:
+    """F3/F7: Legacy 16-slot PersistedMLArtifactBundle & TrainingResult pickles hydrate cleanly; atomic set_prior_shift; SHA separation; 3-way & auto-cutoff parity."""
+    test_start = date(2024, 1, 1)
+    splits = _load_real_multimodal_splits(test_start)
+    m_raw = train_distress_model(
+        splits["train"],
+        None,
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        min_unique_positive_issuers=2,
+        prior_shift_calibration="none",
+    )
+    m_shifted = train_distress_model(
+        splits["train"],
+        None,
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        min_unique_positive_issuers=2,
+        prior_shift_calibration="prior_adjusted_recent8q",
+        calibration_cutoff=test_start,
+    )
+    m_auto = train_distress_model(
+        splits["train"],
+        None,
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        min_unique_positive_issuers=2,
+        prior_shift_calibration="prior_adjusted_recent8q",
+        calibration_cutoff=None,
+    )
+
+    # Blind spot #5: shifted vs unshifted artifact SHA-256 MUST differ
+    assert _compute_training_artifact_sha256(m_raw) != _compute_training_artifact_sha256(
+        m_shifted
+    )
+
+    # Blind spot #8: calibration_cutoff=None auto-derives exact same recent-8Q window & prior as test_start
+    assert m_auto.prior_shift_recent_8q_window["quarters_count"] == (
+        m_shifted.prior_shift_recent_8q_window["quarters_count"]
+    )
+    assert m_auto.prior_shift_recent_8q_window["positive_count"] == (
+        m_shifted.prior_shift_recent_8q_window["positive_count"]
+    )
+    assert m_auto.prior_shift_target_prior == pytest.approx(
+        m_shifted.prior_shift_target_prior, abs=1e-12
+    )
+
+    # Blind spot #4 & F7 (A-M1): atomic set_prior_shift + fit_margins reset
+    cal = MarginPlattCalibrator(None).fit_margins(
+        np.array([-2.0, -1.0, -0.5, 0.5, 1.0, 2.0], dtype=np.float64),
+        np.array([0, 0, 0, 1, 1, 1], dtype=np.int8),
+    )
+    cal.set_prior_shift(0.05, 0.08)
+    with pytest.raises(ContractViolationError):
+        cal.set_prior_shift(0.06, 1.5)
+    assert cal.prior_shift_source_prior == pytest.approx(0.05)
+    assert cal.prior_shift_target_prior == pytest.approx(0.08)
+    cal.fit_margins(
+        np.array([-2.0, -1.0, -0.5, 0.5, 1.0, 2.0], dtype=np.float64),
+        np.array([0, 0, 0, 1, 1, 1], dtype=np.int8),
+    )
+    assert cal.prior_shift_source_prior is None
+    assert cal.prior_shift_target_prior is None
+
+    # Blind spot #3 (C3): Legacy 16-slot PersistedMLArtifactBundle unpickling
+    from finintel.ml.unsupervised import FinancialArchetypes
+
+    archetypes = FinancialArchetypes().fit(splits["train"])
+    full_bundle = PersistedMLArtifactBundle(
+        model_version=MODEL_VERSION,
+        feature_set="sector_adjusted",
+        statement_scope="CONSOLIDATED",
+        taxonomy_version="VAS_TT200_2014",
+        scored_taxonomies=("VAS_TT200_2014", "VAS_TT99_2025"),
+        target_mode="REGULATORY_DISTRESS",
+        require_exact_filing=True,
+        peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+        trained_as_of=_AS_OF.isoformat(),
+        trained_run_id="legacy_16slot_run",
+        archetypes=archetypes,
+        training=m_raw,
+        evaluation_report={},
+        run_manifest={"test_start": "2024-01-01"},
+        model_card=None,
+        artifact_sha256=_compute_training_artifact_sha256(m_raw),
+    )
+    full_state = full_bundle.__getstate__()
+    assert isinstance(full_state, tuple)
+    assert len(full_state) == 19
+    legacy_16_state = full_state[:16]
+    legacy_bundle = object.__new__(PersistedMLArtifactBundle)
+    legacy_bundle.__setstate__(legacy_16_state)
+    assert legacy_bundle.regulatory_events is None
+    assert legacy_bundle.prior_shift_calibration == "none"
+    assert legacy_bundle.leading_disclosure_events is None
+    assert "legacy_16slot_run" in repr(legacy_bundle)
+    assert legacy_bundle == legacy_bundle
+    replaced = dataclasses.replace(legacy_bundle, trained_run_id="hydrated_run")
+    assert replaced.trained_run_id == "hydrated_run"
+    written_dir = write_ml_artifact_bundle(tmp_path / "legacy_out", legacy_bundle)
+    reloaded_legacy = load_ml_artifact_bundle(written_dir)
+    assert reloaded_legacy is not None
+    assert reloaded_legacy.prior_shift_calibration == "none"
+
+    # Blind spot #3 (C3): Legacy TrainingResult pickle missing prior_shift_* fields
+    legacy_tr_state = dict(m_raw.__dict__)
+    for dropped_key in (
+        "calibration_prevalence",
+        "prior_shift_calibration",
+        "prior_shift_applied",
+        "prior_shift_target_prior",
+        "prior_shift_recent_8q_window",
+    ):
+        legacy_tr_state.pop(dropped_key, None)
+    legacy_tr = object.__new__(TrainingResult)
+    legacy_tr.__setstate__(legacy_tr_state)
+    assert legacy_tr.prior_shift_calibration == "none"
+    assert legacy_tr.prior_shift_applied is False
+    assert legacy_tr.prior_shift_target_prior is None
+    assert legacy_tr.prior_shift_recent_8q_window == {}
+    assert "TrainingResult" in repr(legacy_tr)
+    assert dataclasses.replace(legacy_tr, best_n_estimators=77).best_n_estimators == 77
+
+    # Blind spot #7: 3-way holdout forwards prior_shift_calibration & calibration_cutoff
+    facts, issuers, regulatory, market_prices, leading_disclosures = (
+        _load_real_multimodal_fixture()
+    )
+    splits_3way = build_pit_ml_splits(
+        facts,
+        issuers,
+        validation_start=date(2022, 1, 1),
+        test_start=date(2024, 1, 1),
+        as_of=_AS_OF,
+        require_exact_filing=True,
+        statement_scope="CONSOLIDATED",
+        taxonomy_version="VAS_TT200_2014",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosures,
+        include_forensic_proxies=True,
+    )
+    assert not splits_3way["validation"].is_empty()
+    m_3way = train_distress_model(
+        splits_3way["train"],
+        splits_3way["validation"],
+        features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        min_unique_positive_issuers=2,
+        prior_shift_calibration="prior_adjusted_recent8q",
+        calibration_cutoff=date(2022, 1, 1),
+    )
+    assert m_3way.prior_shift_calibration == "prior_adjusted_recent8q"
+    assert m_3way.prior_shift_applied is True
+    assert m_3way.prior_shift_target_prior is not None
+
+
+def test_f5_disabled_ml_survives_corrupt_optional_leading_disclosure_parquet(
+    tmp_path: Path,
+) -> None:
+    """F5 (I2): Disabled ML & non-disclosure retrain skip optional leading_disclosure_events_685.parquet."""
+    from finintel.pipeline.runner import RunRequest, Stage, StepContext
+
+    facts, issuers, _, _, _ = _load_real_multimodal_fixture()
+    data_root = tmp_path / "data"
+    curated = data_root / "curated"
+    reg_dir = data_root / "regulatory_ledger"
+    facts_run_dir = curated / "financial_facts" / "run_001"
+    facts_run_dir.mkdir(parents=True, exist_ok=True)
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    facts.write_parquet(facts_run_dir / "financial_facts.parquet")
+    facts.write_parquet(curated / "financial_facts.parquet")
+    issuers.write_parquet(curated / "issuers.parquet")
+
+    # Plant a corrupt optional leading_disclosure_events_685.parquet
+    (reg_dir / "leading_disclosure_events_685.parquet").write_bytes(
+        b"CORRUPT_PARQUET_BYTES"
+    )
+
+    paths = FinIntelPathsResource(
+        project_root=str(tmp_path),
+        data_root=str(data_root),
+        config_dir=str(tmp_path / "config"),
+    )
+    cfg_disabled = _resolve_ml_config(
+        PublishMartsConfig(ml_enabled=False, ml_mode="disabled"),
+        paths=paths,
+    )
+    assert cfg_disabled.mode == "disabled"
+    assert cfg_disabled.leading_disclosure_events is None
+
+    cfg_base_retrain = _resolve_ml_config(
+        PublishMartsConfig(
+            ml_enabled=True,
+            ml_mode="retrain",
+            ml_approved_target=True,
+            ml_test_start="2025-01-01",
+            ml_feature_set="sector_adjusted",
+            target_mode="FUNDAMENTAL_DISTRESS",
+        ),
+        paths=paths,
+    )
+    assert cfg_base_retrain.leading_disclosure_events is None
+
+    # CLI AnalyticsHandler with ML disabled completes Layer 4A without crashing
+    state = StateStore(data_root=data_root)
+    state.initialize()
+    handler = AnalyticsHandler(
+        state=state,
+        config_dir=tmp_path / "config",
+        settings={"as_of": _AS_OF.isoformat()},
+    )
+    ctx = StepContext(
+        run_id="run_001",
+        stage=Stage.ANALYTICS,
+        request=RunRequest(source="file"),
+        tickers=(),
+        active_snapshot_id=None,
+    )
+    outcome = handler(ctx)
+    assert outcome is not None
+    assert (curated / "analytics" / "run_001" / "financial_ratios.parquet").is_file()
+
+
+def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
+    tmp_path: Path,
+) -> None:
+    """F6 (I3/A-M3/B-M1): Canonical raw_regulatory priority, --publish-only schema parity, and dynamic feature count strings."""
+    import scripts.run_ml_eval_685 as eval_mod
+    from tests.real_financial import SOURCE
+
+    facts, issuers, regulatory, market_prices, leading_disclosures = (
+        _load_real_multimodal_fixture()
+    )
+
+    # 1. Source priority: raw_regulatory beats poisoned regulatory_ledger cache; explicit CLI path beats raw_regulatory
+    u_dir = tmp_path / "universe"
+    raw_vci = u_dir / "raw_regulatory" / "vietcap_iq"
+    raw_vci.mkdir(parents=True, exist_ok=True)
+    src_vci = SOURCE / "raw_regulatory" / "vietcap_iq"
+    copied = 0
+    for tkr in _FIXTURE_TICKERS:
+        for fp in sorted(src_vci.glob(f"{tkr}*.json"))[:2]:
+            shutil.copy2(fp, raw_vci / fp.name)
+            copied += 1
+    assert copied > 0
+
+    poisoned_cache = u_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    poisoned_cache.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA).write_parquet(poisoned_cache)
+
+    args_default = eval_mod._parse_args([])
+    loaded_from_raw, _ = eval_mod._load_leading_disclosure_events_for_eval(
+        args_default, u_dir, issuers, as_of=_AS_OF
+    )
+    assert loaded_from_raw is not None
+    assert loaded_from_raw.height > 0
+
+    explicit_path = tmp_path / "explicit_lde.parquet"
+    leading_disclosures.head(5).write_parquet(explicit_path)
+    args_explicit = eval_mod._parse_args(
+        ["--leading-disclosure-events-path", str(explicit_path)]
+    )
+    loaded_explicit, _ = eval_mod._load_leading_disclosure_events_for_eval(
+        args_explicit, u_dir, issuers, as_of=_AS_OF
+    )
+    assert loaded_explicit is not None
+    assert loaded_explicit.height <= 5
+
+    # Fallback when raw_regulatory does not exist
+    u_fallback = tmp_path / "universe_fallback"
+    fb_path = (
+        u_fallback / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    )
+    fb_path.parent.mkdir(parents=True, exist_ok=True)
+    leading_disclosures.head(7).write_parquet(fb_path)
+    loaded_fb, _ = eval_mod._load_leading_disclosure_events_for_eval(
+        args_default, u_fallback, issuers, as_of=_AS_OF
+    )
+    assert loaded_fb is not None
+    assert loaded_fb.height > 0
+
+    # 2. _run_publish_only_mode (--publish-only --skip-publish) writes full schema + metadata
+    px_path = tmp_path / "market_prices.parquet"
+    market_prices.write_parquet(px_path)
+    lde_path = tmp_path / "lde.parquet"
+    leading_disclosures.write_parquet(lde_path)
+    ml_runs_dir = tmp_path / "ml_runs_po_skip"
+    args_po_skip = eval_mod._parse_args(
+        [
+            "--serving-feature-set",
+            "v2_parsimonious_multimodal",
+            "--prior-shift-calibration",
+            "prior_adjusted_recent8q",
+            "--leading-disclosure-events-path",
+            str(lde_path),
+            "--n-bootstrap",
+            "20",
+            "--publish-only",
+            "--skip-publish",
+        ]
+    )
+    rc = eval_mod._run_publish_only_mode(
+        args=args_po_skip,
+        facts=facts,
+        issuers=issuers,
+        reg_events=regulatory,
+        universe_dir=u_dir,
+        publish_root=tmp_path / "unused_publish",
+        px_path=px_path,
+        as_of=_AS_OF,
+        run_id="t61_po_skip_001",
+        ml_runs_dir=ml_runs_dir,
+        serving_feature_set="v2_parsimonious_multimodal",
+        selected_serving_features=V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+        prior_shift_calibration="prior_adjusted_recent8q",
+    )
+    assert rc == 0
+    summary_po = json.loads(
+        (ml_runs_dir / "eval_summary_685.json").read_text(encoding="utf-8")
+    )
+    eval_rep_po = json.loads(
+        (ml_runs_dir / "evaluation_report.json").read_text(encoding="utf-8")
+    )
+    assert (ml_runs_dir / "model_card.json").is_file()
+    assert (ml_runs_dir / "walk_forward_exact.json").is_file()
+    assert eval_rep_po["feature_set"] == "v2_parsimonious_multimodal"
+    assert eval_rep_po["feature_count"] == 28
+    assert eval_rep_po["prior_shift_calibration"] == "prior_adjusted_recent8q"
+    assert "risk_tier_cutoffs" in eval_rep_po
+    assert "f2_thresholds" in eval_rep_po
+    for req_key in (
+        "model_card",
+        "walk_forward_exact",
+        "model_selection_decision",
+        "prior_shift_calibration_diagnostics",
+        "prior_shift_applied",
+        "prior_shift_target_prior",
+    ):
+        assert req_key in summary_po
+
+    # 3. GATE-ML-6 detail string & report header reflect dynamic feature count (28, not hardcoded 23)
+    synthetic_summary: dict[str, Any] = {
+        "generated_at": "2026-08-15T00:00:00Z",
+        "as_of": _AS_OF.isoformat(),
+        "run_id": "t61_gate_check",
+        "model_version": MODEL_VERSION,
+        "code_commit_sha": "testsha",
+        "serving_feature_set": "v2_parsimonious_multimodal",
+        "issuers_count": int(issuers.height),
+        "facts_raw_rows": int(facts.height),
+        "qg1_clean_facts": int(facts.height),
+        "qg1_critical_issuers": 0,
+        "qg1_critical_ratio": 0.0,
+        "reg_events_count": int(regulatory.height),
+        "reg_positive_issuers": int(regulatory["issuer_id"].n_unique()),
+        "reg_provenance_complete": True,
+        "industry_snapshot_backdated_count": 0,
+        "stub_harmonized_rows": 0,
+        "exchange_counts": {"HOSE": 20, "HNX": 10},
+        "walk_forward_exact": summary_po["walk_forward_exact"],
+        "walk_forward_expanded": summary_po["walk_forward_exact"],
+        "walk_forward_mode_a": summary_po["walk_forward_exact"],
+        "production_oof_reliability": summary_po["walk_forward_exact"].get(
+            "pooled_oos_risk_tier_reliability"
+        ),
+        "reliability_exact_2022_2025": summary_po["walk_forward_exact"].get(
+            "pooled_oos_risk_tier_reliability"
+        ),
+        "psi_exact": {"mean_feature_psi": 0.05, "features_psi_gt_0_25": []},
+        "psi_expanded": {"mean_feature_psi": 0.05, "features_psi_gt_0_25": []},
+        "onset_by_year": [],
+        "case_studies": [],
+        "publish_info": {
+            "publish_root": str(tmp_path / "published"),
+            "snapshot_id": "snap_t61_test",
+            "ducklake_version": 1,
+            "run_id": "t61_gate_check",
+            "issuers_count": int(issuers.height),
+            "ml_scores_rows": 500,
+            "ml_scored_issuers": int(issuers.height),
+            "shap_max_float32_residual": 1e-6,
+            "served_model_card_run_id": "t61_gate_check",
+            "served_model_card_features": 28,
+            "served_hbc_overlay_price_points": 250,
+            "served_hbc_overlay_reg_markers": 3,
+            "served_hbc_overlay_model_markers": 4,
+            "extension_ports_in_ducklake": {
+                "regulatory_events_rows": 10,
+                "market_prices_rows": 100,
+            },
+        },
+    }
+    gates = eval_mod.compute_gate_ml_checks(synthetic_summary)
+    gate6 = next(g for g in gates if g["gate"] == "GATE-ML-6")
+    assert gate6["passed"] is True
+    assert "`28` features" in gate6["detail"]
+    assert "`23` features" not in gate6["detail"]
+    md = eval_mod.render_report_markdown(synthetic_summary)
+    assert "`V2_PARSIMONIOUS_MULTIMODAL_FEATURES` (`28`" in md
+    assert "across `28` ML-05 features" in md

@@ -22,7 +22,6 @@ from typing import Any, Literal
 import polars as pl
 
 from finintel.analytics.comparisons import benchmark_ratios
-from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
@@ -40,6 +39,7 @@ from finintel.ml.supervised.temporal_split import (
     attach_multimodal_features_for_serving,
     attach_pit_sector_z_features,
     build_pit_ml_splits,
+    resolve_multimodal_inputs_for_features,
     resolve_peer_standardization_mode,
 )
 from finintel.ml.supervised.train import (
@@ -705,6 +705,7 @@ def build_model_card_payload(
     prior_shift_calibration: PriorShiftCalibrationMode = "none",
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
+    precomputed_walk_forward: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
     if reference_frame is None:
@@ -715,29 +716,37 @@ def build_model_card_payload(
         )
     resolved_feature_set = validate_feature_set(feature_set)
     resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
-    include_forensic_proxies = bool(
-        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
     )
     resolved_sha = artifact_sha256 or _compute_training_artifact_sha256(training)
-    wf_raw = run_expanding_walk_forward_evaluation(
-        facts,
-        issuers,
-        as_of=as_of,
-        test_years=DEFAULT_WALK_FORWARD_YEARS,
-        features=tuple(selected_features),
-        require_exact_filing=require_exact_filing,
-        statement_scope=statement_scope,
-        taxonomy_version=taxonomy_version,
-        target_mode=target_mode,
-        regulatory_events=regulatory_events,
-        min_unique_positive_issuers=min_unique_positive_issuers,
-        n_bootstrap=walk_forward_n_bootstrap,
-        precomputed_as_of_scored=precomputed_as_of_scored,
-        strict_years=False,
-        market_prices=market_prices,
-        leading_disclosure_events=leading_disclosure_events,
-        include_forensic_proxies=include_forensic_proxies,
-        prior_shift_calibration=resolved_prior_shift,
+    wf_raw: dict[str, Any] = (
+        dict(precomputed_walk_forward)
+        if precomputed_walk_forward is not None
+        else run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=DEFAULT_WALK_FORWARD_YEARS,
+            features=tuple(selected_features),
+            require_exact_filing=require_exact_filing,
+            statement_scope=statement_scope,
+            taxonomy_version=taxonomy_version,
+            target_mode=target_mode,
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=min_unique_positive_issuers,
+            n_bootstrap=walk_forward_n_bootstrap,
+            precomputed_as_of_scored=precomputed_as_of_scored,
+            strict_years=False,
+            market_prices=ml_market_prices,
+            leading_disclosure_events=ml_leading_events,
+            include_forensic_proxies=include_forensic_proxies,
+            prior_shift_calibration=resolved_prior_shift,
+        )
     )
     walk_forward = _format_walk_forward_for_card(wf_raw)
     model_selection_decision = select_champion_model(wf_raw)
@@ -931,8 +940,12 @@ def score_and_explain_with_pit_roles(
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Score eligible quarters with honest PIT ``model_role`` (OUT_OF_SAMPLE_* vs IN_SAMPLE_TRAIN)."""
     resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
-    include_forensic_proxies = bool(
-        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
     )
     if eligible.is_empty():
         return (
@@ -997,8 +1010,8 @@ def score_and_explain_with_pit_roles(
                 target_mode=target_mode,
                 regulatory_events=regulatory_events,
                 precomputed_as_of_scored=classical_as_of,
-                market_prices=market_prices,
-                leading_disclosure_events=leading_disclosure_events,
+                market_prices=ml_market_prices,
+                leading_disclosure_events=ml_leading_events,
                 include_forensic_proxies=include_forensic_proxies,
             )
             if not wf_split["train"].is_empty():
@@ -1105,8 +1118,12 @@ def build_ml_artifacts(
     resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
     selected_features = resolve_feature_set(resolved_feature_set)
-    include_forensic_proxies = bool(
-        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1139,8 +1156,8 @@ def build_ml_artifacts(
         target_mode=resolved_target_mode,
         regulatory_events=regulatory_events,
         precomputed_as_of_scored=classical_as_of,
-        market_prices=market_prices,
-        leading_disclosure_events=leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
@@ -1154,7 +1171,7 @@ def build_ml_artifacts(
         features=selected_features,
         min_unique_positive_issuers=min_unique_positive_issuers,
         prior_shift_calibration=resolved_prior_shift,
-        calibration_cutoff=test_start,
+        calibration_cutoff=validation_start or test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1207,8 +1224,8 @@ def build_ml_artifacts(
         facts=facts,
         as_of=as_of,
         features=selected_features,
-        market_prices=market_prices,
-        leading_disclosure_events=leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         statement_scope=statement_scope,
     )
 
@@ -1233,8 +1250,8 @@ def build_ml_artifacts(
         require_exact_filing=require_exact_filing,
         regulatory_events=regulatory_events,
         min_unique_positive_issuers=min_unique_positive_issuers,
-        market_prices=market_prices,
-        leading_disclosure_events=leading_disclosure_events,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
         prior_shift_calibration=resolved_prior_shift,
     )
 
@@ -1353,8 +1370,8 @@ def build_ml_artifacts(
             walk_forward_n_bootstrap=walk_forward_n_bootstrap,
             reference_frame=splits["test"],
             prior_shift_calibration=resolved_prior_shift,
-            market_prices=market_prices,
-            leading_disclosure_events=leading_disclosure_events,
+            market_prices=ml_market_prices,
+            leading_disclosure_events=ml_leading_events,
         )
         model_card_meta = build_model_card_meta_table(model_card)
     return MLArtifacts(
