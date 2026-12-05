@@ -147,6 +147,7 @@ class CrossSectionalPreprocessor:
         features: tuple[str, ...],
         *,
         clip_range: tuple[float, float] | None = None,
+        peer_group_col: str = INDUSTRY,
     ) -> None:
         if clip_range is not None:
             low, high = clip_range
@@ -154,8 +155,29 @@ class CrossSectionalPreprocessor:
                 raise ContractViolationError(
                     "clip_range must be a finite (low, high) pair with low < high."
                 )
+        if not isinstance(peer_group_col, str) or not peer_group_col.strip():
+            raise ContractViolationError(
+                "peer_group_col must be a non-empty column name string."
+            )
+        normalized_peer_col = peer_group_col.strip()
+        if normalized_peer_col in features:
+            raise ContractViolationError(
+                f"peer_group_col {normalized_peer_col!r} must not be in ML features."
+            )
+        reserved_cols = {
+            "accounting_regime",
+            "interest_coverage_flag",
+            "ebit_ttm",
+            *(f"{name}_industry_median" for name in features),
+            *(f"{name}_missing" for name in features),
+        }
+        if normalized_peer_col in reserved_cols:
+            raise ContractViolationError(
+                f"peer_group_col {normalized_peer_col!r} collides with a reserved preprocessing column."
+            )
         self.features = features
         self.clip_range = clip_range
+        self.peer_group_col = normalized_peer_col
         self.indicators = tuple(f"{name}_missing" for name in features)
         self._scaler = RobustScaler()
         self._p95: float | None = None
@@ -207,16 +229,20 @@ class CrossSectionalPreprocessor:
                 "Every ML feature needs observed training data."
             )
         self._industry = (
-            adjusted.filter(pl.col(INDUSTRY).is_not_null())
-            .group_by(INDUSTRY)
+            adjusted.filter(
+                pl.col(self.peer_group_col).is_not_null()
+                & (pl.col(self.peer_group_col).str.strip_chars() != "")
+            )
+            .group_by(self.peer_group_col)
             .agg(pl.col(self.features).median().name.suffix("_industry_median"))
+            .sort(self.peer_group_col)
         )
         self._scaler.fit(self.impute(train).select(self.features).to_numpy())
         return self
 
     def _clean(self, frame: pl.DataFrame) -> pl.DataFrame:
         optional = {
-            INDUSTRY: pl.String,
+            self.peer_group_col: pl.String,
             "interest_coverage_flag": pl.String,
             "ebit_ttm": pl.Float64,
         }
@@ -237,6 +263,14 @@ class CrossSectionalPreprocessor:
             .alias(name)
             for name in self.features
         ]
+        if self.peer_group_col in frame.columns:
+            raw_peer = pl.col(self.peer_group_col).cast(pl.String).str.strip_chars()
+            finite_exprs.append(
+                pl.when(raw_peer != "")
+                .then(raw_peer)
+                .otherwise(pl.lit(None, dtype=pl.String))
+                .alias(self.peer_group_col)
+            )
         if "ebit_ttm" in frame.columns:
             finite_exprs.append(
                 pl.when(pl.col("ebit_ttm").is_finite())
@@ -291,8 +325,13 @@ class CrossSectionalPreprocessor:
             )
         )
         return (
-            adjusted.select(INDUSTRY, *self.features)
-            .join(self._industry, on=INDUSTRY, how="left", maintain_order="left")
+            adjusted.select(self.peer_group_col, *self.features)
+            .join(
+                self._industry,
+                on=self.peer_group_col,
+                how="left",
+                maintain_order="left",
+            )
             .select(
                 *(
                     pl.coalesce(

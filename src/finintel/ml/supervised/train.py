@@ -52,10 +52,15 @@ from finintel.ml.mrm_tt99 import (
     enforce_tt99_public_gate,
 )
 from finintel.ml.supervised.temporal_split import (
+    PIT_PEER_CLUSTER_COL,
     SECTOR_RAW_TO_Z,
+    PeerStandardizationMode,
+    _validate_min_cluster_peers,
+    _validate_peer_standardization_mode,
     build_expanding_walk_forward_splits,
 )
 from finintel.ml.unsupervised import (
+    INDUSTRY,
     CrossSectionalPreprocessor,
     InsufficientModelData,
 )
@@ -1395,6 +1400,7 @@ def train_distress_model(
     features: tuple[str, ...] = BASE_FEATURES,
     target: str = "distress_target",
     min_unique_positive_issuers: int = 3,
+    peer_group_col: str = INDUSTRY,
 ) -> TrainingResult:
     """Fit anti-overfit Monotone XGBoost, clipped Logit, and fair 3-model Platt calibration.
 
@@ -1536,6 +1542,7 @@ def train_distress_model(
             features=features,
             target=target,
             min_unique_positive_issuers=min_unique_positive_issuers,
+            peer_group_col=peer_group_col,
         )
         evaluated = evaluate_distress_models(trained, validation, target=target)
         return replace(trained, validation_metrics=evaluated["models"])
@@ -1547,10 +1554,12 @@ def train_distress_model(
         pos_count, neg_count
     )
 
-    prep = CrossSectionalPreprocessor(features).fit(train)
-    logit_prep = CrossSectionalPreprocessor(features, clip_range=LOGIT_CLIP_RANGE).fit(
+    prep = CrossSectionalPreprocessor(features, peer_group_col=peer_group_col).fit(
         train
     )
+    logit_prep = CrossSectionalPreprocessor(
+        features, clip_range=LOGIT_CLIP_RANGE, peer_group_col=peer_group_col
+    ).fit(train)
     model_features = _model_features(features, prep)
 
     # Inner OOF Pass 1: real early_stopping_rounds on inner purged eval_set (eval_metric="aucpr")
@@ -1565,7 +1574,9 @@ def train_distress_model(
             y_tr = y_train[tr_idx]
             y_va = y_train[va_idx]
             try:
-                inner_prep = CrossSectionalPreprocessor(features).fit(tr_df)
+                inner_prep = CrossSectionalPreprocessor(
+                    features, peer_group_col=peer_group_col
+                ).fit(tr_df)
             except InsufficientModelData:
                 continue
             inner_feats = _model_features(features, inner_prep)
@@ -1730,9 +1741,11 @@ def train_distress_model(
             tr_df = train[tr_idx.tolist()]
             va_df = train[va_idx.tolist()]
             y_tr = y_train[tr_idx]
-            inner_prep = CrossSectionalPreprocessor(features).fit(tr_df)
+            inner_prep = CrossSectionalPreprocessor(
+                features, peer_group_col=peer_group_col
+            ).fit(tr_df)
             inner_logit_prep = CrossSectionalPreprocessor(
-                features, clip_range=LOGIT_CLIP_RANGE
+                features, clip_range=LOGIT_CLIP_RANGE, peer_group_col=peer_group_col
             ).fit(tr_df)
             inner_feats = _model_features(features, inner_prep)
             x_tr_in = inner_prep.transform(tr_df).select(inner_feats).to_numpy()
@@ -3531,6 +3544,8 @@ def run_expanding_walk_forward_evaluation(
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
     include_forensic_proxies: bool | None = None,
+    peer_standardization_mode: PeerStandardizationMode | None = None,
+    min_cluster_peers: int = 10,
     # T2.5: when True, also return the pooled OOS row keys, labels and
     # per-model scores (JSON-safe plain lists) so the eval script can align
     # two runs and pair their ΔPR-AUC. Default False: existing callers see
@@ -3538,6 +3553,17 @@ def run_expanding_walk_forward_evaluation(
     return_pooled_scores: bool = False,
 ) -> dict[str, Any]:
     """Execute 2-Way Purged Expanding Walk-Forward (2021..2025) with Cluster Bootstrap CI & Unseen Issuers."""
+    validated_peer_mode = (
+        _validate_peer_standardization_mode(peer_standardization_mode)
+        if peer_standardization_mode is not None
+        else None
+    )
+    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
+    effective_peer_group_col = (
+        PIT_PEER_CLUSTER_COL
+        if validated_peer_mode == "PIT_ACCOUNTING_CLUSTER"
+        else INDUSTRY
+    )
     requested_years = list(dict.fromkeys(int(y) for y in test_years))
     skipped_years: list[int] = []
     skipped_year_reasons: dict[str, str] = {}
@@ -3591,6 +3617,8 @@ def run_expanding_walk_forward_evaluation(
             market_prices=market_prices,
             leading_disclosure_events=leading_disclosure_events,
             include_forensic_proxies=effective_include_forensic,
+            peer_standardization_mode=validated_peer_mode,
+            min_cluster_peers=validated_min_cluster_peers,
         )
         if candidate_years
         else {}
@@ -3653,6 +3681,7 @@ def run_expanding_walk_forward_evaluation(
                     validation=None,
                     features=features,
                     min_unique_positive_issuers=min_unique_positive_issuers,
+                    peer_group_col=effective_peer_group_col,
                 )
             except (InsufficientModelData, ContractViolationError) as exc:
                 _record_skip(year, _format_exc_reason(exc))
@@ -3671,6 +3700,7 @@ def run_expanding_walk_forward_evaluation(
                 validation=None,
                 features=features,
                 min_unique_positive_issuers=min_unique_positive_issuers,
+                peer_group_col=effective_peer_group_col,
             )
 
         # Post-training evaluation remains strictly fail-closed so non-corporate

@@ -2478,3 +2478,139 @@ def test_piotroski_prior_signal_nulls_if_prior_period_available_after_current() 
     assert e2e_2023["piotroski_valid_components_count"] == 6
     assert e2e_2023["piotroski_f_score"] == 9
     assert set(e2e_t8_scored.columns) == set(clean_scored.columns)
+
+
+def test_preprocessor_peer_group_col_custom_blank_fallback_and_fail_closed() -> None:
+    """T5.4: CrossSectionalPreprocessor supports custom peer_group_col while preserving INDUSTRY default."""
+    from typing import Any
+
+    from finintel.ml.unsupervised import INDUSTRY, CrossSectionalPreprocessor
+
+    default_prep = CrossSectionalPreprocessor(("roa",))
+    assert default_prep.peer_group_col == INDUSTRY
+
+    # Invalid peer_group_col must fail closed.
+    for bad_col in ("", "   ", "roa"):
+        with pytest.raises(ContractViolationError):
+            CrossSectionalPreprocessor(("roa",), peer_group_col=bad_col)
+    bad_non_str: Any = 123
+    with pytest.raises(ContractViolationError):
+        CrossSectionalPreprocessor(("roa",), peer_group_col=bad_non_str)
+
+    # PIT-realistic train frame: icb_code_level2 is all None, custom cluster column is populated.
+    train = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"] * 12,
+            "icb_code_level2": pl.Series([None] * 12, dtype=pl.String),
+            "pit_peer_cluster_id": [
+                "cluster_0",
+                "  cluster_0  ",
+                "cluster_0",
+                "cluster_1",
+                "cluster_1",
+                "cluster_1",
+                "cluster_2",
+                "cluster_2",
+                "cluster_2",
+                "",
+                "   ",
+                None,
+            ],
+            "roa": [
+                0.02,
+                0.04,
+                0.06,  # cluster_0 median = 0.04
+                0.20,
+                0.22,
+                0.24,  # cluster_1 median = 0.22
+                0.50,
+                0.52,
+                0.54,  # cluster_2 median = 0.52
+                0.90,  # blank group: excluded from _industry
+                0.92,  # whitespace-only group: excluded from _industry
+                0.94,  # null group: excluded from _industry
+            ],
+        }
+    )
+
+    # Default INDUSTRY path still has 0 rows in _industry when icb_code_level2 is all null.
+    icb_prep = CrossSectionalPreprocessor(("roa",)).fit(train)
+    assert icb_prep._industry is not None
+    assert icb_prep._industry.height == 0
+
+    # Custom peer_group_col builds 3 non-empty cluster medians (blank/whitespace/null excluded).
+    cluster_prep = CrossSectionalPreprocessor(
+        ("roa",), peer_group_col="pit_peer_cluster_id"
+    ).fit(train)
+    assert cluster_prep.peer_group_col == "pit_peer_cluster_id"
+    assert cluster_prep._industry is not None
+    assert cluster_prep._industry.height == 3
+    assert sorted(cluster_prep._industry["pit_peer_cluster_id"].to_list()) == [
+        "cluster_0",
+        "cluster_1",
+        "cluster_2",
+    ]
+    global_median = cluster_prep._medians["roa"]
+    assert global_median is not None
+
+    test_probe = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"] * 7,
+            "pit_peer_cluster_id": [
+                "cluster_0",
+                "  cluster_0  ",
+                "cluster_1",
+                "cluster_2",
+                "",
+                "   ",
+                "unseen_cluster",
+            ],
+            "roa": pl.Series([None] * 7, dtype=pl.Float64),
+        }
+    )
+    imputed = cluster_prep.impute(test_probe)
+    vals = imputed["roa"].to_list()
+    assert vals[0] == pytest.approx(0.04, abs=1e-6)
+    assert vals[1] == pytest.approx(0.04, abs=1e-6)
+    assert vals[2] == pytest.approx(0.22, abs=1e-6)
+    assert vals[3] == pytest.approx(0.52, abs=1e-6)
+    # Blank, whitespace, and unseen clusters must fall back to global median.
+    assert vals[4] == pytest.approx(global_median, abs=1e-6)
+    assert vals[5] == pytest.approx(global_median, abs=1e-6)
+    assert vals[6] == pytest.approx(global_median, abs=1e-6)
+    assert vals[0] != pytest.approx(global_median, abs=1e-2)
+    assert imputed["roa_missing"].to_list() == [1.0] * 7
+
+    # Missing peer_group_col column on test frame degrades gracefully to global median.
+    no_peer_test = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"],
+            "roa": pl.Series([None], dtype=pl.Float64),
+        }
+    )
+    assert cluster_prep.impute(no_peer_test)["roa"][0] == pytest.approx(
+        global_median, abs=1e-6
+    )
+
+    # Non-string peer column (e.g. integer IDs) normalizes cleanly to pl.String.
+    int_train = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"] * 6,
+            "peer_int": [0, 0, 1, 1, 2, 2],
+            "roa": [0.05, 0.07, 0.25, 0.27, 0.45, 0.47],
+        }
+    )
+    int_prep = CrossSectionalPreprocessor(("roa",), peer_group_col="peer_int").fit(
+        int_train
+    )
+    assert int_prep._industry is not None
+    assert int_prep._industry.height == 3
+    int_test = pl.DataFrame(
+        {
+            "accounting_regime": ["CORPORATE"],
+            "peer_int": [1],
+            "roa": pl.Series([None], dtype=pl.Float64),
+        }
+    )
+    assert int_prep.impute(int_test)["roa"][0] == pytest.approx(0.26, abs=1e-6)
+
