@@ -2240,7 +2240,7 @@ def run_incremental_analytics_transform(
                 prev_run_ids = set(
                     previous_ml_scores["run_id"].drop_nulls().unique().to_list()
                 )
-                if prev_run_ids and prev_run_ids != {loaded_artifact.trained_run_id}:
+                if prev_run_ids != {loaded_artifact.trained_run_id}:
                     artifact_changed = True
 
             prev_market_prices_sha = (
@@ -2346,7 +2346,7 @@ def run_incremental_analytics_transform(
             else:
                 issuers_to_score = sorted(curr_ids)
                 scored_issuers = issuers_to_score
-                ml_scores = _score_ml_with_bundle(
+                new_ml = _score_ml_with_bundle(
                     qg1.clean_facts,
                     issuers,
                     as_of=as_of,
@@ -2357,6 +2357,31 @@ def run_incremental_analytics_transform(
                     regulatory_events=effective_reg_events,
                     leading_disclosure_events=effective_leading_events,
                 )
+                if ml_usable and not full_rebuild and not artifact_changed:
+                    assert previous_ml_scores is not None
+                    from finintel.ml.supervised.train import (
+                        compute_cross_sectional_risk_percentile,
+                    )
+
+                    ml_scores = compute_cross_sectional_risk_percentile(
+                        _merge_incremental_ml_scores(
+                            previous_ml_scores,
+                            new_ml,
+                            known_filings=known_filings,
+                            artifact_model_version=loaded_artifact.model_version,
+                            artifact_trained_run_id=loaded_artifact.trained_run_id,
+                            preserve_walk_forward=True,
+                        )
+                    ).sort(list(ML_SCORES_KEY))
+                    if effective_reg_events is not None:
+                        ml_scores = _refresh_active_regulatory_distress(
+                            ml_scores,
+                            financial_ratios,
+                            effective_reg_events,
+                            as_of=as_of,
+                        )
+                else:
+                    ml_scores = new_ml
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if loaded_artifact.model_card is not None:
                 from finintel.ml.tables import build_model_card_meta_table

@@ -55,6 +55,7 @@ from finintel.analytics.market_signals import (
 from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.analytics.red_flags import detect_red_flags
+from finintel.analytics.valuation_mart import build_pit_valuation_mart
 from finintel.domain.schemas import EMPIRICAL_STATUTORY_DELAY_P90_DAYS
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
@@ -150,6 +151,7 @@ from finintel.storage.schemas import (
     ML_SCORES_SCHEMA,
     ML_SCORES_TABLE,
     MODEL_CARD_META_TABLE,
+    PIT_VALUATION_MART_TABLE,
     QUALITY_SUMMARY_TABLE,
     RATIO_INTERMEDIATES,
     RATIO_KEY,
@@ -1100,6 +1102,41 @@ def _atomic_write_parquet(frame: pl.DataFrame, dest: Path) -> None:
         raise
 
 
+def _materialize_extension_port_parquets(
+    *,
+    publish_root: Path,
+    regulatory_events: pl.DataFrame,
+    regulatory_events_source_path: Path | None,
+    leading_disclosure_events: pl.DataFrame | None,
+    leading_disclosure_events_source_path: Path | None,
+) -> tuple[Path, Path | None]:
+    """Atomically write regulatory and leading disclosure Parquet files, skipping self-overwrite."""
+    reg_dest = publish_root / "regulatory_ledger" / "regulatory_events.parquet"
+    validated_reg = validate_regulatory_events(regulatory_events)
+    same_reg_path = (
+        regulatory_events_source_path is not None
+        and regulatory_events_source_path.resolve() == reg_dest.resolve()
+    )
+    if not same_reg_path:
+        _atomic_write_parquet(validated_reg, reg_dest)
+
+    lde_dest: Path | None = None
+    if leading_disclosure_events is not None:
+        lde_dest = (
+            publish_root
+            / "regulatory_ledger"
+            / "leading_disclosure_events_685.parquet"
+        )
+        validated_lde = validate_leading_disclosure_events(leading_disclosure_events)
+        same_lde_path = (
+            leading_disclosure_events_source_path is not None
+            and leading_disclosure_events_source_path.resolve() == lde_dest.resolve()
+        )
+        if not same_lde_path:
+            _atomic_write_parquet(validated_lde, lde_dest)
+    return reg_dest, lde_dest
+
+
 def _enrich_evaluation_report_metadata(
     evaluation_report: dict[str, Any],
     *,
@@ -1148,6 +1185,7 @@ def publish_production_685_snapshot(
     n_bootstrap: int = 1000,
     leading_disclosure_events: pl.DataFrame | None = None,
     leading_disclosure_events_source_path: Path | None = None,
+    regulatory_events_source_path: Path | None = None,
     feature_set: MLFeatureSet = "sector_adjusted",
     prior_shift_calibration: PriorShiftCalibrationMode = "none",
 ) -> dict[str, Any]:
@@ -1551,31 +1589,26 @@ def publish_production_685_snapshot(
     filings_manifest = build_filings_manifest_snapshot(state_store, clean_facts)
 
     # Materialize Extension Port Parquet files inside publish_root cleanly
-    reg_dest = publish_root / "regulatory_ledger" / "regulatory_events.parquet"
-    reg_dest.parent.mkdir(parents=True, exist_ok=True)
-    validate_regulatory_events(regulatory_events).write_parquet(reg_dest)
-
-    if leading_disclosure_events is not None:
-        lde_dest = (
-            publish_root
-            / "regulatory_ledger"
-            / "leading_disclosure_events_685.parquet"
-        )
-        same_lde_path = (
-            leading_disclosure_events_source_path is not None
-            and leading_disclosure_events_source_path.resolve() == lde_dest.resolve()
-        )
-        if not same_lde_path:
-            _atomic_write_parquet(
-                validate_leading_disclosure_events(leading_disclosure_events),
-                lde_dest,
-            )
+    _materialize_extension_port_parquets(
+        publish_root=publish_root,
+        regulatory_events=regulatory_events,
+        regulatory_events_source_path=regulatory_events_source_path,
+        leading_disclosure_events=leading_disclosure_events,
+        leading_disclosure_events_source_path=leading_disclosure_events_source_path,
+    )
 
     px_df = validate_market_prices(pl.read_parquet(market_prices_path))
     px_dest = publish_root / "market_prices" / "market_prices.parquet"
     px_dest.parent.mkdir(parents=True, exist_ok=True)
     if market_prices_path.resolve() != px_dest.resolve():
         shutil.copy2(market_prices_path, px_dest)
+
+    pit_valuation_mart = build_pit_valuation_mart(
+        financial_ratios,
+        px_df,
+        facts=clean_facts,
+        as_of=as_of,
+    )
 
     lake_data_path = publish_root / "lakehouse" / "data"
     store = DuckLakeStore(
@@ -1602,6 +1635,8 @@ def publish_production_685_snapshot(
         AUDIT_QUARANTINE_TABLE: qg1.audit_quarantine,
         MODEL_CARD_META_TABLE: model_card_meta,
     }
+    if not pit_valuation_mart.is_empty():
+        tables[PIT_VALUATION_MART_TABLE] = pit_valuation_mart
 
     state_store.start_run(
         run_id,
@@ -1773,6 +1808,7 @@ def publish_production_685_snapshot(
         "run_id": run_id,
         "issuers_count": int(read_issuers.height),
         "ml_scores_rows": int(read_ml.height),
+        "pit_valuation_mart_rows": int(pit_valuation_mart.height),
         "ml_scored_issuers": int(
             read_ml.filter(pl.col("calibrated_distress_prob").is_not_null())[
                 "issuer_id"
@@ -3240,9 +3276,10 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
             ]
         )
 
-    # 14. 23-Feature Train-vs-Test PSI
+    # 14. Train-vs-Test PSI
     tt_psi = summary.get("train_vs_test_23feat_psi")
     if isinstance(tt_psi, Mapping) and tt_psi:
+        tt_psi_feat_count = int(tt_psi.get("feature_count") or serving_fs_count)
         above_list = list(tt_psi.get("features_above_0_10") or [])
         above_str = (
             ", ".join(_md_code_cell(f) for f in above_list) if above_list else "none"
@@ -3252,7 +3289,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 "",
                 "---",
                 "",
-                "## 14. 23-Feature Train-vs-Test PSI (`train_vs_test_23feat_psi`)",
+                f"## 14. {tt_psi_feat_count}-Feature Train-vs-Test PSI (`train_vs_test_23feat_psi`)",
                 "",
                 f"- **Summary:** `train_rows = {int(tt_psi.get('train_rows') or 0):,}`, `test_rows = {int(tt_psi.get('test_rows') or 0):,}`, `mean_psi = {_fmt_float(tt_psi.get('mean_psi'), 4)}`, `max_psi = {_fmt_float(tt_psi.get('max_psi'), 4)}`, `features_above_0_10 ({len(above_list)}) = {above_str}`",
             ]
@@ -3549,6 +3586,21 @@ def _load_leading_disclosure_events_for_eval(
     return filtered, summarize_leading_disclosure_events(filtered)
 
 
+def _resolve_leading_disclosure_source_path(
+    args: argparse.Namespace,
+    universe_dir: Path,
+) -> Path | None:
+    """Resolve the Parquet source path for leading disclosures (None when extracted from raw_regulatory)."""
+    if args.leading_disclosure_events_path is not None:
+        return Path(args.leading_disclosure_events_path).resolve()
+    if (universe_dir / "raw_regulatory").is_dir():
+        return None
+    fallback_path = (
+        universe_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    )
+    return fallback_path.resolve() if fallback_path.is_file() else None
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -3625,17 +3677,11 @@ def _run_publish_only_mode(
             args, universe_dir, issuers, as_of=as_of
         )
     )
-    lde_source_path: Path | None = (
-        args.leading_disclosure_events_path.resolve()
-        if args.leading_disclosure_events_path is not None
-        else (
-            (universe_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet")
-            if not (universe_dir / "raw_regulatory").is_dir()
-            and (
-                universe_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
-            ).is_file()
-            else None
-        )
+    lde_source_path = _resolve_leading_disclosure_source_path(args, universe_dir)
+    reg_source_path: Path | None = (
+        Path(args.regulatory_events_path).resolve()
+        if getattr(args, "regulatory_events_path", None) is not None
+        else None
     )
     publish_info_po: dict[str, Any] | None = None
     if not args.skip_publish:
@@ -3656,6 +3702,7 @@ def _run_publish_only_mode(
             n_bootstrap=args.n_bootstrap,
             leading_disclosure_events=leading_disclosure_events,
             leading_disclosure_events_source_path=lde_source_path,
+            regulatory_events_source_path=reg_source_path,
             feature_set=serving_feature_set,
             prior_shift_calibration=prior_shift_calibration,
         )
@@ -4473,6 +4520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             prior_shift_calibration,
             publish_root,
         )
+        lde_source_path = _resolve_leading_disclosure_source_path(args, universe_dir)
         publish_info = publish_production_685_snapshot(
             facts=facts,
             issuers=issuers,
@@ -4483,6 +4531,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_id=run_id,
             n_bootstrap=args.n_bootstrap,
             leading_disclosure_events=leading_disclosure_events,
+            leading_disclosure_events_source_path=lde_source_path,
+            regulatory_events_source_path=reg_path,
             feature_set=serving_feature_set,
             prior_shift_calibration=prior_shift_calibration,
         )
