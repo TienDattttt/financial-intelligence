@@ -27,9 +27,9 @@ import numbers
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
 import numpy as np
 import polars as pl
@@ -220,7 +220,60 @@ IS_FILED_LATE_ABLATION_FEATURES: tuple[str, ...] = (
     *SECTOR_ADJUSTED_FEATURES,
     "is_filed_late",
 )
+# Task T6.1 (Gate 8B Champion): 28-feature parsimonious multimodal feature set combining
+# the 10-feature VN core, 3 4Q momentum deltas, 3 Merton DTD signals, 5 PIT market/liquidity
+# signals, 5 PIT leading disclosure signals, and 2 PIT forensic accounting proxies.
+V2_PARSIMONIOUS_MULTIMODAL_FEATURES: tuple[str, ...] = (
+    *PARSIMONIOUS_VN_CORE_FEATURES,
+    "delta_roa_4q",
+    "delta_liabilities_to_assets_4q",
+    "delta_current_ratio_4q",
+    "merton_dtd",
+    "equity_volatility_1y",
+    "naive_edf",
+    *MARKET_SIGNAL_FEATURES,
+    *DISCLOSURE_SIGNAL_FEATURES,
+    *FORENSIC_PROXY_FEATURES,
+)
+MLFeatureSet = Literal["sector_adjusted", "base", "v2_parsimonious_multimodal"]
+_FEATURE_SET_MAP: dict[str, tuple[str, ...]] = {
+    "sector_adjusted": SECTOR_ADJUSTED_FEATURES,
+    "base": BASE_FEATURES,
+    "v2_parsimonious_multimodal": V2_PARSIMONIOUS_MULTIMODAL_FEATURES,
+}
+PriorShiftCalibrationMode = Literal["none", "prior_adjusted_recent8q"]
+_VALID_PRIOR_SHIFT_CALIBRATION_MODES: frozenset[str] = frozenset(
+    {"none", "prior_adjusted_recent8q"}
+)
 MODEL_VERSION = "xgboost-layer4b-v3"
+
+
+def validate_feature_set(feature_set: object) -> MLFeatureSet:
+    """Validate a configured ML feature_set name fail-closed."""
+    if not isinstance(feature_set, str) or feature_set not in _FEATURE_SET_MAP:
+        raise ContractViolationError(
+            f"Unsupported feature_set {feature_set!r}; expected one of "
+            f"{sorted(_FEATURE_SET_MAP)}."
+        )
+    return cast(MLFeatureSet, feature_set)
+
+
+def resolve_feature_set(feature_set: str) -> tuple[str, ...]:
+    """Resolve an ML feature_set name to its canonical feature tuple fail-closed."""
+    return _FEATURE_SET_MAP[validate_feature_set(feature_set)]
+
+
+def validate_prior_shift_calibration(mode: object) -> PriorShiftCalibrationMode:
+    """Validate a prior_shift_calibration mode fail-closed."""
+    if (
+        not isinstance(mode, str)
+        or mode not in _VALID_PRIOR_SHIFT_CALIBRATION_MODES
+    ):
+        raise ContractViolationError(
+            f"Unsupported prior_shift_calibration {mode!r}; expected one of "
+            f"{sorted(_VALID_PRIOR_SHIFT_CALIBRATION_MODES)}."
+        )
+    return cast(PriorShiftCalibrationMode, mode)
 
 
 def resolve_git_commit_sha(start: Path | None = None) -> str:
@@ -593,6 +646,8 @@ class MarginPlattCalibrator:
         self.oof_probabilities: NDArray[np.float64] = np.empty(0, dtype=np.float64)
         self.oof_mode: str = "NONE"
         self._is_fitted: bool = False
+        self.prior_shift_source_prior: float | None = None
+        self.prior_shift_target_prior: float | None = None
 
     def fit(
         self,
@@ -659,10 +714,27 @@ class MarginPlattCalibrator:
         self.oof_probabilities = oof_prob
         self.oof_mode = oof_mode
         self._is_fitted = True
+        self.prior_shift_source_prior = None
+        self.prior_shift_target_prior = None
+        return self
+
+    def set_prior_shift(
+        self, source_prior: float, target_prior: float
+    ) -> "MarginPlattCalibrator":
+        """Attach Saerens (2002) prior-shift anchors strictly in (0.0, 1.0)."""
+        self.prior_shift_source_prior = _validate_strict_prior(
+            source_prior, "source_prior"
+        )
+        self.prior_shift_target_prior = _validate_strict_prior(
+            target_prior, "target_prior"
+        )
         return self
 
     def predict_margin_proba(
-        self, raw_margin: NDArray[np.floating[Any]]
+        self,
+        raw_margin: NDArray[np.floating[Any]],
+        *,
+        apply_prior_shift: bool = True,
     ) -> NDArray[np.float64]:
         """Map raw_margin (log-odds) to calibrated [P(y=0), P(y=1)] probabilities."""
         if not self._is_fitted:
@@ -671,9 +743,23 @@ class MarginPlattCalibrator:
             )
         margins = np.asarray(raw_margin, dtype=np.float64).reshape(-1)
         p1 = _sigmoid(self.slope * margins + self.intercept)
+        if apply_prior_shift:
+            source_prior = getattr(self, "prior_shift_source_prior", None)
+            target_prior = getattr(self, "prior_shift_target_prior", None)
+            if source_prior is not None and target_prior is not None:
+                p1 = adjust_prior_shift_probabilities(
+                    p1,
+                    source_prior=source_prior,
+                    target_prior=target_prior,
+                )
         return np.column_stack([1.0 - p1, p1])
 
-    def predict_proba(self, matrix: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
+    def predict_proba(
+        self,
+        matrix: NDArray[np.floating[Any]],
+        *,
+        apply_prior_shift: bool = True,
+    ) -> NDArray[np.float64]:
         """Predict raw_margin from classifier and map to calibrated [P(y=0), P(y=1)]."""
         if not self._is_fitted:
             raise ContractViolationError(
@@ -682,7 +768,9 @@ class MarginPlattCalibrator:
         raw_margin = np.asarray(
             self.classifier.predict(matrix, output_margin=True), dtype=np.float64
         )
-        return self.predict_margin_proba(raw_margin)
+        return self.predict_margin_proba(
+            raw_margin, apply_prior_shift=apply_prior_shift
+        )
 
 
 @dataclass(frozen=True)
@@ -725,6 +813,10 @@ class TrainingResult:
     )
     tt99_mrm_gate: dict[str, Any] = field(default_factory=dict)
     calibration_prevalence: float | None = None
+    prior_shift_calibration: PriorShiftCalibrationMode = "none"
+    prior_shift_applied: bool = False
+    prior_shift_target_prior: float | None = None
+    prior_shift_recent_8q_window: dict[str, Any] = field(default_factory=dict)
 
 
 def compute_ttc_risk_tier_cutoffs(
@@ -1343,7 +1435,11 @@ def _prepare_eval_fold(fold: pl.DataFrame, *, target: str) -> pl.DataFrame:
 
 
 def _score_three_models(
-    result: TrainingResult, fold: pl.DataFrame, *, target: str
+    result: TrainingResult,
+    fold: pl.DataFrame,
+    *,
+    target: str,
+    apply_prior_shift: bool = True,
 ) -> tuple[
     NDArray[np.int8],
     NDArray[np.float64],
@@ -1364,25 +1460,46 @@ def _score_three_models(
         logit_margin = np.asarray(
             result.baseline_logit.decision_function(matrix_logit), dtype=np.float64
         )
-        logit_prob = np.asarray(
-            result.calibrated_logit.predict_margin_proba(logit_margin)[:, 1],
-            dtype=np.float64,
-        )
+        if isinstance(result.calibrated_logit, MarginPlattCalibrator):
+            logit_prob = np.asarray(
+                result.calibrated_logit.predict_margin_proba(
+                    logit_margin, apply_prior_shift=apply_prior_shift
+                )[:, 1],
+                dtype=np.float64,
+            )
+        else:
+            logit_prob = np.asarray(
+                result.calibrated_logit.predict_margin_proba(logit_margin)[:, 1],
+                dtype=np.float64,
+            )
     else:
         logit_prob = np.asarray(
             result.baseline_logit.predict_proba(matrix_logit)[:, 1], dtype=np.float64
         )
 
-    xgb_prob = np.asarray(
-        result.calibrated.predict_proba(matrix_xgb)[:, 1], dtype=np.float64
-    )
+    if isinstance(result.calibrated, MarginPlattCalibrator):
+        xgb_prob = np.asarray(
+            result.calibrated.predict_proba(
+                matrix_xgb, apply_prior_shift=apply_prior_shift
+            )[:, 1],
+            dtype=np.float64,
+        )
+    else:
+        xgb_prob = np.asarray(
+            result.calibrated.predict_proba(matrix_xgb)[:, 1], dtype=np.float64
+        )
     raw_altman = np.asarray(
         fold.get_column("altman_z_double_prime").to_numpy(), dtype=np.float64
     )
     altman_finite = np.isfinite(raw_altman)
     altman_prob = np.full(len(raw_altman), np.nan, dtype=np.float64)
     if np.any(altman_finite):
-        if result.calibrated_altman is not None:
+        if isinstance(result.calibrated_altman, MarginPlattCalibrator):
+            altman_prob[altman_finite] = result.calibrated_altman.predict_margin_proba(
+                _altman_margin(raw_altman[altman_finite]),
+                apply_prior_shift=apply_prior_shift,
+            )[:, 1]
+        elif result.calibrated_altman is not None:
             altman_prob[altman_finite] = result.calibrated_altman.predict_margin_proba(
                 _altman_margin(raw_altman[altman_finite])
             )[:, 1]
@@ -1401,6 +1518,8 @@ def train_distress_model(
     target: str = "distress_target",
     min_unique_positive_issuers: int = 3,
     peer_group_col: str = INDUSTRY,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
+    calibration_cutoff: date | None = None,
 ) -> TrainingResult:
     """Fit anti-overfit Monotone XGBoost, clipped Logit, and fair 3-model Platt calibration.
 
@@ -1417,6 +1536,11 @@ def train_distress_model(
       - Selects ``best_n_estimators`` via inner OOF inside ``train``, fits final models on
         ``train``; the explicit validation holdout is evaluated without fitting on it.
     """
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    if calibration_cutoff is not None and type(calibration_cutoff) is not date:
+        raise ContractViolationError(
+            "calibration_cutoff must be a datetime.date instance or None."
+        )
     if train.is_empty():
         raise ContractViolationError(
             "Supervised training requires a nonempty train set."
@@ -1543,6 +1667,8 @@ def train_distress_model(
             target=target,
             min_unique_positive_issuers=min_unique_positive_issuers,
             peer_group_col=peer_group_col,
+            prior_shift_calibration=resolved_prior_shift,
+            calibration_cutoff=calibration_cutoff,
         )
         evaluated = evaluate_distress_models(trained, validation, target=target)
         return replace(trained, validation_metrics=evaluated["models"])
@@ -1832,6 +1958,68 @@ def train_distress_model(
         )
         oof_log_prob = calibrated_logit.oof_probabilities
         oof_xgb_prob = calibrated.oof_probabilities
+
+        cal_prevalence = float(y_cal.mean())
+        prior_shift_applied = False
+        prior_shift_target_prior: float | None = None
+        prior_shift_recent_8q_window: dict[str, Any] = {}
+        if resolved_prior_shift == "prior_adjusted_recent8q":
+            if calibration_cutoff is not None:
+                effective_cutoff = calibration_cutoff
+            else:
+                max_obs = train.get_column("period_end_date").max()
+                max_avail = train.get_column("_period_available_at").max()
+                max_label_avail = train.get_column("label_available_at").max()
+                if not (
+                    isinstance(max_obs, date)
+                    and isinstance(max_avail, date)
+                    and isinstance(max_label_avail, date)
+                ):
+                    raise ContractViolationError(
+                        "Training rows require valid date columns to derive PIT calibration cutoff."
+                    )
+                effective_cutoff = max(
+                    max(max_obs, max_avail) + timedelta(days=1),
+                    max_label_avail,
+                )
+            recent_prev, recent_meta = _compute_recent_train_prevalence(
+                train, test_start=effective_cutoff, target=target
+            )
+            prior_shift_recent_8q_window = dict(recent_meta)
+            source_prior = cal_prevalence
+            if (
+                math.isfinite(source_prior)
+                and 0.0 < source_prior < 1.0
+                and recent_prev is not None
+                and math.isfinite(recent_prev)
+                and 0.0 < recent_prev < 1.0
+            ):
+                calibrated.set_prior_shift(source_prior, recent_prev)
+                calibrated_logit.set_prior_shift(source_prior, recent_prev)
+                if calibrated_altman is not None:
+                    calibrated_altman.set_prior_shift(source_prior, recent_prev)
+                oof_xgb_prob = adjust_prior_shift_probabilities(
+                    oof_xgb_prob,
+                    source_prior=source_prior,
+                    target_prior=recent_prev,
+                )
+                oof_log_prob = adjust_prior_shift_probabilities(
+                    oof_log_prob,
+                    source_prior=source_prior,
+                    target_prior=recent_prev,
+                )
+                if (
+                    calibrated_altman is not None
+                    and alt_cal_mask.sum() == cal_mask.sum()
+                ):
+                    oof_alt_prob = adjust_prior_shift_probabilities(
+                        oof_alt_prob,
+                        source_prior=source_prior,
+                        target_prior=recent_prev,
+                    )
+                prior_shift_applied = True
+                prior_shift_target_prior = recent_prev
+
         common_eval = (
             np.isfinite(oof_alt_prob)
             & np.isfinite(oof_log_prob)
@@ -1874,8 +2062,13 @@ def train_distress_model(
                 reference_prevalence=train_prevalence,
             ),
         }
+        tier_base_rate = (
+            prior_shift_target_prior
+            if prior_shift_applied and prior_shift_target_prior is not None
+            else train_prevalence
+        )
         tier_cutoffs = compute_ttc_risk_tier_cutoffs(
-            oof_xgb_prob, base_rate=train_prevalence
+            oof_xgb_prob, base_rate=tier_base_rate
         )
         return TrainingResult(
             model_features,
@@ -1910,7 +2103,11 @@ def train_distress_model(
             logit_platt_slope=calibrated_logit.slope,
             logit_platt_intercept=calibrated_logit.intercept,
             risk_tier_cutoffs=tier_cutoffs,
-            calibration_prevalence=float(y_cal.mean()),
+            calibration_prevalence=cal_prevalence,
+            prior_shift_calibration=resolved_prior_shift,
+            prior_shift_applied=prior_shift_applied,
+            prior_shift_target_prior=prior_shift_target_prior,
+            prior_shift_recent_8q_window=prior_shift_recent_8q_window,
         )
 
 
@@ -2374,6 +2571,9 @@ def build_evaluation_report(
         "min_child_weight": result.min_child_weight,
         "platt_slope": result.platt_slope,
         "platt_intercept": result.platt_intercept,
+        "prior_shift_calibration": getattr(result, "prior_shift_calibration", "none"),
+        "prior_shift_applied": bool(getattr(result, "prior_shift_applied", False)),
+        "prior_shift_target_prior": getattr(result, "prior_shift_target_prior", None),
         "altman_platt_slope": result.altman_platt_slope,
         "altman_platt_intercept": result.altman_platt_intercept,
         "logit_platt_slope": result.logit_platt_slope,
@@ -3546,6 +3746,7 @@ def run_expanding_walk_forward_evaluation(
     include_forensic_proxies: bool | None = None,
     peer_standardization_mode: PeerStandardizationMode | None = None,
     min_cluster_peers: int = 10,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
     # T2.5: when True, also return the pooled OOS row keys, labels and
     # per-model scores (JSON-safe plain lists) so the eval script can align
     # two runs and pair their ΔPR-AUC. Default False: existing callers see
@@ -3553,6 +3754,7 @@ def run_expanding_walk_forward_evaluation(
     return_pooled_scores: bool = False,
 ) -> dict[str, Any]:
     """Execute 2-Way Purged Expanding Walk-Forward (2021..2025) with Cluster Bootstrap CI & Unseen Issuers."""
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
     validated_peer_mode = (
         validate_peer_standardization_mode(peer_standardization_mode)
         if peer_standardization_mode is not None
@@ -3669,6 +3871,9 @@ def run_expanding_walk_forward_evaluation(
     pooled_ref_prevs: list[NDArray[np.float64]] = []
     pooled_tiers: list[str | None] = []
     pooled_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
+    pooled_raw_platt_scores: dict[str, list[NDArray[np.float64]]] = {
+        m: [] for m in model_names
+    }
     pooled_recent8q_scores: dict[str, list[NDArray[np.float64]]] = {
         m: [] for m in model_names
     }
@@ -3703,6 +3908,7 @@ def run_expanding_walk_forward_evaluation(
         elif te_df.is_empty():
             empty_reason = "empty test fold"
 
+        test_start = date(int(year), 1, 1)
         if not strict_years:
             if empty_reason is not None:
                 _record_skip(year, empty_reason)
@@ -3714,6 +3920,8 @@ def run_expanding_walk_forward_evaluation(
                     features=features,
                     min_unique_positive_issuers=min_unique_positive_issuers,
                     peer_group_col=effective_peer_group_col,
+                    prior_shift_calibration=resolved_prior_shift,
+                    calibration_cutoff=test_start,
                 )
             except (InsufficientModelData, ContractViolationError) as exc:
                 _record_skip(year, _format_exc_reason(exc))
@@ -3733,6 +3941,8 @@ def run_expanding_walk_forward_evaluation(
                 features=features,
                 min_unique_positive_issuers=min_unique_positive_issuers,
                 peer_group_col=effective_peer_group_col,
+                prior_shift_calibration=resolved_prior_shift,
+                calibration_cutoff=test_start,
             )
 
         # Post-training evaluation remains strictly fail-closed so non-corporate
@@ -3775,7 +3985,6 @@ def run_expanding_walk_forward_evaluation(
 
         # Accumulate pooled common-sample OOS predictions for Cluster Bootstrap 95% CI.
         # Each observation keeps its own strictly historical train_prevalence_Y (zero future-fold peek).
-        test_start = date(int(year), 1, 1)
         recent_train_prevalence, recent_8q_window = _compute_recent_train_prevalence(
             tr_prepared, test_start=test_start
         )
@@ -3792,11 +4001,24 @@ def run_expanding_walk_forward_evaluation(
                 has_common_rows = True
                 n_common = int(common.sum())
                 y_common_fold = y_t[common]
-                raw_probs_fold = {
-                    "Baseline_1_AltmanZ": alt_p[common],
-                    "Baseline_2_Logit": log_p[common],
-                    "XGBoost": xgb_p[common],
-                }
+                if getattr(trained, "prior_shift_applied", False):
+                    _, raw_alt_p, raw_log_p, raw_xgb_p, _ = _score_three_models(
+                        trained,
+                        te_prepared,
+                        target="distress_target",
+                        apply_prior_shift=False,
+                    )
+                    raw_probs_fold = {
+                        "Baseline_1_AltmanZ": raw_alt_p[common],
+                        "Baseline_2_Logit": raw_log_p[common],
+                        "XGBoost": raw_xgb_p[common],
+                    }
+                else:
+                    raw_probs_fold = {
+                        "Baseline_1_AltmanZ": alt_p[common],
+                        "Baseline_2_Logit": log_p[common],
+                        "XGBoost": xgb_p[common],
+                    }
                 pooled_y.append(y_common_fold)
                 pooled_iss.append(
                     te_prepared.get_column("issuer_id").to_numpy()[common]
@@ -3807,6 +4029,8 @@ def run_expanding_walk_forward_evaluation(
                 pooled_scores["Baseline_1_AltmanZ"].append(alt_p[common])
                 pooled_scores["Baseline_2_Logit"].append(log_p[common])
                 pooled_scores["XGBoost"].append(xgb_p[common])
+                for m in model_names:
+                    pooled_raw_platt_scores[m].append(raw_probs_fold[m])
                 # Each pooled row keeps its own year's OOF-frozen F2 threshold
                 # (trained.f2_thresholds[m]) — 0% lookahead, never the 2025
                 # threshold or any other year's threshold.
@@ -3912,6 +4136,13 @@ def run_expanding_walk_forward_evaluation(
             "min_child_weight": trained.min_child_weight,
             "platt_slope": trained.platt_slope,
             "platt_intercept": trained.platt_intercept,
+            "prior_shift_calibration": getattr(
+                trained, "prior_shift_calibration", resolved_prior_shift
+            ),
+            "prior_shift_applied": bool(getattr(trained, "prior_shift_applied", False)),
+            "prior_shift_target_prior": getattr(
+                trained, "prior_shift_target_prior", None
+            ),
             "train_models": train_eval["models"],
             "test": test_eval,
             "true_unseen_issuers": unseen_eval,
@@ -3986,10 +4217,13 @@ def run_expanding_walk_forward_evaluation(
         pooled_scores_concat = {
             m: np.concatenate(pooled_scores[m]) for m in model_names
         }
+        pooled_raw_platt_concat = {
+            m: np.concatenate(pooled_raw_platt_scores[m]) for m in model_names
+        }
         pooled_prior_shift_diagnostics = _build_pooled_prior_shift_diagnostics(
             all_y,
             pooled_ref_vec,
-            pooled_scores_concat,
+            pooled_raw_platt_concat,
             {m: np.concatenate(pooled_recent8q_scores[m]) for m in model_names},
             {m: np.concatenate(pooled_sld_scores[m]) for m in model_names},
             model_names=model_names,
@@ -4048,6 +4282,7 @@ def run_expanding_walk_forward_evaluation(
         "skipped_years": ordered_skipped_years,
         "skipped_year_reasons": ordered_skipped_year_reasons,
         "require_exact_filing": require_exact_filing,
+        "prior_shift_calibration": resolved_prior_shift,
         "per_year": per_year,
         "yearly_summary_all_oos": _summarize_yearly("test"),
         "yearly_summary_true_unseen": _summarize_yearly("true_unseen_issuers"),
@@ -4065,7 +4300,7 @@ def run_expanding_walk_forward_evaluation(
 
 def export_calibrator_spec(result: TrainingResult) -> dict[str, Any]:
     """Export JSON-serializable Platt calibration & operating threshold parameters."""
-    return {
+    spec: dict[str, Any] = {
         "platt_slope": float(result.platt_slope),
         "platt_intercept": float(result.platt_intercept),
         "altman_platt_slope": float(result.altman_platt_slope),
@@ -4078,6 +4313,20 @@ def export_calibrator_spec(result: TrainingResult) -> dict[str, Any]:
         "train_prevalence": float(result.train_prevalence),
         "f2_thresholds": {k: float(v) for k, v in result.f2_thresholds.items()},
     }
+    prior_mode = getattr(result, "prior_shift_calibration", "none")
+    prior_applied = bool(getattr(result, "prior_shift_applied", False))
+    prior_target = getattr(result, "prior_shift_target_prior", None)
+    prior_source = getattr(result.calibrated, "prior_shift_source_prior", None)
+    if prior_mode != "none" or prior_applied:
+        spec["prior_shift_calibration"] = str(prior_mode)
+        spec["prior_shift_applied"] = prior_applied
+        spec["prior_shift_source_prior"] = (
+            float(prior_source) if prior_source is not None else None
+        )
+        spec["prior_shift_target_prior"] = (
+            float(prior_target) if prior_target is not None else None
+        )
+    return spec
 
 
 def export_risk_tier_cutoffs_spec(result: TrainingResult) -> dict[str, Any]:
@@ -4546,10 +4795,18 @@ def _score_distress_model_raw(
         )
     cutoffs = getattr(result, "risk_tier_cutoffs", DEFAULT_RISK_TIER_CUTOFFS)
     tiers = assign_risk_tiers(probability, cutoffs)
-    raw_prev = float(getattr(result, "train_prevalence", 0.0))
-    base_rate_val: float | None = (
-        raw_prev if np.isfinite(raw_prev) and raw_prev > 0.0 else None
+    prior_target_val = (
+        _finite_float_or_none(getattr(result, "prior_shift_target_prior", None))
+        if bool(getattr(result, "prior_shift_applied", False))
+        else None
     )
+    if prior_target_val is not None and 0.0 < prior_target_val < 1.0:
+        base_rate_val: float | None = prior_target_val
+    else:
+        raw_prev = float(getattr(result, "train_prevalence", 0.0))
+        base_rate_val = (
+            raw_prev if np.isfinite(raw_prev) and raw_prev > 0.0 else None
+        )
     if base_rate_val is not None:
         base_rate_col = np.full(frame.height, base_rate_val, dtype=np.float64)
         lift_col = np.where(

@@ -22,6 +22,7 @@ from typing import Any, Literal
 import polars as pl
 
 from finintel.analytics.comparisons import benchmark_ratios
+from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
@@ -36,25 +37,29 @@ from finintel.ml.supervised.target import (
     resolve_target_mode,
 )
 from finintel.ml.supervised.temporal_split import (
+    attach_multimodal_features_for_serving,
     attach_pit_sector_z_features,
     build_pit_ml_splits,
     resolve_peer_standardization_mode,
 )
 from finintel.ml.supervised.train import (
-    BASE_FEATURES,
     MODEL_VERSION,
-    SECTOR_ADJUSTED_FEATURES,
+    MLFeatureSet,
+    PriorShiftCalibrationMode,
     TrainingResult,
     build_evaluation_report,
     compute_cross_sectional_risk_percentile,
     evaluate_risk_tier_reliability,
     export_calibrator_spec,
     export_risk_tier_cutoffs_spec,
+    resolve_feature_set,
     resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
     select_champion_model,
     train_distress_model,
+    validate_feature_set,
+    validate_prior_shift_calibration,
 )
 from finintel.ml.unsupervised import FinancialArchetypes, InsufficientModelData
 from finintel.storage.schemas import (
@@ -684,7 +689,7 @@ def build_model_card_payload(
     scores_table: pl.DataFrame,
     as_of: date,
     run_id: str,
-    feature_set: Literal["sector_adjusted", "base"],
+    feature_set: MLFeatureSet,
     selected_features: Sequence[str],
     statement_scope: str,
     taxonomy_version: str,
@@ -697,6 +702,9 @@ def build_model_card_payload(
     precomputed_as_of_scored: pl.DataFrame | None = None,
     artifact_sha256: str | None = None,
     walk_forward_n_bootstrap: int = 1000,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
     if reference_frame is None:
@@ -705,6 +713,11 @@ def build_model_card_payload(
             "evaluation (test) fold the global feature importance is "
             "computed on — pass splits['test'] from the caller."
         )
+    resolved_feature_set = validate_feature_set(feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    include_forensic_proxies = bool(
+        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    )
     resolved_sha = artifact_sha256 or _compute_training_artifact_sha256(training)
     wf_raw = run_expanding_walk_forward_evaluation(
         facts,
@@ -721,6 +734,10 @@ def build_model_card_payload(
         n_bootstrap=walk_forward_n_bootstrap,
         precomputed_as_of_scored=precomputed_as_of_scored,
         strict_years=False,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosure_events,
+        include_forensic_proxies=include_forensic_proxies,
+        prior_shift_calibration=resolved_prior_shift,
     )
     walk_forward = _format_walk_forward_for_card(wf_raw)
     model_selection_decision = select_champion_model(wf_raw)
@@ -801,7 +818,7 @@ def build_model_card_payload(
         "model_role": "SCREENING_INDICATOR",
         "target_mode": target_mode,
         "statement_scope": statement_scope,
-        "feature_set": feature_set,
+        "feature_set": resolved_feature_set,
         "feature_count": len(selected_features),
         "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
@@ -810,6 +827,13 @@ def build_model_card_payload(
         "artifact_sha256": resolved_sha,
         "platt_slope": float(training.platt_slope),
         "platt_intercept": float(training.platt_intercept),
+        "prior_shift_calibration": str(
+            getattr(training, "prior_shift_calibration", resolved_prior_shift)
+        ),
+        "prior_shift_applied": bool(getattr(training, "prior_shift_applied", False)),
+        "prior_shift_target_prior": _finite_or_none(
+            getattr(training, "prior_shift_target_prior", None)
+        ),
         "train_prevalence": float(training.train_prevalence),
         "risk_tier_cutoffs": {
             "R2_min_pd": float(training.risk_tier_cutoffs[0]),
@@ -901,8 +925,15 @@ def score_and_explain_with_pit_roles(
     require_exact_filing: bool,
     regulatory_events: pl.DataFrame | None,
     min_unique_positive_issuers: int,
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Score eligible quarters with honest PIT ``model_role`` (OUT_OF_SAMPLE_* vs IN_SAMPLE_TRAIN)."""
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    include_forensic_proxies = bool(
+        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
+    )
     if eligible.is_empty():
         return (
             score_distress_model(training, eligible, model_role="OUT_OF_SAMPLE_LIVE"),
@@ -966,6 +997,9 @@ def score_and_explain_with_pit_roles(
                 target_mode=target_mode,
                 regulatory_events=regulatory_events,
                 precomputed_as_of_scored=classical_as_of,
+                market_prices=market_prices,
+                leading_disclosure_events=leading_disclosure_events,
+                include_forensic_proxies=include_forensic_proxies,
             )
             if not wf_split["train"].is_empty():
                 wf_model = train_distress_model(
@@ -973,6 +1007,8 @@ def score_and_explain_with_pit_roles(
                     None,
                     features=tuple(selected_features),
                     min_unique_positive_issuers=min_unique_positive_issuers,
+                    prior_shift_calibration=resolved_prior_shift,
+                    calibration_cutoff=yr_start,
                 )
         except (InsufficientModelData, ContractViolationError):
             wf_model = None
@@ -1027,7 +1063,8 @@ def build_ml_artifacts(
     statement_scope: str = "CONSOLIDATED",
     taxonomy_version: str = "VAS_TT200_2014",
     scored_taxonomies: tuple[str, ...] = ("VAS_TT200_2014", "VAS_TT99_2025"),
-    feature_set: Literal["sector_adjusted", "base"] = "sector_adjusted",
+    feature_set: MLFeatureSet = "sector_adjusted",
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
     target_mode: str | None = None,
     regulatory_events: pl.DataFrame | None = None,
     min_unique_positive_issuers: int = 3,
@@ -1036,6 +1073,7 @@ def build_ml_artifacts(
     issuers_sha256: str | None = None,
     precomputed_ratios_as_of: pl.DataFrame | None = None,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
     run_id: str | None = None,
     artifact_sha256: str | None = None,
     include_model_card: bool = True,
@@ -1063,13 +1101,12 @@ def build_ml_artifacts(
         raise ContractViolationError(
             "Layer 4B scored_taxonomies must be a nonempty tuple of taxonomy strings."
         )
-    if feature_set not in ("sector_adjusted", "base"):
-        raise ContractViolationError(
-            f"Unsupported feature_set {feature_set!r}; expected 'sector_adjusted' or 'base'."
-        )
+    resolved_feature_set = validate_feature_set(feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
-    selected_features = (
-        SECTOR_ADJUSTED_FEATURES if feature_set == "sector_adjusted" else BASE_FEATURES
+    selected_features = resolve_feature_set(resolved_feature_set)
+    include_forensic_proxies = bool(
+        set(selected_features) & set(FORENSIC_PROXY_FEATURES)
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1102,6 +1139,9 @@ def build_ml_artifacts(
         target_mode=resolved_target_mode,
         regulatory_events=regulatory_events,
         precomputed_as_of_scored=classical_as_of,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosure_events,
+        include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
     peer_standardization_mode = resolve_peer_standardization_mode(
@@ -1113,6 +1153,8 @@ def build_ml_artifacts(
         validation_fold,
         features=selected_features,
         min_unique_positive_issuers=min_unique_positive_issuers,
+        prior_shift_calibration=resolved_prior_shift,
+        calibration_cutoff=test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1124,7 +1166,7 @@ def build_ml_artifacts(
         {
             "scored_taxonomies": list(scored_taxonomies),
             "scored_period_types": ["QUARTER"],
-            "feature_set": feature_set,
+            "feature_set": resolved_feature_set,
             "feature_count": len(selected_features),
             "selected_features": list(selected_features),
             "peer_standardization_mode": peer_standardization_mode,
@@ -1134,6 +1176,9 @@ def build_ml_artifacts(
             else "THREE_WAY_HOLD_OUT",
             "platt_slope": training.platt_slope,
             "platt_intercept": training.platt_intercept,
+            "prior_shift_calibration": training.prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
             "risk_tier_cutoffs": {
                 "R2_min_pd": training.risk_tier_cutoffs[0],
                 "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1157,6 +1202,15 @@ def build_ml_artifacts(
         if require_exact_filing
         else eligible_with_z
     )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosure_events,
+        statement_scope=statement_scope,
+    )
 
     evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
         training, eligible, features=tuple(selected_features)
@@ -1179,6 +1233,9 @@ def build_ml_artifacts(
         require_exact_filing=require_exact_filing,
         regulatory_events=regulatory_events,
         min_unique_positive_issuers=min_unique_positive_issuers,
+        market_prices=market_prices,
+        leading_disclosure_events=leading_disclosure_events,
+        prior_shift_calibration=resolved_prior_shift,
     )
 
     resolved_run_id = (
@@ -1234,13 +1291,16 @@ def build_ml_artifacts(
         "taxonomy_version": taxonomy_version,
         "scored_taxonomies": list(scored_taxonomies),
         "scored_period_types": ["QUARTER"],
-        "feature_set": feature_set,
+        "feature_set": resolved_feature_set,
         "feature_count": len(selected_features),
         "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
         "target_mode": resolved_target_mode,
         "platt_slope": training.platt_slope,
         "platt_intercept": training.platt_intercept,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "risk_tier_cutoffs": {
             "R2_min_pd": training.risk_tier_cutoffs[0],
             "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1279,7 +1339,7 @@ def build_ml_artifacts(
             scores_table=assembled,
             as_of=as_of,
             run_id=resolved_run_id,
-            feature_set=feature_set,
+            feature_set=resolved_feature_set,
             selected_features=selected_features,
             statement_scope=statement_scope,
             taxonomy_version=taxonomy_version,
@@ -1292,6 +1352,9 @@ def build_ml_artifacts(
             artifact_sha256=artifact_sha256,
             walk_forward_n_bootstrap=walk_forward_n_bootstrap,
             reference_frame=splits["test"],
+            prior_shift_calibration=resolved_prior_shift,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
         )
         model_card_meta = build_model_card_meta_table(model_card)
     return MLArtifacts(
