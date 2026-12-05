@@ -2179,7 +2179,7 @@ def test_render_report_markdown_degenerate_inputs_gfm_pipes_sec14_escaping_and_2
     # 4. Degenerate summary (empty per_year, None reliability, None ci95/point, empty decision/paired/prior-shift,
     #    bad string global_feature_importance['features'], empty skipped_year_reasons) must NEVER crash
     #    and must NOT emit dangling empty table headers in Sections 10/11/13/15.
-    wf_empty = {
+    wf_empty: dict[str, Any] = {
         "evaluated_years": [],
         "skipped_years": [],
         "skipped_year_reasons": {},
@@ -2690,6 +2690,556 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
     assert any(
         line > skip_path_deleted["prod_splits_ex"][1] for line in skip_branch_gc_lines
     )
+
+
+def test_reconcile_delisted_universe_identifies_missing_forced_delistings() -> None:
+    """T5.6 (Shumway 1997 JF / O4): classify delistings and reconcile survivorship omission."""
+    from scripts.audit_survivorship_delistings import (
+        DELISTING_CATEGORIES,
+        classify_delisting_reason,
+        reconcile_delisted_universe,
+    )
+
+    assert set(DELISTING_CATEGORIES) == {
+        "FORCED_DELISTING",
+        "BOARD_TRANSFER",
+        "MERGER_OR_RESTRUCTURE",
+        "VOLUNTARY_OR_STATUS_CHANGE",
+        "UNKNOWN",
+    }
+
+    # --- 1. Reason classifier unit coverage across all 5 categories ---
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết bắt buộc do kết quả sản xuất kinh doanh bị thua lỗ 3 năm liên tiếp"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "Lỗ lũy kế vượt quá vốn điều lệ thực góp và vốn chủ sở hữu âm theo BCTC kiểm toán"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "Tổ chức kiểm toán từ chối cho ý kiến đối với BCTC năm 2023"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "Vi phạm nghiêm trọng nghĩa vụ công bố thông tin theo Điều 120 Nghị định 155/2020/NĐ-CP"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy tư cách công ty đại chúng và hủy niêm yết bắt buộc do vi phạm nghiêm trọng nghĩa vụ CBTT"
+        )
+        == "FORCED_DELISTING"
+    )
+    # Non-forced categories MUST NEVER be classified as FORCED_DELISTING.
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết trên HNX để chuyển sàn niêm yết sang HOSE"
+        )
+        == "BOARD_TRANSFER"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy đăng ký giao dịch trên UPCoM để niêm yết cổ phiếu tại HOSE"
+        )
+        == "BOARD_TRANSFER"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy bỏ niêm yết bắt buộc do hợp nhất doanh nghiệp thành công ty hợp nhất"
+        )
+        == "MERGER_OR_RESTRUCTURE"
+    )
+    assert (
+        classify_delisting_reason("Hủy niêm yết cổ phiếu do sáp nhập vào GTN/VLC")
+        == "MERGER_OR_RESTRUCTURE"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết tự nguyện theo Nghị quyết Đại hội đồng cổ đông"
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết bắt buộc do hủy tư cách công ty đại chúng, cơ cấu cổ đông < 100 người"
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    # Even if an explicit FORCED_DELISTING hint is passed, explicit non-forced text wins.
+    assert (
+        classify_delisting_reason(
+            "Hủy niêm yết tự nguyện để tái cơ cấu sở hữu",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    assert (
+        classify_delisting_reason(
+            "Chuyển sàn giao dịch từ HNX sang HOSE",
+            event_type_hint="FORCED_DELISTING",
+        )
+        == "BOARD_TRANSFER"
+    )
+    # Missing / generic notice without reason MUST stay UNKNOWN (never inflated to FORCED).
+    assert classify_delisting_reason(None) == "UNKNOWN"
+    assert classify_delisting_reason("   ") == "UNKNOWN"
+    assert (
+        classify_delisting_reason(
+            "IDN: Ngày 19/07/2019, ngày hủy ĐKGD cổ phiếu của CTCP In và Dịch vụ Đà Nẵng"
+        )
+        == "UNKNOWN"
+    )
+    # Real-data edge cases:
+    # 1. "BCTC hợp nhất" (consolidated financial statements) MUST NOT match corporate merger.
+    assert (
+        classify_delisting_reason(
+            "AGF: Công bố BCTC Hợp nhất năm 2019 ; Cổ phiếu AGF bị hủy niêm yết trên HOSE"
+        )
+        == "FORCED_DELISTING"
+    )
+    # 2. Demotion down to UPCOM ("chuyển sàn UPCOM") MUST NOT match BOARD_TRANSFER.
+    assert (
+        classify_delisting_reason(
+            "DPC: CBTT Thông báo V/v CP DPC chuyển sàn UPCOM ; Thông báo hủy niêm yết bắt buộc"
+        )
+        == "FORCED_DELISTING"
+    )
+    # 3. Standalone pre-delisting risk warning stays UNKNOWN, while paired with an actual
+    #    exchange delisting execution notice identifies a two-step forced delisting proceeding.
+    assert (
+        classify_delisting_reason(
+            "HHG: Thông báo về việc cổ phiếu HHG có khả năng bị hủy bỏ niêm yết"
+        )
+        == "UNKNOWN"
+    )
+    assert (
+        classify_delisting_reason(
+            "HHG: Thông báo về việc cổ phiếu HHG có khả năng bị hủy bỏ niêm yết ; "
+            "HHG: Ngày 25/04/2023, ngày hủy niêm yết cổ phiếu của CTCP Hoàng Hà"
+        )
+        == "FORCED_DELISTING"
+    )
+    # 4. Short-form SSC public-company cancellation ("bị hủy tư cách đại chúng").
+    assert (
+        classify_delisting_reason(
+            "FLC bị huỷ tư cách đại chúng, không thể ở lại sàn chứng khoán"
+        )
+        == "VOLUNTARY_OR_STATUS_CHANGE"
+    )
+    # 5. "BCTC Tổng hợp và Hợp nhất Công ty" (PVL real disclosure) MUST NOT trigger MERGER,
+    #    and paired HOSE/HNX warning + execution variants ("đối với cổ phiếu", empty date slot)
+    #    classify cleanly as FORCED_DELISTING.
+    assert (
+        classify_delisting_reason(
+            "PVL: Ngày 14/04/2023, ngày hủy niêm yết cổ phiếu của CTCP Đầu tư Nhà đất Việt ; "
+            "PVL: Cổ phiếu PVL có khả năng bị hủy niêm yết ; "
+            "PVL: Giải trình ý kiến của BCTC Tổng hợp và Hợp nhất Công ty đã được kiểm toán năm 2022"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "PXI: Quyết định về việc hủy niêm yết đối với cổ phiếu PXI ; "
+            "PXI: PXI có khả năng bị hủy niêm yết bắt buộc"
+        )
+        == "FORCED_DELISTING"
+    )
+    assert (
+        classify_delisting_reason(
+            "SD2: Ngày , ngày hủy niêm yết cổ phiếu của CTCP Sông Đà 2 ; "
+            "SD2: Thông báo v/v cổ phiếu SD2 có khả năng bị hủy bỏ niêm yết"
+        )
+        == "FORCED_DELISTING"
+    )
+
+    # --- 2. Full reconciliation with mixed explicit categories + Vietnamese text ---
+    historical_delistings = pl.DataFrame(
+        {
+            "ticker": [
+                "  flc  ",  # 2023 HOSE forced (missing) - duplicate with UNKNOWN below
+                "FLC",  # 2023 HOSE UNKNOWN duplicate -> FORCED_DELISTING must win
+                "ros",  # 2022 HSX->HOSE forced via explicit category (missing)
+                "ART",  # 2023 HNX forced (missing, non-corporate securities firm)
+                "agm",  # 2025 HOSE forced (covered in catalog & V3)
+                "ACM",  # 2022 HNX forced (covered in catalog & V3)
+                "BSR",  # 2025 UPCOM board transfer to HOSE (excluded from forced)
+                "TC6",  # 2024 HNX merger ("hủy bắt buộc do hợp nhất" -> MERGER!)
+                "PME",  # 2021 HOSE voluntary / status change (excluded)
+                "PME",  # 2021 HOSE BOARD_TRANSFER duplicate -> VOLUNTARY must win
+                "IDN",  # 2019 UPCOM generic notice -> UNKNOWN (excluded)
+                "OLD17",  # 2017 HOSE forced -> outside [2018, 2025] window!
+                "NEW26",  # 2026 HNX forced -> outside [2018, 2025] window!
+            ],
+            "exchange": [
+                "HOSE",
+                "HOSE",
+                "hsx",
+                "HNX",
+                "HOSE",
+                "hnx",
+                "UPCOM",
+                "HNX",
+                "HOSE",
+                "HOSE",
+                "UPCOM",
+                "HOSE",
+                "HNX",
+            ],
+            "delisting_date": [
+                date(2023, 2, 20),
+                date(2023, 2, 21),
+                date(2022, 9, 5),
+                date(2023, 8, 11),
+                date(2025, 5, 9),
+                date(2022, 7, 8),
+                date(2025, 1, 7),
+                date(2024, 6, 25),
+                date(2021, 12, 6),
+                date(2021, 12, 7),
+                date(2019, 7, 19),
+                date(2017, 6, 15),
+                date(2026, 2, 10),
+            ],
+            "delisting_category": [
+                None,
+                "UNKNOWN",
+                "FORCED_DELISTING",
+                None,
+                None,
+                "FORCED_DELISTING",
+                None,
+                None,
+                None,
+                "BOARD_TRANSFER",
+                None,
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+            ],
+            "reason_text": [
+                "Vi phạm nghiêm trọng nghĩa vụ công bố thông tin",
+                None,
+                None,
+                "Hủy niêm yết bắt buộc do vi phạm nghiêm trọng nghĩa vụ CBTT",
+                "Hủy niêm yết bắt buộc do lỗ lũy kế vượt vốn điều lệ",
+                "Lỗ 3 năm liên tiếp",
+                "Hủy ĐKGD trên UPCoM để chuyển sàn niêm yết trên HOSE",
+                "Hủy bỏ niêm yết bắt buộc do hợp nhất doanh nghiệp",
+                "Hủy tư cách công ty đại chúng do cơ cấu cổ đông < 100 cổ đông",
+                None,
+                "Ngày 19/07/2019, ngày hủy ĐKGD cổ phiếu của CTCP In Đà Nẵng",
+                "Thua lỗ 3 năm liên tiếp",
+                "Vốn chủ sở hữu âm",
+            ],
+            "company_name": [
+                "Công ty Cổ phần Tập đoàn FLC",
+                "Công ty Cổ phần Tập đoàn FLC",
+                "Công ty Cổ phần Xây dựng FLC Faros",
+                "Công ty Cổ phần Chứng khoán BOS",
+                "Công ty Cổ phần Xuất Nhập Khẩu An Giang",
+                "Công ty Cổ phần Tập đoàn Khoáng sản Á Cường",
+                "Công ty Cổ phần Lọc Hóa dầu Bình Sơn",
+                "Công ty Cổ phần Than Cọc Sáu - Vinacomin",
+                "Công ty Cổ phần Pymepharco",
+                "Công ty Cổ phần Pymepharco",
+                "Công ty Cổ phần In và Dịch vụ Đà Nẵng",
+                "Công ty Cổ phần Cũ 2017",
+                "Công ty Cổ phần Mới 2026",
+            ],
+        }
+    )
+
+    catalog_issuers = pl.DataFrame(
+        {
+            "issuer_id": ["ACM", "AGM", "BSR", "FPT"],
+            "ticker": [" acm ", "AGM", "BSR", "FPT"],
+            "exchange": ["UPCOM", "UPCOM", "HOSE", "HOSE"],
+            "accounting_regime": ["CORPORATE"] * 4,
+        }
+    )
+
+    # V3 ledger includes ACM (2022), AGM (2025), EXTRA_V3 (2024, absent from external),
+    # plus a 2026 forced delisting (counted in all-time, excluded from 2018-2025 window)
+    # and a CONTROL event (must not be counted as FORCED_DELISTING).
+    v3_ledger = pl.DataFrame(
+        {
+            "issuer_id": ["ACM", "AGM", "EXTRA_V3", "V3_2026", "FPT"],
+            "event_date": [
+                date(2022, 6, 15),
+                date(2025, 4, 10),
+                date(2024, 5, 1),
+                date(2026, 3, 15),
+                date(2024, 2, 1),
+            ],
+            "event_type": [
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+                "FORCED_DELISTING",
+                "CONTROL",
+            ],
+        }
+    )
+
+    report = reconcile_delisted_universe(
+        historical_delistings,
+        catalog_issuers,
+        start_year=2018,
+        end_year=2025,
+        v3_ledger=v3_ledger,
+    )
+
+    # Strict JSON compatibility (no NaN / Inf).
+    serialized = json.dumps(report, allow_nan=False)
+    assert isinstance(serialized, str) and len(serialized) > 0
+
+    assert report["window"] == {"start_year": 2018, "end_year": 2025}
+    assert report["catalog_issuer_count"] == 4
+    # 13 input rows - 2 out-of-window (2017, 2026) - 2 duplicates (FLC 2023, PME 2021) = 9
+    assert report["total_delisting_records_in_window"] == 9
+    assert report["category_counts"] == {
+        "FORCED_DELISTING": 5,
+        "BOARD_TRANSFER": 1,
+        "MERGER_OR_RESTRUCTURE": 1,
+        "VOLUNTARY_OR_STATUS_CHANGE": 1,
+        "UNKNOWN": 1,
+    }
+
+    forced = report["forced_delisting_summary"]
+    assert forced["total_forced_delisted_tickers"] == 5
+    assert forced["covered_in_catalog_count"] == 2
+    assert forced["covered_in_catalog_tickers"] == ["ACM", "AGM"]
+    assert forced["missing_from_catalog_count"] == 3
+    assert forced["missing_delisted_tickers"] == ["ART", "FLC", "ROS"]
+    assert forced["catalog_coverage_rate"] == pytest.approx(2 / 5)
+    assert forced["survivorship_omission_rate"] == pytest.approx(3 / 5)
+    # Non-corporate financial institution transparently noted without dropping from missing list.
+    assert forced["non_corporate_missing_forced_tickers"] == ["ART"]
+
+    # Ascending by year, exact counts.
+    assert list(forced["by_year"].keys()) == ["2022", "2023", "2025"]
+    assert forced["by_year"]["2022"] == {
+        "total_forced": 2,
+        "covered": 1,
+        "missing": 1,
+        "missing_tickers": ["ROS"],
+    }
+    assert forced["by_year"]["2023"] == {
+        "total_forced": 2,
+        "covered": 0,
+        "missing": 2,
+        "missing_tickers": ["ART", "FLC"],
+    }
+    assert forced["by_year"]["2025"] == {
+        "total_forced": 1,
+        "covered": 1,
+        "missing": 0,
+        "missing_tickers": [],
+    }
+
+    # Sorted by exchange (with HSX normalized to HOSE).
+    assert list(forced["by_exchange"].keys()) == ["HNX", "HOSE"]
+    assert forced["by_exchange"]["HNX"] == {
+        "total_forced": 2,
+        "covered": 1,
+        "missing": 1,
+        "missing_tickers": ["ART"],
+    }
+    assert forced["by_exchange"]["HOSE"] == {
+        "total_forced": 3,
+        "covered": 1,
+        "missing": 2,
+        "missing_tickers": ["FLC", "ROS"],
+    }
+
+    excluded = report["non_forced_excluded_summary"]
+    assert excluded["total_non_forced_records"] == 4
+    assert excluded["by_category"]["BOARD_TRANSFER"] == {"count": 1, "tickers": ["BSR"]}
+    assert excluded["by_category"]["MERGER_OR_RESTRUCTURE"] == {
+        "count": 1,
+        "tickers": ["TC6"],
+    }
+    assert excluded["by_category"]["VOLUNTARY_OR_STATUS_CHANGE"] == {
+        "count": 1,
+        "tickers": ["PME"],
+    }
+    assert excluded["by_category"]["UNKNOWN"] == {"count": 1, "tickers": ["IDN"]}
+
+    v3_check = report["v3_ledger_cross_check"]
+    assert v3_check is not None
+    assert v3_check["v3_forced_delisting_all_time_count"] == 4
+    assert v3_check["v3_forced_delisting_in_window_count"] == 3
+    assert v3_check["overlap_with_external_forced_count"] == 2
+    assert v3_check["overlap_with_external_forced_tickers"] == ["ACM", "AGM"]
+    assert v3_check["v3_in_window_absent_from_external_forced_tickers"] == ["EXTRA_V3"]
+
+    limitation = report["model_card_limitation_summary"]
+    assert isinstance(limitation, str)
+    assert "Shumway (1997" in limitation
+    assert "2018" in limitation and "2025" in limitation
+    assert "60.0%" in limitation or "0.60" in limitation
+
+
+def test_reconcile_delisted_universe_fail_closed_and_edge_cases() -> None:
+    """T5.6 fail-closed ContractViolationError checks, empty table, and SSRF allowlist."""
+    from scripts.audit_survivorship_delistings import (
+        reconcile_delisted_universe,
+        validate_survivorship_url,
+    )
+
+    valid_catalog = pl.DataFrame({"ticker": ["FPT", "VNM"]})
+    valid_empty = pl.DataFrame(
+        schema={
+            "ticker": pl.String,
+            "exchange": pl.String,
+            "delisting_date": pl.Date,
+            "delisting_category": pl.String,
+        }
+    )
+
+    # Empty historical_delistings returns clean zeros + None rates + allow_nan=False JSON.
+    empty_report = reconcile_delisted_universe(valid_empty, valid_catalog)
+    json.dumps(empty_report, allow_nan=False)
+    assert empty_report["catalog_issuer_count"] == 2
+    assert empty_report["total_delisting_records_in_window"] == 0
+    assert empty_report["forced_delisting_summary"]["total_forced_delisted_tickers"] == 0
+    assert empty_report["forced_delisting_summary"]["missing_delisted_tickers"] == []
+    assert empty_report["forced_delisting_summary"]["catalog_coverage_rate"] is None
+    assert empty_report["forced_delisting_summary"]["survivorship_omission_rate"] is None
+    assert empty_report["v3_ledger_cross_check"] is None
+
+    # Invalid year window.
+    with pytest.raises(ContractViolationError, match="start_year"):
+        reconcile_delisted_universe(
+            valid_empty, valid_catalog, start_year=2025, end_year=2018
+        )
+
+    # Missing required columns in historical_delistings.
+    with pytest.raises(ContractViolationError, match="missing required columns"):
+        reconcile_delisted_universe(
+            pl.DataFrame({"ticker": ["FLC"], "delisting_date": [date(2023, 2, 20)]}),
+            valid_catalog,
+        )
+
+    # Missing both delisting_category and reason_text.
+    with pytest.raises(ContractViolationError, match="delisting_category"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": ["HOSE"],
+                    "delisting_date": [date(2023, 2, 20)],
+                }
+            ),
+            valid_catalog,
+        )
+
+    # Missing required ticker column in catalog_issuers.
+    with pytest.raises(ContractViolationError, match="catalog_issuers"):
+        reconcile_delisted_universe(
+            valid_empty,
+            pl.DataFrame({"issuer_id": ["FPT"]}),
+        )
+
+    # Invalid delisting_category value.
+    with pytest.raises(ContractViolationError, match="delisting_category"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": ["HOSE"],
+                    "delisting_date": [date(2023, 2, 20)],
+                    "delisting_category": ["NOT_A_REAL_CATEGORY"],
+                }
+            ),
+            valid_catalog,
+        )
+
+    # Null delisting_date MUST fail closed.
+    with pytest.raises(ContractViolationError, match="delisting_date"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": ["HOSE"],
+                    "delisting_date": [None],
+                    "delisting_category": ["FORCED_DELISTING"],
+                },
+                schema={
+                    "ticker": pl.String,
+                    "exchange": pl.String,
+                    "delisting_date": pl.Date,
+                    "delisting_category": pl.String,
+                },
+            ),
+            valid_catalog,
+        )
+
+    # Unparseable string date MUST fail closed.
+    with pytest.raises(ContractViolationError, match="delisting_date"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["FLC"],
+                    "exchange": ["HOSE"],
+                    "delisting_date": ["not-a-date"],
+                    "delisting_category": ["FORCED_DELISTING"],
+                }
+            ),
+            valid_catalog,
+        )
+
+    # Blank ticker MUST fail closed.
+    with pytest.raises(ContractViolationError, match="ticker"):
+        reconcile_delisted_universe(
+            pl.DataFrame(
+                {
+                    "ticker": ["   "],
+                    "exchange": ["HOSE"],
+                    "delisting_date": [date(2023, 2, 20)],
+                    "delisting_category": ["FORCED_DELISTING"],
+                }
+            ),
+            valid_catalog,
+        )
+
+    # Invalid v3_ledger missing required columns MUST fail closed.
+    with pytest.raises(ContractViolationError, match="v3_ledger"):
+        reconcile_delisted_universe(
+            valid_empty,
+            valid_catalog,
+            v3_ledger=pl.DataFrame({"issuer_id": ["FPT"]}),
+        )
+
+    # SSRF allowlist validation.
+    assert (
+        validate_survivorship_url(
+            "https://api-finfo.vndirect.com.vn/v4/stocks?q=status:delisted"
+        )
+        == "https://api-finfo.vndirect.com.vn/v4/stocks?q=status:delisted"
+    )
+    assert (
+        validate_survivorship_url(
+            "https://api.hsx.vn/l/api/v1/1/securities/cancel?pageIndex=1&pageSize=100&year=2024"
+        ).startswith("https://api.hsx.vn/")
+    )
+    with pytest.raises(ContractViolationError, match="HTTPS"):
+        validate_survivorship_url("http://api.hsx.vn/l/api/v1/1/securities/cancel")
+    with pytest.raises(ContractViolationError, match="allowlist"):
+        validate_survivorship_url("https://169.254.169.254/latest/meta-data/")
+    with pytest.raises(ContractViolationError, match="credentials"):
+        validate_survivorship_url("https://user:pass@api.hsx.vn/test")
+    with pytest.raises(ContractViolationError, match="443"):
+        validate_survivorship_url("https://api.hsx.vn:8443/test")
+
 
 
 
