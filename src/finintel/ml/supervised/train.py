@@ -55,9 +55,9 @@ from finintel.ml.supervised.temporal_split import (
     PIT_PEER_CLUSTER_COL,
     SECTOR_RAW_TO_Z,
     PeerStandardizationMode,
-    _validate_min_cluster_peers,
-    _validate_peer_standardization_mode,
     build_expanding_walk_forward_splits,
+    validate_min_cluster_peers,
+    validate_peer_standardization_mode,
 )
 from finintel.ml.unsupervised import (
     INDUSTRY,
@@ -3554,11 +3554,11 @@ def run_expanding_walk_forward_evaluation(
 ) -> dict[str, Any]:
     """Execute 2-Way Purged Expanding Walk-Forward (2021..2025) with Cluster Bootstrap CI & Unseen Issuers."""
     validated_peer_mode = (
-        _validate_peer_standardization_mode(peer_standardization_mode)
+        validate_peer_standardization_mode(peer_standardization_mode)
         if peer_standardization_mode is not None
         else None
     )
-    validated_min_cluster_peers = _validate_min_cluster_peers(min_cluster_peers)
+    validated_min_cluster_peers = validate_min_cluster_peers(min_cluster_peers)
     effective_peer_group_col = (
         PIT_PEER_CLUSTER_COL
         if validated_peer_mode == "PIT_ACCOUNTING_CLUSTER"
@@ -3594,35 +3594,65 @@ def run_expanding_walk_forward_evaluation(
                     f"test year start {date(y, 1, 1).isoformat()} exceeds PIT as_of {as_of.isoformat()}",
                 )
 
-    # Split construction stays strictly fail-closed regardless of strict_years:
-    # global schema, parameter, and PIT contract errors must never be swallowed.
+    # Split construction stays strictly fail-closed on ContractViolationError
+    # regardless of strict_years (Ruling R14): global schema, parameter, and PIT
+    # contract errors must never be swallowed. Under strict_years=False, per-year
+    # InsufficientModelData (e.g., < 4 corporate rows for PIT_ACCOUNTING_CLUSTER
+    # on a sparse early year) skips only that year cleanly.
     effective_include_forensic = (
         any(f in FORENSIC_PROXY_FEATURES for f in features)
         if include_forensic_proxies is None
         else bool(include_forensic_proxies)
     )
-    splits_by_year = (
-        build_expanding_walk_forward_splits(
-            facts,
-            issuers,
-            test_years=candidate_years,
-            as_of=as_of,
-            require_exact_filing=require_exact_filing,
-            statement_scope=statement_scope,
-            taxonomy_version=taxonomy_version,
-            target_mode=target_mode,
-            regulatory_events=regulatory_events,
-            precomputed_as_of_scored=precomputed_as_of_scored,
-            statutory_delay_days=statutory_delay_days,
-            market_prices=market_prices,
-            leading_disclosure_events=leading_disclosure_events,
-            include_forensic_proxies=effective_include_forensic,
-            peer_standardization_mode=validated_peer_mode,
-            min_cluster_peers=validated_min_cluster_peers,
+    if strict_years:
+        splits_by_year = (
+            build_expanding_walk_forward_splits(
+                facts,
+                issuers,
+                test_years=candidate_years,
+                as_of=as_of,
+                require_exact_filing=require_exact_filing,
+                statement_scope=statement_scope,
+                taxonomy_version=taxonomy_version,
+                target_mode=target_mode,
+                regulatory_events=regulatory_events,
+                precomputed_as_of_scored=precomputed_as_of_scored,
+                statutory_delay_days=statutory_delay_days,
+                market_prices=market_prices,
+                leading_disclosure_events=leading_disclosure_events,
+                include_forensic_proxies=effective_include_forensic,
+                peer_standardization_mode=validated_peer_mode,
+                min_cluster_peers=validated_min_cluster_peers,
+            )
+            if candidate_years
+            else {}
         )
-        if candidate_years
-        else {}
-    )
+    else:
+        splits_by_year = {}
+        for year in candidate_years:
+            try:
+                year_splits = build_expanding_walk_forward_splits(
+                    facts,
+                    issuers,
+                    test_years=(year,),
+                    as_of=as_of,
+                    require_exact_filing=require_exact_filing,
+                    statement_scope=statement_scope,
+                    taxonomy_version=taxonomy_version,
+                    target_mode=target_mode,
+                    regulatory_events=regulatory_events,
+                    precomputed_as_of_scored=precomputed_as_of_scored,
+                    statutory_delay_days=statutory_delay_days,
+                    market_prices=market_prices,
+                    leading_disclosure_events=leading_disclosure_events,
+                    include_forensic_proxies=effective_include_forensic,
+                    peer_standardization_mode=validated_peer_mode,
+                    min_cluster_peers=validated_min_cluster_peers,
+                )
+            except InsufficientModelData as exc:
+                _record_skip(year, _format_exc_reason(exc))
+                continue
+            splits_by_year[year] = year_splits[year]
     model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     metric_keys = tuple(
         "roc_auc pr_auc brier_score brier_skill_score "
@@ -3660,6 +3690,8 @@ def run_expanding_walk_forward_evaluation(
     }
 
     for year in candidate_years:
+        if year not in splits_by_year:
+            continue
         fold_pair = splits_by_year[year]
         tr_df = fold_pair["train"]
         te_df = fold_pair["test"]

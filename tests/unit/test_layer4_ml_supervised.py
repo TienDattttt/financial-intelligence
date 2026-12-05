@@ -8223,3 +8223,532 @@ def test_pit_two_way_split_and_walk_forward_peer_standardization_modes(
             peer_standardization_mode=bad_mode,
         )
 
+
+def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explain() -> (
+    None
+):
+    """T5.4 Fix Round 1: Pins I1 (strict_years=False skip), I2 (issuer_id cast + unique),
+    I3 (explain.py contract), I4 (5 mutation blind spots), and M1-M3 (sort, Decimal, public validators)."""
+    from decimal import Decimal
+
+    from finintel.ml.supervised.explain import get_feature_display_names
+    from finintel.ml.supervised.temporal_split import (
+        PIT_PEER_CLUSTER_COL,
+        attach_pit_cluster_peer_features,
+        attach_pit_sector_z_features,
+        build_pit_two_way_split,
+        validate_min_cluster_peers,
+        validate_peer_standardization_mode,
+    )
+    from finintel.ml.supervised.train import (
+        BASE_FEATURES,
+        SECTOR_ADJUSTED_FEATURES,
+        run_expanding_walk_forward_evaluation,
+        train_distress_model,
+    )
+    from finintel.ml.unsupervised import INDUSTRY
+    from tests.unit.test_layer4_analytics import facts
+
+    # Public validators smoke check (M3).
+    assert validate_peer_standardization_mode("PIT_ACCOUNTING_CLUSTER") == "PIT_ACCOUNTING_CLUSTER"
+    assert validate_min_cluster_peers(10) == 10
+
+    # (f) I3: explain.py truthful Vietnamese labels for PIT_ACCOUNTING_CLUSTER & fail-closed on STATIC_ICB_ABLATION_ONLY.
+    cluster_labels = get_feature_display_names("PIT_ACCOUNTING_CLUSTER")
+    for z_col in (
+        "sector_z_asset_turnover",
+        "sector_z_cash_conversion_cycle",
+        "sector_z_debt_to_equity",
+        "sector_z_ebit_margin",
+    ):
+        assert "cụm đồng đẳng kế toán (PIT" in cluster_labels[z_col]
+        assert "toàn thị trường" not in cluster_labels[z_col]
+        assert "chuẩn hóa ngành" not in cluster_labels[z_col]
+    with pytest.raises(ContractViolationError, match="STATIC_ICB_ABLATION_ONLY"):
+        get_feature_display_names("STATIC_ICB_ABLATION_ONLY")
+
+    # (e) Static cluster z path 9-peer (< min_cluster_peers) global fallback + pl.Decimal + shuffle invariance.
+    def _expected_loo_z(val: float, pool: list[float]) -> float:
+        arr = np.asarray(pool, dtype=np.float64)
+        q25, med, q75 = np.quantile(arr, [0.25, 0.50, 0.75], method="linear")
+        scale = max(float(q75 - q25) * 0.7413011, 1e-6)
+        return float(np.clip((val - float(med)) / scale, -5.0, 5.0))
+
+    probe_val = 0.55
+    cluster_a_9 = [0.50 + 0.01 * i for i in range(9)]
+    cluster_b_12 = [-0.40 + 0.01 * i for i in range(12)]
+    static_rows_9: list[dict[str, Any]] = []
+    for idx, (iid, cid, ebit) in enumerate(
+        [("PROBE", "cluster_0", probe_val)]
+        + [(f"A{i}", "cluster_0", v) for i, v in enumerate(cluster_a_9)]
+        + [(f"B{i}", "cluster_1", v) for i, v in enumerate(cluster_b_12)]
+    ):
+        static_rows_9.append(
+            {
+                "issuer_id": iid,
+                "accounting_regime": "CORPORATE",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "fiscal_year": 2023,
+                "fiscal_quarter": 1,
+                "period_end_date": date(2023, 3, 31),
+                PIT_PEER_CLUSTER_COL: cid,
+                "cash_conversion_cycle": 30.0 + float(idx),
+                "asset_turnover": 0.5 + 0.05 * float(idx),
+                "debt_to_equity": 0.4 + 0.1 * float(idx),
+                "ebit_margin": ebit,
+            }
+        )
+    static_df_9 = pl.DataFrame(static_rows_9)
+    static_out_9 = attach_pit_sector_z_features(
+        static_df_9, mode="PIT_ACCOUNTING_CLUSTER", min_cluster_peers=10
+    )
+    expected_global_9 = _expected_loo_z(probe_val, cluster_a_9 + cluster_b_12)
+    expected_cluster_9 = _expected_loo_z(probe_val, cluster_a_9)
+    z_static_9 = static_out_9.filter(pl.col("issuer_id") == "PROBE")[
+        "sector_z_ebit_margin"
+    ][0]
+    assert z_static_9 == pytest.approx(expected_global_9, abs=1e-12)
+    assert abs(z_static_9 - expected_cluster_9) > 0.5
+
+    # M2: pl.Decimal metric values produce exact same sector_z_* as Float64 (not all-None).
+    decimal_df = static_df_9.with_columns(
+        pl.Series(
+            "ebit_margin",
+            [Decimal(f"{r['ebit_margin']:.4f}") for r in static_rows_9],
+            dtype=pl.Decimal(12, 4),
+        ),
+        pl.lit(date(2023, 4, 20)).cast(pl.Date).alias("_period_available_at"),
+    )
+    decimal_out = attach_pit_sector_z_features(
+        decimal_df, mode="PIT_ACCOUNTING_CLUSTER", min_cluster_peers=10
+    )
+    assert decimal_out["sector_z_ebit_margin"].null_count() == 0
+    assert decimal_out.filter(pl.col("issuer_id") == "PROBE")[
+        "sector_z_ebit_margin"
+    ][0] == pytest.approx(expected_global_9, abs=1e-12)
+
+    # M1: Shuffled train_df row-order invariance for pit_peer_cluster_id and sector_z_*.
+    tr_base = _build_t54_archetype_frame(16, seed=707, prefix="SHF_TR")
+    te_base = _build_t54_archetype_frame(10, seed=808, prefix="SHF_TE")
+    tr_shuffled = tr_base.sample(fraction=1.0, shuffle=True, seed=999)
+    tr_out_a, te_out_a = attach_pit_cluster_peer_features(
+        tr_base, te_base, min_cluster_peers=5
+    )
+    tr_out_b, te_out_b = attach_pit_cluster_peer_features(
+        tr_shuffled, te_base, min_cluster_peers=5
+    )
+    assert te_out_a[PIT_PEER_CLUSTER_COL].to_list() == te_out_b[PIT_PEER_CLUSTER_COL].to_list()
+    assert tr_out_a.sort("issuer_id")[PIT_PEER_CLUSTER_COL].to_list() == (
+        tr_out_b.sort("issuer_id")[PIT_PEER_CLUSTER_COL].to_list()
+    )
+    assert np.allclose(
+        tr_out_a.sort("issuer_id")["sector_z_ebit_margin"].to_numpy(),
+        tr_out_b.sort("issuer_id")["sector_z_ebit_margin"].to_numpy(),
+        atol=1e-12,
+        equal_nan=True,
+    )
+
+    # (a) Part 1: Direct train_distress_model inner-OOF + legacy 3-way peer_group_col wiring with injected nulls.
+    # Same feature values & same sector_z_*; ONLY pit_peer_cluster_id differs from null ICB!
+    quarter_ends = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+    rng = np.random.default_rng(4242)
+    panel_rows: list[dict[str, Any]] = []
+    for year in (2018, 2019, 2020, 2021, 2022):
+        for quarter in range(1, 5):
+            month, day = quarter_ends[quarter]
+            pend = date(year, month, day)
+            avail = pend + timedelta(days=25)
+            label_avail = pend + timedelta(days=365)
+            for idx in range(18):
+                cluster_idx = idx % 3
+                # Make roa the primary signal tied to cluster_idx, with missingness across
+                # both cluster_0 (distressed, low roa) and cluster_2 (healthy, high roa),
+                # so XGBoost's inner_prep AND Logit's inner_logit_prep both split/weight on roa.
+                distressed = cluster_idx == 0
+                row: dict[str, Any] = {
+                    "issuer_id": f"M_{idx:02d}",
+                    "statement_scope": "CONSOLIDATED",
+                    "period_type": "QUARTER",
+                    "fiscal_year": year,
+                    "fiscal_quarter": quarter,
+                    "period_end_date": pend,
+                    "_period_available_at": avail,
+                    "label_available_at": label_avail,
+                    "accounting_regime": "CORPORATE",
+                    "taxonomy_version": "VAS_TT200_2014",
+                    "icb_code_level2": None,
+                    PIT_PEER_CLUSTER_COL: f"cluster_{cluster_idx}",
+                    "already_distressed_at_t": False,
+                    "distress_target": 1 if distressed else 0,
+                }
+                for feat in SECTOR_ADJUSTED_FEATURES:
+                    noise = float(rng.normal(0.0, 0.08))
+                    if feat == "roa":
+                        base_roa = (-0.45, 0.05, 0.55)[cluster_idx]
+                        is_missing_roa = (
+                            (cluster_idx == 0 and (idx + quarter) % 2 == 0)
+                            or (cluster_idx == 2 and (idx + quarter) % 2 == 1)
+                        )
+                        row[feat] = None if is_missing_roa else base_roa + noise
+                    elif feat == "current_ratio":
+                        base_cr = (0.4, 2.0, 5.0)[cluster_idx]
+                        row[feat] = (
+                            None if (cluster_idx == 2 and quarter in (1, 3)) else base_cr + noise
+                        )
+                    elif feat == "altman_z_double_prime":
+                        row[feat] = (0.8 if distressed else 2.2) + float(rng.normal(0.0, 1.2))
+                    else:
+                        row[feat] = float(rng.normal(0.0, 1.0))
+                panel_rows.append(row)
+    synth_panel = pl.DataFrame(panel_rows).with_columns(
+        pl.col("icb_code_level2").cast(pl.String),
+        pl.col("distress_target").cast(pl.Int8),
+    )
+    tr_synth = synth_panel.filter(pl.col("fiscal_year") <= 2020)
+    va_synth = synth_panel.filter(pl.col("fiscal_year") == 2022)
+
+    trained_icb = train_distress_model(
+        tr_synth,
+        validation=None,
+        features=SECTOR_ADJUSTED_FEATURES,
+        peer_group_col=INDUSTRY,
+    )
+    trained_cluster = train_distress_model(
+        tr_synth,
+        validation=None,
+        features=SECTOR_ADJUSTED_FEATURES,
+        peer_group_col=PIT_PEER_CLUSTER_COL,
+    )
+    assert trained_icb.preprocessor._industry is not None
+    assert trained_icb.preprocessor._industry.height == 0
+    assert trained_cluster.preprocessor._industry is not None
+    assert trained_cluster.preprocessor._industry.height == 3
+    assert trained_cluster.logit_preprocessor is not None
+    assert trained_cluster.logit_preprocessor._industry is not None
+    assert trained_cluster.logit_preprocessor._industry.height == 3
+    # Inner OOF calibration must genuinely differ because inner_prep & inner_logit_prep
+    # imputed nulls with cluster medians rather than global medians.
+    assert not np.allclose(
+        trained_cluster.oof_calibrated_probs,
+        trained_icb.oof_calibrated_probs,
+        atol=1e-9,
+    )
+    assert (
+        abs(trained_cluster.logit_platt_slope - trained_icb.logit_platt_slope) > 1e-6
+        or abs(trained_cluster.logit_platt_intercept - trained_icb.logit_platt_intercept)
+        > 1e-6
+    )
+
+    # Legacy 3-way recursion must also forward peer_group_col.
+    trained_3way = train_distress_model(
+        tr_synth,
+        validation=va_synth,
+        features=SECTOR_ADJUSTED_FEATURES,
+        peer_group_col=PIT_PEER_CLUSTER_COL,
+    )
+    assert trained_3way.preprocessor.peer_group_col == PIT_PEER_CLUSTER_COL
+    assert trained_3way.preprocessor._industry is not None
+    assert trained_3way.preprocessor._industry.height == 3
+    assert trained_3way.logit_preprocessor is not None
+    assert trained_3way.logit_preprocessor.peer_group_col == PIT_PEER_CLUSTER_COL
+
+    # Build 24-issuer PIT facts panel (2018..2023) to test I1, I2, (b), and (c) end-to-end.
+    vnd = 1_000_000_000.0
+
+    def _make_facts_panel(
+        *,
+        perturb_2022: bool = False,
+        inject_null_ni: bool = False,
+        int_issuer_ids: bool = False,
+    ) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+        frames: list[pl.DataFrame] = []
+        for idx in range(24):
+            profile = idx % 3
+            is_icb3_high = idx < 12
+            iid_str = str(1000 + idx) if int_issuer_ids else f"R1_{idx:02d}"
+            periods_map: dict[tuple[int, int | None], dict[str, float | None]] = {}
+            for y in range(2018, 2024):
+                for q in range(1, 5):
+                    # Distinct ICB-3 margin profiles while sharing ONE ICB-2 code!
+                    rev_base = ((340.0 if is_icb3_high else 170.0) + 18.0 * profile + 2.0 * (idx % 6)) * vnd
+                    ebit_ratio = (0.30 if is_icb3_high else 0.03) + (
+                        0.04 if profile == 0 else (-0.05 if profile == 1 else 0.01)
+                    )
+                    assets = (1000.0 + 180.0 * profile + 30.0 * (idx % 6)) * vnd
+                    liab_ratio = 0.25 if profile == 0 else (0.78 if profile == 1 else 0.50)
+                    if perturb_2022 and y == 2022 and idx < 12:
+                        # Extreme perturbation ONLY on unmatured 2022 quarters (purged from pre_train!)
+                        # for issuers idx < 12 so issuers idx >= 12 keep identical 2023 TTM features.
+                        rev_base *= 20.0
+                        ebit_ratio = -0.85 if idx % 2 == 0 else 0.90
+                        liab_ratio = 0.92 if idx % 2 == 0 else 0.08
+                    liab = assets * liab_ratio
+                    equity = assets - liab
+                    op_profit = rev_base * ebit_ratio
+                    ni_val: float | None = op_profit * 0.78 - (3.0 * vnd if profile == 1 else 0.0)
+                    if inject_null_ni and idx in (0, 3, 6, 9, 12, 15, 18, 21) and q == 2:
+                        ni_val = None
+                    periods_map[(y, q)] = {
+                        "BS_TOTAL_ASSETS": assets,
+                        "BS_TOTAL_EQUITY": equity,
+                        "BS_MINORITY_INTEREST": 5.0 * vnd,
+                        "BS_TOTAL_LIABILITIES": liab,
+                        "BS_CURRENT_ASSETS": assets
+                        * (0.52 if profile == 0 else (0.24 if profile == 1 else 0.40)),
+                        "BS_CURRENT_LIABILITIES": liab * 0.45,
+                        "BS_CASH_AND_EQUIVALENTS": assets
+                        * (0.20 if profile == 0 else (0.03 if profile == 1 else 0.10)),
+                        "BS_SHORT_TERM_BORROWINGS": liab * 0.25,
+                        "BS_LONG_TERM_BORROWINGS": liab * 0.30,
+                        "BS_RETAINED_EARNINGS": equity * 0.35,
+                        "BS_INVENTORIES": assets
+                        * (0.06 if profile == 0 else (0.14 if profile == 1 else 0.09)),
+                        "BS_TRADE_RECEIVABLES_ST": assets
+                        * (0.08 if profile == 0 else (0.22 if profile == 1 else 0.12)),
+                        "BS_TRADE_PAYABLES_ST": liab * 0.18,
+                        "BS_TANGIBLE_FIXED_ASSETS": assets * 0.32,
+                        "IS_NET_REVENUE": rev_base,
+                        "IS_COST_OF_GOODS_SOLD": rev_base * (1.0 - max(ebit_ratio + 0.12, 0.05)),
+                        "IS_GROSS_PROFIT": rev_base * max(ebit_ratio + 0.12, 0.05),
+                        "IS_OPERATING_PROFIT": op_profit,
+                        "IS_PROFIT_BEFORE_TAX": op_profit - 4.0 * vnd,
+                        "IS_INTEREST_EXPENSE": (2.0 + 4.0 * profile) * vnd,
+                        "IS_CURRENT_INCOME_TAX": max(op_profit * 0.18, 0.5 * vnd),
+                        "IS_DEFERRED_INCOME_TAX": 0.2 * vnd,
+                        "IS_NET_INCOME": ni_val,
+                        "IS_NET_INCOME_PARENT": (ni_val * 0.95) if ni_val is not None else None,
+                        "IS_SELLING_EXPENSES": rev_base * 0.05,
+                        "IS_ADMINISTRATIVE_EXPENSES": rev_base * 0.07,
+                        "CF_OPERATING_CASH_FLOW": (
+                            (ni_val if ni_val is not None else op_profit * 0.78)
+                            + (12.0 - 4.0 * profile) * vnd
+                        ),
+                        "CF_CAPITAL_EXPENDITURE": -10.0 * vnd,
+                        "CF_DEPRECIATION_AMORTIZATION": 9.0 * vnd,
+                    }
+            df_i = facts(periods_map, issuer_id=iid_str).with_columns(
+                pl.lit("EXACT_FILING").alias("published_at_basis"),
+                pl.col("effective_available_at").alias("published_at"),
+            )
+            if int_issuer_ids:
+                df_i = df_i.with_columns(pl.lit(1000 + idx).cast(pl.Int64).alias("issuer_id"))
+            frames.append(df_i)
+
+        all_f = pl.concat(frames)
+        # All 24 issuers share ONE icb_code_level2 ("2000") so ICB-2 equals market-wide,
+        # while icb_code_level3 splits 12 vs 12 (>= 8 LOO peers each!).
+        iss_ids: list[Any] = (
+            [1000 + i for i in range(24)] if int_issuer_ids else [f"R1_{i:02d}" for i in range(24)]
+        )
+        iss_df = pl.DataFrame(
+            {
+                "issuer_id": iss_ids,
+                "ticker": [f"R{i:02d}" for i in range(24)],
+                "accounting_regime": ["CORPORATE"] * 24,
+                "icb_code_level2": ["2000"] * 24,
+                "icb_code_level3": ["201010" if i < 12 else "201020" for i in range(24)],
+                "industry_snapshot_date": [date(2026, 11, 19)] * 24,
+            }
+        )
+        reg_specs = [
+            (1, date(2020, 2, 15)),
+            (4, date(2020, 6, 15)),
+            (7, date(2020, 10, 15)),
+            (10, date(2021, 5, 15)),
+            (13, date(2021, 9, 15)),
+            (16, date(2022, 3, 15)),
+            (19, date(2023, 8, 15)),
+            (22, date(2023, 11, 15)),
+        ]
+        reg_df = pl.DataFrame(
+            [
+                {
+                    "event_id": f"R1_EVT_{k:02d}",
+                    "issuer_id": str(1000 + idx) if int_issuer_ids else f"R1_{idx:02d}",
+                    "ticker": f"R{idx:02d}",
+                    "event_type": "CONTROL",
+                    "event_date": ev_d,
+                    "effective_from": ev_d,
+                    "resolution_date": None,
+                    "event_stage": "FIRST_ENTRY",
+                    "source_provider": "HOSE",
+                    "source_url": f"https://example.vn/r1/{k}",
+                    "raw_headline": f"R{idx:02d}: dua co phieu vao dien kiem soat",
+                    "payload_sha256": f"{k + 100:064x}",
+                }
+                for k, (idx, ev_d) in enumerate(reg_specs)
+            ]
+        ).with_columns(
+            pl.col("event_date").cast(pl.Date),
+            pl.col("effective_from").cast(pl.Date),
+            pl.col("resolution_date").cast(pl.Date),
+        )
+        return all_f, iss_df, reg_df
+
+    as_of = date(2026, 11, 22)
+    base_f, base_iss, base_reg = _make_facts_panel(inject_null_ni=True)
+    pert_f, _, _ = _make_facts_panel(perturb_2022=True, inject_null_ni=True)
+
+    # (b) Perturbing unmatured 2022 train_raw rows leaves train/test clusters 100% identical (proves fit_frame=pre_train).
+    sp_base = build_pit_two_way_split(
+        base_f,
+        base_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=base_reg,
+        peer_standardization_mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=5,
+    )
+    sp_pert = build_pit_two_way_split(
+        pert_f,
+        base_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=base_reg,
+        peer_standardization_mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=5,
+    )
+    assert sp_base["train"][PIT_PEER_CLUSTER_COL].to_list() == sp_pert["train"][PIT_PEER_CLUSTER_COL].to_list()
+    unperturbed_issuers = [f"R1_{i:02d}" for i in range(12, 24)]
+    assert (
+        sp_base["test"]
+        .filter(pl.col("issuer_id").is_in(unperturbed_issuers))[PIT_PEER_CLUSTER_COL]
+        .to_list()
+        == sp_pert["test"]
+        .filter(pl.col("issuer_id").is_in(unperturbed_issuers))[PIT_PEER_CLUSTER_COL]
+        .to_list()
+    )
+
+    # (c) STATIC_ICB_ABLATION_ONLY uses icb_code_level3 (>= 8 LOO peers) AND handles Categorical & Int64 issuer_id.
+    sp_mkt = build_pit_two_way_split(
+        base_f,
+        base_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=base_reg,
+        peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+    )
+    sp_icb3 = build_pit_two_way_split(
+        base_f,
+        base_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=base_reg,
+        peer_standardization_mode="STATIC_ICB_ABLATION_ONLY",
+    )
+    assert sp_icb3["train"]["icb_code_level3"].null_count() == 0
+    assert set(sp_icb3["train"]["icb_code_level3"].to_list()) == {"201010", "201020"}
+    assert not np.allclose(
+        sp_icb3["train"]["sector_z_ebit_margin"].to_numpy(),
+        sp_mkt["train"]["sector_z_ebit_margin"].to_numpy(),
+        atol=1e-9,
+        equal_nan=True,
+    )
+
+    # I2: Categorical issuers["issuer_id"] and Int64 issuers["issuer_id"] must NOT raise SchemaError.
+    cat_iss = base_iss.with_columns(pl.col("issuer_id").cast(pl.Categorical))
+    sp_cat = build_pit_two_way_split(
+        base_f,
+        cat_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=base_reg,
+        peer_standardization_mode="STATIC_ICB_ABLATION_ONLY",
+    )
+    assert sp_cat["train"]["icb_code_level3"].null_count() == 0
+
+    int_f, int_iss, int_reg = _make_facts_panel(int_issuer_ids=True)
+    assert int_iss.schema["issuer_id"] == pl.Int64
+    sp_int = build_pit_two_way_split(
+        int_f,
+        int_iss,
+        test_start=date(2023, 1, 1),
+        test_end=date(2024, 1, 1),
+        as_of=as_of,
+        regulatory_events=int_reg,
+        peer_standardization_mode="STATIC_ICB_ABLATION_ONLY",
+    )
+    assert sp_int["train"]["icb_code_level3"].null_count() == 0
+
+    # (a) Part 2 + I1: strict_years=False skips empty early fold 2019 cleanly under PIT_ACCOUNTING_CLUSTER
+    # and evaluates 2023, producing mode-distinct pooled OOS predictions from PIT_REGIME_SYMMETRIC.
+    wf_cluster_skip = run_expanding_walk_forward_evaluation(
+        base_f,
+        base_iss,
+        as_of=as_of,
+        test_years=(2019, 2023),
+        features=SECTOR_ADJUSTED_FEATURES,
+        regulatory_events=base_reg,
+        n_bootstrap=0,
+        strict_years=False,
+        peer_standardization_mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=5,
+        return_pooled_scores=True,
+    )
+    assert wf_cluster_skip["evaluated_years"] == [2023]
+    assert wf_cluster_skip["skipped_years"] == [2019]
+    assert "InsufficientModelData" in wf_cluster_skip["skipped_year_reasons"]["2019"]
+
+    wf_market_skip = run_expanding_walk_forward_evaluation(
+        base_f,
+        base_iss,
+        as_of=as_of,
+        test_years=(2019, 2023),
+        features=SECTOR_ADJUSTED_FEATURES,
+        regulatory_events=base_reg,
+        n_bootstrap=0,
+        strict_years=False,
+        peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+        return_pooled_scores=True,
+    )
+    assert wf_market_skip["evaluated_years"] == [2023]
+    assert wf_market_skip["skipped_years"] == [2019]
+    assert not np.allclose(
+        wf_cluster_skip["pooled_oos_scores"]["Baseline_2_Logit"],
+        wf_market_skip["pooled_oos_scores"]["Baseline_2_Logit"],
+        atol=1e-9,
+    )
+
+    # Exclusive killer for effective_peer_group_col wiring inside run_expanding_walk_forward_evaluation:
+    # BASE_FEATURES contains ZERO sector_z_* columns, so with null roa values and null PIT ICB,
+    # PIT_ACCOUNTING_CLUSTER and PIT_REGIME_SYMMETRIC can ONLY differ if peer_group_col=PIT_PEER_CLUSTER_COL
+    # is genuinely passed into train_distress_model!
+    wf_cluster_base23 = run_expanding_walk_forward_evaluation(
+        base_f,
+        base_iss,
+        as_of=as_of,
+        test_years=(2023,),
+        features=BASE_FEATURES,
+        regulatory_events=base_reg,
+        n_bootstrap=0,
+        strict_years=True,
+        peer_standardization_mode="PIT_ACCOUNTING_CLUSTER",
+        min_cluster_peers=5,
+        return_pooled_scores=True,
+    )
+    wf_market_base23 = run_expanding_walk_forward_evaluation(
+        base_f,
+        base_iss,
+        as_of=as_of,
+        test_years=(2023,),
+        features=BASE_FEATURES,
+        regulatory_events=base_reg,
+        n_bootstrap=0,
+        strict_years=True,
+        peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+        return_pooled_scores=True,
+    )
+    assert not np.allclose(
+        wf_cluster_base23["pooled_oos_scores"]["Baseline_2_Logit"],
+        wf_market_base23["pooled_oos_scores"]["Baseline_2_Logit"],
+        atol=1e-9,
+    )
+
+
+

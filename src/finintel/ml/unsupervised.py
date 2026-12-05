@@ -264,7 +264,20 @@ class CrossSectionalPreprocessor:
             for name in self.features
         ]
         if self.peer_group_col in frame.columns:
-            raw_peer = pl.col(self.peer_group_col).cast(pl.String).str.strip_chars()
+            peer_dtype = frame.schema[self.peer_group_col]
+            if isinstance(peer_dtype, (pl.List, pl.Struct, pl.Array)):
+                raise ContractViolationError(
+                    f"peer_group_col {self.peer_group_col!r} must have a scalar dtype, "
+                    f"got nested dtype {peer_dtype!r}."
+                )
+            peer_expr: pl.Expr = pl.col(self.peer_group_col)
+            if peer_dtype.is_float():
+                peer_expr = (
+                    pl.when(peer_expr.is_finite())
+                    .then(peer_expr)
+                    .otherwise(pl.lit(None, dtype=peer_dtype))
+                )
+            raw_peer = peer_expr.cast(pl.String).str.strip_chars()
             finite_exprs.append(
                 pl.when(raw_peer != "")
                 .then(raw_peer)
