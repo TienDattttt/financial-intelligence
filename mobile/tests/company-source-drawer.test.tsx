@@ -767,8 +767,9 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       path.join(mobileRoot, "src", "screens", "company", "dossier-header.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "source-drawer.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "source-drawer-parts.tsx"),
-      path.join(mobileRoot, "src", "screens", "company", "dossier-tab-panels.tsx"),
-      path.join(mobileRoot, "src", "screens", "company", "dossier-secondary-tabs.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "company-dossier-utils.ts"),
+      path.join(mobileRoot, "src", "screens", "company", "tabs", "model-tab.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "tabs", "filings-tab.tsx"),
     ];
     for (const filePath of checkedFiles) {
       const content = fs.readFileSync(filePath, "utf8");

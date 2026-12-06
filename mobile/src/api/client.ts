@@ -54,6 +54,14 @@ export interface ApiRequestOptions {
   baseUrl?: string;
 }
 
+export interface BinaryResponse {
+  readonly data: ArrayBuffer;
+  readonly contentType: string | null;
+  readonly contentDisposition: string | null;
+  readonly filename: string | null;
+  readonly snapshotId: string | null;
+}
+
 interface SnapshotSubscriberRecord {
   callback: (snapshotId: string) => void;
   debounceMs: number;
@@ -334,6 +342,34 @@ async function parseErrorDetail(res: Response): Promise<string> {
   return "";
 }
 
+function parseContentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  const rawMatch = utf8Match ?? /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  if (!rawMatch?.[1]) return null;
+  let decoded = rawMatch[1].trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw token if percent-decoding fails.
+  }
+  const safeBase = decoded.replace(/[\\/]+/g, "_").replace(/\.\.+/g, ".").trim();
+  return safeBase || null;
+}
+
+async function readBinaryBody(res: Response): Promise<ArrayBuffer> {
+  if (typeof res.arrayBuffer === "function") {
+    return res.arrayBuffer();
+  }
+  if (typeof res.blob === "function") {
+    const blob = await res.blob();
+    if (typeof blob.arrayBuffer === "function") {
+      return blob.arrayBuffer();
+    }
+  }
+  throw new ApiError(0, sanitizeClientError("", 0), "BINARY_UNSUPPORTED");
+}
+
 async function executeRequest<T>(
   path: string,
   init: RequestInit | undefined,
@@ -342,6 +378,7 @@ async function executeRequest<T>(
     overrideToken?: string;
     hasRetriedAuth: boolean;
     hasRetriedSnapshotPin: boolean;
+    responseMode: "json" | "binary";
   },
 ): Promise<T> {
   const routePath = normalizeRoutePath(path);
@@ -378,7 +415,12 @@ async function executeRequest<T>(
 
   const headers = new Headers(init?.headers);
   if (!headers.has("Accept")) {
-    headers.set("Accept", "application/json");
+    headers.set(
+      "Accept",
+      state.responseMode === "binary"
+        ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/octet-stream, application/json"
+        : "application/json",
+    );
   }
   headers.set(MOBILE_CSRF_HEADER_NAME, MOBILE_CSRF_HEADER_VALUE);
 
@@ -459,6 +501,7 @@ async function executeRequest<T>(
         overrideToken: outcome.token,
         hasRetriedAuth: true,
         hasRetriedSnapshotPin: state.hasRetriedSnapshotPin,
+        responseMode: state.responseMode,
       });
     }
   }
@@ -471,6 +514,36 @@ async function executeRequest<T>(
       undefined,
       observedSnap,
     );
+  }
+
+  if (state.responseMode === "binary") {
+    const contentType = res.headers.get("Content-Type");
+    if (contentType && /text\/html/i.test(contentType)) {
+      throw new ApiError(
+        res.status,
+        sanitizeClientError("", 503),
+        "INVALID_BINARY_CONTENT",
+        observedSnap,
+      );
+    }
+    const data = await readBinaryBody(res);
+    if (data.byteLength === 0) {
+      throw new ApiError(
+        res.status,
+        sanitizeClientError("", 0),
+        "EMPTY_BINARY_EXPORT",
+        observedSnap,
+      );
+    }
+    const contentDisposition = res.headers.get("Content-Disposition");
+    const result: BinaryResponse = {
+      data,
+      contentType,
+      contentDisposition,
+      filename: parseContentDispositionFilename(contentDisposition),
+      snapshotId: observedSnap,
+    };
+    return result as T;
   }
 
   if (res.status === 204) {
@@ -492,5 +565,22 @@ export async function apiRequest<T>(
   return executeRequest<T>(path, init, opts, {
     hasRetriedAuth: false,
     hasRetriedSnapshotPin: false,
+    responseMode: "json",
+  });
+}
+
+/**
+ * Authenticated binary download client for `.xlsx` exports, preserving single-flight
+ * Bearer token refresh, CSRF headers, snapshot pinning, and status sanitization (401/429/503).
+ */
+export async function apiRequestBinary(
+  path: string,
+  init?: RequestInit,
+  opts?: ApiRequestOptions,
+): Promise<BinaryResponse> {
+  return executeRequest<BinaryResponse>(path, init, opts, {
+    hasRetriedAuth: false,
+    hasRetriedSnapshotPin: false,
+    responseMode: "binary",
   });
 }

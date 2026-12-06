@@ -828,3 +828,23 @@ export function getBeneishFlagMetaVi(flag: string | null | undefined): {
     }
   );
 }
+
+const MERTON_DTD_FLAG_LABELS_VI: Record<string, string> = {
+  VALID: "Hợp lệ (EOD)",
+  ZERO_FINANCIAL_DEBT: "Không có nợ vay tài chính",
+  INSUFFICIENT_TRADING_SESSIONS: "Chưa đủ phiên giao dịch 1 năm",
+  STALE_BCTC_DEBT: "Kỳ BCTC nợ vay đã quá hạn đối chiếu",
+  MISSING_BCTC_DEBT: "Thiếu dữ liệu nợ vay BCTC",
+  MISSING_DEBT_DATA: "Thiếu dữ liệu nợ vay BCTC",
+  MISSING_RISK_FREE_RATE: "Thiếu lãi suất phi rủi ro",
+  MISSING_SHARES: "Thiếu số cổ phiếu lưu hành PIT",
+};
+
+export function formatMertonDtdFlagLabelVi(flag: string | null | undefined): string {
+  if (!flag) return "Theo dữ liệu thị trường EOD";
+  const key = flag.trim().toUpperCase();
+  return (
+    MERTON_DTD_FLAG_LABELS_VI[key] ??
+    sanitizeEnumFallbackVi(flag, "Theo dữ liệu thị trường EOD")
+  );
+}

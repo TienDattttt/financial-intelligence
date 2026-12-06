@@ -397,6 +397,29 @@ export function buildCompanyAnomalyDriversPath(
   ]);
 }
 
+export function buildCompanyXlsxExportPath(
+  ticker: string,
+  opts: {
+    readonly scope: StatementScope;
+    readonly periodType: PeriodType;
+    readonly periodsLimit?: number;
+    readonly periodEndDate?: string | null;
+  },
+): string {
+  const params = new URLSearchParams();
+  params.append("statement_scope", opts.scope);
+  params.append("period_type", opts.periodType);
+  if (typeof opts.periodsLimit === "number" && Number.isFinite(opts.periodsLimit)) {
+    params.append("periods_limit", String(Math.max(1, Math.round(opts.periodsLimit))));
+  }
+  const endDate = opts.periodEndDate?.trim();
+  if (endDate) {
+    params.append("period_end_date", endDate);
+  }
+  const encoded = encodeURIComponent(normalizeCompanyTicker(ticker));
+  return `/api/v3/exports/companies/${encoded}.xlsx?${params.toString()}`;
+}
+
 export async function fetchCompanyProfile(
   ticker: string,
   opts: { readonly scope: StatementScope; readonly periodView: PeriodView },

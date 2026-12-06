@@ -23,6 +23,8 @@ export type SuggestedPeerItem = Schemas["SuggestedPeerItem"];
 export type AnomalyDriversResponse = Schemas["AnomalyDriversResponse"];
 export type AnomalyDriverItem = Schemas["AnomalyDriverItem"];
 export type MLScoreItem = Schemas["MLScoreItem"];
+export type ShapExplanationItem = Schemas["ShapExplanationItem"];
+export type ShapDriverItem = Schemas["ShapDriverItem"];
 export type RedFlagItem = Schemas["RedFlagItem"];
 export type PeriodView = CompanyProfileResponse["period_view"];
 

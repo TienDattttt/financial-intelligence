@@ -53,12 +53,18 @@ import {
 } from "@/utils/format-vn";
 import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
 import {
+  isExcludedCorporateEntity,
+  selectLatestMlScore,
+  selectLatestRatioRow,
+} from "./company-dossier-utils";
+import {
   DossierLoadingSkeleton,
   DossierStickyHeader,
   FinancialInstitutionNotice,
 } from "./dossier-header";
-import { FilingsTabPreview, ModelTabPreview } from "./dossier-tab-panels";
 import { SourceDrawer } from "./source-drawer";
+import { FilingsTab } from "./tabs/filings-tab";
+import { ModelTab } from "./tabs/model-tab";
 import { OverviewTab } from "./tabs/overview-tab";
 import { QualityTab } from "./tabs/quality-tab";
 import { RatiosTab } from "./tabs/ratios-tab";
@@ -80,13 +86,6 @@ export const COMPANY_DOSSIER_TABS: readonly TabOption<CompanyDossierTab>[] = [
   { key: "model", label: "Mô hình", testID: "s08-tab-model" },
   { key: "filings", label: "Tài liệu", testID: "s08-tab-filings" },
 ];
-
-const FINANCIAL_INSTITUTION_TICKERS = new Set<string>([
-  "VCB", "BID", "CTG", "TCB", "MBB", "ACB", "VPB", "STB", "HDB", "TPB", "SHB", "LPB",
-  "VIB", "MSB", "OCB", "EIB", "SSB", "BAB", "NAB", "ABB", "NVB", "PGB", "SGB", "VAB",
-  "SSI", "VND", "VCI", "HCM", "SHS", "MBS", "FTS", "BSI", "AGR", "CTS", "ORS", "VIX",
-  "BVS", "BVH", "BMI", "PVI", "MIG", "BIC", "PTI", "VNR",
-]);
 
 export function parseCompanyDossierTab(raw: string | null | undefined): CompanyDossierTab {
   if (!raw) return "overview";
@@ -129,43 +128,6 @@ export interface CompanyDossierScreenProps {
   readonly ticker?: string | null;
   readonly initialTab?: string | null;
   readonly onTabParamChange?: (tab: CompanyDossierTab) => void;
-}
-
-function selectLatestMl(
-  scores: readonly MLScoreItem[] | undefined,
-  periodEndDate: string | null,
-): MLScoreItem | null {
-  if (!scores || scores.length === 0) return null;
-  const sorted = [...scores].sort((a, b) =>
-    a.period_end_date.localeCompare(b.period_end_date),
-  );
-  if (!periodEndDate) {
-    return sorted[sorted.length - 1] ?? null;
-  }
-  const exact = sorted.find((item) => item.period_end_date === periodEndDate);
-  if (exact) return exact;
-  let latestBefore: MLScoreItem | null = null;
-  for (const item of sorted) {
-    if (item.period_end_date <= periodEndDate) {
-      latestBefore = item;
-    }
-  }
-  return latestBefore ?? sorted[sorted.length - 1] ?? null;
-}
-
-function selectLatestRatioRow(
-  rows: readonly Record<string, unknown>[] | undefined,
-  periodEndDate: string | null,
-): Record<string, unknown> | null {
-  if (!rows || rows.length === 0) return null;
-  if (periodEndDate) {
-    const exact = rows.find((row) => row.period_end_date === periodEndDate);
-    if (exact) return exact;
-  }
-  const sorted = [...rows].sort((a, b) =>
-    String(a.period_end_date ?? "").localeCompare(String(b.period_end_date ?? "")),
-  );
-  return sorted[sorted.length - 1] ?? null;
 }
 
 export function CompanyDossierScreen({
@@ -258,17 +220,10 @@ export function CompanyDossierScreen({
   const filingsQuery = useCompanyFilingsQuery(normalizedTicker, { enabled: validTicker });
 
   const profile = profileQuery.data;
-  const isExcludedEntity = useMemo(() => {
-    if (!validTicker) return false;
-    if (FINANCIAL_INSTITUTION_TICKERS.has(normalizedTicker)) return true;
-    if (!profile) return false;
-    const rawStatus = (profile as { readonly status?: string }).status;
-    return (
-      profile.accounting_regime !== "CORPORATE" ||
-      profile.latest_quality_status === "EXCLUDED" ||
-      rawStatus === "EXCLUDED"
-    );
-  }, [normalizedTicker, profile, validTicker]);
+  const isExcludedEntity = useMemo(
+    () => (validTicker ? isExcludedCorporateEntity(normalizedTicker, profile) : false),
+    [normalizedTicker, profile, validTicker],
+  );
 
   const canFetchCorporateData = validTicker && Boolean(profile) && !isExcludedEntity;
   const bondSignalsQuery = useCompanyBondSignalsQuery(normalizedTicker, {
@@ -301,7 +256,7 @@ export function CompanyDossierScreen({
   const latestFiling = filings[0] ?? null;
 
   const latestMl = useMemo(
-    () => selectLatestMl(profile?.ml_scores, periodEndDate),
+    () => selectLatestMlScore(profile?.ml_scores, periodEndDate),
     [periodEndDate, profile?.ml_scores],
   );
   const latestRatioRow = useMemo(
@@ -747,14 +702,29 @@ export function CompanyDossierScreen({
                     onOpenRedFlagSource={openRedFlagSource}
                   />
                 ) : activeTab === "model" ? (
-                  <ModelTabPreview
+                  <ModelTab
+                    ticker={normalizedTicker}
+                    periodType={periodType}
                     latestMl={latestMl}
                     anomalyDrivers={anomalyDriversQuery.data}
+                    anomalyDriversLoading={anomalyDriversQuery.isLoading}
+                    anomalyDriversError={anomalyDriversQuery.isError}
+                    anomalyDriversErrorMessage={anomalyDriversQuery.error?.message}
+                    onRetryAnomalyDrivers={() => {
+                      void anomalyDriversQuery.refetch();
+                    }}
                     marketOverlay={marketOverlayQuery.data}
+                    marketOverlayLoading={marketOverlayQuery.isLoading}
+                    marketOverlayError={marketOverlayQuery.isError}
+                    marketOverlayErrorMessage={marketOverlayQuery.error?.message}
+                    onRetryMarketOverlay={() => {
+                      void marketOverlayQuery.refetch();
+                    }}
                     onOpenModelSource={openModelSource}
+                    onOpenSource={openSourceDrawer}
                   />
                 ) : (
-                  <FilingsTabPreview
+                  <FilingsTab
                     ticker={normalizedTicker}
                     periodType={periodType}
                     filings={filings}
