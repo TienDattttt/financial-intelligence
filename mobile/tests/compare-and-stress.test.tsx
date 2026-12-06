@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -581,5 +583,18 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     expect(requestedUrls.some((u) => u.includes("/companies/VCB/benchmarks/summary"))).toBe(false);
     expect(requestedUrls.some((u) => u.includes("/companies/VCB/suggested-peers"))).toBe(false);
     expect(requestedUrls.some((u) => u.includes("/companies/DGC/benchmarks/summary"))).toBe(true);
+  });
+
+  it("S19 compare modules and PentagonRadarSvg contain zero hardcoded hex colors", () => {
+    const filesToAudit = [
+      "src/screens/compare/index.tsx",
+      "src/screens/compare/compare-parts.tsx",
+      "app/compare.tsx",
+      "src/components/charts/pentagon-radar-svg.tsx",
+    ];
+    for (const rel of filesToAudit) {
+      const content = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+      expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    }
   });
 });

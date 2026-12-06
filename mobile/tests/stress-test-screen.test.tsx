@@ -565,7 +565,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       );
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, queryByTestId, getByText } = renderWithProviders(
+    const { getByTestId, findByTestId, queryByTestId, getByText, queryByText } = renderWithProviders(
       <StressTestScreen />,
     );
     await findByTestId("s20-stress-summary");
@@ -580,8 +580,9 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
 
     fireEvent.press(getByTestId("s20-shock-fx-inc"));
     await findByTestId("s20-fx-undisclosed-banner");
+    expect(getByText("Chưa có doanh nghiệp công bố dư nợ ngoại tệ (PIT)")).toBeTruthy();
     expect(getByText(/dư nợ ngoại tệ ròng/)).toBeTruthy();
-    expect(queryByTestId("s20-fx-undisclosed-banner")?.props.children).toBeTruthy();
+    expect(queryByText(/net_fx_debt_vnd/)).toBeNull();
 
     await act(async () => {
       jest.advanceTimersByTime(280);
