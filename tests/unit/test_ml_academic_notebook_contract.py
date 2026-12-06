@@ -143,6 +143,9 @@ def test_academic_notebook_structure_colab_hook_and_clean_code(tmp_path: Path) -
         assert re.search(pattern, full_markdown) is not None, (
             f"Missing Level-2 Markdown heading for Section {section_num}."
         )
+    assert "STATISTICAL_TIE" in full_markdown, (
+        "Notebook Markdown must transparently document the STATISTICAL_TIE limitation."
+    )
 
     first_code_src = _cell_source_text(code_cells[0])
     assert "google.colab" in first_code_src, (
@@ -151,6 +154,11 @@ def test_academic_notebook_structure_colab_hook_and_clean_code(tmp_path: Path) -
     assert "IN_COLAB" in first_code_src
     assert "POLARS_MAX_THREADS" in first_code_src
     assert "FININTEL_DUCKDB_MEMORY_LIMIT" in first_code_src
+    bootstrap_pos = first_code_src.find("_bootstrap_colab_ultra()")
+    xgb_import_pos = first_code_src.find("import xgboost")
+    assert bootstrap_pos != -1 and xgb_import_pos != -1 and bootstrap_pos < xgb_import_pos, (
+        "Colab bootstrap must execute before importing ML libraries (xgboost/seaborn/polars)."
+    )
 
     matplotlib_import_cells = [
         idx
@@ -220,6 +228,22 @@ def test_academic_notebook_executed_outputs_figures_and_production_parity() -> N
                 f"Code cell {idx} raised an execution error: "
                 f"{out.get('ename')}: {out.get('evalue')}"
             )
+            if out.get("output_type") == "stream" and out.get("name") == "stderr":
+                raw_err = out.get("text", "")
+                stderr_txt = (
+                    "".join(str(x) for x in raw_err)
+                    if isinstance(raw_err, list)
+                    else str(raw_err)
+                )
+                assert "UserWarning" not in stderr_txt, (
+                    f"Code cell {idx} emitted an unhandled UserWarning to stderr:\n{stderr_txt}"
+                )
+                assert "TqdmWarning" not in stderr_txt, (
+                    f"Code cell {idx} emitted a TqdmWarning to stderr:\n{stderr_txt}"
+                )
+                assert "findfont:" not in stderr_txt, (
+                    f"Code cell {idx} emitted a matplotlib findfont warning to stderr:\n{stderr_txt}"
+                )
             if out.get("output_type") in {"display_data", "execute_result"}:
                 data = out.get("data", {})
                 if isinstance(data, dict) and "image/png" in data:
@@ -264,3 +288,6 @@ def test_academic_notebook_executed_outputs_figures_and_production_parity() -> N
         assert marker in combined_output, (
             f"Executed notebook output missing {description} ({marker!r})."
         )
+    assert "GPU CUDA (Colab AI Ultra A100)" not in combined_output or "A100" in combined_output.replace(
+        "GPU CUDA (Colab AI Ultra A100)", ""
+    ), "Hardware benchmark must not hardcode Colab A100 label on non-A100 GPU hosts."
