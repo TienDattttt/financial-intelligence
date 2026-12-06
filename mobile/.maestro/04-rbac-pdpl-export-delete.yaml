@@ -121,12 +121,17 @@ name: "04 - S26 Hub, RBAC PermissionGate, S24 PDPL Export & 2-Step Account Delet
 
 - scrollUntilVisible:
     element:
-      id: "s24-pdpl-actions-card"
+      id: "s24-pdpl-export-btn"
     direction: DOWN
     timeout: 10000
 
 - tapOn:
     id: "s24-pdpl-export-btn"
+
+- extendedWaitUntil:
+    notVisible:
+      id: "s24-pdpl-export-btn"
+    timeout: 10000
 
 - runFlow:
     when:
@@ -150,6 +155,11 @@ name: "04 - S26 Hub, RBAC PermissionGate, S24 PDPL Export & 2-Step Account Delet
       - swipe:
           direction: DOWN
           duration: 400
+
+- extendedWaitUntil:
+    visible:
+      id: "s24-pdpl-export-btn"
+    timeout: 10000
 
 - scrollUntilVisible:
     element:

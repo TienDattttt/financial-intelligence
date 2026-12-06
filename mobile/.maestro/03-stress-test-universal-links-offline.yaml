@@ -34,11 +34,17 @@ env:
 - assertVisible:
     id: "s20-stress-summary"
 
+- scrollUntilVisible:
+    element:
+      id: "s20-pin-scenario-a-btn"
+    direction: UP
+    timeout: 10000
+
 - tapOn:
     id: "s20-pin-scenario-a-btn"
 
 - tapOn:
-    id: "s20-preset-severe"
+    id: "s20-preset-mild"
 
 - scrollUntilVisible:
     element:

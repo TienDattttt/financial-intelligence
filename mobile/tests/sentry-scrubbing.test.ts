@@ -48,10 +48,10 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
 
     expect(
       scrubUrlSensitiveParams(
-        "?access_token=abc&refresh_token=def&session_token=sess123&secret=ghi&tab=ratios",
+        "?access_token=abc&refresh_token=def&session_token=sess123&secret=ghi&secret_key=my_secret_val&tab=ratios",
       ),
     ).toBe(
-      "?access_token=[REDACTED]&refresh_token=[REDACTED]&session_token=[REDACTED]&secret=[REDACTED]&tab=ratios",
+      "?access_token=[REDACTED]&refresh_token=[REDACTED]&session_token=[REDACTED]&secret=[REDACTED]&secret_key=[REDACTED]&tab=ratios",
     );
 
     expect(scrubUrlSensitiveParams("token=tok_1&email=u@test.vn&page=2")).toBe(

@@ -119,14 +119,22 @@ jobs:
 
       - name: Verify 16 KB Android page-size alignment (zipalign -c -P 16)
         run: |
+          set -euo pipefail
           APK_PATH=$(find mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
             echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
             exit 1
           fi
-          ZIPALIGN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name zipalign | sort -V | tail -n 1)
+          ZIPALIGN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name zipalign | sort -V | tail -n 1 || true)
+          if [ -z "$ZIPALIGN" ] || [ ! -x "$ZIPALIGN" ]; then
+            echo "ERROR: zipalign executable not found under build-tools"
+            exit 1
+          fi
           echo "Verifying 16 KB alignment with $ZIPALIGN on $APK_PATH"
-          "$ZIPALIGN" -c -P 16 -v 4 "$APK_PATH" 2>&1 | tee alignment.log
+          if ! "$ZIPALIGN" -c -P 16 -v 4 "$APK_PATH" 2>&1 | tee alignment.log; then
+            echo "ERROR: 16 KB page-size alignment check failed!"
+            exit 1
+          fi
           if grep -q "Verification FAILED" alignment.log; then
             echo "ERROR: 16 KB page-size alignment check failed!"
             exit 1
@@ -155,12 +163,12 @@ jobs:
               maestro test \
                 -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
                 -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-                -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
+                -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
                 mobile/.maestro/
             else
               echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
               maestro test \
-                -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
+                -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
                 mobile/.maestro/02-screener-dossier-source-drawer.yaml \
                 mobile/.maestro/03-stress-test-universal-links-offline.yaml \
                 mobile/.maestro/04-rbac-pdpl-export-delete.yaml
@@ -224,12 +232,12 @@ jobs:
             maestro test \
               -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
               -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-              -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
+              -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
               mobile/.maestro/
           else
             echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
             maestro test \
-              -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
+              -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
               mobile/.maestro/02-screener-dossier-source-drawer.yaml \
               mobile/.maestro/03-stress-test-universal-links-offline.yaml \
               mobile/.maestro/04-rbac-pdpl-export-delete.yaml
