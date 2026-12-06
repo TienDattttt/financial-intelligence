@@ -6,121 +6,42 @@ import argparse
 import gc
 import importlib
 import inspect
-import json
 import logging
 import os
-import re
 import signal
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
-import duckdb
-import polars as pl
-
 from finintel.alerts._expo_push import ExpoPushAdapter
 from finintel.alerts._pg_store import PostgresAlertStore
-from finintel.alerts.detector import (
-    DEFAULT_MERTON_DTD_THRESHOLD,
-    AlertEventType,
-    compute_alert_dedup_key,
-    detect_snapshot_alerts,
+from finintel.alerts._vps_snapshot_loader import (
+    DEFAULT_DUCKDB_MEMORY_LIMIT,
+    DEFAULT_DUCKDB_THREADS,
+    EXT_BASELINE_KEY,
+    MERTON_DTD_TABLE,
+    CommittedSnapshot,
+    discover_committed_snapshots,
+    load_extension_port_baseline_from_disk,
+    load_six_tables_sequentially,
+    resolve_duckdb_memory_limit,
+    resolve_duckdb_threads,
 )
+from finintel.alerts.detector import detect_snapshot_alerts
 from finintel.alerts.dispatcher import AlertDispatcher, DispatchSummary
 from finintel.api_gateway._pg_store import PostgresApiGatewayStore
 from finintel.auth._pg_store import resolve_app_pg_dsn
 from finintel.config import resolve_runtime_config
 from finintel.exceptions import ContractViolationError
-from finintel.storage.ducklake_store import (
-    DEFAULT_CATALOG_ALIAS,
-    DEFAULT_POSTGRES_DSN_ENV,
-    SNAPSHOT_AUDIT_TABLE,
-    ensure_ducklake_attached,
-    validate_sql_identifier,
-)
-from finintel.storage.schemas import (
-    FILINGS_MANIFEST_TABLE,
-    ML_SCORES_TABLE,
-    RED_FLAGS_TABLE,
-    REGULATORY_EVENTS_TABLE,
-)
+from finintel.storage.ducklake_store import DEFAULT_CATALOG_ALIAS
 
 VPS_ADVISORY_LOCK_KEY = 910202501
 DEFAULT_DISPATCHER_KEY = "vps_primary"
 DEFAULT_POLL_INTERVAL_SECONDS = 600
-DEFAULT_DUCKDB_MEMORY_LIMIT = "200MB"
-DEFAULT_DUCKDB_THREADS = 1
-MERTON_DTD_TABLE = "merton_dtd.parquet"
-
-_DUCKDB_MEMORY_LIMIT_RE = re.compile(r"^\d+(KB|MB|GB|TB|KiB|MiB|GiB|TiB)$")
-_CORE_TABLES: tuple[str, ...] = (
-    "issuers.parquet",
-    FILINGS_MANIFEST_TABLE,
-    ML_SCORES_TABLE,
-    RED_FLAGS_TABLE,
-)
-_TABLE_DESIRED_COLS: dict[str, tuple[str, ...]] = {
-    "issuers.parquet": ("issuer_id", "ticker"),
-    FILINGS_MANIFEST_TABLE: (
-        "issuer_id",
-        "statement_scope",
-        "period_type",
-        "period_end_date",
-        "filing_id",
-        "audit_status",
-        "audit_opinion",
-        "revision_no",
-    ),
-    ML_SCORES_TABLE: (
-        "issuer_id",
-        "statement_scope",
-        "period_type",
-        "period_end_date",
-        "risk_tier",
-        "model_role",
-        "pd_display_suppressed",
-        "calibrated_distress_prob",
-        "filing_id",
-    ),
-    RED_FLAGS_TABLE: (
-        "issuer_id",
-        "statement_scope",
-        "period_type",
-        "period_end_date",
-        "flag_code",
-        "severity",
-        "flag_title_vn",
-        "filing_id",
-    ),
-    REGULATORY_EVENTS_TABLE: (
-        "issuer_id",
-        "event_date",
-        "effective_from",
-        "event_type",
-        "event_stage",
-        "source_provider",
-        "source_url",
-        "raw_headline",
-    ),
-    MERTON_DTD_TABLE: ("issuer_id", "trade_date", "merton_dtd", "dtd_flag"),
-}
-_EXT_PORT_CANDIDATES: dict[str, tuple[tuple[str, ...], ...]] = {
-    REGULATORY_EVENTS_TABLE: (
-        ("regulatory_ledger", REGULATORY_EVENTS_TABLE),
-        (REGULATORY_EVENTS_TABLE,),
-    ),
-    MERTON_DTD_TABLE: (
-        ("market_prices", MERTON_DTD_TABLE),
-        ("merton_dtd", MERTON_DTD_TABLE),
-        (MERTON_DTD_TABLE,),
-    ),
-}
 
 logger = logging.getLogger("finintel.alerts.vps_runner")
 
@@ -145,13 +66,6 @@ class RunnerCycleResult:
     summary: DispatchSummary | None = None
 
 
-@dataclass(frozen=True)
-class _CommittedSnapshot:
-    snapshot_id: str
-    ducklake_version: int | None
-    snapshot_dir: Path | None = None
-
-
 def _is_runner_enabled() -> bool:
     mode = os.getenv("FININTEL_ALERT_DISPATCHER_MODE", "").strip().lower()
     if mode and mode != "vps":
@@ -160,377 +74,29 @@ def _is_runner_enabled() -> bool:
     return raw_enabled not in {"0", "false", "no", "off"}
 
 
-def _resolve_duckdb_memory_limit(explicit: str | None = None) -> str:
-    candidate = (
-        explicit.strip()
-        if explicit is not None
-        else os.getenv("FININTEL_DUCKDB_MEMORY_LIMIT", "").strip()
-    )
-    if not candidate:
-        return DEFAULT_DUCKDB_MEMORY_LIMIT
-    if _DUCKDB_MEMORY_LIMIT_RE.fullmatch(candidate) is None:
-        raise ContractViolationError(
-            "FININTEL_DUCKDB_MEMORY_LIMIT must match '<digits><KB|MB|GB|TB|KiB|MiB|GiB|TiB>'."
-        )
-    return candidate
-
-
-def _resolve_duckdb_threads(explicit: int | None = None) -> int:
-    if explicit is not None:
-        return max(1, min(int(explicit), 64))
-    raw = os.getenv("FININTEL_DUCKDB_THREADS", "").strip()
-    if not raw:
-        return DEFAULT_DUCKDB_THREADS
-    try:
-        parsed = int(raw)
-    except ValueError as exc:
-        raise ContractViolationError(
-            "FININTEL_DUCKDB_THREADS must be an integer between 1 and 64."
-        ) from exc
-    return max(1, min(parsed, 64))
-
-
-def _open_bounded_duckdb(
-    *,
-    memory_limit: str = DEFAULT_DUCKDB_MEMORY_LIMIT,
-    threads: int = DEFAULT_DUCKDB_THREADS,
-) -> duckdb.DuckDBPyConnection:
-    con = duckdb.connect(":memory:")
-    try:
-        con.execute(f"SET memory_limit = '{memory_limit}';")
-        con.execute(f"SET threads = {threads};")
-        raw_tmp = os.getenv("FININTEL_DUCKDB_TEMP_DIR", "").strip()
-        temp_dir = (
-            Path(raw_tmp)
-            if raw_tmp
-            else Path(tempfile.gettempdir()) / "finintel_duckdb_tmp"
-        )
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        escaped_tmp = temp_dir.resolve().as_posix().replace("'", "''")
-        con.execute(f"SET temp_directory = '{escaped_tmp}';")
-        return con
-    except BaseException:
-        con.close()
-        raise
-
-
-def _attach_ducklake_ro(
-    con: duckdb.DuckDBPyConnection,
-    *,
-    data_root: Path,
-    ducklake_pg_dsn: str | None,
-    catalog_alias: str,
-) -> None:
-    lakehouse_data_path = (data_root / "lakehouse" / "data").resolve()
-    dsn_env = DEFAULT_POSTGRES_DSN_ENV
-    prev_val = os.environ.get(dsn_env)
-    swapped = False
-    if ducklake_pg_dsn is not None and ducklake_pg_dsn.strip():
-        os.environ[dsn_env] = ducklake_pg_dsn.strip()
-        swapped = True
-    try:
-        ensure_ducklake_attached(
-            con,
-            data_path=lakehouse_data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="postgres",
-            postgres_dsn_env=dsn_env,
-            read_only=True,
-        )
-    finally:
-        if swapped:
-            if prev_val is None:
-                os.environ.pop(dsn_env, None)
-            else:
-                os.environ[dsn_env] = prev_val
-
-
-def _parse_published_at_epoch(snap_dir: Path) -> float:
-    meta_path = snap_dir / "_snapshot_meta.json"
-    if meta_path.is_file():
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            raw_dt = meta.get("published_at")
-            if isinstance(raw_dt, str) and raw_dt.strip():
-                dt = datetime.fromisoformat(raw_dt.strip().replace("Z", "+00:00"))
-                return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).timestamp()
-        except (OSError, ValueError):
-            pass
-    try:
-        return float(snap_dir.stat().st_mtime)
-    except OSError:
-        return 0.0
-
-
-def _list_parquet_snapshots(data_root: Path) -> list[_CommittedSnapshot]:
-    snaps_root = data_root / "published" / "snapshots"
-    if not snaps_root.is_dir():
-        return []
-    dirs = [
-        p
-        for p in snaps_root.iterdir()
-        if p.is_dir()
-        and p.name.startswith("snap_")
-        and Path(p.name).name == p.name
-        and ":" not in p.name
-    ]
-    dirs.sort(
-        key=lambda p: (
-            _parse_published_at_epoch(p),
-            p.stat().st_mtime_ns if p.exists() else 0,
-            p.name,
-        )
-    )
-    return [
-        _CommittedSnapshot(snapshot_id=p.name, ducklake_version=None, snapshot_dir=p)
-        for p in dirs
-    ]
-
-
-def _list_ducklake_snapshots(
-    con: duckdb.DuckDBPyConnection, *, catalog_alias: str
-) -> list[_CommittedSnapshot]:
-    alias = validate_sql_identifier(catalog_alias, label="catalog_alias")
-    try:
-        rows = con.execute(
-            f'SELECT snapshot_id, ducklake_version FROM "{alias}"."{SNAPSHOT_AUDIT_TABLE}" '
-            "ORDER BY ducklake_version ASC"
-        ).fetchall()
-    except duckdb.CatalogException:
-        return []
-    result: list[_CommittedSnapshot] = []
-    for row in rows:
-        snap_id = str(row[0])
-        if (
-            not snap_id.startswith("snap_")
-            or Path(snap_id).name != snap_id
-            or ":" in snap_id
-        ):
-            continue
-        result.append(
-            _CommittedSnapshot(
-                snapshot_id=snap_id, ducklake_version=int(row[1]), snapshot_dir=None
-            )
-        )
-    return result
-
-
-def _select_projected_from_relation(
-    con: duckdb.DuckDBPyConnection,
-    *,
-    describe_sql: str,
-    select_sql_template: str,
-    params: list[object],
-    filename: str,
-) -> pl.DataFrame | None:
-    try:
-        desc_rows = con.execute(describe_sql, params).fetchall()
-    except (duckdb.CatalogException, duckdb.BinderException):
-        return None
-    available = {str(r[0]) for r in desc_rows}
-    desired = _TABLE_DESIRED_COLS.get(filename, ())
-    selected = [c for c in desired if c in available]
-    cols_sql = ", ".join(f'"{c}"' for c in selected) if selected else "*"
-    return con.execute(select_sql_template.format(cols=cols_sql), params).pl()
-
-
-def _read_snapshot_table(
-    con: duckdb.DuckDBPyConnection,
-    *,
-    backend: str,
-    catalog_alias: str,
-    snap: _CommittedSnapshot,
-    filename: str,
-) -> pl.DataFrame | None:
-    if backend == "ducklake":
-        assert snap.ducklake_version is not None
-        tbl = validate_sql_identifier(
-            filename.removesuffix(".parquet"), label="table_name"
-        )
-        alias = validate_sql_identifier(catalog_alias, label="catalog_alias")
-        rel = f'"{alias}"."{tbl}" AT (VERSION => {int(snap.ducklake_version)})'
-        return _select_projected_from_relation(
-            con,
-            describe_sql=f"DESCRIBE SELECT * FROM {rel}",
-            select_sql_template=f"SELECT {{cols}} FROM {rel}",
-            params=[],
-            filename=filename,
-        )
-    assert snap.snapshot_dir is not None
-    file_path = snap.snapshot_dir / filename
-    if not file_path.is_file():
-        return None
-    return _select_projected_from_relation(
-        con,
-        describe_sql="DESCRIBE SELECT * FROM read_parquet(?)",
-        select_sql_template="SELECT {cols} FROM read_parquet(?)",
-        params=[str(file_path.resolve())],
-        filename=filename,
-    )
-
-
-def _resolve_extension_port_file(data_root: Path, filename: str) -> Path | None:
-    for parts in _EXT_PORT_CANDIDATES.get(filename, ()):
-        candidate = data_root.joinpath(*parts)
-        if candidate.is_file():
-            return candidate
-    return None
-
-
-def _load_seen_dedup_keys(conn: Any, event_type: AlertEventType) -> set[str]:
-    rows = conn.execute(
-        "SELECT dedup_key FROM market_alert_events WHERE event_type = %s",
-        (event_type.value,),
-    ).fetchall()
-    return {str(r[0]) for r in rows}
-
-
-def _date_iso(val: object) -> str:
-    if val is None:
-        return "UNKNOWN"
-    if isinstance(val, datetime):
-        return val.date().isoformat()
-    isoformat = getattr(val, "isoformat", None)
-    if callable(isoformat):
-        return str(isoformat())
-    return str(val).strip() or "UNKNOWN"
-
-
-def _ticker_map_from_issuers(issuers_df: pl.DataFrame | None) -> dict[str, str]:
-    if (
-        issuers_df is None
-        or "issuer_id" not in issuers_df.columns
-        or "ticker" not in issuers_df.columns
-    ):
-        return {}
-    return {
-        str(r["issuer_id"]): str(r["ticker"]).strip().upper()
-        for r in issuers_df.select("issuer_id", "ticker").drop_nulls().to_dicts()
-    }
-
-
-def _derive_prev_regulatory_from_live_port(
-    curr_reg: pl.DataFrame,
-    issuers_df: pl.DataFrame | None,
-    seen_reg_keys: set[str],
-) -> pl.DataFrame:
-    ticker_by_issuer = _ticker_map_from_issuers(issuers_df)
-    required = {
-        "issuer_id",
-        "event_date",
-        "effective_from",
-        "event_type",
-        "event_stage",
-    }
-    if (
-        curr_reg.is_empty()
-        or not seen_reg_keys
-        or not ticker_by_issuer
-        or not required.issubset(curr_reg.columns)
-    ):
-        return curr_reg.head(0)
-    keep_mask: list[bool] = []
-    for row in curr_reg.to_dicts():
-        ticker = ticker_by_issuer.get(str(row["issuer_id"]))
-        if not ticker:
-            keep_mask.append(False)
-            continue
-        detail = f"{row['event_type']}:{row['event_stage']}:{_date_iso(row.get('effective_from'))}"
-        dkey = compute_alert_dedup_key(
-            ticker,
-            AlertEventType.REGULATORY_EVENT_ISSUED,
-            _date_iso(row.get("event_date")),
-            detail,
-        )
-        keep_mask.append(dkey in seen_reg_keys)
-    return curr_reg.filter(pl.Series(keep_mask))
-
-
-def _derive_prev_merton_from_live_port(
-    curr_dtd: pl.DataFrame,
-    issuers_df: pl.DataFrame | None,
-    seen_dtd_keys: set[str],
-) -> pl.DataFrame:
-    if curr_dtd.is_empty() or not {"issuer_id", "trade_date", "merton_dtd"}.issubset(
-        curr_dtd.columns
-    ):
-        return curr_dtd.head(0)
-    valid = curr_dtd.filter(
-        pl.col("merton_dtd").is_not_null() & pl.col("merton_dtd").is_finite()
-    )
-    if "dtd_flag" in valid.columns:
-        valid = valid.filter(pl.col("dtd_flag") == "VALID")
-    if valid.is_empty():
-        return curr_dtd.head(0)
-
-    max_dates = valid.group_by("issuer_id").agg(
-        pl.col("trade_date").max().alias("_max_trade_date"),
-        pl.col("trade_date").n_unique().alias("_n_dates"),
-    )
-    multi_date_prev = (
-        valid.join(max_dates, on="issuer_id", how="inner")
-        .filter(
-            (pl.col("_n_dates") >= 2)
-            & (pl.col("trade_date") < pl.col("_max_trade_date"))
-        )
-        .select(curr_dtd.columns)
-    )
-    ticker_by_issuer = _ticker_map_from_issuers(issuers_df)
-    if not seen_dtd_keys or not ticker_by_issuer:
-        return multi_date_prev
-
-    single_candidates = (
-        valid.join(max_dates, on="issuer_id", how="inner")
-        .filter(pl.col("_n_dates") == 1)
-        .select(curr_dtd.columns)
-    )
-    if single_candidates.is_empty():
-        return multi_date_prev
-    detail_code = f"DTD_BELOW_{DEFAULT_MERTON_DTD_THRESHOLD:.2f}"
-    keep_single: list[bool] = []
-    for row in single_candidates.to_dicts():
-        ticker = ticker_by_issuer.get(str(row["issuer_id"]))
-        if not ticker:
-            keep_single.append(False)
-            continue
-        dkey = compute_alert_dedup_key(
-            ticker,
-            AlertEventType.MERTON_DTD_BREACH,
-            _date_iso(row.get("trade_date")),
-            detail_code,
-        )
-        keep_single.append(dkey in seen_dtd_keys)
-    single_prev = single_candidates.filter(pl.Series(keep_single))
-    return (
-        multi_date_prev
-        if single_prev.is_empty()
-        else pl.concat([multi_date_prev, single_prev], how="vertical")
-    )
-
-
-def _read_watermark(conn: Any, *, dispatcher_key: str) -> tuple[str, int | None] | None:
+def _read_watermark(conn: Any, *, key: str) -> tuple[str, int | None] | None:
     row = conn.execute(
         """
         SELECT last_snapshot_id, last_ducklake_version
         FROM alert_dispatch_watermark
         WHERE dispatcher_key = %s
         """,
-        (dispatcher_key,),
+        (key,),
     ).fetchone()
     if row is None:
         return None
     return str(row[0]), (int(row[1]) if row[1] is not None else None)
 
 
-def _upsert_watermark(
+def _upsert_watermarks_atomic(
     conn: Any,
     *,
     dispatcher_key: str,
     snapshot_id: str,
     ducklake_version: int | None,
+    ext_baseline_json: str,
 ) -> None:
-    conn.execute(
-        """
+    sql = """
         INSERT INTO alert_dispatch_watermark (
             dispatcher_key, last_snapshot_id, last_ducklake_version, updated_at
         )
@@ -539,9 +105,10 @@ def _upsert_watermark(
             last_snapshot_id = EXCLUDED.last_snapshot_id,
             last_ducklake_version = EXCLUDED.last_ducklake_version,
             updated_at = NOW()
-        """,
-        (dispatcher_key, snapshot_id, ducklake_version),
-    )
+    """
+    with conn.transaction():
+        conn.execute(sql, (dispatcher_key, snapshot_id, ducklake_version))
+        conn.execute(sql, (EXT_BASELINE_KEY, ext_baseline_json, ducklake_version))
 
 
 def _invoke_dispatcher_factory(
@@ -558,133 +125,48 @@ def _invoke_dispatcher_factory(
     return factory(app_pg_dsn)
 
 
-def _load_six_tables_sequentially(
-    *,
-    backend: str,
-    data_root: Path,
-    ducklake_pg_dsn: str | None,
-    catalog_alias: str,
-    prev_snap: _CommittedSnapshot,
-    curr_snap: _CommittedSnapshot,
-    memory_limit: str,
-    threads: int,
+def _seed_first_boot_watermarks(
     lock_conn: Any,
-) -> tuple[
-    dict[str, pl.DataFrame],
-    dict[str, pl.DataFrame],
-    pl.DataFrame | None,
-    pl.DataFrame | None,
-    pl.DataFrame | None,
-    pl.DataFrame | None,
-]:
-    prev_tables: dict[str, pl.DataFrame] = {}
-    curr_tables: dict[str, pl.DataFrame] = {}
-    ext_pairs: dict[str, tuple[pl.DataFrame | None, pl.DataFrame | None]] = {}
-
-    con = _open_bounded_duckdb(memory_limit=memory_limit, threads=threads)
-    try:
-        if backend == "ducklake":
-            _attach_ducklake_ro(
-                con,
-                data_root=data_root,
-                ducklake_pg_dsn=ducklake_pg_dsn,
-                catalog_alias=catalog_alias,
-            )
-
-        for filename in _CORE_TABLES:
-            prev_df = _read_snapshot_table(
-                con,
-                backend=backend,
-                catalog_alias=catalog_alias,
-                snap=prev_snap,
-                filename=filename,
-            )
-            if prev_df is not None:
-                prev_tables[filename] = prev_df
-            curr_df = _read_snapshot_table(
-                con,
-                backend=backend,
-                catalog_alias=catalog_alias,
-                snap=curr_snap,
-                filename=filename,
-            )
-            if curr_df is not None:
-                curr_tables[filename] = curr_df
-
-        for ext_name, event_type, derive_fn in (
-            (
-                REGULATORY_EVENTS_TABLE,
-                AlertEventType.REGULATORY_EVENT_ISSUED,
-                _derive_prev_regulatory_from_live_port,
-            ),
-            (
-                MERTON_DTD_TABLE,
-                AlertEventType.MERTON_DTD_BREACH,
-                _derive_prev_merton_from_live_port,
-            ),
-        ):
-            prev_ext = _read_snapshot_table(
-                con,
-                backend=backend,
-                catalog_alias=catalog_alias,
-                snap=prev_snap,
-                filename=ext_name,
-            )
-            curr_ext = _read_snapshot_table(
-                con,
-                backend=backend,
-                catalog_alias=catalog_alias,
-                snap=curr_snap,
-                filename=ext_name,
-            )
-            if curr_ext is None:
-                port_path = _resolve_extension_port_file(data_root, ext_name)
-                if port_path is not None:
-                    curr_ext = _select_projected_from_relation(
-                        con,
-                        describe_sql="DESCRIBE SELECT * FROM read_parquet(?)",
-                        select_sql_template="SELECT {cols} FROM read_parquet(?)",
-                        params=[str(port_path.resolve())],
-                        filename=ext_name,
-                    )
-                    if curr_ext is not None and prev_ext is None:
-                        seen = _load_seen_dedup_keys(lock_conn, event_type)
-                        prev_ext = derive_fn(
-                            curr_ext, curr_tables.get("issuers.parquet"), seen
-                        )
-            ext_pairs[ext_name] = (prev_ext, curr_ext)
-    finally:
-        con.close()
-
-    gc.collect()
-    prev_reg, curr_reg = ext_pairs[REGULATORY_EVENTS_TABLE]
-    prev_dtd, curr_dtd = ext_pairs[MERTON_DTD_TABLE]
-    return prev_tables, curr_tables, prev_reg, curr_reg, prev_dtd, curr_dtd
-
-
-def _discover_committed_snapshots(
     *,
+    dispatcher_key: str,
     backend: str,
     data_root: Path,
     ducklake_pg_dsn: str | None,
     catalog_alias: str,
+    latest: CommittedSnapshot,
     memory_limit: str,
     threads: int,
-) -> list[_CommittedSnapshot]:
-    if backend == "parquet":
-        return _list_parquet_snapshots(data_root)
-    con = _open_bounded_duckdb(memory_limit=memory_limit, threads=threads)
-    try:
-        _attach_ducklake_ro(
-            con,
-            data_root=data_root,
-            ducklake_pg_dsn=ducklake_pg_dsn,
-            catalog_alias=catalog_alias,
-        )
-        return _list_ducklake_snapshots(con, catalog_alias=catalog_alias)
-    finally:
-        con.close()
-        gc.collect()
+    cycle_id: str,
+    event_name: str,
+) -> RunnerCycleResult:
+    ext_baseline_json = load_extension_port_baseline_from_disk(
+        backend=backend,
+        data_root=data_root,
+        ducklake_pg_dsn=ducklake_pg_dsn,
+        catalog_alias=catalog_alias,
+        snap=latest,
+        memory_limit=memory_limit,
+        threads=threads,
+    )
+    _upsert_watermarks_atomic(
+        lock_conn,
+        dispatcher_key=dispatcher_key,
+        snapshot_id=latest.snapshot_id,
+        ducklake_version=latest.ducklake_version,
+        ext_baseline_json=ext_baseline_json,
+    )
+    logger.info(
+        event_name,
+        extra={
+            "event": event_name,
+            "entry_point": "vps_runner",
+            "run_id": cycle_id,
+            "snapshot_id": latest.snapshot_id,
+        },
+    )
+    return RunnerCycleResult(
+        status="FIRST_BOOT_WATERMARKED", snapshot_id=latest.snapshot_id
+    )
 
 
 def run_once(
@@ -717,8 +199,8 @@ def run_once(
             f"Unsupported storage_backend for vps_runner: {storage_backend!r}"
         )
 
-    memory_limit = _resolve_duckdb_memory_limit()
-    threads = _resolve_duckdb_threads()
+    memory_limit = resolve_duckdb_memory_limit()
+    threads = resolve_duckdb_threads()
     resolved_root = data_root.resolve()
 
     psycopg_mod = importlib.import_module("psycopg")
@@ -740,7 +222,7 @@ def run_once(
             return RunnerCycleResult(status="LOCKED_BY_PEER")
         lock_acquired = True
 
-        committed = _discover_committed_snapshots(
+        committed = discover_committed_snapshots(
             backend=normalized_backend,
             data_root=resolved_root,
             ducklake_pg_dsn=ducklake_pg_dsn,
@@ -752,25 +234,20 @@ def run_once(
             return RunnerCycleResult(status="NO_NEW_SNAPSHOT")
 
         latest = committed[-1]
-        watermark = _read_watermark(lock_conn, dispatcher_key=dispatcher_key)
+        watermark = _read_watermark(lock_conn, key=dispatcher_key)
         if watermark is None:
-            _upsert_watermark(
+            return _seed_first_boot_watermarks(
                 lock_conn,
                 dispatcher_key=dispatcher_key,
-                snapshot_id=latest.snapshot_id,
-                ducklake_version=latest.ducklake_version,
-            )
-            logger.info(
-                "vps_alert_cycle_first_boot_watermarked",
-                extra={
-                    "event": "vps_alert_cycle_first_boot_watermarked",
-                    "entry_point": "vps_runner",
-                    "run_id": cycle_id,
-                    "snapshot_id": latest.snapshot_id,
-                },
-            )
-            return RunnerCycleResult(
-                status="FIRST_BOOT_WATERMARKED", snapshot_id=latest.snapshot_id
+                backend=normalized_backend,
+                data_root=resolved_root,
+                ducklake_pg_dsn=ducklake_pg_dsn,
+                catalog_alias=catalog_alias,
+                latest=latest,
+                memory_limit=memory_limit,
+                threads=threads,
+                cycle_id=cycle_id,
+                event_name="vps_alert_cycle_first_boot_watermarked",
             )
 
         wm_snap_id, wm_version = watermark
@@ -789,51 +266,78 @@ def run_once(
         if prev_snap is None:
             if len(committed) >= 2:
                 prev_snap = committed[-2]
+                logger.warning(
+                    "vps_alert_watermark_snapshot_expired",
+                    extra={
+                        "event": "vps_alert_watermark_snapshot_expired",
+                        "entry_point": "vps_runner",
+                        "run_id": cycle_id,
+                        "watermark_snapshot_id": wm_snap_id,
+                        "fallback_previous_snapshot_id": prev_snap.snapshot_id,
+                    },
+                )
             else:
-                _upsert_watermark(
+                return _seed_first_boot_watermarks(
                     lock_conn,
                     dispatcher_key=dispatcher_key,
-                    snapshot_id=latest.snapshot_id,
-                    ducklake_version=latest.ducklake_version,
-                )
-                return RunnerCycleResult(
-                    status="FIRST_BOOT_WATERMARKED", snapshot_id=latest.snapshot_id
+                    backend=normalized_backend,
+                    data_root=resolved_root,
+                    ducklake_pg_dsn=ducklake_pg_dsn,
+                    catalog_alias=catalog_alias,
+                    latest=latest,
+                    memory_limit=memory_limit,
+                    threads=threads,
+                    cycle_id=cycle_id,
+                    event_name="vps_alert_watermark_snapshot_expired_reseeded",
                 )
 
-        prev_tables, curr_tables, prev_reg, curr_reg, prev_dtd, curr_dtd = (
-            _load_six_tables_sequentially(
-                backend=normalized_backend,
-                data_root=resolved_root,
-                ducklake_pg_dsn=ducklake_pg_dsn,
-                catalog_alias=catalog_alias,
-                prev_snap=prev_snap,
-                curr_snap=latest,
-                memory_limit=memory_limit,
-                threads=threads,
-                lock_conn=lock_conn,
+        ext_baseline_row = _read_watermark(lock_conn, key=EXT_BASELINE_KEY)
+        ext_baseline_json = (
+            ext_baseline_row[0] if ext_baseline_row is not None else None
+        )
+        if ext_baseline_json is None:
+            logger.warning(
+                "vps_alert_ext_baseline_missing",
+                extra={
+                    "event": "vps_alert_ext_baseline_missing",
+                    "entry_point": "vps_runner",
+                    "run_id": cycle_id,
+                },
             )
-        )
 
-        events = detect_snapshot_alerts(
-            prev_tables,
-            curr_tables,
-            snapshot_id=latest.snapshot_id,
-            prev_regulatory_events=prev_reg,
-            curr_regulatory_events=curr_reg,
-            prev_merton_dtd=prev_dtd,
-            curr_merton_dtd=curr_dtd,
+        loaded = load_six_tables_sequentially(
+            backend=normalized_backend,
+            data_root=resolved_root,
+            ducklake_pg_dsn=ducklake_pg_dsn,
+            catalog_alias=catalog_alias,
+            prev_snap=prev_snap,
+            curr_snap=latest,
+            memory_limit=memory_limit,
+            threads=threads,
+            ext_baseline_json=ext_baseline_json,
         )
-        del prev_tables, curr_tables, prev_reg, curr_reg, prev_dtd, curr_dtd
+        next_ext_baseline_json = loaded.next_ext_baseline_json
+        events = detect_snapshot_alerts(
+            loaded.prev_tables,
+            loaded.curr_tables,
+            snapshot_id=latest.snapshot_id,
+            prev_regulatory_events=loaded.prev_reg,
+            curr_regulatory_events=loaded.curr_reg,
+            prev_merton_dtd=loaded.prev_dtd,
+            curr_merton_dtd=loaded.curr_dtd,
+        )
+        del loaded
         gc.collect()
 
         dispatcher = _invoke_dispatcher_factory(dispatcher_factory, app_pg_dsn)
         summary = dispatcher.dispatch_events(events, entry_point="vps_runner")
 
-        _upsert_watermark(
+        _upsert_watermarks_atomic(
             lock_conn,
             dispatcher_key=dispatcher_key,
             snapshot_id=latest.snapshot_id,
             ducklake_version=latest.ducklake_version,
+            ext_baseline_json=next_ext_baseline_json,
         )
         logger.info(
             "vps_alert_cycle_dispatched",
@@ -959,6 +463,7 @@ __all__ = [
     "DEFAULT_DUCKDB_MEMORY_LIMIT",
     "DEFAULT_DUCKDB_THREADS",
     "DEFAULT_POLL_INTERVAL_SECONDS",
+    "EXT_BASELINE_KEY",
     "MERTON_DTD_TABLE",
     "VPS_ADVISORY_LOCK_KEY",
     "RunnerCycleResult",
