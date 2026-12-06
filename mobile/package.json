@@ -10,7 +10,9 @@
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "export:web": "expo export --platform web"
+    "export:web": "expo export --platform web",
+    "sync-tokens": "node scripts/sync-tokens.mjs",
+    "sync-tokens:check": "node scripts/sync-tokens.mjs --check"
   },
   "expo": {
     "install": {
