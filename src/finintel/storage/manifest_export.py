@@ -519,12 +519,16 @@ def build_filings_manifest_snapshot(
         return pl.DataFrame(schema=FILINGS_MANIFEST_SCHEMA)
 
     referenced_ids: set[str] = set(
-        facts["filing_id"].drop_nulls().cast(pl.String).to_list()
+        facts["filing_id"].drop_nulls().unique().cast(pl.String).to_list()
     )
     if "source_filing_ids" in facts.columns:
         referenced_ids.update(
             facts.select(
-                pl.col("source_filing_ids").explode().drop_nulls().cast(pl.String)
+                pl.col("source_filing_ids")
+                .explode()
+                .drop_nulls()
+                .unique()
+                .cast(pl.String)
             )["source_filing_ids"].to_list()
         )
     if not referenced_ids:
