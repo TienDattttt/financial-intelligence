@@ -153,6 +153,18 @@ def _non_bool_int(raw: object) -> int:
     return int(fval) if math.isfinite(fval) else 0
 
 
+def _finite_float(raw: object) -> float | None:
+    """Return finite float for a non-bool real value, or ``None``."""
+    if (
+        raw is None
+        or isinstance(raw, (bool, np.bool_))
+        or not isinstance(raw, numbers.Real)
+    ):
+        return None
+    fval = float(raw)
+    return fval if math.isfinite(fval) else None
+
+
 def evaluate_tier_occupancy_and_monotonicity(
     per_year: Mapping[str, Any],
     pooled_reliability: Mapping[str, Any] | None,
@@ -238,3 +250,118 @@ def evaluate_tier_occupancy_and_monotonicity(
         "empty_tier_years": empty_tier_years,
         "evaluated_year_count": evaluated_year_count,
     }
+
+
+def evaluate_gate_ml_5(
+    wf_ex: Mapping[str, Any] | None,
+    wf_exp: Mapping[str, Any] | None,
+    prod_oof_rel: Mapping[str, Any] | None,
+    psi_ex: Mapping[str, Any] | None,
+) -> tuple[bool, dict[str, Any]]:
+    """Evaluate V2.1 GATE-ML-5: pooled monotonicity, per-year R1 occupancy, and TT99 PSI stability."""
+    wf_ex_map = wf_ex if isinstance(wf_ex, Mapping) else None
+    pooled_b1 = (
+        wf_ex_map.get("pooled_oos_risk_tier_reliability")
+        if wf_ex_map is not None
+        else None
+    )
+    rel_b1_ok = bool(
+        pooled_b1.get("is_monotone_non_decreasing")
+        if isinstance(pooled_b1, Mapping)
+        else False
+    )
+
+    if isinstance(wf_exp, Mapping):
+        pooled_b2 = wf_exp.get("pooled_oos_risk_tier_reliability")
+        rel_b2_ok: bool | None = bool(
+            pooled_b2.get("is_monotone_non_decreasing")
+            if isinstance(pooled_b2, Mapping)
+            else False
+        )
+    else:
+        rel_b2_ok = None
+
+    rel_oof_ok: bool | None = (
+        bool(prod_oof_rel.get("is_monotone_non_decreasing"))
+        if isinstance(prod_oof_rel, Mapping)
+        else None
+    )
+    pooled_monotone_ok = (
+        rel_b1_ok and (rel_b2_ok is not False) and (rel_oof_ok is not False)
+    )
+
+    if wf_ex_map is not None:
+        raw_audit = wf_ex_map.get("tier_occupancy_audit")
+        if (
+            isinstance(raw_audit, Mapping)
+            and "all_years_r1_non_empty" in raw_audit
+            and "evaluated_year_count" in raw_audit
+        ):
+            tier_occupancy_audit = dict(raw_audit)
+        else:
+            raw_per_year = wf_ex_map.get("per_year")
+            per_year_map = raw_per_year if isinstance(raw_per_year, Mapping) else {}
+            tier_occupancy_audit = evaluate_tier_occupancy_and_monotonicity(
+                per_year_map,
+                pooled_b1 if isinstance(pooled_b1, Mapping) else None,
+            )
+    else:
+        tier_occupancy_audit = evaluate_tier_occupancy_and_monotonicity({}, None)
+
+    raw_r1_ok = tier_occupancy_audit.get("all_years_r1_non_empty")
+    all_years_r1_non_empty: bool | None = (
+        raw_r1_ok if isinstance(raw_r1_ok, bool) else None
+    )
+    r1_occupancy_ok = all_years_r1_non_empty is not False
+
+    psi_map: Mapping[str, Any] = psi_ex if isinstance(psi_ex, Mapping) else {}
+    mean_psi = _finite_float(psi_map.get("mean_feature_psi"))
+    raw_gt_025 = psi_map.get("features_psi_gt_0_25")
+    psi_gt_025 = (
+        list(raw_gt_025)
+        if isinstance(raw_gt_025, Sequence) and not isinstance(raw_gt_025, (str, bytes))
+        else []
+    )
+    raw_drift = psi_map.get("feature_drift")
+    feature_count = (
+        len(raw_drift)
+        if isinstance(raw_drift, (Mapping, Sequence))
+        and not isinstance(raw_drift, (str, bytes))
+        else 0
+    )
+
+    gate = psi_map.get("tt99_mrm_gate")
+    raw_verdict = gate.get("verdict") if isinstance(gate, Mapping) else None
+    if (
+        isinstance(gate, Mapping)
+        and isinstance(raw_verdict, str)
+        and raw_verdict.strip()
+    ):
+        tt99_verdict: str | None = raw_verdict
+        tt99_psi_ok = (
+            tt99_verdict != "DRIFT_BREACH"
+            and len(gate.get("breached_psi_features") or ()) == 0
+            and len(gate.get("breached_missing_features") or ()) == 0
+            and len(gate.get("active_missing_psi_features") or ()) == 0
+            and len(gate.get("non_finite_features") or ()) == 0
+        )
+    else:
+        tt99_verdict = None
+        tt99_psi_ok = mean_psi is not None and mean_psi < 0.25 and len(psi_gt_025) == 0
+
+    passed = bool(pooled_monotone_ok and r1_occupancy_ok and tt99_psi_ok)
+    audit: dict[str, Any] = {
+        "pass": passed,
+        "pooled_monotone_ok": pooled_monotone_ok,
+        "rel_b1_ok": rel_b1_ok,
+        "rel_b2_ok": rel_b2_ok,
+        "rel_oof_ok": rel_oof_ok,
+        "all_years_r1_non_empty": all_years_r1_non_empty,
+        "tt99_psi_ok": tt99_psi_ok,
+        "tt99_verdict": tt99_verdict,
+        "mean_feature_psi": mean_psi,
+        "features_psi_gt_0_25_count": len(psi_gt_025),
+        "feature_count": feature_count,
+        "tier_occupancy_audit": dict(tier_occupancy_audit),
+    }
+    return passed, audit
