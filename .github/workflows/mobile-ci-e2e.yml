@@ -150,6 +150,11 @@ jobs:
       - name: Run Android Maestro E2E on API 35 Emulator (Bundled Release APK)
         if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
+          MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
+          MAESTRO_UNIVERSAL_LINK: ${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}
+          MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
         with:
           api-level: 35
           target: google_apis
@@ -167,18 +172,18 @@ jobs:
               exit 1
             fi
             adb install -r "$RELEASE_APK"
-            if [ -n "${{ secrets.MAESTRO_TEST_EMAIL }}" ] && [ -n "${{ secrets.MAESTRO_TEST_PASSWORD }}" ]; then
+            if [ -n "$MAESTRO_TEST_EMAIL" ] && [ -n "$MAESTRO_TEST_PASSWORD" ]; then
               maestro test \
-                -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
-                -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-                -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
-                -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
+                -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
+                -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
+                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
                 mobile/.maestro/
             else
               echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
               maestro test \
-                -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
-                -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
+                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
                 mobile/.maestro/02-screener-dossier-source-drawer.yaml \
                 mobile/.maestro/03-stress-test-universal-links-offline.yaml \
                 mobile/.maestro/04-rbac-pdpl-export-delete.yaml
@@ -238,6 +243,11 @@ jobs:
 
       - name: Boot iOS Simulator & run Maestro E2E
         if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        env:
+          MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
+          MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
+          MAESTRO_UNIVERSAL_LINK: ${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}
+          MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
         run: |
           curl -Ls "https://get.maestro.mobile.dev" | bash
           export PATH="$PATH:$HOME/.maestro/bin"
@@ -246,18 +256,18 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           APP_PATH=$(find mobile/ios/build/Build/Products/Release-iphonesimulator -name "*.app" | head -n 1)
           xcrun simctl install "$UDID" "$APP_PATH"
-          if [ -n "${{ secrets.MAESTRO_TEST_EMAIL }}" ] && [ -n "${{ secrets.MAESTRO_TEST_PASSWORD }}" ]; then
+          if [ -n "$MAESTRO_TEST_EMAIL" ] && [ -n "$MAESTRO_TEST_PASSWORD" ]; then
             maestro test \
-              -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
-              -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-              -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
-              -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
+              -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
+              -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
               mobile/.maestro/
           else
             echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
             maestro test \
-              -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
-              -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
               mobile/.maestro/02-screener-dossier-source-drawer.yaml \
               mobile/.maestro/03-stress-test-universal-links-offline.yaml \
               mobile/.maestro/04-rbac-pdpl-export-delete.yaml

@@ -151,6 +151,7 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
         headers: {
           Authorization: "Bearer raw.jwt.token",
           "X-Confirm-Password": "DeletePass99",
+          "X-Api-Key": "fi_api_key_header",
           Cookie: "session=secret",
           "X-Client-Platform": "mobile",
         },
@@ -158,6 +159,7 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
           email: "analyst@finintel.vn",
           password: "SecretPassword",
           plaintext_key: "fi_live_abc",
+          secretkey: "sk_body",
           ticker: "DGC",
         }),
       },
@@ -174,12 +176,18 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
         email: "analyst@finintel.vn",
         ticker: "DGC",
       },
+      breadcrumbs: [
+        {
+          category: "push",
+          message: "Sent ExponentPushToken[abc123XYZ]",
+        },
+      ],
       exception: {
         values: [
           {
             type: "ApiError",
             value:
-              "401 for https://api.finintel.vn/reset?token=secret_tok with Bearer jwt.1.2 by dev@finintel.vn",
+              "401 for https://api.finintel.vn/reset?token=secret_tok with Bearer jwt.1.2 and ExponentPushToken[abc123XYZ] by dev@finintel.vn",
           },
         ],
       },
@@ -205,6 +213,7 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
     expect(scrubbed?.request?.headers).toEqual({
       Authorization: "[REDACTED]",
       "X-Confirm-Password": "[REDACTED]",
+      "X-Api-Key": "[REDACTED]",
       Cookie: "[REDACTED]",
       "X-Client-Platform": "mobile",
     });
@@ -217,6 +226,7 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
       email: "[REDACTED]",
       password: "[REDACTED]",
       plaintext_key: "[REDACTED]",
+      secretkey: "[REDACTED]",
       ticker: "DGC",
     });
 
@@ -233,8 +243,9 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
       email: "[REDACTED]",
       ticker: "DGC",
     });
+    expect(scrubbed?.breadcrumbs?.[0]?.message).toBe("Sent [REDACTED]");
     expect(scrubbed?.exception?.values?.[0]?.value).toBe(
-      "401 for https://api.finintel.vn/reset?token=[REDACTED] with Bearer [REDACTED] by [REDACTED_EMAIL]",
+      "401 for https://api.finintel.vn/reset?token=[REDACTED] with Bearer [REDACTED] and [REDACTED] by [REDACTED_EMAIL]",
     );
   });
 
