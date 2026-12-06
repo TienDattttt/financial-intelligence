@@ -22,6 +22,7 @@ export type DuPontPoint = CompanyProfileResponse["dupont_series"][number];
 export interface DuPontCardProps {
   readonly ticker: string;
   readonly dupontSeries: readonly DuPontPoint[];
+  readonly ratiosTable?: readonly Record<string, unknown>[];
   readonly latestRatioRow: Record<string, unknown> | null;
   readonly periodType: PeriodType;
   readonly periodEndDate?: string | null;
@@ -51,6 +52,7 @@ function readRowString(
 export function DuPontCard({
   ticker,
   dupontSeries,
+  ratiosTable,
   latestRatioRow,
   periodType,
   periodEndDate,
@@ -127,16 +129,34 @@ export function DuPontCard({
     });
   };
 
+  const activeRatioRow = useMemo(() => {
+    if (!activeDupont) return latestRatioRow;
+    const targetDate = activeDupont.period_end_date.slice(0, 10);
+    if (ratiosTable && ratiosTable.length > 0) {
+      const exact = ratiosTable.find(
+        (row) => String(row.period_end_date ?? "").slice(0, 10) === targetDate,
+      );
+      if (exact) return exact;
+    }
+    if (
+      latestRatioRow &&
+      String(latestRatioRow.period_end_date ?? "").slice(0, 10) === targetDate
+    ) {
+      return latestRatioRow;
+    }
+    return null;
+  }, [activeDupont, latestRatioRow, ratiosTable]);
+
   const dupontDate = activeDupont?.period_end_date ?? fallbackPeriodEndDate ?? "";
-  const roeTotalFlag = readRowString(latestRatioRow, "roe_total_flag");
+  const roeTotalFlag = readRowString(activeRatioRow, "roe_total_flag");
+  const roeNumeric = activeDupont
+    ? activeDupont.roe_total
+    : readRowNumber(activeRatioRow, "roe_total");
   const roeDupontDisplay =
     formatNegativeEquityLabel(roeTotalFlag) ??
-    formatPercentVi(
-      activeDupont?.roe_total ?? readRowNumber(latestRatioRow, "roe_total"),
-      { decimals: 1 },
-    );
-  const roaVal = readRowNumber(latestRatioRow, "roa");
-  const netMarginVal = readRowNumber(latestRatioRow, "net_profit_margin");
+    formatPercentVi(roeNumeric, { decimals: 1 });
+  const roaVal = readRowNumber(activeRatioRow, "roa");
+  const netMarginVal = readRowNumber(activeRatioRow, "net_profit_margin");
 
   const tileStyle = (pressed: boolean) => ({
     backgroundColor: pressed

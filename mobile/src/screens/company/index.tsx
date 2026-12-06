@@ -716,6 +716,7 @@ export function CompanyDossierScreen({
                     ticker={normalizedTicker}
                     data={benchmarksSummaryQuery.data}
                     dupontSeries={profile.dupont_series ?? []}
+                    ratiosTable={profile.ratios_table ?? []}
                     latestRatioRow={latestRatioRow}
                     periodType={periodType}
                     periodEndDate={periodEndDate}

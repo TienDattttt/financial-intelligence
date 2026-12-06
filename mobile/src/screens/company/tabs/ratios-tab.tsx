@@ -67,6 +67,7 @@ export interface RatiosTabProps {
   readonly ticker: string;
   readonly data?: CompanyBenchmarksSummaryResponse;
   readonly dupontSeries?: readonly DuPontPoint[];
+  readonly ratiosTable?: readonly Record<string, unknown>[];
   readonly latestRatioRow: Record<string, unknown> | null;
   readonly periodType: PeriodType;
   readonly periodEndDate?: string | null;
@@ -113,6 +114,7 @@ export function RatiosTab({
   ticker,
   data,
   dupontSeries = [],
+  ratiosTable,
   latestRatioRow,
   periodType,
   periodEndDate,
@@ -248,6 +250,7 @@ export function RatiosTab({
       <DuPontCard
         ticker={ticker}
         dupontSeries={dupontSeries}
+        ratiosTable={ratiosTable}
         latestRatioRow={latestRatioRow}
         periodType={periodType}
         periodEndDate={periodEndDate}
@@ -291,6 +294,7 @@ export function RatiosTab({
                 fontSize: typography.scale.sectionTitle.fontSize,
                 fontWeight: "600",
                 flex: 1,
+                minWidth: 160,
               }}
             >
               Đối chiếu tỷ số với dải ngành (P25–P75)

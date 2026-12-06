@@ -621,4 +621,118 @@ describe("S10 Ratios & S11 Quality Components", () => {
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
   });
+
+  it("aligns DuPontCard ROA/NetMargin and null roe_total strictly with selected DuPont period", () => {
+    const onOpenSource = jest.fn();
+    const multiDupont = [
+      ...RICH_PROFILE.dupont_series,
+      {
+        period_end_date: "2025-12-31",
+        fiscal_year: 2025,
+        fiscal_quarter: 4,
+        taxonomy_version: "VAS_TT200_2014",
+        tax_burden: 0.81,
+        interest_burden: 0.94,
+        ebit_margin: 0.24,
+        asset_turnover: 0.65,
+        equity_multiplier_total: null,
+        roe_total: null,
+        dupont_valid_flag: false,
+      },
+    ];
+    const multiRatios = [
+      ...RICH_PROFILE.ratios_table,
+      {
+        period_end_date: "2025-12-31",
+        fiscal_year: 2025,
+        fiscal_quarter: 4,
+        roe_total: 0.199,
+        roe_total_flag: "VALID",
+        roa: 0.112,
+        net_profit_margin: 0.175,
+      },
+    ];
+
+    const screen = renderWithProviders(
+      <RatiosTab
+        ticker="DGC"
+        data={RICH_SUMMARY}
+        dupontSeries={multiDupont}
+        ratiosTable={multiRatios}
+        latestRatioRow={multiRatios[0] ?? null}
+        periodType="QUARTER"
+        periodEndDate="2026-03-31"
+        isLoading={false}
+        isError={false}
+        onRetry={jest.fn()}
+        onOpenSource={onOpenSource}
+      />,
+    );
+
+    // Initially viewing Q1/2026
+    expect(within(screen.getByTestId("s10-dupont-roa")).getByText("18,4%")).toBeTruthy();
+
+    // Switch DuPont period chip to Q4/2025 (2025-12-31)
+    fireEvent.press(screen.getByText("Q4/2025"));
+
+    // ROA and Net Margin update to 2025-12-31 values (not Q1/2026 18,4% / 26,3%)
+    expect(within(screen.getByTestId("s10-dupont-roa")).getByText("11,2%")).toBeTruthy();
+    expect(within(screen.getByTestId("s10-dupont-net-margin")).getByText("17,5%")).toBeTruthy();
+    // roe_total: null on dupont_valid_flag=false stays "—" (does not fall back to 19,9% or 24,6%)
+    expect(within(screen.getByTestId("s10-dupont-roe")).getByText("—")).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId("s10-dupont-roa"));
+    expect(onOpenSource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "ratio",
+        ratioName: "roa",
+        periodEndDate: "2025-12-31",
+      }),
+    );
+  });
+
+  it("forwards per-metric periodEndDate in QualityTab when activeCore and latestRatioRow dates differ", () => {
+    const onOpenSource = jest.fn();
+    const screen = renderWithProviders(
+      <QualityTab
+        ticker="DGC"
+        periodType="QUARTER"
+        periodEndDate="2026-03-31"
+        coreEarningsSeries={[
+          {
+            ...RICH_PROFILE.core_earnings_series[0],
+            period_end_date: "2025-12-31",
+          },
+        ]}
+        latestRatioRow={{
+          period_end_date: "2026-03-31",
+          accruals_to_assets: -0.024,
+          ocf_to_net_income: 1.12,
+        }}
+        latestMl={RICH_PROFILE.ml_scores[0] ?? null}
+        activeRedFlags={[]}
+        onOpenSource={onOpenSource}
+        onOpenModelSource={jest.fn()}
+        onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+
+    fireEvent.press(screen.getByTestId("s11-core-metric-core_operating_margin"));
+    expect(onOpenSource).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "ratio",
+        ratioName: "core_operating_margin",
+        periodEndDate: "2025-12-31",
+      }),
+    );
+
+    fireEvent.press(screen.getByTestId("s11-core-metric-accruals_to_assets"));
+    expect(onOpenSource).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: "ratio",
+        ratioName: "accruals_to_assets",
+        periodEndDate: "2026-03-31",
+      }),
+    );
+  });
 });

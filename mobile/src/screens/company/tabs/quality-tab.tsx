@@ -137,11 +137,12 @@ export function QualityTab({
     return sortedCore[0] ?? null;
   }, [periodEndDate, sortedCore]);
 
-  const ratioPeriodEndDate =
-    activeCore?.period_end_date ??
-    (typeof latestRatioRow?.period_end_date === "string"
+  const activeCoreDate = activeCore?.period_end_date ?? periodEndDate ?? undefined;
+  const latestRatioDate =
+    typeof latestRatioRow?.period_end_date === "string" &&
+    latestRatioRow.period_end_date.trim().length > 0
       ? latestRatioRow.period_end_date
-      : periodEndDate ?? undefined);
+      : activeCoreDate;
 
   const accrualsVal = readRowNumber(latestRatioRow, "accruals_to_assets");
   const ocfToNiVal = readRowNumber(latestRatioRow, "ocf_to_net_income");
@@ -152,6 +153,7 @@ export function QualityTab({
       readonly label: string;
       readonly formatted: string;
       readonly formatType: "PERCENT" | "MULTIPLE";
+      readonly periodEndDate?: string;
       readonly flag?: string | null;
     }[]
   >(
@@ -161,6 +163,7 @@ export function QualityTab({
         label: "Biên LN cốt lõi",
         formatted: formatPercentVi(activeCore?.core_operating_margin, { decimals: 1 }),
         formatType: "PERCENT",
+        periodEndDate: activeCoreDate,
         flag: activeCore?.core_operating_margin_flag,
       },
       {
@@ -168,6 +171,7 @@ export function QualityTab({
         label: "LN lõi / EBT",
         formatted: formatPercentVi(activeCore?.core_to_ebt_ratio, { decimals: 1 }),
         formatType: "PERCENT",
+        periodEndDate: activeCoreDate,
         flag: activeCore?.core_to_ebt_ratio_flag,
       },
       {
@@ -177,6 +181,7 @@ export function QualityTab({
           decimals: 1,
         }),
         formatType: "PERCENT",
+        periodEndDate: activeCoreDate,
         flag: activeCore?.non_core_distortion_to_assets_flag,
       },
       {
@@ -184,15 +189,17 @@ export function QualityTab({
         label: "Dồn tích / Tổng TS",
         formatted: formatPercentVi(accrualsVal, { decimals: 1 }),
         formatType: "PERCENT",
+        periodEndDate: latestRatioDate,
       },
       {
         ratioName: "ocf_to_net_income",
         label: "CFO / LNST",
         formatted: formatMultipleVi(ocfToNiVal, 2),
         formatType: "MULTIPLE",
+        periodEndDate: latestRatioDate,
       },
     ],
-    [accrualsVal, activeCore, ocfToNiVal],
+    [accrualsVal, activeCore, activeCoreDate, latestRatioDate, ocfToNiVal],
   );
 
   const beneishMeta = useMemo(
@@ -225,12 +232,13 @@ export function QualityTab({
     ratioName: CatalogRatioName,
     displayValue: string,
     formatType: "PERCENT" | "MULTIPLE" | "DAYS",
+    metricPeriodEndDate?: string,
   ) => {
     onOpenSource({
       kind: "ratio",
       ratioName,
       ticker,
-      periodEndDate: ratioPeriodEndDate,
+      periodEndDate: metricPeriodEndDate,
       labelVi: getCatalogRatioLabelVi(ratioName),
       displayValue,
       formatType,
@@ -331,7 +339,14 @@ export function QualityTab({
               <Pressable
                 key={metric.ratioName}
                 testID={`s11-core-metric-${metric.ratioName}`}
-                onPress={() => openRatio(metric.ratioName, metric.formatted, metric.formatType)}
+                onPress={() =>
+                  openRatio(
+                    metric.ratioName,
+                    metric.formatted,
+                    metric.formatType,
+                    metric.periodEndDate,
+                  )
+                }
                 accessibilityRole="button"
                 style={({ pressed }) => [
                   styles.metricTile,
