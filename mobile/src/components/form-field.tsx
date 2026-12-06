@@ -266,6 +266,7 @@ export function NumericDirectInput({
 }: NumericDirectInputProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const [draftText, setDraftText] = useState<string | null>(null);
+  const [trackWidth, setTrackWidth] = useState<number>(0);
   const draftTextRef = useRef<string | null>(null);
 
   const clampValue = useCallback(
@@ -276,6 +277,23 @@ export function NumericDirectInput({
       return Math.round(clamped * factor) / factor;
     },
     [decimals, max, min, value],
+  );
+
+  const updateFromLocationX = useCallback(
+    (locationX: number) => {
+      if (trackWidth <= 0 || max <= min || !Number.isFinite(locationX)) {
+        return;
+      }
+      const ratioPos = Math.min(1, Math.max(0, locationX / trackWidth));
+      const raw = min + ratioPos * (max - min);
+      const safeStep = step > 0 ? step : 1;
+      const snapped = Math.round(raw / safeStep) * safeStep;
+      const next = clampValue(snapped);
+      if (next !== value) {
+        onChangeValue(next);
+      }
+    },
+    [clampValue, max, min, onChangeValue, step, trackWidth, value],
   );
 
   const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
@@ -350,6 +368,17 @@ export function NumericDirectInput({
       </View>
 
       <View
+        testID={testID ? `${testID}-track` : undefined}
+        onLayout={(e) => {
+          const w = e.nativeEvent.layout.width;
+          if (Number.isFinite(w) && w > 0) {
+            setTrackWidth(w);
+          }
+        }}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderGrant={(e) => updateFromLocationX(e.nativeEvent.locationX)}
+        onResponderMove={(e) => updateFromLocationX(e.nativeEvent.locationX)}
         style={[
           styles.trackOuter,
           {
