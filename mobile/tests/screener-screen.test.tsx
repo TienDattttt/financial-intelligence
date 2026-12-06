@@ -504,6 +504,10 @@ describe("PinnedDataTable component invariants", () => {
     fireEvent.press(screen.getByTestId("test-pinned-table-row-pin-DGC"));
     expect(screen.getByTestId("test-pinned-table-detail-modal")).toBeTruthy();
     expect(screen.getByText("DGC · Hóa chất Đức Giang")).toBeTruthy();
+
+    // Backdrop tap dismisses detail modal cleanly
+    fireEvent.press(screen.getByTestId("test-pinned-table-detail-backdrop"));
+    expect(screen.queryByTestId("test-pinned-table-detail-modal")).toBeNull();
   });
 });
 
@@ -841,5 +845,148 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
       expect(content.match(hexPattern)).toBeNull();
       expect(content).not.toMatch(bannedPattern);
     }
+  });
+
+  it("debounces S06 search input by 200ms, preserves previous list rows during refetch, and clears immediately", async () => {
+    jest.useFakeTimers();
+    try {
+      const screen = renderWithProviders(<ScreenerScreen />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
+      });
+
+      const initialCalls = fetchSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((url) => url.includes("/api/v1/screener")).length;
+
+      const input = screen.getByTestId("s06-search-input");
+      fireEvent.changeText(input, "D");
+      fireEvent.changeText(input, "DG");
+      fireEvent.changeText(input, "DGC");
+
+      await act(async () => {
+        jest.advanceTimersByTime(150);
+      });
+      const callsBefore200 = fetchSpy.mock.calls
+        .map((call) => String(call[0]))
+        .filter((url) => url.includes("/api/v1/screener")).length;
+      expect(callsBefore200).toBe(initialCalls);
+
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+      });
+
+      await waitFor(() => {
+        const searchCall = fetchSpy.mock.calls
+          .map((call) => String(call[0]))
+          .find((url) => url.includes("/api/v1/screener") && url.includes("q=DGC"));
+        expect(searchCall).toBeTruthy();
+      });
+      // Previous cards remain mounted (keepPreviousData) without skeleton flash
+      expect(screen.getByTestId("s06-cards-list")).toBeTruthy();
+
+      fireEvent.press(screen.getByTestId("s06-search-clear-btn"));
+      expect(screen.getByTestId("s06-search-input").props.value).toBe("");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("supports full backend parity params, 4-category Filter Sheet with quick chips, removable filter chips, Presets, 20-option Sort Sheet, and Table Column-Group presets", async () => {
+    const baseFilters = createInitialScreenerFilters(null);
+    const fullParams = buildScreenerQueryParams({
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      filters: {
+        ...baseFilters,
+        minDistressProbPct: 10,
+        maxDistressProbPct: 45,
+        minRedFlags: 2,
+        maxRedFlags: 6,
+        anomalyFlag: true,
+        clusterId: 3,
+        minRoaPct: 5,
+        maxRoaPct: 30,
+        minRevenueGrowthYoyPct: 12,
+        maxRevenueGrowthYoyPct: 80,
+        minLiabilitiesToAssetsPct: 20,
+        maxLiabilitiesToAssetsPct: 65,
+        minCfoTtmBn: 100,
+        maxCfoTtmBn: 5000,
+        minPeTtm: 4,
+        maxPeTtm: 12,
+        minPbRatio: 0.5,
+        maxPbRatio: 2.5,
+        minMarketCapBnVnd: 1000,
+        maxMarketCapBnVnd: 100000,
+        sortBy: "pe_ttm",
+        sortDir: "asc",
+      },
+    });
+    expect(fullParams.min_distress_prob).toBeCloseTo(0.1);
+    expect(fullParams.max_distress_prob).toBeCloseTo(0.45);
+    expect(fullParams.min_red_flags).toBe(2);
+    expect(fullParams.max_red_flags).toBe(6);
+    expect(fullParams.anomaly_flag).toBe(true);
+    expect(fullParams.cluster_id).toBe(3);
+    expect(fullParams.min_roa).toBeCloseTo(0.05);
+    expect(fullParams.min_revenue_growth_yoy).toBeCloseTo(0.12);
+    expect(fullParams.min_liabilities_to_assets).toBeCloseTo(0.2);
+    expect(fullParams.min_cfo_ttm).toBe(100_000_000_000);
+    expect(fullParams.max_pe_ttm).toBe(12);
+    expect(fullParams.max_pb_ratio).toBe(2.5);
+    expect(fullParams.min_market_cap_bn_vnd).toBe(1000);
+    expect(fullParams.sort_by).toBe("pe_ttm");
+
+    const screen = renderWithProviders(<ScreenerScreen />);
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
+    });
+
+    // Apply 1-tap preset from Presets Sheet
+    fireEvent.press(screen.getByTestId("s06-presets-btn"));
+    fireEvent.press(screen.getByTestId("s06-preset-high-risk"));
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-active-risk-chip")).toBeTruthy();
+    });
+
+    // Remove active risk chip individually
+    fireEvent.press(screen.getByTestId("s06-active-risk-chip"));
+    expect(screen.queryByTestId("s06-active-risk-chip")).toBeNull();
+
+    // Open Filter Sheet -> switch to Valuation tab -> tap P/E <= 10x preset -> Apply
+    fireEvent.press(screen.getByTestId("s06-filter-btn"));
+    fireEvent.press(screen.getByTestId("s07-cat-valuation"));
+    fireEvent.press(screen.getByTestId("s07-pe-preset-10"));
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("s07-apply-btn"));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-active-pe-chip")).toBeTruthy();
+      const peCall = fetchSpy.mock.calls
+        .map((c) => String(c[0]))
+        .find((u) => u.includes("/api/v1/screener") && u.includes("max_pe_ttm=10"));
+      expect(peCall).toBeTruthy();
+    });
+
+    // Open 20-option Sort Sheet -> select pe_ttm
+    fireEvent.press(screen.getByTestId("s06-sort-picker-btn"));
+    fireEvent.press(screen.getByTestId("s06-sort-option-pe_ttm"));
+    await waitFor(() => {
+      const sortCall = fetchSpy.mock.calls
+        .map((c) => String(c[0]))
+        .find((u) => u.includes("/api/v1/screener") && u.includes("sort_by=pe_ttm"));
+      expect(sortCall).toBeTruthy();
+    });
+
+    // Switch to Table view and switch Column-Group preset to Định giá
+    fireEvent.press(screen.getByTestId("s06-view-tabs-table"));
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-table-col-group-tabs")).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId("s06-col-group-valuation"));
+    expect(screen.getByTestId("s06-pinned-table-col-header-pe_ttm")).toBeTruthy();
   });
 });

@@ -16,9 +16,10 @@ import {
   SCATTER_PLOT_HEIGHT,
   ScatterFooterLegendAndInspect,
   ScatterHeaderControls,
+  buildDashedSegments,
   computeScatterPlotData,
   findNearestScatterPoint,
-  type ScatterXMetricKey,
+  type ScatterMetricKey,
   type ScreenerScatterSkiaProps,
 } from "./screener-scatter-shared";
 
@@ -30,7 +31,9 @@ export function ScreenerScatterSkia({
   testID,
 }: ScreenerScatterSkiaProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
-  const [xMetric, setXMetric] = useState<ScatterXMetricKey>("altman_z_double_prime");
+  const [xMetric, setXMetric] = useState<ScatterMetricKey>("altman_z_double_prime");
+  const [userYMetric, setUserYMetric] = useState<ScatterMetricKey | null>(null);
+  const [editingAxis, setEditingAxis] = useState<"x" | "y">("x");
   const [chartWidth, setChartWidth] = useState<number>(327);
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
 
@@ -42,9 +45,19 @@ export function ScreenerScatterSkia({
   }, []);
 
   const grid = useMemo(
-    () => computeScatterPlotData(items, xMetric, chartWidth, SCATTER_PLOT_HEIGHT, colors),
-    [chartWidth, colors, items, xMetric],
+    () =>
+      computeScatterPlotData(
+        items,
+        xMetric,
+        chartWidth,
+        SCATTER_PLOT_HEIGHT,
+        colors,
+        userYMetric,
+      ),
+    [chartWidth, colors, items, userYMetric, xMetric],
   );
+
+  const activeYMetric = grid.yMetricMeta.key;
 
   const selectedPoint = useMemo(
     () =>
@@ -53,6 +66,14 @@ export function ScreenerScatterSkia({
         : null,
     [grid.points, selectedTicker],
   );
+
+  const handleSwapAxes = useCallback(() => {
+    const prevX = xMetric;
+    const prevY = activeYMetric;
+    setXMetric(prevY);
+    setUserYMetric(prevX);
+    setSelectedTicker(null);
+  }, [activeYMetric, xMetric]);
 
   const handleCanvasPress = useCallback(
     (event: GestureResponderEvent) => {
@@ -87,10 +108,18 @@ export function ScreenerScatterSkia({
     >
       <ScatterHeaderControls
         xMetric={xMetric}
+        yMetric={activeYMetric}
+        editingAxis={editingAxis}
+        onChangeEditingAxis={setEditingAxis}
         onChangeXMetric={(next) => {
           setXMetric(next);
           setSelectedTicker(null);
         }}
+        onChangeYMetric={(next) => {
+          setUserYMetric(next);
+          setSelectedTicker(null);
+        }}
+        onSwapAxes={handleSwapAxes}
         grid={grid}
       />
 
@@ -110,7 +139,7 @@ export function ScreenerScatterSkia({
           testID={testID ? `${testID}-canvas-press` : "screener-scatter-canvas-press"}
           onPress={handleCanvasPress}
           accessibilityRole="imagebutton"
-          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và ${grid.yMode === "piotroski_f_score" ? "điểm số Piotroski F-Score" : "xác suất kiệt quệ 1 năm"}`}
+          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và ${grid.yMetricMeta.label}`}
           style={styles.canvasPressable}
         >
           <View pointerEvents="none" style={styles.canvasInner}>
@@ -133,6 +162,25 @@ export function ScreenerScatterSkia({
                   strokeWidth={1}
                 />
               ))}
+              {grid.referenceLines.map((refLine) => {
+                const dashes =
+                  refLine.axis === "x"
+                    ? buildDashedSegments(refLine.pos, grid.plotTop, refLine.pos, grid.plotBottom)
+                    : buildDashedSegments(grid.plotLeft, refLine.pos, grid.plotRight, refLine.pos);
+                return (
+                  <React.Fragment key={refLine.key}>
+                    {dashes.map((seg, idx) => (
+                      <Line
+                        key={`${refLine.key}-d-${idx}`}
+                        p1={vec(seg.x1, seg.y1)}
+                        p2={vec(seg.x2, seg.y2)}
+                        color={refLine.color}
+                        strokeWidth={1.2}
+                      />
+                    ))}
+                  </React.Fragment>
+                );
+              })}
               {grid.points.map((pt) => {
                 const isSelected = pt.item.ticker === selectedTicker;
                 return (
@@ -155,6 +203,32 @@ export function ScreenerScatterSkia({
                 );
               })}
             </Canvas>
+
+            {grid.referenceLines.map((refLine) => (
+              <Text
+                key={`${refLine.key}-lbl`}
+                testID={`scatter-ref-label-${refLine.key}`}
+                style={[
+                  TABULAR_NUMS_STYLE,
+                  styles.refLabel,
+                  refLine.axis === "x"
+                    ? {
+                        left: Math.max(grid.plotLeft + 2, Math.min(chartWidth - 36, refLine.pos + 3)),
+                        top: grid.plotTop + 1,
+                        color: refLine.color,
+                        fontFamily: typography.fontFamily.monoPrimary,
+                      }
+                    : {
+                        right: 6,
+                        top: Math.max(2, refLine.pos - 12),
+                        color: refLine.color,
+                        fontFamily: typography.fontFamily.monoPrimary,
+                      },
+                ]}
+              >
+                {refLine.label}
+              </Text>
+            ))}
 
             {grid.yTicks.map((tick, idx) => (
               <Text
@@ -221,6 +295,12 @@ const styles = StyleSheet.create({
   canvasInner: {
     flex: 1,
     position: "relative",
+  },
+  refLabel: {
+    position: "absolute",
+    // optical: 9.5px chart reference threshold tag
+    fontSize: 9.5,
+    fontWeight: "700",
   },
   yTickLabel: {
     position: "absolute",

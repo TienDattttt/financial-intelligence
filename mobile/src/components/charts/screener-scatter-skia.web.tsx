@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -18,7 +18,7 @@ import {
   ScatterHeaderControls,
   computeScatterPlotData,
   findNearestScatterPoint,
-  type ScatterXMetricKey,
+  type ScatterMetricKey,
   type ScreenerScatterSkiaProps,
 } from "./screener-scatter-shared";
 
@@ -30,9 +30,17 @@ export function ScreenerScatterSkia({
   testID,
 }: ScreenerScatterSkiaProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
-  const [xMetric, setXMetric] = useState<ScatterXMetricKey>("altman_z_double_prime");
+  const [xMetric, setXMetric] = useState<ScatterMetricKey>("altman_z_double_prime");
+  const [userYMetric, setUserYMetric] = useState<ScatterMetricKey | null>(null);
+  const [editingAxis, setEditingAxis] = useState<"x" | "y">("x");
   const [chartWidth, setChartWidth] = useState<number>(327);
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
+  const plotBoxRef = useRef<View | null>(null);
+
+  const handleSelectPoint = useCallback((ticker: string) => {
+    void triggerFilterToggleHaptic();
+    setSelectedTicker(ticker);
+  }, []);
 
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
     const nextW = Math.round(event.nativeEvent.layout.width);
@@ -42,9 +50,19 @@ export function ScreenerScatterSkia({
   }, []);
 
   const grid = useMemo(
-    () => computeScatterPlotData(items, xMetric, chartWidth, SCATTER_PLOT_HEIGHT, colors),
-    [chartWidth, colors, items, xMetric],
+    () =>
+      computeScatterPlotData(
+        items,
+        xMetric,
+        chartWidth,
+        SCATTER_PLOT_HEIGHT,
+        colors,
+        userYMetric,
+      ),
+    [chartWidth, colors, items, userYMetric, xMetric],
   );
+
+  const activeYMetric = grid.yMetricMeta.key;
 
   const selectedPoint = useMemo(
     () =>
@@ -54,30 +72,57 @@ export function ScreenerScatterSkia({
     [grid.points, selectedTicker],
   );
 
+  const handleSwapAxes = useCallback(() => {
+    const prevX = xMetric;
+    const prevY = activeYMetric;
+    setXMetric(prevY);
+    setUserYMetric(prevX);
+    setSelectedTicker(null);
+  }, [activeYMetric, xMetric]);
+
   const handleSurfacePress = useCallback(
     (event: GestureResponderEvent) => {
       const native = event.nativeEvent as unknown as {
         locationX?: number;
         locationY?: number;
+        offsetX?: number;
+        offsetY?: number;
         clientX?: number;
         clientY?: number;
+        pageX?: number;
+        pageY?: number;
+        changedTouches?: readonly { clientX?: number; clientY?: number; pageX?: number; pageY?: number }[];
+        touches?: readonly { clientX?: number; clientY?: number; pageX?: number; pageY?: number }[];
         currentTarget?: { getBoundingClientRect?: () => { left: number; top: number } };
       };
       const directEvent = event as unknown as {
         clientX?: number;
         clientY?: number;
+        changedTouches?: readonly { clientX?: number; clientY?: number; pageX?: number; pageY?: number }[];
         currentTarget?: { getBoundingClientRect?: () => { left: number; top: number } };
       };
 
       let tapX: number | null =
-        typeof native?.locationX === "number" ? native.locationX : null;
+        typeof native?.locationX === "number"
+          ? native.locationX
+          : typeof native?.offsetX === "number"
+            ? native.offsetX
+            : null;
       let tapY: number | null =
-        typeof native?.locationY === "number" ? native.locationY : null;
+        typeof native?.locationY === "number"
+          ? native.locationY
+          : typeof native?.offsetY === "number"
+            ? native.offsetY
+            : null;
 
       if (tapX === null || tapY === null) {
-        const clientX = native?.clientX ?? directEvent.clientX;
-        const clientY = native?.clientY ?? directEvent.clientY;
-        const rectSource = native?.currentTarget ?? directEvent.currentTarget;
+        const touch = native?.changedTouches?.[0] ?? native?.touches?.[0] ?? directEvent.changedTouches?.[0];
+        const clientX = touch?.clientX ?? native?.clientX ?? directEvent.clientX ?? touch?.pageX ?? native?.pageX;
+        const clientY = touch?.clientY ?? native?.clientY ?? directEvent.clientY ?? touch?.pageY ?? native?.pageY;
+        const hostNode = plotBoxRef.current as unknown as { getBoundingClientRect?: () => { left: number; top: number } } | null;
+        const rectSource = hostNode?.getBoundingClientRect
+          ? hostNode
+          : native?.currentTarget ?? directEvent.currentTarget;
         const rect = rectSource?.getBoundingClientRect?.();
         if (typeof clientX === "number" && typeof clientY === "number" && rect) {
           tapX = clientX - rect.left;
@@ -116,14 +161,23 @@ export function ScreenerScatterSkia({
     >
       <ScatterHeaderControls
         xMetric={xMetric}
+        yMetric={activeYMetric}
+        editingAxis={editingAxis}
+        onChangeEditingAxis={setEditingAxis}
         onChangeXMetric={(next) => {
           setXMetric(next);
           setSelectedTicker(null);
         }}
+        onChangeYMetric={(next) => {
+          setUserYMetric(next);
+          setSelectedTicker(null);
+        }}
+        onSwapAxes={handleSwapAxes}
         grid={grid}
       />
 
       <View
+        ref={plotBoxRef}
         onLayout={handleLayout}
         style={[
           styles.plotBox,
@@ -139,10 +193,10 @@ export function ScreenerScatterSkia({
           testID={testID ? `${testID}-canvas-press` : "screener-scatter-canvas-press"}
           onPress={handleSurfacePress}
           accessibilityRole="imagebutton"
-          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và ${grid.yMode === "piotroski_f_score" ? "điểm số Piotroski F-Score" : "xác suất kiệt quệ 1 năm"}`}
+          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và ${grid.yMetricMeta.label}`}
           style={styles.canvasPressable}
         >
-          <View pointerEvents="none" style={styles.canvasInner}>
+          <View style={styles.canvasInner}>
             <Svg width={chartWidth} height={SCATTER_PLOT_HEIGHT}>
               {grid.yTicks.map((tick, idx) => (
                 <Line
@@ -166,6 +220,31 @@ export function ScreenerScatterSkia({
                   strokeWidth={1}
                 />
               ))}
+              {grid.referenceLines.map((refLine) =>
+                refLine.axis === "x" ? (
+                  <Line
+                    key={refLine.key}
+                    x1={refLine.pos}
+                    y1={grid.plotTop}
+                    x2={refLine.pos}
+                    y2={grid.plotBottom}
+                    stroke={refLine.color}
+                    strokeWidth={1.2}
+                    strokeDasharray="4,4"
+                  />
+                ) : (
+                  <Line
+                    key={refLine.key}
+                    x1={grid.plotLeft}
+                    y1={refLine.pos}
+                    x2={grid.plotRight}
+                    y2={refLine.pos}
+                    stroke={refLine.color}
+                    strokeWidth={1.2}
+                    strokeDasharray="4,4"
+                  />
+                ),
+              )}
               {grid.points.map((pt) => {
                 const isSelected = pt.item.ticker === selectedTicker;
                 return (
@@ -183,6 +262,14 @@ export function ScreenerScatterSkia({
                       cy={pt.cy}
                       r={isSelected ? pt.radius + 1.5 : pt.radius}
                       fill={pt.color}
+                      onPress={() => handleSelectPoint(pt.item.ticker)}
+                    />
+                    <Circle
+                      cx={pt.cx}
+                      cy={pt.cy}
+                      r={14}
+                      fill="transparent"
+                      onPress={() => handleSelectPoint(pt.item.ticker)}
                     />
                   </React.Fragment>
                 );
@@ -190,6 +277,35 @@ export function ScreenerScatterSkia({
             </Svg>
 
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+              {grid.referenceLines.map((refLine) => (
+                <Text
+                  key={`${refLine.key}-lbl`}
+                  testID={`scatter-ref-label-${refLine.key}`}
+                  style={[
+                    TABULAR_NUMS_STYLE,
+                    styles.refLabel,
+                    refLine.axis === "x"
+                      ? {
+                          left: Math.max(
+                            grid.plotLeft + 2,
+                            Math.min(chartWidth - 36, refLine.pos + 3),
+                          ),
+                          top: grid.plotTop + 1,
+                          color: refLine.color,
+                          fontFamily: typography.fontFamily.monoPrimary,
+                        }
+                      : {
+                          right: 6,
+                          top: Math.max(2, refLine.pos - 12),
+                          color: refLine.color,
+                          fontFamily: typography.fontFamily.monoPrimary,
+                        },
+                  ]}
+                >
+                  {refLine.label}
+                </Text>
+              ))}
+
               {grid.yTicks.map((tick, idx) => (
                 <Text
                   key={`yl-${idx}`}
@@ -256,6 +372,12 @@ const styles = StyleSheet.create({
   canvasInner: {
     flex: 1,
     position: "relative",
+  },
+  refLabel: {
+    position: "absolute",
+    // optical: 9.5px chart reference threshold tag
+    fontSize: 9.5,
+    fontWeight: "700",
   },
   yTickLabel: {
     position: "absolute",

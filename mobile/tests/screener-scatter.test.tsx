@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NetworkProvider } from "@/cache/network-context";
 import { ToastProvider } from "@/components";
 import {
+  SCATTER_METRICS,
   SCATTER_PLOT_HEIGHT,
   computeScatterPlotData,
 } from "@/components/charts/screener-scatter-shared";
@@ -228,10 +229,21 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     expect(calibratedGrid.yMode).toBe("distress_prob");
     expect(calibratedGrid.yTicks.map((t) => t.label)).toEqual(["0%", "50%", "100%"]);
     expect(calibratedGrid.legendItems.map((l) => l.label)).toEqual([
-      "R1–R2 Thấp",
-      "R3 Trung bình",
-      "R4–R5 Cao",
+      "R1",
+      "R2",
+      "R3",
+      "R4",
+      "R5",
     ]);
+    expect(calibratedGrid.legendItems.map((l) => l.color)).toEqual([
+      LIGHT_COLORS.quintile.q5,
+      LIGHT_COLORS.quintile.q4,
+      LIGHT_COLORS.risk.mid,
+      LIGHT_COLORS.quintile.q2,
+      LIGHT_COLORS.quintile.q1,
+    ]);
+    // Altman Z″ threshold reference lines (1,10 & 2,60) are projected
+    expect(calibratedGrid.referenceLines.map((r) => r.label)).toEqual(["1,10", "2,60"]);
 
     const fallbackGrid = computeScatterPlotData(
       OOS_FALLBACK_ITEMS,
@@ -327,5 +339,67 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
       },
     });
     expect(webOosView.getByText("F-Score: 8/9")).toBeTruthy();
+  });
+
+  it("supports 18 selectable metrics on both X and Y axes, X ⇄ Y axis swap, dashed reference thresholds, and enriched inspect card", () => {
+    expect(SCATTER_METRICS).toHaveLength(18);
+
+    const enrichedItems: ScreenerItem[] = [
+      makeScreenerItem({
+        ticker: "FPT",
+        company_name_vn: "Công ty Cổ phần FPT",
+        icb_name_level2: "Công nghệ thông tin",
+        risk_tier: "R1",
+        calibrated_distress_prob: 0.012,
+        altman_z_double_prime: 7.1,
+        beneish_m8_score: -2.4,
+        piotroski_f_score: 8,
+        risk_market_percentile: 8.5,
+        relative_risk_lift: 0.2,
+        red_flag_count: 1,
+      }),
+    ];
+
+    const mScoreVsFScore = computeScatterPlotData(
+      enrichedItems,
+      "beneish_m8_score",
+      327,
+      SCATTER_PLOT_HEIGHT,
+      LIGHT_COLORS,
+      "piotroski_f_score",
+    );
+    expect(mScoreVsFScore.referenceLines.map((r) => r.label)).toEqual(["−1,78", "F=4", "F=7"]);
+
+    const view = renderWithProviders(
+      <ScreenerScatterSkia
+        testID="scatter-18-test"
+        items={enrichedItems}
+        onSelectTicker={jest.fn()}
+      />,
+    );
+
+    // Default X is Altman Z″ with 1,10 and 2,60 reference labels visible
+    expect(view.getByText("1,10")).toBeTruthy();
+    expect(view.getByText("2,60")).toBeTruthy();
+
+    // Tap circle -> inspect card shows sector, Top % / An toàn %, × nền, and red flags
+    const circles = view.UNSAFE_getAllByType(View).filter((node) => node.props.testID === "skia-circle");
+    fireEvent.press(view.getByTestId("scatter-18-test-canvas-press"), {
+      nativeEvent: { locationX: circles[0].props.cx, locationY: circles[0].props.cy },
+    });
+    expect(view.getByText("Công nghệ thông tin")).toBeTruthy();
+    expect(view.getByText("0,2× nền")).toBeTruthy();
+    expect(view.getByText("1 cờ đỏ")).toBeTruthy();
+
+    // Switch editing axis to Y -> pick Piotroski F-Score -> verify F=4 and F=7 reference lines
+    fireEvent.press(view.getByTestId("scatter-axis-y-btn"));
+    fireEvent.press(view.getByTestId("scatter-y-metric-piotroski_f_score"));
+    expect(view.getByText("F=4")).toBeTruthy();
+    expect(view.getByText("F=7")).toBeTruthy();
+
+    // Swap X ⇄ Y axes
+    fireEvent.press(view.getByTestId("scatter-swap-axes-btn"));
+    expect(view.getByText("X: Piotroski F-Score")).toBeTruthy();
+    expect(view.getByText("Y: Altman Z″")).toBeTruthy();
   });
 });
