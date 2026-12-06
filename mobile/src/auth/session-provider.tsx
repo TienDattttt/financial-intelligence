@@ -76,6 +76,7 @@ export interface SessionContextValue {
   readonly login: (credentials: LoginCredentials) => Promise<LoginResultSummary>;
   readonly register: (payload: RegisterPayload) => Promise<LoginResultSummary>;
   readonly signOut: (options?: { revokeRemote?: boolean }) => Promise<void>;
+  readonly resetToGuestAfterAccountDeletion?: () => Promise<void>;
   readonly unlockWithBiometrics: () => Promise<BiometricAuthResult>;
   readonly refreshProfile: () => Promise<UserProfileResponse | null>;
   readonly requestPasswordReset: (email: string) => Promise<AuthActionMessageResponse>;
@@ -584,12 +585,14 @@ export function SessionProvider({
       login,
       register,
       signOut,
+      resetToGuestAfterAccountDeletion: clearLocalSessionState,
       unlockWithBiometrics,
       refreshProfile: fetchUserProfile,
       requestPasswordReset,
       confirmPasswordReset,
     }),
     [
+      clearLocalSessionState,
       confirmPasswordReset,
       fetchUserProfile,
       isPrivacyShieldVisible,
