@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { resetApiClientForTests } from "@/api/client";
@@ -434,6 +434,19 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       <CompareScreen initialTickersParam="DGC,HPG,FPT" />,
     );
 
+    // Default chart tab: 12-period trend chart with 8 selectable metric pills & tap-period HUD
+    await findByTestId("s19-trend-chart-svg");
+    expect(getByTestId("s19-trend-chart-hud")).toBeTruthy();
+    fireEvent.press(getByTestId("s19-trend-chart-metric-roe_total"));
+    fireEvent.press(getByTestId("s19-trend-chart-period-0"));
+
+    // Switch to 5-Pillar horizontal grouped bar chart
+    fireEvent.press(getByTestId("s19-chart-tab-pillars"));
+    await findByTestId("s19-pillars-chart-svg");
+    expect(getByTestId("s19-pillars-chart-median-line")).toBeTruthy();
+
+    // Switch to Radar tab and verify PentagonRadarSvg series
+    fireEvent.press(getByTestId("s19-chart-tab-radar"));
     await findByTestId("s19-pentagon-radar-svg");
     expect(getByTestId("s19-pentagon-radar-series-0")).toBeTruthy();
     expect(getByTestId("s19-pentagon-radar-series-1")).toBeTruthy();
@@ -442,6 +455,17 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     await findByTestId("s19-compare-table");
     // NEGATIVE_OR_ZERO_EQUITY -> strictly renders "N/A · VCSH âm"
     expect(getAllByText("N/A · VCSH âm").length).toBeGreaterThanOrEqual(1);
+
+    // Toggle [Giá trị | Phân vị %] mode & tap row to open Sparkline + Peer context ContinuitySheet
+    fireEvent.press(getByTestId("s19-matrix-mode-percentile"));
+    expect(getAllByText("82%").length).toBeGreaterThanOrEqual(1);
+    fireEvent.press(getByTestId("s19-matrix-mode-value"));
+    fireEvent.press(getByTestId("s19-cat-quant"));
+    expect(getByTestId("s19-row-altman_em_score")).toBeTruthy();
+    fireEvent.press(getByTestId("s19-cat-all"));
+    fireEvent.press(getByTestId("s19-row-roe_total"));
+    await findByTestId("s19-detail-card-DGC");
+    expect(getByTestId("s19-detail-spark-DGC")).toBeTruthy();
 
     // Add 4th & 5th tickers via suggested peers
     await findByTestId("s19-peer-add-CSV");
@@ -585,12 +609,101 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     expect(requestedUrls.some((u) => u.includes("/companies/DGC/benchmarks/summary"))).toBe(true);
   });
 
-  it("S19 compare modules and PentagonRadarSvg contain zero hardcoded hex colors", () => {
+  it("S19 debounces tickerInput by 200ms before issuing /api/v1/issuers?q=", async () => {
+    jest.useFakeTimers();
+    const searchUrls: string[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/issuers")) {
+        searchUrls.push(url);
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const { getByTestId } = renderWithProviders(<CompareScreen initialTickersParam="" />);
+    const input = getByTestId("s19-add-ticker-input");
+    fireEvent.changeText(input, "F");
+    fireEvent.changeText(input, "FP");
+    fireEvent.changeText(input, "FPT");
+
+    await act(async () => {
+      jest.advanceTimersByTime(150);
+    });
+    expect(searchUrls).toHaveLength(0);
+
+    await act(async () => {
+      jest.advanceTimersByTime(60);
+    });
+
+    await waitFor(() => {
+      expect(searchUrls).toHaveLength(1);
+    });
+    expect(searchUrls[0]).toContain("q=FPT");
+  });
+
+  it("S19 supports 1-tap quick compare starter and 1-tap 4-peer autofill", async () => {
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const match = /\/api\/v[123]\/companies\/([A-Z0-9]+)\/(profile|benchmarks\/summary|suggested-peers)/.exec(url);
+      if (match) {
+        const ticker = match[1] ?? "DGC";
+        const resource = match[2];
+        if (resource === "profile") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeProfile(ticker)), { status: 200, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (resource === "benchmarks/summary") {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeSummary(ticker)), { status: 200, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+        if (resource === "suggested-peers") {
+          return Promise.resolve(
+            new Response(JSON.stringify(SAMPLE_SUGGESTED_PEERS), { status: 200, headers: { "Content-Type": "application/json" } }),
+          );
+        }
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId } = renderWithProviders(<CompareScreen initialTickersParam="" />);
+    await findByTestId("s19-min-tickers-prompt");
+    fireEvent.press(getByTestId("s19-quick-compare-btn"));
+
+    await waitFor(() => {
+      expect(getByTestId("s19-chip-HPG")).toBeTruthy();
+      expect(getByTestId("s19-chip-FPT")).toBeTruthy();
+      expect(getByTestId("s19-chip-VNM")).toBeTruthy();
+    });
+
+    await findByTestId("s19-autofill-peers-btn");
+    fireEvent.press(getByTestId("s19-autofill-peers-btn"));
+    await waitFor(() => {
+      expect(getByTestId("s19-chip-CSV")).toBeTruthy();
+      expect(getByTestId("s19-chip-DCM")).toBeTruthy();
+    });
+  });
+
+  it("S19 compare modules and new SVG charts contain zero hardcoded hex colors", () => {
     const filesToAudit = [
       "src/screens/compare/index.tsx",
       "src/screens/compare/compare-parts.tsx",
       "app/compare.tsx",
       "src/components/charts/pentagon-radar-svg.tsx",
+      "src/components/charts/compare-trend-svg.tsx",
+      "src/components/charts/compare-pillars-bar-svg.tsx",
     ];
     for (const rel of filesToAudit) {
       const content = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");

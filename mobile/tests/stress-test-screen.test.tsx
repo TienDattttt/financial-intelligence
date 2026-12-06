@@ -8,6 +8,7 @@ import { resetApiClientForTests } from "@/api/client";
 import {
   STRESS_PRESETS,
   buildStressScenarioRequest,
+  isExtremeStressScenario,
   type StressTestResponse,
 } from "@/api/queries/pro-analytics";
 import * as SessionModule from "@/auth/session-provider";
@@ -228,18 +229,22 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     jest.restoreAllMocks();
   });
 
-  it("buildStressScenarioRequest converts UI %/pp to exact decimal bounds and clamps limits", () => {
+  it("buildStressScenarioRequest converts UI %/pp/days to exact decimal bounds, tickers scope, and clamps limits", () => {
     const req = buildStressScenarioRequest(
       {
         revenuePct: -15,
         grossMarginPp: -5,
         interestRateBps: 200,
         fxDepreciationPct: 10,
+        dsoShockDays: 30,
+        dioShockDays: 15,
       },
       {
         scope: "CONSOLIDATED",
         periodType: "QUARTER",
         periodEndDate: "2025-12-31",
+        tickers: [" hpg ", "VNM", "HPG"],
+        topN: 100,
       },
     );
 
@@ -247,6 +252,10 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     expect(req.gross_margin_shock_pp).toBe(-0.05);
     expect(req.interest_rate_shock_bps).toBe(200);
     expect(req.fx_depreciation_pct).toBe(0.1);
+    expect(req.dso_shock_days).toBe(30);
+    expect(req.dio_shock_days).toBe(15);
+    expect(req.tickers).toEqual(["HPG", "VNM"]);
+    expect(req.top_n).toBe(100);
 
     const clamped = buildStressScenarioRequest(
       {
@@ -254,6 +263,8 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
         grossMarginPp: 99,
         interestRateBps: 5000,
         fxDepreciationPct: -99,
+        dsoShockDays: 500,
+        dioShockDays: -500,
       },
       { scope: "SEPARATE", periodType: "ANNUAL" },
     );
@@ -262,6 +273,12 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     expect(clamped.gross_margin_shock_pp).toBe(0.2);
     expect(clamped.interest_rate_shock_bps).toBe(1500);
     expect(clamped.fx_depreciation_pct).toBe(-0.3);
+    expect(clamped.dso_shock_days).toBe(180);
+    expect(clamped.dio_shock_days).toBe(-90);
+    expect(isExtremeStressScenario({ revenuePct: -40, grossMarginPp: 0, interestRateBps: 0, fxDepreciationPct: 0 })).toBe(true);
+    expect(isExtremeStressScenario({ revenuePct: 0, grossMarginPp: 0, interestRateBps: 600, fxDepreciationPct: 0 })).toBe(true);
+    expect(isExtremeStressScenario({ revenuePct: 0, grossMarginPp: 0, interestRateBps: 0, fxDepreciationPct: 0, dsoShockDays: 90 })).toBe(true);
+    expect(isExtremeStressScenario({ revenuePct: -15, grossMarginPp: -3, interestRateBps: 400, fxDepreciationPct: 0, dsoShockDays: 30 })).toBe(false);
   });
 
   it("S20 debounces 10 rapid shock edits in 150ms into 1 POST /api/v1/stress-test after 280ms and aborts prior in-flight request", async () => {
@@ -273,6 +290,26 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
 
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v3/workspace/watchlists")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              watchlists: [
+                {
+                  watchlist_id: "wl-1",
+                  name: "Danh mục chính",
+                  is_default: true,
+                  items: ["HPG", "FPT"],
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+              limits: { max_watchlists: 5, max_items_per_watchlist: 50 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
       if (url.includes("/api/v1/stress-test")) {
         const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         const signal = init?.signal as AbortSignal | undefined;
@@ -403,6 +440,24 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
           fx_coverage_status: "REPORTED",
         },
       ],
+      newly_distressed_issuers: [
+        {
+          issuer_id: "HPG_ID",
+          ticker: "HPG",
+          company_name_vn: "CTCP Tập đoàn Hòa Phát",
+          icb_code_level2: "1700",
+          icb_name_level2: "Tài nguyên Cơ bản",
+          total_debt: 82_000_000_000_000,
+          interest_coverage: 2.3,
+          stressed_interest_coverage: 0.9,
+          scenario_a_icr: 1.8,
+          stressed_interest_coverage_flag: "OK",
+          baseline_debt_at_risk: false,
+          stressed_debt_at_risk: true,
+          newly_distressed_under_shock: true,
+          fx_coverage_status: "REPORTED",
+        },
+      ],
     });
 
     const bodies: Record<string, unknown>[] = [];
@@ -410,6 +465,26 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
 
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v3/workspace/watchlists")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              watchlists: [
+                {
+                  watchlist_id: "wl-1",
+                  name: "Danh mục chính",
+                  is_default: true,
+                  items: ["HPG", "FPT"],
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+              limits: { max_watchlists: 5, max_items_per_watchlist: 50 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
       if (url.includes("/api/v1/stress-test")) {
         callIdx += 1;
         bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
@@ -447,7 +522,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getAllByText, getByText, queryByTestId } = renderWithProviders(
+    const { getByTestId, findByTestId, getAllByText, getByText, queryByTestId, queryByText } = renderWithProviders(
       <StressTestScreen />,
     );
 
@@ -464,8 +539,14 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     await findByTestId("s20-scenario-diff-card");
     expect(bodies[1]?.reference_icrs).toEqual({ DGC: 4.2, HPG: 1.8 });
     expect(getAllByText(/36,2%/).length).toBeGreaterThanOrEqual(1);
-    expect(getByText(/\+11,7 điểm %/)).toBeTruthy();
+    expect(getAllByText(/\+11,7 điểm %/).length).toBeGreaterThanOrEqual(1);
     expect(getByText(/1,80× \(-0,90×\)|1,80× \(−0,90×\)/)).toBeTruthy();
+
+    // Verify Scenario A vs B diff sub-tabs (Sector Delta & Issuer Diff: Mới ở B)
+    fireEvent.press(getByTestId("s20-diff-tab-issuers"));
+    expect(getByTestId("s20-diff-issuer-HPG")).toBeTruthy();
+    expect(getByText("Mới ở B")).toBeTruthy();
+    fireEvent.press(getByTestId("s20-diff-tab-sectors"));
 
     fireEvent.press(getByTestId("s20-shock-rate-inc"));
     await act(async () => {
@@ -473,6 +554,8 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     });
 
     await findByTestId("s20-bulkhead-503-banner");
+    expect(queryByText(/HTTP 503|4 luồng/)).toBeNull();
+    expect(bodies[0]?.scenario_name).toBe("Kịch bản tùy chỉnh");
     fireEvent.press(getByTestId("s20-bulkhead-503-retry"));
     await waitFor(() => {
       expect(queryByTestId("s20-bulkhead-503-banner")).toBeNull();
@@ -496,6 +579,26 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
 
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v3/workspace/watchlists")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              watchlists: [
+                {
+                  watchlist_id: "wl-1",
+                  name: "Danh mục chính",
+                  is_default: true,
+                  items: ["HPG", "FPT"],
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+              limits: { max_watchlists: 5, max_items_per_watchlist: 50 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
       if (url.includes("/api/v1/stress-test")) {
         sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
       }
@@ -536,32 +639,58 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     }
   });
 
-  it("S20 non-FX presets set fxDepreciationPct=0, renders slider thumb & PIT FX undisclosed banner with 1-tap reset", async () => {
+  it("S20 presets include Khủng hoảng kép, renders slider thumb, 6-shock WC/FX toggle, extreme warning & PIT FX undisclosed banner", async () => {
     jest.useFakeTimers();
 
-    expect(STRESS_PRESETS.map((p) => [p.id, p.label, p.shocks.fxDepreciationPct])).toEqual([
-      ["baseline", "Cơ sở (0)", 0],
-      ["mild", "Sốc nhẹ", 0],
-      ["rate-fx", "Lãi suất & Cầu", 0],
-      ["severe", "Suy giảm sâu", 0],
+    expect(STRESS_PRESETS.map((p) => [p.id, p.label, p.shocks.fxDepreciationPct, p.shocks.dsoShockDays])).toEqual([
+      ["baseline", "Cơ sở (0)", 0, 0],
+      ["mild", "Sốc nhẹ", 0, 0],
+      ["rate-fx", "Lãi suất & Cầu", 0, 0],
+      ["severe", "Suy giảm sâu", 0, 0],
+      ["double-crisis", "Khủng hoảng kép", 0, 30],
     ]);
 
-    const sentFx: number[] = [];
+    const sentBodies: Record<string, unknown>[] = [];
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v3/workspace/watchlists")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              watchlists: [
+                {
+                  watchlist_id: "wl-1",
+                  name: "Danh mục chính",
+                  is_default: true,
+                  items: ["HPG", "FPT"],
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+              limits: { max_watchlists: 5, max_items_per_watchlist: 50 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
       if (url.includes("/api/v1/stress-test")) {
-        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        sentFx.push(Number(parsed.fx_depreciation_pct ?? 0));
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              makeStressResponse({
+                fx_disclosed_issuers_count: 0,
+              }),
+            ),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
       }
       return Promise.resolve(
-        new Response(
-          JSON.stringify(
-            makeStressResponse({
-              fx_disclosed_issuers_count: 0,
-            }),
-          ),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
       );
     }) as unknown as typeof fetch;
 
@@ -569,6 +698,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       <StressTestScreen />,
     );
     await findByTestId("s20-stress-summary");
+    expect(sentBodies[0]?.top_n).toBe(100);
 
     expect(getByText("Phạm vi hợp lệ: -80% đến +50%.")).toBeTruthy();
     expect(getByTestId("s20-shock-revenue-thumb").props.pointerEvents).toBe("none");
@@ -578,23 +708,134 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     });
     expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
 
+    // Expand working capital (DSO/DIO) & FX section and increment FX & DSO
+    fireEvent.press(getByTestId("s20-toggle-wc-fx-btn"));
     fireEvent.press(getByTestId("s20-shock-fx-inc"));
     await findByTestId("s20-fx-undisclosed-banner");
     expect(getByText("Chưa có doanh nghiệp công bố dư nợ ngoại tệ (PIT)")).toBeTruthy();
     expect(getByText(/dư nợ ngoại tệ ròng/)).toBeTruthy();
     expect(queryByText(/net_fx_debt_vnd/)).toBeNull();
 
+    fireEvent.press(getByTestId("s20-shock-dso-inc"));
     await act(async () => {
       jest.advanceTimersByTime(280);
     });
     await waitFor(() => {
-      expect(sentFx).toContain(0.05);
+      expect(sentBodies.some((b) => b.fx_depreciation_pct === 0.05 && b.dso_shock_days === 15)).toBe(true);
     });
 
     fireEvent.press(getByTestId("s20-reset-fx-btn"));
     await waitFor(() => {
       expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
     });
-    expect(sentFx[sentFx.length - 1]).toBe(0);
+    expect(sentBodies[sentBodies.length - 1]?.fx_depreciation_pct).toBe(0);
+
+    // Apply severe preset (rate = 600 bps) -> extreme warning banner visible
+    const countBeforeSevere = sentBodies.length;
+    fireEvent.press(getByTestId("s20-preset-severe"));
+    await waitFor(() => {
+      expect(sentBodies.length).toBeGreaterThan(countBeforeSevere);
+    });
+    expect(getByTestId("s20-extreme-warning-banner")).toBeTruthy();
+  });
+
+  it("S20 supports 1-DN scope with 4-row before/after card and interactive sector cross-filtering", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    const tenSectors = Array.from({ length: 10 }).map((_, idx) => ({
+      icb_code_level2: String(1000 + idx * 100),
+      icb_name_level2: `Ngành ${idx + 1}`,
+      issuer_count: 12,
+      total_debt_sum: 100_000_000_000_000,
+      baseline_debt_at_risk_pct: 0.1,
+      stressed_debt_at_risk_pct: 0.15 + idx * 0.02,
+      newly_distressed_count: 1,
+    }));
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v3/workspace/watchlists")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              watchlists: [
+                {
+                  watchlist_id: "wl-1",
+                  name: "Danh mục chính",
+                  is_default: true,
+                  items: ["HPG", "FPT"],
+                  created_at: "2026-01-01T00:00:00Z",
+                  updated_at: "2026-01-01T00:00:00Z",
+                },
+              ],
+              limits: { max_watchlists: 5, max_items_per_watchlist: 50 },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/api/v1/stress-test")) {
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              makeStressResponse({
+                sector_summary: tenSectors,
+                top_stressed_issuers: [
+                  {
+                    issuer_id: "HPG_ID",
+                    ticker: "HPG",
+                    company_name_vn: "CTCP Tập đoàn Hòa Phát",
+                    icb_code_level2: "1900",
+                    icb_name_level2: "Ngành 10",
+                    total_debt: 82_000_000_000_000,
+                    interest_coverage: 2.3,
+                    stressed_interest_coverage: 0.85,
+                    ebit_ttm: 15_000_000_000_000,
+                    stressed_ebit_ttm: 9_200_000_000_000,
+                    cfo_ttm: 12_000_000_000_000,
+                    stressed_cfo_ttm: 7_500_000_000_000,
+                    fx_revaluation_loss_vnd: 420_000_000_000,
+                    newly_distressed_under_shock: true,
+                    fx_coverage_status: "REPORTED",
+                  },
+                ],
+              }),
+            ),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId, queryByTestId } = renderWithProviders(<StressTestScreen />);
+    await findByTestId("s20-stress-summary");
+
+    // Top-8 toggle expands all 10 sectors; tapping a sector cross-filters with removable chip
+    await findByTestId("s20-stress-impact-toggle-all");
+    fireEvent.press(getByTestId("s20-stress-impact-toggle-all"));
+    fireEvent.press(getByTestId("s20-stress-impact-row-1900"));
+    await findByTestId("s20-clear-sector-filter");
+    expect(getByTestId("s20-issuer-row-HPG")).toBeTruthy();
+
+    fireEvent.press(getByTestId("s20-clear-sector-filter"));
+    expect(queryByTestId("s20-clear-sector-filter")).toBeNull();
+
+    // Switch to 1 DN scope -> renders single-company 4-row before/after card and sends tickers
+    fireEvent.press(getByTestId("s20-scope-company"));
+    await findByTestId("s20-single-company-impact");
+    await waitFor(() => {
+      expect(sentBodies.some((b) => Array.isArray(b.tickers) && b.tickers.length === 1)).toBe(true);
+    });
+
+    // Switch to Danh mục (WATCHLIST) scope -> loads cloud watchlist tickers and runs stress-test for them
+    fireEvent.press(getByTestId("s20-scope-watchlist"));
+    await waitFor(() => {
+      expect(
+        sentBodies.some(
+          (b) => Array.isArray(b.tickers) && b.tickers.includes("HPG") && b.tickers.includes("FPT"),
+        ),
+      ).toBe(true);
+    });
   });
 });

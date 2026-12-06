@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -8,6 +10,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useRouter, type Href } from "expo-router";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { isValidCompanyTicker, normalizeCompanyTicker } from "@/api/queries/company";
 import { useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
@@ -20,16 +23,21 @@ import {
 } from "@/api/queries/pro-analytics";
 import { isTt99BridgeActive, sanitizeTextVi } from "@/compliance/legal";
 import {
+  Button,
+  ContinuitySheet,
+  ContinuitySheetScrollView,
   ContinuityTopBar,
-  EmptyState,
   ErrorRetry,
   LegalFooter,
-  PinnedDataTable,
+  SegmentedTabs,
   SkeletonShimmer,
   TT99WarningBanner,
   useToast,
-  type PinnedTableColumn,
+  type ContinuitySheetRef,
+  type TabOption,
 } from "@/components";
+import { ComparePillarsBarSvg } from "@/components/charts/compare-pillars-bar-svg";
+import { CompareTrendSvg } from "@/components/charts/compare-trend-svg";
 import {
   PentagonRadarSvg,
   computePentagonPillarScores,
@@ -41,12 +49,14 @@ import { useTheme } from "@/theme/theme-context";
 import { formatPeriodLabelVi } from "@/utils/format-vn";
 import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
 import {
-  COMPARE_METRIC_ROWS,
+  CompareMatrixSection,
+  CompareMetricDetailBody,
   CompareSelectionCard,
   ExcludedIssuersNotice,
-  formatCompareCellText,
-  renderCompareCellNode,
-  type CompareMetricRow,
+  buildCompareMatrixRows,
+  type CompareCategoryTab,
+  type CompareMatrixMode,
+  type CompareMatrixRow,
 } from "./compare-parts";
 
 export interface CompareScreenProps {
@@ -54,7 +64,17 @@ export interface CompareScreenProps {
   readonly onTickersParamChange?: (tickers: readonly string[]) => void;
 }
 
-const COMPARE_COL_MIN_WIDTH = 116;
+type CompareChartTab = "trend" | "pillars" | "radar";
+
+const COMPARE_SEARCH_DEBOUNCE_MS = 200;
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+const QUICK_START_TICKERS = ["HPG", "FPT", "VNM"] as const;
+
+const CHART_TABS: readonly TabOption<CompareChartTab>[] = [
+  { key: "trend", label: "Xu hướng 12 kỳ", testID: "s19-chart-tab-trend" },
+  { key: "pillars", label: "5 Trụ cột", testID: "s19-chart-tab-pillars" },
+  { key: "radar", label: "Radar", testID: "s19-chart-tab-radar" },
+];
 
 export function CompareScreen({
   initialTickersParam,
@@ -62,6 +82,7 @@ export function CompareScreen({
 }: CompareScreenProps): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const ctx = useGlobalContext();
@@ -71,11 +92,38 @@ export function CompareScreen({
     ? spacing.semantic.gutterCompact375
     : spacing.semantic.gutterStandard390;
 
+  const seriesColors = useMemo<readonly string[]>(
+    () => [
+      colors.brand.accentInk,
+      colors.market.up,
+      colors.quintile.q2,
+      colors.risk.high,
+      colors.risk.mid,
+    ],
+    [colors],
+  );
+
   const [selectedTickers, setSelectedTickers] = useState<string[]>(() =>
     parseCompareTickers(initialTickersParam),
   );
   const [tickerInput, setTickerInput] = useState<string>("");
+  const [debouncedTickerInput, setDebouncedTickerInput] = useState<string>("");
   const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [chartTab, setChartTab] = useState<CompareChartTab>("trend");
+  const [categoryTab, setCategoryTab] = useState<CompareCategoryTab>("all");
+  const [matrixMode, setMatrixMode] = useState<CompareMatrixMode>("VALUE");
+  const [activeMetricRow, setActiveMetricRow] = useState<CompareMatrixRow | null>(null);
+  const detailSheetRef = useRef<ContinuitySheetRef | null>(null);
+
+  useEffect(() => {
+    const trimmed = tickerInput.trim();
+    if (!trimmed) {
+      setDebouncedTickerInput("");
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedTickerInput(trimmed), COMPARE_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [tickerInput]);
 
   const paramKey = Array.isArray(initialTickersParam)
     ? initialTickersParam.join(",")
@@ -84,15 +132,11 @@ export function CompareScreen({
   useEffect(() => {
     if (initialTickersParam === undefined) return;
     const parsed = parseCompareTickers(initialTickersParam);
-    setSelectedTickers((curr) => {
-      if (
-        curr.length === parsed.length &&
-        curr.every((item, idx) => item === parsed[idx])
-      ) {
-        return curr;
-      }
-      return parsed;
-    });
+    setSelectedTickers((curr) =>
+      curr.length === parsed.length && curr.every((item, idx) => item === parsed[idx])
+        ? curr
+        : parsed,
+    );
   }, [initialTickersParam, paramKey]);
 
   const syncTickers = useCallback(
@@ -107,7 +151,6 @@ export function CompareScreen({
     (raw: string) => {
       const normalized = normalizeCompanyTicker(raw);
       if (!normalized) return;
-
       if (!isValidCompanyTicker(normalized)) {
         showToast("Mã chứng khoán không hợp lệ (chỉ gồm 1–10 ký tự chữ/số).", "error");
         return;
@@ -118,10 +161,7 @@ export function CompareScreen({
         return;
       }
       if (selectedTickers.length >= MAX_COMPARE_TICKERS) {
-        showToast(
-          `Chỉ chọn tối đa ${MAX_COMPARE_TICKERS} doanh nghiệp để so sánh.`,
-          "info",
-        );
+        showToast(`Chỉ chọn tối đa ${MAX_COMPARE_TICKERS} doanh nghiệp để so sánh.`, "info");
         return;
       }
       void triggerFilterToggleHaptic();
@@ -143,14 +183,31 @@ export function CompareScreen({
   const primaryEntry = compareData.entries[0];
   const primaryProfile = primaryEntry?.profileQuery.data;
   const isPrimaryEligible =
-    Boolean(primaryProfile) &&
-    !isExcludedCorporateEntity(primaryEntry.ticker, primaryProfile);
+    Boolean(primaryProfile) && !isExcludedCorporateEntity(primaryEntry.ticker, primaryProfile);
   const suggestedPeersQuery = useCompareSuggestedPeers(selectedTickers[0], {
     enabled: isPrimaryEligible,
   });
-  const issuerSearchQuery = useIssuerSearchQuery(tickerInput, {
-    enabled: tickerInput.trim().length > 0,
+  const issuerSearchQuery = useIssuerSearchQuery(debouncedTickerInput, {
+    enabled: debouncedTickerInput.length > 0,
   });
+
+  const handleAutoFillPeers = useCallback(() => {
+    const primary = selectedTickers[0];
+    const peers = suggestedPeersQuery.data?.peers ?? [];
+    if (!primary || peers.length === 0) return;
+    const next = Array.from(new Set([primary, ...peers.map((p) => p.ticker)])).slice(
+      0,
+      MAX_COMPARE_TICKERS,
+    );
+    void triggerPrimaryActionHaptic();
+    syncTickers(next);
+    showToast(`Đã chọn ${next.length - 1} đối thủ cùng ngành với ${primary}.`, "success");
+  }, [selectedTickers, showToast, suggestedPeersQuery.data?.peers, syncTickers]);
+
+  const handleQuickStartCompare = useCallback(() => {
+    void triggerPrimaryActionHaptic();
+    syncTickers([...QUICK_START_TICKERS]);
+  }, [syncTickers]);
 
   const handlePullRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -164,9 +221,7 @@ export function CompareScreen({
   const excludedTickers = useMemo(
     () =>
       compareData.entries
-        .filter((entry) =>
-          isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data),
-        )
+        .filter((entry) => isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data))
         .map((entry) => entry.ticker),
     [compareData.entries],
   );
@@ -179,64 +234,61 @@ export function CompareScreen({
     const hasMixedFlag = compareData.entries.some(
       (entry) => entry.profileQuery.data?.latest_quality_status === "MIXED_TAXONOMY",
     );
-    return isTt99BridgeActive(
-      periods,
-      undefined,
-      hasMixedFlag ? "MIXED_TAXONOMY" : null,
-    );
+    return isTt99BridgeActive(periods, undefined, hasMixedFlag ? "MIXED_TAXONOMY" : null);
   }, [compareData.entries]);
+
+  const pillarCompanies = useMemo(
+    () =>
+      compareData.entries
+        .map((entry, idx) => ({ entry, color: seriesColors[idx % seriesColors.length] }))
+        .filter(({ entry }) => !isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data))
+        .map(({ entry, color }) => ({
+          ticker: entry.ticker,
+          color,
+          items: entry.summaryQuery.data?.items ?? [],
+        })),
+    [compareData.entries, seriesColors],
+  );
 
   const radarSeries = useMemo<readonly RadarSeries[]>(() => {
     const list: RadarSeries[] = [];
-    for (const entry of compareData.entries) {
-      if (isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data)) {
-        continue;
-      }
+    compareData.entries.forEach((entry, idx) => {
+      if (isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data)) return;
       const items = entry.summaryQuery.data?.items;
-      if (!items || items.length === 0) continue;
+      if (!items || items.length === 0) return;
       const pillars = computePentagonPillarScores(items);
       list.push({
         id: entry.ticker,
         label: entry.ticker,
+        color: seriesColors[idx % seriesColors.length],
         values: pillars.map((p) => p.score),
       });
-    }
+    });
     return list;
-  }, [compareData.entries]);
+  }, [compareData.entries, seriesColors]);
 
-  const tableColumns = useMemo<readonly PinnedTableColumn<CompareMetricRow>[]>(
-    () =>
-      compareData.entries.map((entry) => ({
-        key: entry.ticker,
-        label: entry.ticker,
-        minWidth: COMPARE_COL_MIN_WIDTH,
-        align: "right",
-        renderCell: (row) =>
-          renderCompareCellNode(row.id, entry, ctx.periodEndDate),
-        formatDetailValue: (row) =>
-          formatCompareCellText(row.id, entry, ctx.periodEndDate),
-      })),
-    [compareData.entries, ctx.periodEndDate],
+  const matrixRows = useMemo(
+    () => buildCompareMatrixRows(compareData.entries),
+    [compareData.entries],
   );
 
-  const maxCellScale = Math.min(
-    1.35,
-    typography.numericRules.dynamicType.tableCellMaxScale,
-  );
+  const handleOpenMetricDetail = useCallback((row: CompareMatrixRow) => {
+    void triggerFilterToggleHaptic();
+    setActiveMetricRow(row);
+    detailSheetRef.current?.present();
+  }, []);
+
   const periodSubtitle = `${STATEMENT_SCOPE_LABELS[ctx.scope]} · ${formatPeriodLabelVi(
     ctx.periodEndDate,
     ctx.periodType,
   )}`;
   const hasEnoughTickers = selectedTickers.length >= MIN_COMPARE_TICKERS;
-  const tableHeight = COMPARE_METRIC_ROWS.length * 54 + 98;
+  const canAutoFillPeers =
+    selectedTickers.length >= 1 && (suggestedPeersQuery.data?.peers.length ?? 0) > 0;
 
   return (
     <View testID="s19-compare-screen" style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
-      <ContinuityTopBar
-        variant="push"
-        title="So sánh Doanh nghiệp"
-        subtitle={periodSubtitle}
-      />
+      <ContinuityTopBar variant="push" title="So sánh Doanh nghiệp" subtitle={periodSubtitle} />
 
       <ScrollView
         style={styles.flexOne}
@@ -254,12 +306,13 @@ export function CompareScreen({
         contentContainerStyle={{
           paddingHorizontal: gutter,
           paddingTop: spacing[3],
-          paddingBottom: spacing[6],
+          paddingBottom: spacing[6] + (Platform.OS === "android" ? insets.bottom : 0),
           gap: spacing[3],
         }}
       >
         <CompareSelectionCard
           selectedTickers={selectedTickers}
+          seriesColors={seriesColors}
           tickerInput={tickerInput}
           onChangeTickerInput={setTickerInput}
           onAddTicker={handleAddTicker}
@@ -268,6 +321,8 @@ export function CompareScreen({
             void triggerPrimaryActionHaptic();
             router.push(`/companies/${encodeURIComponent(ticker)}` as Href);
           }}
+          onAutoFillPeers={handleAutoFillPeers}
+          canAutoFillPeers={canAutoFillPeers}
           searchResults={issuerSearchQuery.data?.items ?? []}
           suggestedPeers={suggestedPeersQuery.data?.peers ?? []}
         />
@@ -276,13 +331,75 @@ export function CompareScreen({
         <ExcludedIssuersNotice excludedTickers={excludedTickers} />
 
         {!hasEnoughTickers ? (
-          <EmptyState
+          <View
             testID="s19-min-tickers-prompt"
-            title="Chọn tối thiểu 2 doanh nghiệp để so sánh"
-            description="Thêm ít nhất 2 và tối đa 5 mã doanh nghiệp bằng ô nhập mã hoặc gợi ý cùng ngành ở trên."
-            actionLabel="Mở Bộ lọc Sàng lọc"
-            onAction={() => router.push("/(tabs)/screener" as Href)}
-          />
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface.surface,
+                borderColor: colors.border.default,
+                borderRadius: radius.lg,
+                padding: spacing[4],
+                gap: spacing[3],
+              },
+            ]}
+          >
+            <View style={{ gap: spacing[1] }}>
+              <Text
+                style={{
+                  color: colors.ink.primary,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.sectionTitle.fontSize,
+                  fontWeight: "700",
+                }}
+              >
+                Chọn tối thiểu 2 doanh nghiệp để so sánh
+              </Text>
+              <Text
+                style={{
+                  color: colors.ink.muted,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.bodyCompact.fontSize,
+                  lineHeight: typography.scale.bodyCompact.lineHeight,
+                }}
+              >
+                Thêm từ 2 đến 5 mã bằng thanh tìm kiếm phía trên, hoặc bắt đầu nhanh với bộ 3 doanh nghiệp đầu ngành.
+              </Text>
+            </View>
+            <View style={{ gap: spacing[2] }}>
+              <Button
+                testID="s19-quick-compare-btn"
+                title="So sánh nhanh: HPG, FPT, VNM"
+                variant="primary"
+                size="md"
+                onPress={handleQuickStartCompare}
+              />
+              <Pressable
+                onPress={() => router.push("/(tabs)/screener" as Href)}
+                accessibilityRole="button"
+                accessibilityLabel="Mở Bộ lọc Sàng lọc để chọn doanh nghiệp"
+                style={({ pressed }) => [
+                  styles.secondaryLinkBtn,
+                  {
+                    backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surfaceMuted,
+                    borderColor: colors.border.default,
+                    borderRadius: radius.md,
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: colors.brand.accentInk,
+                    fontFamily: typography.fontFamily.sansPrimary,
+                    fontSize: typography.scale.label.fontSize,
+                    fontWeight: "600",
+                  }}
+                >
+                  Mở Bộ lọc Sàng lọc
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         ) : compareData.isInitialLoading ? (
           <View testID="s19-loading-skeleton" style={{ gap: spacing[3] }}>
             <SkeletonShimmer height={240} />
@@ -305,6 +422,7 @@ export function CompareScreen({
             ) : null}
 
             <View
+              testID="s19-chart-card"
               style={[
                 styles.card,
                 {
@@ -312,81 +430,91 @@ export function CompareScreen({
                   borderColor: colors.border.default,
                   borderRadius: radius.lg,
                   padding: spacing[3],
-                  gap: spacing[2],
+                  gap: spacing["2_5"],
                 },
               ]}
             >
-              <Text
-                style={{
-                  color: colors.ink.primary,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.sectionTitle.fontSize,
-                  fontWeight: "700",
-                }}
-              >
-                Đối chiếu 5 trụ cột phân vị ngành
-              </Text>
-              <PentagonRadarSvg
-                testID="s19-pentagon-radar"
-                series={radarSeries}
-                showBenchmarkMedian
+              <SegmentedTabs
+                testID="s19-chart-mode-tabs"
+                options={CHART_TABS}
+                value={chartTab}
+                onChange={setChartTab}
               />
+              {chartTab === "trend" ? (
+                <CompareTrendSvg
+                  testID="s19-trend-chart"
+                  entries={compareData.entries}
+                  periodType={ctx.periodType}
+                  periodEndDate={ctx.periodEndDate}
+                  seriesColors={seriesColors}
+                />
+              ) : chartTab === "pillars" ? (
+                <ComparePillarsBarSvg
+                  testID="s19-pillars-chart"
+                  companies={pillarCompanies}
+                  seriesColors={seriesColors}
+                />
+              ) : (
+                <PentagonRadarSvg
+                  testID="s19-pentagon-radar"
+                  series={radarSeries}
+                  showBenchmarkMedian
+                />
+              )}
             </View>
 
-            <View style={{ gap: spacing["1_5"] }}>
-              <Text
-                style={{
-                  color: colors.ink.primary,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.sectionTitle.fontSize,
-                  fontWeight: "700",
-                }}
-              >
-                Bảng chỉ tiêu định lượng & mô hình
-              </Text>
-              <PinnedDataTable<CompareMetricRow>
-                testID="s19-compare-table"
-                data={COMPARE_METRIC_ROWS}
-                keyExtractor={(row) => row.id}
-                pinnedColumnHeader="Chỉ tiêu"
-                columns={tableColumns}
-                getRowTitle={(row) => row.label}
-                getRowSubtitle={(row) => `Đơn vị tham chiếu: ${row.unitHint}`}
-                renderPinnedCell={(row) => (
-                  <View style={{ gap: 2 }}>
-                    <Text
-                      numberOfLines={2}
-                      maxFontSizeMultiplier={maxCellScale}
-                      style={{
-                        color: colors.ink.primary,
-                        fontFamily: typography.fontFamily.sansPrimary,
-                        fontSize: typography.scale.caption.fontSize,
-                        lineHeight: typography.scale.caption.lineHeight,
-                        fontWeight: "600",
-                      }}
-                    >
-                      {row.label}
-                    </Text>
-                  </View>
-                )}
-                style={{ height: tableHeight }}
-              />
-            </View>
+            <CompareMatrixSection
+              entries={compareData.entries}
+              rows={matrixRows}
+              seriesColors={seriesColors}
+              periodEndDate={ctx.periodEndDate}
+              category={categoryTab}
+              onChangeCategory={setCategoryTab}
+              mode={matrixMode}
+              onChangeMode={setMatrixMode}
+              onPressRow={handleOpenMetricDetail}
+              onOpenCompany={(ticker) => {
+                void triggerPrimaryActionHaptic();
+                router.push(`/companies/${encodeURIComponent(ticker)}` as Href);
+              }}
+            />
           </>
         )}
 
         <LegalFooter showLaws />
       </ScrollView>
+
+      <ContinuitySheet
+        testID="s19-metric-detail-sheet"
+        sheetRef={detailSheetRef}
+        title={activeMetricRow?.label ?? "Chi tiết chỉ tiêu"}
+        subtitle="Xu hướng lịch sử & bối cảnh phân vị ngành (P25 / Trung vị / P75)"
+        snapPoints={["52%", "82%"]}
+        initialSnapIndex={0}
+      >
+        <ContinuitySheetScrollView>
+          {activeMetricRow ? (
+            <CompareMetricDetailBody
+              row={activeMetricRow}
+              entries={compareData.entries}
+              seriesColors={seriesColors}
+              periodEndDate={ctx.periodEndDate}
+            />
+          ) : null}
+        </ContinuitySheetScrollView>
+      </ContinuitySheet>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  flexOne: {
-    flex: 1,
-  },
-  card: {
+  flexOne: { flex: 1 },
+  card: { borderWidth: 1, borderCurve: "continuous" },
+  secondaryLinkBtn: {
+    minHeight: 42,
     borderWidth: 1,
     borderCurve: "continuous",
+    alignItems: "center",
+    justifyContent: "center",
   },
 });
