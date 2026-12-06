@@ -52,6 +52,7 @@ from finintel.ml.mrm_tt99 import (
     enforce_tt99_public_gate,
 )
 from finintel.ml.supervised import rating_scale as _rating_scale
+from finintel.ml.supervised import stratified_eval as _stratified_eval
 from finintel.ml.supervised.rating_scale import RISK_TIER_LABELS as RISK_TIER_LABELS
 from finintel.ml.supervised.target import effective_feature_available_at_expr
 from finintel.ml.supervised.temporal_split import (
@@ -3875,6 +3876,7 @@ def run_expanding_walk_forward_evaluation(
     )
     pooled_y: list[NDArray[np.int8]] = []
     pooled_iss: list[NDArray[Any]] = []
+    pooled_years: list[NDArray[np.int32]] = []
     pooled_ref_prevs: list[NDArray[np.float64]] = []
     pooled_tiers: list[str | None] = []
     pooled_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
@@ -4030,6 +4032,7 @@ def run_expanding_walk_forward_evaluation(
                 pooled_iss.append(
                     te_prepared.get_column("issuer_id").to_numpy()[common]
                 )
+                pooled_years.append(np.full(n_common, int(year), dtype=np.int32))
                 pooled_ref_prevs.append(
                     np.full(n_common, trained.train_prevalence, dtype=np.float64)
                 )
@@ -4197,10 +4200,12 @@ def run_expanding_walk_forward_evaluation(
     # issuer-clustered bootstrap scheme as pooled_bootstrap). Empty when
     # there are no pooled OOS rows, like pooled_bootstrap.
     paired_oos_comparisons: dict[str, Any] = {}
+    stratified_oos_comparisons: dict[str, Any] = {}
     pooled_prior_shift_diagnostics: dict[str, Any] = {}
     if pooled_y:
         all_y = np.concatenate(pooled_y)
         all_iss = np.concatenate(pooled_iss)
+        all_years = np.concatenate(pooled_years)
         pooled_xgb = np.concatenate(pooled_scores["XGBoost"])
         pooled_reliability = evaluate_risk_tier_reliability(
             all_y,
@@ -4235,18 +4240,18 @@ def run_expanding_walk_forward_evaluation(
             {m: np.concatenate(pooled_sld_scores[m]) for m in model_names},
             model_names=model_names,
         )
+        stratified_fn = _stratified_eval.stratified_paired_cluster_bootstrap_delta
         for label, model_a, model_b in (
             ("XGBoost_vs_Logit", "XGBoost", "Baseline_2_Logit"),
             ("XGBoost_vs_AltmanZ", "XGBoost", "Baseline_1_AltmanZ"),
             ("Logit_vs_AltmanZ", "Baseline_2_Logit", "Baseline_1_AltmanZ"),
         ):
+            sa, sb = pooled_scores_concat[model_a], pooled_scores_concat[model_b]
             paired_oos_comparisons[label] = paired_cluster_bootstrap_delta(
-                all_y,
-                pooled_scores_concat[model_a],
-                pooled_scores_concat[model_b],
-                all_iss,
-                n_bootstrap=n_bootstrap,
-                seed=seed,
+                all_y, sa, sb, all_iss, n_bootstrap=n_bootstrap, seed=seed
+            )
+            stratified_oos_comparisons[label] = stratified_fn(
+                all_y, sa, sb, all_iss, all_years, n_bootstrap=n_bootstrap, seed=seed
             )
 
     unseen_ref_vec = np.concatenate(unseen_ref_prevs) if unseen_ref_prevs else None
@@ -4295,6 +4300,7 @@ def run_expanding_walk_forward_evaluation(
         "yearly_summary_true_unseen": _summarize_yearly("true_unseen_issuers"),
         "pooled_oos_cluster_bootstrap": pooled_bootstrap,
         "paired_oos_comparisons": paired_oos_comparisons,
+        "stratified_oos_comparisons": stratified_oos_comparisons,
         "pooled_prior_shift_calibration_diagnostics": pooled_prior_shift_diagnostics,
         "pooled_true_unseen_cluster_bootstrap": unseen_bootstrap,
         "pooled_oos_risk_tier_reliability": pooled_reliability,
