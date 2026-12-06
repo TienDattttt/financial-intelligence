@@ -142,6 +142,17 @@ export function formatVndPerShareVi(value: number | null | undefined): string {
   return clean < 0 ? `${MINUS_SIGN}${absFormatted}` : absFormatted;
 }
 
+export function formatStatementMetricValueVi(
+  metricId: string,
+  value: number | null | undefined,
+): string {
+  if (metricId.includes("EPS")) {
+    const perShare = formatVndPerShareVi(value);
+    return perShare === "—" ? "—" : `${perShare} đ/cp`;
+  }
+  return formatVndBillionsVi(value, { accountingNegative: true, withUnit: true });
+}
+
 export function formatRatioByTypeVi(
   value: number | null | undefined,
   formatType?: string | null,

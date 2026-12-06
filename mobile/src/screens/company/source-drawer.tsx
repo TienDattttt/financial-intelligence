@@ -7,16 +7,16 @@ import {
   type CompanyFilingItem,
   type SourceDrawerRequest,
 } from "@/api/queries/company";
-import { sanitizeTextVi } from "@/compliance/legal";
+import { formatNegativeEquityLabel, sanitizeTextVi } from "@/compliance/legal";
 import {
   DENOMINATOR_MODE_LABELS_VI,
-  DERIVATION_METHOD_LABELS_VI,
-  MODEL_ROLE_LABELS_VI,
   PUBLISHED_AT_BASIS_LABELS_VI,
   RATIO_LINEAGE_CATALOG,
   formatAuditOpinionLabelVi,
   formatAuditStatusLabelVi,
+  formatDerivationMethodLabelVi,
   formatFormulaVi,
+  formatModelRoleLabelVi,
   formatRedFlagCodeLabelVi,
   formatSourceProviderLabelVi,
   formatTaxonomyLabelVi,
@@ -183,8 +183,13 @@ export function SourceDrawer({
     const statusMeta = getRatioStatusFlagMetaVi(card.status_flag);
     const formatType =
       ratioReq.formatType ?? RATIO_LINEAGE_CATALOG[card.ratio_name]?.formatType ?? "NUMBER";
-    const formattedValue =
-      ratioReq.displayValue ?? formatRatioByTypeVi(card.ratio_value, formatType);
+    const negEquityLabel = formatNegativeEquityLabel(card.status_flag);
+    const liveFormattedValue =
+      negEquityLabel ??
+      (card.ratio_value !== null && card.ratio_value !== undefined
+        ? formatRatioByTypeVi(card.ratio_value, formatType)
+        : null);
+    const formattedValue = liveFormattedValue ?? ratioReq.displayValue ?? "—";
     const denominatorLabel =
       DENOMINATOR_MODE_LABELS_VI[card.denominator_mode] ?? "Chuẩn hóa theo kỳ";
     const anchorRef = sanitizeFilingReference(
@@ -574,7 +579,7 @@ export function SourceDrawer({
           {p.modelRole ? (
             <SourceMetadataRow
               label="Vai trò mô hình"
-              value={MODEL_ROLE_LABELS_VI[p.modelRole] ?? p.modelRole}
+              value={formatModelRoleLabelVi(p.modelRole)}
             />
           ) : null}
           {p.flagCode ? (
@@ -609,7 +614,7 @@ export function SourceDrawer({
           {p.derivationMethod ? (
             <SourceMetadataRow
               label="Phương thức tổng hợp"
-              value={DERIVATION_METHOD_LABELS_VI[p.derivationMethod] ?? p.derivationMethod}
+              value={formatDerivationMethodLabelVi(p.derivationMethod)}
             />
           ) : null}
           {resolvedPublishedAt ? (

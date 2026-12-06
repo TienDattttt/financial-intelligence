@@ -44,7 +44,11 @@ import {
 } from "@/components";
 import { STATEMENT_SCOPE_LABELS, useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
-import { formatNumberVi, formatPeriodLabelVi, formatVndBillionsVi } from "@/utils/format-vn";
+import {
+  formatNumberVi,
+  formatPeriodLabelVi,
+  formatStatementMetricValueVi,
+} from "@/utils/format-vn";
 import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
 import {
   DossierLoadingSkeleton,
@@ -252,23 +256,38 @@ export function CompanyDossierScreen({
 
   const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
   const filingsQuery = useCompanyFilingsQuery(normalizedTicker, { enabled: validTicker });
+
+  const profile = profileQuery.data;
+  const isExcludedEntity = useMemo(() => {
+    if (!validTicker) return false;
+    if (FINANCIAL_INSTITUTION_TICKERS.has(normalizedTicker)) return true;
+    if (!profile) return false;
+    const rawStatus = (profile as { readonly status?: string }).status;
+    return (
+      profile.accounting_regime !== "CORPORATE" ||
+      profile.latest_quality_status === "EXCLUDED" ||
+      rawStatus === "EXCLUDED"
+    );
+  }, [normalizedTicker, profile, validTicker]);
+
+  const canFetchCorporateData = validTicker && !isExcludedEntity;
   const bondSignalsQuery = useCompanyBondSignalsQuery(normalizedTicker, {
-    enabled: validTicker && activeTab === "overview",
+    enabled: canFetchCorporateData && activeTab === "overview",
   });
   const statementsQuery = useCompanyStatementsQuery(normalizedTicker, {
     statementType,
     periodsLimit: 8,
-    enabled: validTicker && activeTab === "statements",
+    enabled: canFetchCorporateData && activeTab === "statements",
   });
   const benchmarksSummaryQuery = useCompanyBenchmarksSummaryQuery(normalizedTicker, {
-    enabled: validTicker && activeTab === "ratios",
+    enabled: canFetchCorporateData && activeTab === "ratios",
   });
   const marketOverlayQuery = useCompanyMarketOverlayQuery(normalizedTicker, {
-    enabled: validTicker && activeTab === "model",
+    enabled: canFetchCorporateData && activeTab === "model",
   });
   const anomalyDriversQuery = useCompanyAnomalyDriversQuery(normalizedTicker, {
     topK: 5,
-    enabled: validTicker && activeTab === "model",
+    enabled: canFetchCorporateData && activeTab === "model",
   });
 
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
@@ -276,7 +295,6 @@ export function CompanyDossierScreen({
     ? spacing.semantic.gutterCompact375
     : spacing.semantic.gutterStandard390;
 
-  const profile = profileQuery.data;
   const filings = filingsQuery.data?.items ?? [];
   const latestFiling = filings[0] ?? null;
 
@@ -295,18 +313,6 @@ export function CompanyDossierScreen({
     const filtered = flags.filter((item) => item.period_end_date === periodEndDate);
     return filtered.length > 0 ? filtered : flags;
   }, [periodEndDate, profile?.red_flags]);
-
-  const isExcludedEntity = useMemo(() => {
-    if (!validTicker) return false;
-    if (FINANCIAL_INSTITUTION_TICKERS.has(normalizedTicker)) return true;
-    if (!profile) return false;
-    const rawStatus = (profile as { readonly status?: string }).status;
-    return (
-      profile.accounting_regime !== "CORPORATE" ||
-      profile.latest_quality_status === "EXCLUDED" ||
-      rawStatus === "EXCLUDED"
-    );
-  }, [normalizedTicker, profile, validTicker]);
 
   const isTt99Active = useMemo(() => {
     const periods = [
@@ -432,9 +438,7 @@ export function CompanyDossierScreen({
       const periods = statementsQuery.data?.periods ?? [];
       const activePeriod = periods[periods.length - 1] ?? null;
       const val = activePeriod ? row.values[activePeriod.period_end_date] : null;
-      const formattedVal = row.metric_id.includes("EPS")
-        ? `${formatNumberVi(val, 0)} đ/cp`
-        : formatVndBillionsVi(val, { accountingNegative: true, withUnit: true });
+      const formattedVal = formatStatementMetricValueVi(row.metric_id, val);
       openSourceDrawer({
         kind: "statement_row",
         title: sanitizeTextVi(row.display_name_vn, "Chỉ tiêu BCTC"),
@@ -633,9 +637,7 @@ export function CompanyDossierScreen({
                   onGoScreener={() => router.push("/(tabs)/screener" as Href)}
                   onGoOverview={() => router.replace("/" as Href)}
                 />
-              ) : null}
-
-              {activeTab === "overview" ? (
+              ) : activeTab === "overview" ? (
                 <OverviewTabPreview
                   ticker={normalizedTicker}
                   periodLabel={periodLabel}

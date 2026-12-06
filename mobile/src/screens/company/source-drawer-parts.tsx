@@ -3,8 +3,8 @@ import { StyleSheet, Text, View } from "react-native";
 
 import type { LineageComponentItem } from "@/api/queries/company";
 import {
-  DERIVATION_METHOD_LABELS_VI,
   PUBLISHED_AT_BASIS_LABELS_VI,
+  formatDerivationMethodLabelVi,
   formatSourceProviderLabelVi,
   formatTaxonomyLabelVi,
   getStatementMetricLabelVi,
@@ -16,8 +16,7 @@ import {
   TABULAR_NUMS_STYLE,
   formatDateVi,
   formatPeriodLabelVi,
-  formatVndBillionsVi,
-  formatVndPerShareVi,
+  formatStatementMetricValueVi,
 } from "@/utils/format-vn";
 
 function resolveToneColors(
@@ -131,14 +130,10 @@ export function LineageComponentCard({
   readonly item: LineageComponentItem;
 }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
-  const isPerShare = item.metric_id.includes("EPS");
-  const formattedValue = isPerShare
-    ? `${formatVndPerShareVi(item.value)} đ/cp`
-    : formatVndBillionsVi(item.value, { accountingNegative: true, withUnit: true });
+  const formattedValue = formatStatementMetricValueVi(item.metric_id, item.value);
   const metricLabel = getStatementMetricLabelVi(item.metric_id);
   const periodLabel = formatPeriodLabelVi(item.period_end_date, item.period_type);
-  const derivationLabel =
-    DERIVATION_METHOD_LABELS_VI[item.derivation_method] ?? "Chuẩn hóa theo VAS";
+  const derivationLabel = formatDerivationMethodLabelVi(item.derivation_method);
   const providerLabel = formatSourceProviderLabelVi(item.source_provider);
   const basisLabel = item.published_at_basis
     ? (PUBLISHED_AT_BASIS_LABELS_VI[item.published_at_basis] ?? "Theo hồ sơ công bố")

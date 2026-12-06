@@ -294,11 +294,30 @@ export const DENOMINATOR_MODE_LABELS_VI: Record<string, string> = {
   COMPOSITE: "Chỉ số tổng hợp",
 };
 
+const INTERNAL_ENUM_RE = /^[A-Z0-9_]+$/;
+
+function sanitizeEnumFallbackVi(raw: string, fallback: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || INTERNAL_ENUM_RE.test(trimmed)) {
+    return fallback;
+  }
+  return sanitizeTextVi(trimmed, fallback);
+}
+
 export const DERIVATION_METHOD_LABELS_VI: Record<string, string> = {
   REPORTED_DIRECTLY: "Công bố trực tiếp trên BCTC",
   DERIVED_YTD_DIFF: "Tách quý từ số liệu lũy kế",
   DERIVED_ANNUAL_MINUS_9M_AUDITED_MIX: "Suy diễn Q4 (BCTC năm trừ 9 tháng)",
 };
+
+export function formatDerivationMethodLabelVi(method: string | null | undefined): string {
+  if (!method) return "Chuẩn hóa theo kỳ công bố";
+  const key = method.trim().toUpperCase();
+  return (
+    DERIVATION_METHOD_LABELS_VI[key] ??
+    sanitizeEnumFallbackVi(method, "Chuẩn hóa theo kỳ công bố")
+  );
+}
 
 export const PUBLISHED_AT_BASIS_LABELS_VI: Record<string, string> = {
   EXACT_FILING: "Theo ngày công bố thực tế",
@@ -315,7 +334,9 @@ export const TAXONOMY_LABELS_VI: Record<string, string> = {
 
 export function formatTaxonomyLabelVi(version: string | null | undefined): string {
   if (!version) return "Chuẩn kế toán VAS";
-  return TAXONOMY_LABELS_VI[version] ?? sanitizeTextVi(version, "Chuẩn kế toán VAS");
+  return (
+    TAXONOMY_LABELS_VI[version] ?? sanitizeEnumFallbackVi(version, "Chuẩn kế toán VAS")
+  );
 }
 
 export const AUDIT_STATUS_LABELS_VI: Record<string, string> = {
@@ -327,26 +348,42 @@ export const AUDIT_STATUS_LABELS_VI: Record<string, string> = {
 export function formatAuditStatusLabelVi(status: string | null | undefined): string {
   if (!status) return "Chưa rõ trạng thái kiểm toán";
   const key = status.trim().toUpperCase();
-  return AUDIT_STATUS_LABELS_VI[key] ?? sanitizeTextVi(status, "Theo hồ sơ công bố");
+  return (
+    AUDIT_STATUS_LABELS_VI[key] ?? sanitizeEnumFallbackVi(status, "Theo hồ sơ công bố")
+  );
 }
 
 export const AUDIT_OPINION_LABELS_VI: Record<string, string> = {
   UNQUALIFIED: "Chấp nhận toàn phần",
+  UNMODIFIED: "Chấp nhận toàn phần",
   QUALIFIED: "Ý kiến ngoại trừ",
+  EXCEPT_FOR: "Ý kiến ngoại trừ",
   ADVERSE: "Ý kiến trái ngược",
   DISCLAIMER: "Từ chối đưa ra ý kiến",
+  NOT_APPLICABLE: "Không áp dụng kiểm toán",
 };
 
 export function formatAuditOpinionLabelVi(opinion: string | null | undefined): string | null {
   if (!opinion) return null;
   const key = opinion.trim().toUpperCase();
-  return AUDIT_OPINION_LABELS_VI[key] ?? sanitizeTextVi(opinion, "");
+  const mapped = AUDIT_OPINION_LABELS_VI[key];
+  if (mapped) return mapped;
+  const sanitized = sanitizeEnumFallbackVi(opinion, "");
+  return sanitized || null;
 }
 
 export const MODEL_ROLE_LABELS_VI: Record<string, string> = {
   SCREENING_INDICATOR: "Chỉ báo tầm soát rủi ro",
   CALIBRATED_PD_MODEL: "Mô hình xác suất kiệt quệ hiệu chỉnh",
 };
+
+export function formatModelRoleLabelVi(role: string | null | undefined): string {
+  if (!role) return "Mô hình dự báo định lượng";
+  const key = role.trim().toUpperCase();
+  return (
+    MODEL_ROLE_LABELS_VI[key] ?? sanitizeEnumFallbackVi(role, "Mô hình dự báo định lượng")
+  );
+}
 
 export const ALTMAN_ZONE_LABELS_VI: Record<string, string> = {
   SAFE_ZONE: "Vùng an toàn",
