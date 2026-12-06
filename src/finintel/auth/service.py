@@ -206,10 +206,11 @@ class AuthService:
         accept_alert_notifications: bool = False,
         client_ip: str = "",
     ) -> UserProfileView:
+        clean_email = normalize_email(email)
         ip_hash = sha256_hex(client_ip or "unknown")
-        reg_scope_hash = sha256_hex("register")
+        email_hash = sha256_hex(clean_email)
         allowed, retry_after = self._register_rate_limiter.check_allowed(
-            ip_hash, reg_scope_hash
+            ip_hash, email_hash
         )
         if not allowed:
             record_audit_event(
@@ -220,15 +221,14 @@ class AuthService:
                 resource_type="user",
                 outcome="DENIED",
                 client_ip=client_ip,
+                subject_identifier=clean_email,
             )
             raise AuthError(
                 429,
                 "Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 15 phút.",
                 headers={"Retry-After": str(retry_after)},
             )
-        self._register_rate_limiter.record_failure(ip_hash, reg_scope_hash)
-
-        clean_email = normalize_email(email)
+        self._register_rate_limiter.record_failure(ip_hash, email_hash)
         if not accept_account_core:
             raise AuthError(
                 422,
@@ -563,9 +563,9 @@ class AuthService:
     def request_password_reset(self, *, email: str, client_ip: str = "") -> None:
         clean_email = normalize_email(email)
         ip_hash = sha256_hex(client_ip or "unknown")
-        pwreset_scope_hash = sha256_hex("pwreset")
+        email_hash = sha256_hex(clean_email)
         allowed, retry_after = self._pwreset_rate_limiter.check_allowed(
-            ip_hash, pwreset_scope_hash
+            ip_hash, email_hash
         )
         if not allowed:
             record_audit_event(
@@ -583,7 +583,7 @@ class AuthService:
                 "Quá nhiều yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau 15 phút.",
                 headers={"Retry-After": str(retry_after)},
             )
-        self._pwreset_rate_limiter.record_failure(ip_hash, pwreset_scope_hash)
+        self._pwreset_rate_limiter.record_failure(ip_hash, email_hash)
 
         user = self._store.get_user_by_email(clean_email)
         now = datetime.now(UTC)

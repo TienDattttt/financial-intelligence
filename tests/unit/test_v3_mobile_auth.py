@@ -452,23 +452,23 @@ def test_register_and_password_reset_rate_limits_isolated_from_login_key(
         )
         assert r_login.status_code == 200
 
-        # Exhaust remaining 4 register slots (1 already used above) -> 6th -> 429
-        for idx in range(4):
+        # Exhaust register rate limit for isolated@finintel.vn (1 already used above, 4 duplicates -> 6th -> 429)
+        for _ in range(4):
             r_reg = client.post(
                 "/api/v3/auth/register",
                 json={
-                    "email": f"extra{idx}@finintel.vn",
+                    "email": "isolated@finintel.vn",
                     "password": "MobileAuthPass!2026",
                     "accepted_consent_version": CURRENT_CONSENT_POLICY_VERSION.version,
                     "accept_account_core": True,
                 },
             )
-            assert r_reg.status_code == 201
+            assert r_reg.status_code == 409
 
         r_reg_limited = client.post(
             "/api/v3/auth/register",
             json={
-                "email": "extra_blocked@finintel.vn",
+                "email": "isolated@finintel.vn",
                 "password": "MobileAuthPass!2026",
                 "accepted_consent_version": CURRENT_CONSENT_POLICY_VERSION.version,
                 "accept_account_core": True,
@@ -543,6 +543,83 @@ def test_sanitize_device_label_and_max_expires_ceiling() -> None:
         )
         is None
     )
+
+
+def test_mobile_refresh_with_previous_token_within_grace_returns_401_without_revoking_t2(
+    tmp_path: Path,
+) -> None:
+    """Calling /mobile/refresh with T1 at t+30s after T1->T2 returns 401 without revoking T2."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("argon2")
+    from fastapi.testclient import TestClient
+
+    app, store, app_dsn = _build_test_app(tmp_path)
+    with TestClient(app, base_url="https://testserver") as client:
+        _register_user(client, email="refreshgrace@finintel.vn")
+        r_login = client.post(
+            "/api/v3/auth/mobile/login",
+            json={
+                "email": "refreshgrace@finintel.vn",
+                "password": "MobileAuthPass!2026",
+                "device_label": "iPhone 16",
+            },
+        )
+        assert r_login.status_code == 200
+        t1 = r_login.json()["session_token"]
+        sess1 = store.get_session_by_token_hash(sha256_hex(t1))
+        assert sess1 is not None
+
+        # Rotate T1 -> T2
+        r_refresh_1 = client.post(
+            "/api/v3/auth/mobile/refresh",
+            headers={"Authorization": f"Bearer {t1}"},
+        )
+        assert r_refresh_1.status_code == 200
+        t2 = r_refresh_1.json()["session_token"]
+        assert t2 != t1
+
+        # Simulate t + 30s (within 60s grace window): refreshing with T1 must fail 401
+        with psycopg.connect(app_dsn) as conn:
+            conn.execute(
+                "UPDATE user_sessions SET rotated_at = %s WHERE session_id = %s",
+                (datetime.now(UTC) - timedelta(seconds=30), sess1.session_id),
+            )
+            conn.commit()
+
+        r_refresh_t1_grace = client.post(
+            "/api/v3/auth/mobile/refresh",
+            headers={"Authorization": f"Bearer {t1}"},
+        )
+        assert r_refresh_t1_grace.status_code == 401
+
+        # T2 MUST remain valid (not rotated to T3 and not revoked!)
+        r_me_t2 = client.get(
+            "/api/v3/auth/me",
+            headers={"Authorization": f"Bearer {t2}"},
+        )
+        assert r_me_t2.status_code == 200
+
+        # Simulate t + 65s (outside 60s grace window): refreshing with T1 revokes T2
+        with psycopg.connect(app_dsn) as conn:
+            conn.execute(
+                "UPDATE user_sessions SET rotated_at = %s WHERE session_id = %s",
+                (datetime.now(UTC) - timedelta(seconds=65), sess1.session_id),
+            )
+            conn.commit()
+
+        r_refresh_t1_expired = client.post(
+            "/api/v3/auth/mobile/refresh",
+            headers={"Authorization": f"Bearer {t1}"},
+        )
+        assert r_refresh_t1_expired.status_code == 401
+
+        assert (
+            client.get(
+                "/api/v3/auth/me",
+                headers={"Authorization": f"Bearer {t2}"},
+            ).status_code
+            == 401
+        )
 
 
 def test_cors_preflight_allows_authorization_and_x_confirm_password(

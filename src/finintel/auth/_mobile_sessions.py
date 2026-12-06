@@ -177,6 +177,10 @@ def refresh_mobile_session(
     if sess is None or sess.max_expires_at is None or now >= sess.max_expires_at:
         raise AuthError(401, "Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.")
 
+    token_hash = sha256_hex(raw_token)
+    if not constant_time_equals(sess.token_sha256, token_hash):
+        raise AuthError(401, "Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.")
+
     user = store.get_user_by_id(sess.user_id)
     if user is None or not user.is_active:
         raise AuthError(401, "Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.")
@@ -189,7 +193,7 @@ def refresh_mobile_session(
     )
     rotated = store.rotate_session_token(
         session_id=sess.session_id,
-        expected_token_sha256=sess.token_sha256,
+        expected_token_sha256=token_hash,
         new_token_sha256=new_token_hash,
         rotated_at=now,
         new_expires_at=new_expires_at,
