@@ -8,6 +8,7 @@ export * from "./kpi-metric-tile";
 export * from "./risk-tier-badge";
 export * from "./company-list-card";
 export * from "./segmented-tabs";
+export * from "./pinned-data-table";
 export * from "./continuity-sheet";
 export * from "./system-state-block";
 export * from "./toast-snackbar";
