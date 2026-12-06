@@ -24,6 +24,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from finintel.alerts._expo_push import (
+    ExpoPushAdapter,
+    dispatch_expo_push_for_subscriber,
+)
 from finintel.alerts._store import (
     AlertStoreProtocol,
     MatchedSubscriber,
@@ -107,6 +111,7 @@ class DispatchSummary:
     webhooks_dead_letter: int
     skipped_no_consent: int
     skipped_duplicates: int
+    push_sent: int = 0
 
 
 def validate_webhook_url(
@@ -312,6 +317,7 @@ class AlertDispatcher:
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         max_daily_emails: int = DEFAULT_MAX_DAILY_RESEND_EMAILS,
         sleep_fn: SleepFn | None = None,
+        expo_push_adapter: ExpoPushAdapter | None = None,
     ) -> None:
         self._store = alert_store
         self._b2b_webhook_store = b2b_webhook_store
@@ -319,6 +325,9 @@ class AlertDispatcher:
         self._dns_resolver = dns_resolver
         self._telegram_sender = telegram_sender
         self._email_sender = email_sender
+        self._expo_push_adapter = (
+            expo_push_adapter if expo_push_adapter is not None else ExpoPushAdapter()
+        )
         self._telegram_bot_token = (
             telegram_bot_token
             if telegram_bot_token is not None
@@ -582,7 +591,7 @@ class AlertDispatcher:
     ) -> DispatchSummary:
         """Route ``events`` to matching Watchlist subscribers with PDPL consent & dedup."""
         if not events:
-            return DispatchSummary(0, 0, 0, 0, 0, 0, 0, 0, 0)
+            return DispatchSummary(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         now = now_utc or datetime.now(UTC)
         persisted: list[tuple[AlertEvent, UUID]] = []
         for ev in events:
@@ -600,6 +609,7 @@ class AlertDispatcher:
         webhooks_dead_letter = 0
         skipped_no_consent = 0
         skipped_duplicates = 0
+        push_sent = 0
 
         digest_buckets: dict[
             UUID, tuple[MatchedSubscriber, list[tuple[AlertEvent, UUID]]]
@@ -643,9 +653,10 @@ class AlertDispatcher:
                         )
                 continue
 
+            notif_ids: dict[str, UUID] = {}
             for ev, eid in matching:
                 if sub.in_app_enabled:
-                    _, created = self._store.create_notification_if_new(
+                    notif_rec, created = self._store.create_notification_if_new(
                         user_id=sub_info.user_id,
                         event_id=eid,
                         dedup_key=ev.dedup_key,
@@ -661,6 +672,8 @@ class AlertDispatcher:
                     )
                     if created:
                         in_app_created += 1
+                        if notif_rec is not None:
+                            notif_ids[ev.dedup_key] = notif_rec.notification_id
                     else:
                         skipped_duplicates += 1
 
@@ -702,6 +715,15 @@ class AlertDispatcher:
                     webhooks_sent += 1
                 elif dl_wh:
                     webhooks_dead_letter += 1
+
+            push_sent += dispatch_expo_push_for_subscriber(
+                self._store,
+                self._expo_push_adapter,
+                sub=sub_info,
+                items=matching,
+                notification_ids=notif_ids,
+                now_utc=now,
+            )
 
         today_utc = now.date()
         today_str = today_utc.isoformat()
@@ -771,6 +793,7 @@ class AlertDispatcher:
                 "email_digests_sent": email_digests_sent,
                 "webhooks_sent": webhooks_sent,
                 "webhooks_dead_letter": webhooks_dead_letter,
+                "push_sent": push_sent,
             },
         )
         return DispatchSummary(
@@ -783,6 +806,7 @@ class AlertDispatcher:
             webhooks_dead_letter=webhooks_dead_letter,
             skipped_no_consent=skipped_no_consent,
             skipped_duplicates=skipped_duplicates,
+            push_sent=push_sent,
         )
 
 

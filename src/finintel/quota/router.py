@@ -3,6 +3,7 @@
 import os
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from finintel.auth.dependencies import get_optional_user
 from finintel.quota.guard import (
@@ -96,7 +97,13 @@ def mount_quota_router(
     else:
         guard = quota_guard
 
+    def _erase_quota_for_user(user_id: UUID) -> None:
+        resolve_quota_guard_from_app(api).erase_for_user(user_id)
+
     api.state._quota_guard = guard
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_quota_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_quota_router(get_quota_guard=lambda: resolve_quota_guard_from_app(api))
     )

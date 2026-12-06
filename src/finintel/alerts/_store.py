@@ -13,7 +13,8 @@ from finintel.alerts.detector import AlertEvent, AlertEventType, AlertSeverity
 from finintel.auth._store import InMemoryAppStore
 from finintel.domain.compliance import ConsentPurpose
 
-AlertChannel = Literal["IN_APP", "TELEGRAM", "EMAIL_DIGEST", "WEBHOOK"]
+AlertChannel = Literal["IN_APP", "TELEGRAM", "EMAIL_DIGEST", "WEBHOOK", "EXPO_PUSH"]
+PushPlatform = Literal["ios", "android"]
 DeliveryStatus = Literal[
     "PENDING",
     "SENT",
@@ -51,6 +52,20 @@ class AlertSubscriptionRecord:
     is_active: bool
     created_at: datetime
     updated_at: datetime
+    push_enabled: bool = True
+
+
+@dataclass(frozen=True)
+class PushDeviceRecord:
+    device_id: UUID
+    user_id: UUID
+    session_id: UUID | None
+    expo_push_token: str
+    platform: PushPlatform
+    device_label: str | None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
@@ -69,6 +84,7 @@ class AlertSubscriptionUpsert:
     preserve_existing_secret: bool = False
     merton_dtd_threshold: float = 1.5
     is_active: bool = True
+    push_enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +94,7 @@ class MatchedSubscriber:
     has_alert_consent: bool
     subscription: AlertSubscriptionRecord
     watched_tickers: frozenset[str]
+    push_devices: tuple[PushDeviceRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -179,6 +196,23 @@ class AlertStoreProtocol(Protocol):
     def list_deliveries(
         self, user_id: UUID, *, limit: int = 50
     ) -> list[DeliveryRecord]: ...
+    def upsert_push_device(
+        self,
+        *,
+        user_id: UUID,
+        session_id: UUID | None,
+        expo_push_token: str,
+        platform: PushPlatform,
+        device_label: str | None = None,
+    ) -> PushDeviceRecord: ...
+    def list_push_devices(
+        self, user_id: UUID, *, active_only: bool = True
+    ) -> list[PushDeviceRecord]: ...
+    def deactivate_push_device(self, *, user_id: UUID, device_id: UUID) -> bool: ...
+    def deactivate_push_devices_for_sessions(
+        self, user_id: UUID, session_ids: Sequence[UUID] | None = None
+    ) -> int: ...
+    def erase_for_user(self, user_id: UUID) -> None: ...
 
 
 def default_subscription_for_user(user_id: UUID) -> AlertSubscriptionRecord:
@@ -200,6 +234,7 @@ def default_subscription_for_user(user_id: UUID) -> AlertSubscriptionRecord:
         is_active=True,
         created_at=now,
         updated_at=now,
+        push_enabled=True,
     )
 
 
@@ -215,6 +250,8 @@ class InMemoryAlertStore:
         self._notification_keys: set[tuple[UUID, str]] = set()
         self._deliveries: dict[UUID, DeliveryRecord] = {}
         self._delivery_keys: set[tuple[UUID, AlertChannel, str]] = set()
+        self._push_devices: dict[UUID, PushDeviceRecord] = {}
+        self._push_token_index: dict[str, UUID] = {}
 
     def save_market_event(self, event: AlertEvent) -> tuple[UUID, bool]:
         with self._lock:
@@ -247,6 +284,11 @@ class InMemoryAlertStore:
             secret = payload.webhook_secret_hmac
             if payload.preserve_existing_secret and prev is not None:
                 secret = prev.webhook_secret_hmac
+            next_push = (
+                bool(payload.push_enabled)
+                if payload.push_enabled is not None
+                else (prev.push_enabled if prev is not None else True)
+            )
             record = AlertSubscriptionRecord(
                 subscription_id=prev.subscription_id if prev else uuid4(),
                 user_id=payload.user_id,
@@ -264,6 +306,7 @@ class InMemoryAlertStore:
                 is_active=payload.is_active,
                 created_at=prev.created_at if prev else now,
                 updated_at=now,
+                push_enabled=next_push,
             )
             self._subscriptions[payload.user_id] = record
             return record
@@ -304,6 +347,9 @@ class InMemoryAlertStore:
                     has_alert_consent=self.has_alert_consent(user.user_id),
                     subscription=sub,
                     watched_tickers=frozenset(watched),
+                    push_devices=tuple(
+                        self.list_push_devices(user.user_id, active_only=True)
+                    ),
                 )
             )
         return matched
@@ -512,6 +558,120 @@ class InMemoryAlertStore:
             rows.sort(key=lambda d: d.created_at, reverse=True)
             return rows[:limit]
 
+    def upsert_push_device(
+        self,
+        *,
+        user_id: UUID,
+        session_id: UUID | None,
+        expo_push_token: str,
+        platform: PushPlatform,
+        device_label: str | None = None,
+    ) -> PushDeviceRecord:
+        now = datetime.now(UTC)
+        with self._lock:
+            existing_id = self._push_token_index.get(expo_push_token)
+            prev = (
+                self._push_devices.get(existing_id) if existing_id is not None else None
+            )
+            did = prev.device_id if prev is not None else uuid4()
+            rec = PushDeviceRecord(
+                device_id=did,
+                user_id=user_id,
+                session_id=session_id,
+                expo_push_token=expo_push_token,
+                platform=platform,
+                device_label=device_label,
+                is_active=True,
+                created_at=prev.created_at if prev is not None else now,
+                updated_at=now,
+            )
+            self._push_devices[did] = rec
+            self._push_token_index[expo_push_token] = did
+            return rec
+
+    def list_push_devices(
+        self, user_id: UUID, *, active_only: bool = True
+    ) -> list[PushDeviceRecord]:
+        with self._lock:
+            rows = [
+                d
+                for d in self._push_devices.values()
+                if d.user_id == user_id and (not active_only or d.is_active)
+            ]
+            rows.sort(key=lambda d: d.updated_at, reverse=True)
+            return rows
+
+    def deactivate_push_device(self, *, user_id: UUID, device_id: UUID) -> bool:
+        with self._lock:
+            prev = self._push_devices.get(device_id)
+            if prev is None or prev.user_id != user_id or not prev.is_active:
+                return False
+            self._push_devices[device_id] = PushDeviceRecord(
+                device_id=prev.device_id,
+                user_id=prev.user_id,
+                session_id=prev.session_id,
+                expo_push_token=prev.expo_push_token,
+                platform=prev.platform,
+                device_label=prev.device_label,
+                is_active=False,
+                created_at=prev.created_at,
+                updated_at=datetime.now(UTC),
+            )
+            return True
+
+    def deactivate_push_devices_for_sessions(
+        self, user_id: UUID, session_ids: Sequence[UUID] | None = None
+    ) -> int:
+        with self._lock:
+            if session_ids is not None and not session_ids:
+                return 0
+            target_sessions = set(session_ids) if session_ids is not None else None
+            now = datetime.now(UTC)
+            count = 0
+            for did, rec in list(self._push_devices.items()):
+                if rec.user_id != user_id or not rec.is_active:
+                    continue
+                if (
+                    target_sessions is not None
+                    and rec.session_id not in target_sessions
+                ):
+                    continue
+                self._push_devices[did] = PushDeviceRecord(
+                    device_id=rec.device_id,
+                    user_id=rec.user_id,
+                    session_id=rec.session_id,
+                    expo_push_token=rec.expo_push_token,
+                    platform=rec.platform,
+                    device_label=rec.device_label,
+                    is_active=False,
+                    created_at=rec.created_at,
+                    updated_at=now,
+                )
+                count += 1
+            return count
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._lock:
+            self._subscriptions.pop(user_id, None)
+            for did in [
+                k for k, v in self._push_devices.items() if v.user_id == user_id
+            ]:
+                removed = self._push_devices.pop(did, None)
+                if removed is not None:
+                    self._push_token_index.pop(removed.expo_push_token, None)
+            for nid in [
+                k for k, v in self._notifications.items() if v.user_id == user_id
+            ]:
+                rec = self._notifications.pop(nid, None)
+                if rec is not None:
+                    self._notification_keys.discard((user_id, rec.dedup_key))
+            for deliv_id in [
+                k for k, v in self._deliveries.items() if v.user_id == user_id
+            ]:
+                drec = self._deliveries.pop(deliv_id, None)
+                if drec is not None:
+                    self._delivery_keys.discard((user_id, drec.channel, drec.dedup_key))
+
 
 __all__ = [
     "AlertChannel",
@@ -524,6 +684,8 @@ __all__ = [
     "EmailFrequency",
     "InMemoryAlertStore",
     "MatchedSubscriber",
+    "PushDeviceRecord",
+    "PushPlatform",
     "UserNotificationRecord",
     "default_subscription_for_user",
 ]

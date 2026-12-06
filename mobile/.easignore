@@ -1,0 +1,28 @@
+# Exclude parent workspace, dependencies, local secrets, and test/build artifacts from EAS archives
+../**
+node_modules/
+android/
+ios/
+.expo/
+dist/
+web-build/
+coverage/
+tests/
+*.log
+*.tsbuildinfo
+*.apk
+*.aab
+*.ipa
+.expo-verify*/
+.superpowers/
+
+# Secrets & signing material (never upload local keys)
+.env*
+*.p8
+*.p12
+*.jks
+*.keystore
+*.key
+*.pem
+*.mobileprovision
+*service-account*.json

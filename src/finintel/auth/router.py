@@ -2,7 +2,7 @@
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
@@ -17,6 +17,12 @@ from finintel.auth.dependencies import (
     verify_csrf_request,
 )
 from finintel.auth.email import ResendEmailAdapter, TransactionalEmailSender
+from finintel.auth.passwords import sha256_hex
+from finintel.auth.pdpl_export import (
+    EXPORT_CONTENT_DISPOSITION,
+    collect_pdpl_export_for_app_state,
+    invoke_user_erased_callbacks,
+)
 from finintel.auth.rate_limit import AuthRateLimiter
 from finintel.auth.service import (
     SESSION_TTL_DAYS,
@@ -24,6 +30,7 @@ from finintel.auth.service import (
     AuthService,
     UserProfileView,
 )
+from finintel.workspace.audit import record_audit_event
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
@@ -74,12 +81,16 @@ def create_auth_router(
         Request,
         Response,
     )
+    from fastapi.responses import JSONResponse
 
     from finintel.auth.schemas import (
         AuthActionMessageResponse,
         DataDeletionReceiptResponse,
         DeleteAccountRequest,
         LoginRequest,
+        MobileLoginRequest,
+        MobileLoginResponse,
+        MobileRefreshResponse,
         PasswordChangeBody,
         PasswordResetConfirmBody,
         PasswordResetRequestBody,
@@ -153,6 +164,61 @@ def create_auth_router(
             path="/",
         )
         return _to_profile_response(result.profile)
+
+    @router.post("/mobile/login", response_model=MobileLoginResponse)
+    def mobile_login_route(
+        request: Request,
+        body: MobileLoginRequest,
+    ) -> MobileLoginResponse:
+        svc = _require_service()
+        try:
+            result = svc.mobile_login(
+                email=body.email,
+                password=body.password,
+                device_label=body.device_label,
+                client_ip=extract_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return MobileLoginResponse(
+            session_token=result.session_token,
+            expires_at=result.expires_at,
+            max_expires_at=result.max_expires_at,
+            device_label=result.device_label,
+            user=_to_profile_response(result.profile),
+        )
+
+    @router.post("/mobile/refresh", response_model=MobileRefreshResponse)
+    def mobile_refresh_route(request: Request) -> MobileRefreshResponse:
+        svc = _require_service()
+        auth_header = request.headers.get("authorization", "").strip()
+        raw_token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+        if not raw_token:
+            raise HTTPException(
+                status_code=401,
+                detail="Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.",
+            )
+        try:
+            result = svc.refresh_mobile_session(
+                raw_token=raw_token,
+                client_ip=extract_client_ip(request),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return MobileRefreshResponse(
+            session_token=result.session_token,
+            expires_at=result.expires_at,
+        )
+
+    @router.post("/mobile/logout", response_model=AuthActionMessageResponse)
+    def mobile_logout_route(
+        request: Request,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> AuthActionMessageResponse:
+        svc = _require_service()
+        svc.logout(user=user, client_ip=extract_client_ip(request))
+        return AuthActionMessageResponse(status="OK", message="Đã đăng xuất.")
 
     @router.get("/session", response_model=SessionStatusResponse)
     def session_status(
@@ -306,6 +372,78 @@ def create_auth_router(
             raise _raise_auth_http(exc) from None
         return _to_profile_response(profile)
 
+    @router.get("/me/export")
+    def export_me(
+        request: Request,
+        user: AuthenticatedUser = Depends(require_authenticated_user),
+    ) -> JSONResponse:
+        resolver = getattr(request.app.state, "_resolve_app_store", None)
+        app_store = (
+            resolver()
+            if callable(resolver)
+            else getattr(request.app.state, "_app_store", None)
+        )
+        if app_store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Dịch vụ định danh hiện chưa được cấu hình trên máy chủ.",
+            )
+        limiter = getattr(request.app.state, "_export_rate_limiter", None)
+        if limiter is None:
+            from finintel.config import resolve_runtime_config
+            from finintel.exceptions import ContractViolationError
+            from finintel.serving.cache import resolve_valkey_url
+
+            resolved_valkey = resolve_valkey_url()
+            if resolved_valkey is None:
+                try:
+                    resolved_valkey = resolve_runtime_config().valkey_url
+                except (ContractViolationError, OSError):
+                    resolved_valkey = None
+            limiter = AuthRateLimiter(
+                valkey_url=resolved_valkey,
+                max_attempts=5,
+                window_seconds=3600,
+                key_prefix="finintel:auth:export",
+            )
+            request.app.state._export_rate_limiter = limiter
+        subject_hash = sha256_hex(str(user.user_id))
+        allowed, retry_after = limiter.check_allowed("user", subject_hash)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Bạn đã vượt quá giới hạn xuất dữ liệu cá nhân (tối đa 5 lần/giờ). "
+                    f"Vui lòng thử lại sau {retry_after} giây."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        if app_store.get_user_by_id(user.user_id) is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ người dùng.")
+        limiter.record_failure("user", subject_hash)
+        record_audit_event(
+            app_store,
+            actor_user_id=user.user_id,
+            actor_role=user.role.value,
+            action="PDPL_DATA_EXPORT",
+            resource_type="user",
+            resource_id=str(user.user_id),
+            outcome="SUCCESS",
+            client_ip=extract_client_ip(request),
+        )
+        payload = collect_pdpl_export_for_app_state(
+            request.app.state,
+            user_id=user.user_id,
+            app_store=app_store,
+        )
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": EXPORT_CONTENT_DISPOSITION,
+                "Cache-Control": "no-store",
+            },
+        )
+
     @router.patch("/me", response_model=UserProfileResponse)
     def patch_me(
         request: Request,
@@ -338,6 +476,7 @@ def create_auth_router(
                     last_seen_at=s.last_seen_at,
                     expires_at=s.expires_at,
                     is_current=s.is_current,
+                    device_label=s.device_label,
                 )
                 for s in sessions
             ]
@@ -387,6 +526,7 @@ def create_auth_router(
             )
         except AuthError as exc:
             raise _raise_auth_http(exc) from None
+        invoke_user_erased_callbacks(request.app.state, user.user_id)
         response.delete_cookie(
             key=SESSION_COOKIE_NAME,
             path="/",
@@ -417,7 +557,24 @@ def mount_identity_workspace_routers(
     lock = threading.Lock()
     api.state._app_store = app_store
     api.state._email_sender = email_sender
-    api.state._rate_limiter = AuthRateLimiter(valkey_url=valkey_url)
+    api.state._rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:fail",
+    )
+    api.state._register_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:register",
+    )
+    api.state._pwreset_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:pwreset",
+    )
+    api.state._export_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        max_attempts=5,
+        window_seconds=3600,
+        key_prefix="finintel:auth:export",
+    )
 
     def _resolve_store() -> AppStoreProtocol | None:
         existing = getattr(api.state, "_app_store", None)
@@ -447,10 +604,24 @@ def mount_identity_workspace_routers(
         ):
             return cached
         sender = getattr(api.state, "_email_sender", None) or ResendEmailAdapter()
+
+        def _on_sessions_revoked(
+            user_id: UUID, session_ids: Sequence[UUID] | None
+        ) -> None:
+            hook = getattr(api.state, "_on_sessions_revoked", None)
+            if callable(hook):
+                hook(user_id, session_ids)
+            for cb in getattr(api.state, "_on_sessions_revoked_callbacks", ()) or ():
+                if callable(cb):
+                    cb(user_id, session_ids)
+
         svc = AuthService(
             store,
             rate_limiter=api.state._rate_limiter,
+            register_rate_limiter=api.state._register_rate_limiter,
+            pwreset_rate_limiter=api.state._pwreset_rate_limiter,
             email_sender=sender,
+            on_sessions_revoked=_on_sessions_revoked,
         )
         api.state._auth_service = svc
         api.state._auth_service_store = store

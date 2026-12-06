@@ -1,10 +1,16 @@
 """FastAPI router for ``/api/v3/workspace/*``, ``/api/v3/audit/my-activity``, and ``/api/v3/ops/audit-logs``."""
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from finintel.auth._store import AppStoreProtocol, AuditLogRecord, WatchlistRecord
+from finintel.auth._store import (
+    AppStoreProtocol,
+    AuditLogRecord,
+    WatchlistRecord,
+    WorkspaceHandoffRecord,
+)
 from finintel.auth.dependencies import (
     AuthenticatedUser,
     UserRole,
@@ -19,7 +25,13 @@ from finintel.workspace.service import WorkspaceError, WorkspaceService
 if TYPE_CHECKING:
     from fastapi import APIRouter
 
-    from finintel.workspace.schemas import AuditLogItemResponse, WatchlistResponseItem
+    from finintel.workspace.schemas import (
+        AuditLogItemResponse,
+        WatchlistResponseItem,
+        WorkspaceHandoffResponse,
+    )
+
+_HANDOFF_MAX_AGE = timedelta(days=7)
 
 
 def _to_watchlist_item(wl: WatchlistRecord) -> "WatchlistResponseItem":
@@ -53,6 +65,20 @@ def _to_audit_item(rec: AuditLogRecord) -> "AuditLogItemResponse":
     )
 
 
+def _to_handoff_response(rec: WorkspaceHandoffRecord) -> "WorkspaceHandoffResponse":
+    from finintel.workspace.schemas import WorkspaceHandoffResponse
+
+    return WorkspaceHandoffResponse(
+        route=rec.route,
+        ticker=rec.ticker,
+        tab=rec.tab,
+        period=rec.period,
+        scope=rec.scope,
+        source_device=rec.source_device,
+        updated_at=rec.updated_at,
+    )
+
+
 def create_workspace_router(
     *,
     get_workspace_service: Callable[[], WorkspaceService | None],
@@ -78,6 +104,8 @@ def create_workspace_router(
         WatchlistResponseItem,
         WatchlistsListResponse,
         WorkspaceDeleteResponse,
+        WorkspaceHandoffResponse,
+        WorkspaceHandoffUpdateRequest,
     )
 
     router = APIRouter(tags=["v3-workspace"])
@@ -461,6 +489,49 @@ def create_workspace_router(
                 status_code=exc.status_code, detail=exc.detail
             ) from None
         return WorkspaceDeleteResponse(status="DELETED", id=str(screen_id))
+
+    @router.get(
+        "/api/v3/workspace/handoff",
+        response_model=WorkspaceHandoffResponse | None,
+    )
+    def get_workspace_handoff(
+        user: AuthenticatedUser = Depends(require_authenticated_user),
+    ) -> WorkspaceHandoffResponse | None:
+        store = _require_store()
+        rec = store.get_handoff_state(user.user_id)
+        if rec is None:
+            return None
+        updated_at = (
+            rec.updated_at
+            if rec.updated_at.tzinfo is not None
+            else rec.updated_at.replace(tzinfo=UTC)
+        )
+        if updated_at < datetime.now(UTC) - _HANDOFF_MAX_AGE:
+            return None
+        return _to_handoff_response(rec)
+
+    @router.put(
+        "/api/v3/workspace/handoff",
+        response_model=WorkspaceHandoffResponse,
+    )
+    def put_workspace_handoff(
+        body: WorkspaceHandoffUpdateRequest,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> WorkspaceHandoffResponse:
+        store = _require_store()
+        saved = store.upsert_handoff_state(
+            WorkspaceHandoffRecord(
+                user_id=user.user_id,
+                route=body.route,
+                ticker=body.ticker,
+                tab=body.tab,
+                period=body.period,
+                scope=body.scope,
+                source_device=body.source_device,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        return _to_handoff_response(saved)
 
     @router.get("/api/v3/audit/my-activity", response_model=AuditLogsPageResponse)
     def get_my_activity(

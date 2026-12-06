@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinIntel Continuity Mobile — Figma UI/UX Handoff Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./handoff.css" />
+</head>
+<body>
+  <header class="ws-header">
+    <div class="ws-brand">
+      <div class="ws-brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 18V6h7"/><path d="M5 12h5.5"/><path d="M17.5 6v12"/></svg>
+      </div>
+      <div class="ws-brand-text">
+        <h1>FinIntel Continuity · Figma Handoff</h1>
+        <p>34 Artboards · W3C Tokens · 18 Components · Motion Lab</p>
+      </div>
+    </div>
+
+    <nav class="ws-nav" aria-label="Chế độ làm việc Handoff">
+      <button type="button" class="ws-nav-btn is-active" data-ws-mode="artboards">Artboards (34)</button>
+      <button type="button" class="ws-nav-btn" data-ws-mode="prototype">Prototype Tương tác</button>
+      <button type="button" class="ws-nav-btn" data-ws-mode="components">Components &amp; Tokens</button>
+      <button type="button" class="ws-nav-btn" data-ws-mode="motion">Motion &amp; Gestures</button>
+      <button type="button" class="ws-nav-btn" data-ws-mode="flows">Flows &amp; Dev Export</button>
+    </nav>
+
+    <div class="ws-actions">
+      <button type="button" class="ws-btn" id="btn-global-theme" title="Chuyển Light / Dark cho toàn bộ màn hình di động">
+        <span id="theme-ico"></span>
+        <span id="theme-lbl">Giao diện Tối</span>
+      </button>
+      <button type="button" class="ws-btn" id="btn-global-redlines" title="Bật lưới Redline, Safe Area & Touch Target 44pt">
+        <span id="redline-ico"></span>
+        <span>Redlines</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="workspace-root" class="ws-main"></main>
+  <div id="global-toast-host"></div>
+
+  <script src="./handoff-data.js"></script>
+  <script src="./screens-renderer.js"></script>
+  <script src="./handoff-app.js"></script>
+</body>
+</html>

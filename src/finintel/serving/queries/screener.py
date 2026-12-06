@@ -140,6 +140,7 @@ class ScreenerQueryMixin(_QueryServiceBase):
             "net_revenue_ttm",
             "borrowing_cost_ttm",
             "roe_total",
+            "roe_total_flag",
             "roe_parent",
             "roa",
             "eps_ttm_estimated",

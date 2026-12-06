@@ -607,5 +607,31 @@ class PostgresOpsQaStore:
             created_at=r[12],
         )
 
+    def erase_for_user(self, user_id: UUID | str) -> None:
+        """Null out actor references matching PostgreSQL ``ON DELETE SET NULL``."""
+        try:
+            target_uid = user_id if isinstance(user_id, UUID) else UUID(str(user_id))
+        except ValueError:
+            return
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE ops_quarantine_tickets SET assigned_to_user_id = NULL WHERE assigned_to_user_id = %(uid)s",
+                    {"uid": target_uid},
+                )
+                cur.execute(
+                    "UPDATE ops_quarantine_tickets SET resolved_by_user_id = NULL WHERE resolved_by_user_id = %(uid)s",
+                    {"uid": target_uid},
+                )
+                cur.execute(
+                    "UPDATE ops_revision_submissions SET submitted_by_user_id = NULL WHERE submitted_by_user_id = %(uid)s",
+                    {"uid": target_uid},
+                )
+                cur.execute(
+                    "UPDATE issuer_lifecycle_events SET recorded_by_user_id = NULL WHERE recorded_by_user_id = %(uid)s",
+                    {"uid": target_uid},
+                )
+            conn.commit()
+
 
 __all__ = ["PostgresOpsQaStore"]

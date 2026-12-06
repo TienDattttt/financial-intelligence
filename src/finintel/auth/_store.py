@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from finintel.auth.dependencies import UserRole
@@ -56,6 +56,10 @@ class SessionRecord:
     last_seen_at: datetime
     expires_at: datetime
     revoked_at: datetime | None
+    device_label: str | None = None
+    max_expires_at: datetime | None = None
+    previous_token_sha256: str | None = None
+    rotated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,21 @@ class SavedScreenRecord:
     updated_at: datetime
 
 
+HandoffSourceDevice = Literal["web", "mobile"]
+
+
+@dataclass(frozen=True)
+class WorkspaceHandoffRecord:
+    user_id: UUID
+    route: str
+    ticker: str | None
+    tab: str | None
+    period: str | None
+    scope: str | None
+    source_device: HandoffSourceDevice
+    updated_at: datetime
+
+
 @dataclass(frozen=True)
 class AuditLogRecord:
     audit_id: int
@@ -142,13 +161,27 @@ class AppStoreProtocol(Protocol):
     ) -> None: ...
     def clear_failed_logins(self, *, user_id: UUID) -> None: ...
     def list_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]: ...
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]: ...
     def upsert_consent(self, record: ConsentDbRecord) -> None: ...
     def create_session(self, session: SessionRecord) -> None: ...
     def get_session_by_token_hash(self, token_sha256: str) -> SessionRecord | None: ...
+    def get_session_by_any_token_hash(
+        self, token_sha256: str
+    ) -> SessionRecord | None: ...
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None: ...
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None: ...
     def list_active_sessions(
         self, user_id: UUID, now: datetime
     ) -> list[SessionRecord]: ...
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]: ...
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
     ) -> bool: ...
@@ -184,6 +217,7 @@ class AppStoreProtocol(Protocol):
     def list_notes(
         self, *, user_id: UUID, ticker: str, limit: int, offset: int
     ) -> list[AnalystNoteRecord]: ...
+    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]: ...
     def count_notes(self, *, user_id: UUID) -> int: ...
     def create_note(
         self,
@@ -213,6 +247,11 @@ class AppStoreProtocol(Protocol):
     ) -> SavedScreenRecord: ...
     def delete_saved_screen(self, *, user_id: UUID, screen_id: UUID) -> bool: ...
 
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None: ...
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord: ...
+
     def append_audit_log(
         self,
         *,
@@ -229,6 +268,7 @@ class AppStoreProtocol(Protocol):
     def list_audit_logs_for_user(
         self, *, user_id: UUID, limit: int, offset: int
     ) -> tuple[list[AuditLogRecord], int]: ...
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]: ...
     def list_audit_logs_ops(
         self,
         *,
@@ -252,6 +292,7 @@ class InMemoryAppStore:
         self._watchlist_items: dict[UUID, list[str]] = {}
         self._notes: dict[UUID, AnalystNoteRecord] = {}
         self._saved_screens: dict[UUID, SavedScreenRecord] = {}
+        self._handoffs: dict[UUID, WorkspaceHandoffRecord] = {}
         self._audit_logs: list[AuditLogRecord] = []
         self._next_audit_id = 1
 
@@ -366,6 +407,12 @@ class InMemoryAppStore:
                 latest[rec.purpose] = rec
             return list(latest.values())
 
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
+        with self._lock:
+            rows = list(self._consents.get(user_id, []))
+            rows.sort(key=lambda c: (c.recorded_at, str(c.consent_id)))
+            return rows
+
     def upsert_consent(self, record: ConsentDbRecord) -> None:
         with self._lock:
             self._consents.setdefault(record.user_id, []).append(record)
@@ -380,6 +427,48 @@ class InMemoryAppStore:
                 if sess.token_sha256 == token_sha256:
                     return sess
             return None
+
+    def get_session_by_any_token_hash(self, token_sha256: str) -> SessionRecord | None:
+        with self._lock:
+            for sess in self._sessions.values():
+                if sess.token_sha256 == token_sha256:
+                    return sess
+            for sess in self._sessions.values():
+                if sess.previous_token_sha256 == token_sha256:
+                    return sess
+            return None
+
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None:
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if (
+                sess is None
+                or sess.revoked_at is not None
+                or sess.token_sha256 != expected_token_sha256
+                or sess.max_expires_at is None
+                or rotated_at >= sess.max_expires_at
+            ):
+                return None
+            updated = SessionRecord(
+                **{
+                    **sess.__dict__,
+                    "previous_token_sha256": sess.token_sha256,
+                    "token_sha256": new_token_sha256,
+                    "rotated_at": rotated_at,
+                    "expires_at": new_expires_at,
+                    "last_seen_at": rotated_at,
+                }
+            )
+            self._sessions[session_id] = updated
+            return updated
 
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None:
         with self._lock:
@@ -398,10 +487,17 @@ class InMemoryAppStore:
                     if s.user_id == user_id
                     and s.revoked_at is None
                     and s.expires_at > now
+                    and (s.max_expires_at is None or s.max_expires_at > now)
                 ],
                 key=lambda s: s.created_at,
                 reverse=True,
             )
+
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]:
+        with self._lock:
+            rows = [s for s in self._sessions.values() if s.user_id == user_id]
+            rows.sort(key=lambda s: s.created_at, reverse=True)
+            return rows
 
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
@@ -478,6 +574,7 @@ class InMemoryAppStore:
                 k for k, v in self._saved_screens.items() if v.user_id == user_id
             ]:
                 self._saved_screens.pop(scid, None)
+            self._handoffs.pop(user_id, None)
             for idx, entry in enumerate(self._audit_logs):
                 if entry.actor_user_id == user_id:
                     self._audit_logs[idx] = AuditLogRecord(
@@ -608,6 +705,12 @@ class InMemoryAppStore:
             rows.sort(key=lambda n: n.updated_at, reverse=True)
             return rows[offset : offset + limit]
 
+    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]:
+        with self._lock:
+            rows = [n for n in self._notes.values() if n.user_id == user_id]
+            rows.sort(key=lambda n: n.updated_at, reverse=True)
+            return rows
+
     def count_notes(self, *, user_id: UUID) -> int:
         with self._lock:
             return sum(1 for n in self._notes.values() if n.user_id == user_id)
@@ -726,6 +829,17 @@ class InMemoryAppStore:
             self._saved_screens.pop(screen_id, None)
             return True
 
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None:
+        with self._lock:
+            return self._handoffs.get(user_id)
+
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord:
+        with self._lock:
+            self._handoffs[record.user_id] = record
+            return record
+
     def append_audit_log(
         self,
         *,
@@ -764,6 +878,10 @@ class InMemoryAppStore:
             rows = [r for r in reversed(self._audit_logs) if r.actor_user_id == user_id]
             return rows[offset : offset + limit], len(rows)
 
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]:
+        with self._lock:
+            return [r for r in reversed(self._audit_logs) if r.actor_user_id == user_id]
+
     def list_audit_logs_ops(
         self,
         *,
@@ -787,10 +905,12 @@ __all__ = [
     "AuditLogRecord",
     "ConsentDbRecord",
     "DuplicateResourceError",
+    "HandoffSourceDevice",
     "InMemoryAppStore",
     "ResetTokenRecord",
     "SavedScreenRecord",
     "SessionRecord",
     "UserRecord",
     "WatchlistRecord",
+    "WorkspaceHandoffRecord",
 ]

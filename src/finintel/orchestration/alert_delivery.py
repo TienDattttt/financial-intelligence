@@ -108,6 +108,10 @@ def snapshot_alert_delivery_job() -> None:
 def snapshot_alert_delivery_sensor(
     context: dg.SensorEvaluationContext,
 ) -> dg.RunRequest | dg.SkipReason:
+    if os.getenv("FININTEL_ALERT_DISPATCHER_MODE", "").strip().lower() == "vps":
+        return dg.SkipReason(
+            "Snapshot alert delivery is handled by standalone VPS alert-dispatcher."
+        )
     if os.getenv("FININTEL_ALERT_DELIVERY_ENABLED", "").strip().lower() not in {
         "1",
         "true",

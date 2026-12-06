@@ -1,7 +1,7 @@
 """FastAPI router for ``/api/v3/alerts/*`` endpoints and lazy mounting (V3-18)."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
@@ -11,6 +11,7 @@ from finintel.alerts._store import (
     AlertSubscriptionRecord,
     AlertSubscriptionUpsert,
     InMemoryAlertStore,
+    PushDeviceRecord,
     UserNotificationRecord,
     default_subscription_for_user,
 )
@@ -19,6 +20,7 @@ from finintel.alerts.dispatcher import (
     send_signed_webhook,
     validate_webhook_url,
 )
+from finintel.auth._mobile_sessions import sanitize_device_label
 from finintel.auth._store import AppStoreProtocol, InMemoryAppStore
 from finintel.auth.dependencies import (
     AuthenticatedUser,
@@ -32,7 +34,11 @@ from finintel.workspace.audit import record_audit_event
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
 
-    from finintel.alerts.schemas import AlertNotificationItem, AlertSubscriptionResponse
+    from finintel.alerts.schemas import (
+        AlertNotificationItem,
+        AlertSubscriptionResponse,
+        PushDeviceItem,
+    )
 
 
 def _to_notif_item(rec: UserNotificationRecord) -> "AlertNotificationItem":
@@ -73,6 +79,21 @@ def _to_sub_response(
         is_active=sub.is_active,
         has_alert_consent=has_alert_consent,
         updated_at=sub.updated_at,
+        push_enabled=sub.push_enabled,
+    )
+
+
+def _to_push_device_item(rec: PushDeviceRecord) -> "PushDeviceItem":
+    from finintel.alerts.schemas import PushDeviceItem
+
+    return PushDeviceItem(
+        device_id=rec.device_id,
+        expo_push_token=rec.expo_push_token,
+        platform=rec.platform,
+        device_label=rec.device_label,
+        is_active=rec.is_active,
+        created_at=rec.created_at,
+        updated_at=rec.updated_at,
     )
 
 
@@ -90,6 +111,10 @@ def create_alerts_router(
         MarkAllReadResponse,
         NotificationReadResponse,
         NotificationsListResponse,
+        PushDeviceDeleteResponse,
+        PushDeviceItem,
+        PushDeviceRegisterRequest,
+        PushDevicesListResponse,
         WebhookTestRequest,
         WebhookTestResponse,
     )
@@ -210,6 +235,7 @@ def create_alerts_router(
                 preserve_existing_secret=(secret is None),
                 merton_dtd_threshold=body.merton_dtd_threshold,
                 is_active=body.is_active,
+                push_enabled=body.push_enabled,
             )
         )
         app_store = get_app_store() if get_app_store is not None else None
@@ -227,10 +253,85 @@ def create_alerts_router(
                     "telegram": updated.telegram_enabled,
                     "email": updated.email_digest_enabled,
                     "webhook": updated.webhook_enabled,
+                    "push": updated.push_enabled,
                 },
             )
         consent_ok = ConsentPurpose.ALERT_NOTIFICATIONS in user.consents
         return _to_sub_response(updated, has_alert_consent=consent_ok)
+
+    @router.post("/devices", response_model=PushDeviceItem)
+    def register_push_device(
+        request: Request,
+        body: PushDeviceRegisterRequest,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> PushDeviceItem:
+        if ConsentPurpose.ALERT_NOTIFICATIONS not in user.consents:
+            raise HTTPException(
+                status_code=403,
+                detail="Bạn cần đồng ý nhận thông báo cảnh báo (Luật 91/2025/QH15) trước khi đăng ký thiết bị.",
+            )
+        store = _require_store()
+        clean_label = sanitize_device_label(body.device_label)
+        device = store.upsert_push_device(
+            user_id=user.user_id,
+            session_id=user.session_id,
+            expo_push_token=body.expo_push_token,
+            platform=body.platform,
+            device_label=clean_label,
+        )
+        app_store = get_app_store() if get_app_store is not None else None
+        if app_store is not None:
+            record_audit_event(
+                app_store,
+                actor_user_id=user.user_id,
+                actor_role=user.role.value,
+                action="ALERT_PUSH_DEVICE_REGISTERED",
+                resource_type="alert_push_device",
+                resource_id=str(device.device_id),
+                client_ip=extract_client_ip(request),
+                metadata={
+                    "platform": device.platform,
+                    "has_device_label": device.device_label is not None,
+                },
+            )
+        return _to_push_device_item(device)
+
+    @router.get("/devices", response_model=PushDevicesListResponse)
+    def list_push_devices(
+        user: AuthenticatedUser = Depends(require_authenticated_user),
+    ) -> PushDevicesListResponse:
+        store = _require_store()
+        devices = store.list_push_devices(user.user_id, active_only=True)
+        return PushDevicesListResponse(
+            devices=[_to_push_device_item(d) for d in devices]
+        )
+
+    @router.delete("/devices/{device_id}", response_model=PushDeviceDeleteResponse)
+    def deactivate_push_device(
+        request: Request,
+        device_id: UUID,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> PushDeviceDeleteResponse:
+        store = _require_store()
+        deactivated = store.deactivate_push_device(
+            user_id=user.user_id, device_id=device_id
+        )
+        if not deactivated:
+            raise HTTPException(
+                status_code=404, detail="Không tìm thấy thiết bị nhận thông báo."
+            )
+        app_store = get_app_store() if get_app_store is not None else None
+        if app_store is not None:
+            record_audit_event(
+                app_store,
+                actor_user_id=user.user_id,
+                actor_role=user.role.value,
+                action="ALERT_PUSH_DEVICE_DEACTIVATED",
+                resource_type="alert_push_device",
+                resource_id=str(device_id),
+                client_ip=extract_client_ip(request),
+            )
+        return PushDeviceDeleteResponse(status="OK", device_id=device_id)
 
     @router.post("/webhooks/test", response_model=WebhookTestResponse)
     def test_webhook(
@@ -327,7 +428,23 @@ def mount_alerts_router(
             api.state._alert_store = pg_alerts
             return pg_alerts
 
+    def _deactivate_push_devices_for_sessions(
+        user_id: UUID, session_ids: Sequence[UUID] | None
+    ) -> None:
+        store = _resolve_alert_store()
+        if store is not None:
+            store.deactivate_push_devices_for_sessions(user_id, session_ids)
+
+    def _erase_alerts_for_user(user_id: UUID) -> None:
+        store = _resolve_alert_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_alert_store = _resolve_alert_store
+    api.state._on_sessions_revoked = _deactivate_push_devices_for_sessions
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_alerts_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_alerts_router(
             get_alert_store=_resolve_alert_store,

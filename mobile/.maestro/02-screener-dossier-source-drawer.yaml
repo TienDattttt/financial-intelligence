@@ -1,0 +1,102 @@
+appId: vn.finintel.mobile
+name: "02 - Screener Filters, Company Dossier S08/S09/S10 & S15 Source Drawer"
+---
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-screener"
+
+- extendedWaitUntil:
+    visible:
+      id: "s06-screener-screen"
+    timeout: 10000
+
+- tapOn:
+    id: "s06-filter-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s07-filter-sheet"
+    timeout: 8000
+
+- tapOn:
+    id: "s07-exchange-HOSE"
+
+- tapOn:
+    id: "s07-apply-btn"
+
+- extendedWaitUntil:
+    notVisible:
+      id: "s07-filter-sheet"
+    timeout: 5000
+
+- tapOn:
+    id: "s06-search-input"
+- inputText: "DGC"
+- hideKeyboard
+
+- extendedWaitUntil:
+    visible:
+      id: "s06-card-DGC-press"
+    timeout: 12000
+
+- tapOn:
+    id: "s06-card-DGC-press"
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-screen"
+    timeout: 12000
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-header"
+    timeout: 12000
+
+- tapOn:
+    id: "s08-tab-statements"
+
+- extendedWaitUntil:
+    visible:
+      id: "s09-stmt-income"
+    timeout: 10000
+
+- tapOn:
+    id: "s09-mode-pct"
+
+- tapOn:
+    id: "s08-tab-ratios"
+
+- extendedWaitUntil:
+    visible:
+      id: "s10-radar-card"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "s08-ratio-row-roe_total"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn:
+    id: "s08-ratio-row-roe_total"
+
+- extendedWaitUntil:
+    visible:
+      id: "s15-source-drawer"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "s15-methodology-btn"
+    direction: DOWN
+    timeout: 10000
+
+- assertVisible:
+    id: "s15-methodology-btn"

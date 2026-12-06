@@ -1,0 +1,641 @@
+name: Mobile CI & Cross-Platform Maestro E2E
+
+on:
+  push:
+    branches: [main, v2/integration, mobile-ui]
+    paths:
+      - "mobile/**"
+      - "scripts/check_constraints.py"
+      - ".github/workflows/mobile-ci-e2e.yml"
+  pull_request:
+    branches: [main, v2/integration]
+    paths:
+      - "mobile/**"
+      - "scripts/check_constraints.py"
+      - ".github/workflows/mobile-ci-e2e.yml"
+  workflow_dispatch:
+    inputs:
+      artifact_retention_days:
+        description: Artifact retention days for uploaded Android/iOS build artifacts
+        required: false
+        default: "7"
+        type: string
+      custom_identifier:
+        description: Optional stable artifact identifier (defaults to pr-<number> or short commit SHA)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mobile-quality-gate:
+    name: Tokens, Typecheck, Lint, Jest, Constraints & 3-Platform Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.9.30"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install locked Python dev dependencies
+        run: uv sync --locked --dev
+
+      - name: Install locked mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Verify design tokens sync
+        run: node mobile/scripts/sync-tokens.mjs --check
+
+      - name: TypeScript strict typecheck
+        run: npm --prefix mobile run typecheck
+
+      - name: ESLint check
+        run: npm --prefix mobile run lint
+
+      - name: Run Jest unit & screen test suites
+        run: npm --prefix mobile test -- --ci --maxWorkers=2
+
+      - name: Check mechanical & compliance constraints
+        run: >-
+          uv run --no-sync python scripts/check_constraints.py --selftest &&
+          uv run --no-sync python scripts/check_constraints.py
+
+      - name: Verify cross-platform Expo bundle export (iOS, Android, Web)
+        run: |
+          set -euo pipefail
+          cd mobile
+          npx expo export --platform ios --platform android --platform web --output-dir .expo-ci-export
+          rm -rf .expo-ci-export
+
+  android-16kb-and-maestro:
+    name: Android Release Build, 16 KB Page-Size Gate & Maestro E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: [mobile-quality-gate]
+    timeout-minutes: 45
+    outputs:
+      artifact_name: ${{ steps.artifact-meta.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload-apk.outputs.artifact-id }}
+      artifact_url: ${{ steps.upload-apk.outputs.artifact-url }}
+    env:
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://10.0.2.2:8010' }}
+      EXPO_PUBLIC_WEB_DOMAIN: ${{ vars.FININTEL_MOBILE_WEB_DOMAIN || 'app.finintel.vn' }}
+      JAVA_OPTS: "-Xmx4096m"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve Android artifact metadata
+        id: artifact-meta
+        env:
+          INPUT_RETENTION_DAYS: ${{ inputs.artifact_retention_days || '7' }}
+          INPUT_CUSTOM_IDENTIFIER: ${{ inputs.custom_identifier || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          RETENTION="${INPUT_RETENTION_DAYS:-7}"
+          if ! [[ "$RETENTION" =~ ^[0-9]+$ ]] || [ "$RETENTION" -lt 1 ] || [ "$RETENTION" -gt 90 ]; then
+            echo "ERROR: artifact_retention_days must be an integer between 1 and 90 (got '$RETENTION')"
+            exit 1
+          fi
+          IDENTIFIER="$INPUT_CUSTOM_IDENTIFIER"
+          if [[ -z "$IDENTIFIER" ]]; then
+            if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "$PR_NUMBER" ]]; then
+              IDENTIFIER="pr-${PR_NUMBER}"
+            else
+              IDENTIFIER="${GITHUB_SHA::7}"
+            fi
+          else
+            IDENTIFIER="$(printf '%s' "$IDENTIFIER" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')"
+            if [[ -z "$IDENTIFIER" ]]; then
+              IDENTIFIER="${GITHUB_SHA::7}"
+            fi
+          fi
+          echo "retention_days=$RETENTION" >> "$GITHUB_OUTPUT"
+          echo "identifier=$IDENTIFIER" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=finintel-android-release-${IDENTIFIER}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install locked mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Prebuild Android native project (API 35)
+        working-directory: mobile
+        run: npx expo prebuild --platform android --non-interactive
+
+      - name: Build Android Release APK for 16 KB ELF alignment verification
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify 16 KB Android page-size alignment (zipalign -c -P 16)
+        id: zipalign
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find mobile/android/app/build/outputs/apk/release -type f -name "*.apk" ! -name "*androidTest*" | sort | head -n 1 || true)
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
+            exit 1
+          fi
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "ERROR: Android SDK build-tools directory not found (ANDROID_HOME / ANDROID_SDK_ROOT unset)"
+            exit 1
+          fi
+          ZIPALIGN=$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n 1 || true)
+          if [ -z "$ZIPALIGN" ] || [ ! -x "$ZIPALIGN" ]; then
+            echo "ERROR: zipalign executable not found under build-tools"
+            exit 1
+          fi
+          echo "Verifying 16 KB alignment with $ZIPALIGN on $APK_PATH"
+          if ! "$ZIPALIGN" -c -P 16 -v 4 "$APK_PATH" 2>&1 | tee alignment.log; then
+            echo "ERROR: 16 KB page-size alignment check failed!"
+            exit 1
+          fi
+          if grep -q "Verification FAILED" alignment.log; then
+            echo "ERROR: 16 KB page-size alignment check failed!"
+            exit 1
+          fi
+
+      - name: Verify 16 KB ELF PT_LOAD segment alignment on 64-bit native libraries
+        run: |
+          set -euo pipefail
+          APK_PATH="${{ steps.zipalign.outputs.apk_path }}"
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Release APK path is missing or invalid: '$APK_PATH'" | tee -a alignment.log
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          READELF=""
+          if [ -n "$SDK_ROOT" ] && [ -d "$SDK_ROOT/ndk" ]; then
+            READELF=$(find "$SDK_ROOT/ndk" -type f -name "llvm-readelf" 2>/dev/null | sort -V | tail -n 1 || true)
+          fi
+          if [ -z "$READELF" ] || [ ! -x "$READELF" ]; then
+            READELF=$(command -v llvm-readelf || command -v readelf || true)
+          fi
+          if [ -z "$READELF" ] || [ ! -x "$READELF" ]; then
+            echo "ERROR: Neither NDK llvm-readelf nor system readelf found!" | tee -a alignment.log
+            exit 1
+          fi
+          echo "=== ELF PT_LOAD 16 KB alignment check ($READELF -l -W) ===" | tee -a alignment.log
+
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          unzip -q -o "$APK_PATH" "lib/arm64-v8a/*.so" "lib/x86_64/*.so" -d "$TMP_DIR" || true
+
+          SO_FILES=()
+          while IFS= read -r -d '' f; do
+            SO_FILES+=("$f")
+          done < <(find "$TMP_DIR" -type f -name "*.so" \( -path "*/lib/arm64-v8a/*" -o -path "*/lib/x86_64/*" \) -print0 | sort -z)
+
+          if [ "${#SO_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No 64-bit native libraries found under lib/arm64-v8a/ or lib/x86_64/ in $APK_PATH" | tee -a alignment.log
+            exit 1
+          fi
+
+          FAILED=0
+          for SO in "${SO_FILES[@]}"; do
+            REL_SO="${SO#"$TMP_DIR/"}"
+            LOAD_LINES=$("$READELF" -l -W "$SO" | awk '$1 == "LOAD" || $1 == "PT_LOAD" { print $NF }')
+            if [ -z "$LOAD_LINES" ]; then
+              echo "FAIL: $REL_SO — no PT_LOAD segments found in readelf output" | tee -a alignment.log
+              FAILED=1
+              continue
+            fi
+
+            SO_OK=1
+            ALIGN_LIST=""
+            while IFS= read -r ALIGN_RAW; do
+              [ -z "$ALIGN_RAW" ] && continue
+              ALIGN_LIST="${ALIGN_LIST:+$ALIGN_LIST,}$ALIGN_RAW"
+              ALIGN_DEC=0
+              if [[ "$ALIGN_RAW" =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+                ALIGN_DEC=$((ALIGN_RAW))
+              elif [[ "$ALIGN_RAW" =~ ^2\*\*([0-9]+)$ ]]; then
+                ALIGN_DEC=$((1 << BASH_REMATCH[1]))
+              elif [[ "$ALIGN_RAW" =~ ^[0-9]+$ ]]; then
+                ALIGN_DEC=$((10#$ALIGN_RAW))
+              else
+                echo "FAIL: $REL_SO — unrecognized PT_LOAD alignment token '$ALIGN_RAW'" | tee -a alignment.log
+                SO_OK=0
+                continue
+              fi
+              if [ "$ALIGN_DEC" -lt 16384 ] || [ $((ALIGN_DEC % 16384)) -ne 0 ] || [ $((ALIGN_DEC & (ALIGN_DEC - 1))) -ne 0 ]; then
+                SO_OK=0
+              fi
+            done <<< "$LOAD_LINES"
+
+            if [ "$SO_OK" -eq 1 ]; then
+              echo "PASS: $REL_SO (PT_LOAD align: $ALIGN_LIST)" | tee -a alignment.log
+            else
+              echo "FAIL: $REL_SO — PT_LOAD segment not aligned to 16 KB (0x4000 / 2**14); observed: $ALIGN_LIST" | tee -a alignment.log
+              FAILED=1
+            fi
+          done
+
+          echo "Checked ${#SO_FILES[@]} 64-bit .so libraries for 16 KB ELF PT_LOAD alignment." | tee -a alignment.log
+          if [ "$FAILED" -ne 0 ]; then
+            echo "ERROR: One or more 64-bit native libraries failed 16 KB ELF PT_LOAD alignment (must be power-of-two >= 0x4000 / 2**14)." | tee -a alignment.log
+            exit 1
+          fi
+
+      - name: Upload Android Release APK artifact
+        id: upload-apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact-meta.outputs.artifact_name }}
+          path: ${{ steps.zipalign.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: ${{ steps.artifact-meta.outputs.retention_days }}
+
+      - name: Log Android Release & 16 KB gate status when live E2E API URL is unset
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL == '' }}
+        run: |
+          set -euo pipefail
+          echo "Android Release build, 16 KB zipalign (-P 16), and 64-bit ELF PT_LOAD alignment PASSED."
+          echo "Skipping Android Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
+          echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
+
+      - name: Run Android Maestro E2E on API 35 Emulator (Bundled Release APK)
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
+          MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
+          MAESTRO_UNIVERSAL_LINK: ${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}
+          MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            curl -Ls "https://get.maestro.mobile.dev" | bash
+            export PATH="$PATH:$HOME/.maestro/bin"
+            RELEASE_APK="${{ steps.zipalign.outputs.apk_path }}"
+            if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+              RELEASE_APK=$(find mobile/android/app/build/outputs/apk/release -type f -name "*.apk" ! -name "*androidTest*" | sort | head -n 1 || true)
+            fi
+            if [ -z "$RELEASE_APK" ]; then
+              echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
+              exit 1
+            fi
+            adb install -r "$RELEASE_APK"
+            if [ -n "${MAESTRO_TEST_EMAIL:-}" ] && [ -n "${MAESTRO_TEST_PASSWORD:-}" ]; then
+              maestro test \
+                -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
+                -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
+                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+                mobile/.maestro/
+            else
+              echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
+              maestro test \
+                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+                mobile/.maestro/02-screener-dossier-source-drawer.yaml \
+                mobile/.maestro/03-stress-test-universal-links-offline.yaml \
+                mobile/.maestro/04-rbac-pdpl-export-delete.yaml
+            fi
+
+      - name: Upload Android failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finintel-android-diagnostics-${{ steps.artifact-meta.outputs.identifier || github.run_id }}
+          path: |
+            alignment.log
+            ~/.maestro/tests/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+  ios-maestro-e2e:
+    name: iOS Simulator Build & Maestro E2E (macos-latest)
+    runs-on: macos-latest
+    needs: [mobile-quality-gate]
+    timeout-minutes: 45
+    outputs:
+      artifact_name: ${{ steps.artifact-meta.outputs.artifact_name }}
+      artifact_id: ${{ steps.upload-ios-app.outputs.artifact-id }}
+      artifact_url: ${{ steps.upload-ios-app.outputs.artifact-url }}
+    env:
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://127.0.0.1:8010' }}
+      EXPO_PUBLIC_WEB_DOMAIN: ${{ vars.FININTEL_MOBILE_WEB_DOMAIN || 'app.finintel.vn' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve iOS artifact metadata
+        id: artifact-meta
+        env:
+          INPUT_RETENTION_DAYS: ${{ inputs.artifact_retention_days || '7' }}
+          INPUT_CUSTOM_IDENTIFIER: ${{ inputs.custom_identifier || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+        run: |
+          set -euo pipefail
+          RETENTION="${INPUT_RETENTION_DAYS:-7}"
+          if ! [[ "$RETENTION" =~ ^[0-9]+$ ]] || [ "$RETENTION" -lt 1 ] || [ "$RETENTION" -gt 90 ]; then
+            echo "ERROR: artifact_retention_days must be an integer between 1 and 90 (got '$RETENTION')"
+            exit 1
+          fi
+          IDENTIFIER="$INPUT_CUSTOM_IDENTIFIER"
+          if [[ -z "$IDENTIFIER" ]]; then
+            if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "$PR_NUMBER" ]]; then
+              IDENTIFIER="pr-${PR_NUMBER}"
+            else
+              IDENTIFIER="${GITHUB_SHA::7}"
+            fi
+          else
+            IDENTIFIER="$(printf '%s' "$IDENTIFIER" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')"
+            if [[ -z "$IDENTIFIER" ]]; then
+              IDENTIFIER="${GITHUB_SHA::7}"
+            fi
+          fi
+          echo "retention_days=$RETENTION" >> "$GITHUB_OUTPUT"
+          echo "identifier=$IDENTIFIER" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=finintel-ios-simulator-release-${IDENTIFIER}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install locked mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Prebuild iOS native project (without CocoaPods install)
+        working-directory: mobile
+        run: npx expo prebuild --platform ios --non-interactive --no-install
+
+      - name: Cache CocoaPods dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-cocoapods-${{ hashFiles('mobile/ios/Podfile', 'mobile/package-lock.json', 'mobile/app.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-cocoapods-
+
+      - name: Install CocoaPods dependencies
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          cd ios && LANG=en_US.UTF-8 pod install
+
+      - name: Build iOS Simulator app
+        id: ios-build
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" | sort | head -n 1 || true)
+          if [[ -z "$WORKSPACE" ]]; then
+            echo "ERROR: No .xcworkspace found in $(pwd)"
+            exit 1
+          fi
+          WORKSPACE_NAME="$(basename "$WORKSPACE" .xcworkspace)"
+          SCHEME=$(xcodebuild -list -json -workspace "$WORKSPACE" 2>/dev/null | python3 -c '
+          import json, sys
+          raw = sys.stdin.read()
+          start = raw.find("{")
+          if start == -1:
+              sys.exit(0)
+          data = json.loads(raw[start:])
+          ws = data.get("workspace") or data.get("project") or {}
+          schemes = [s.strip() for s in ws.get("schemes", []) if isinstance(s, str) and s.strip()]
+          target = sys.argv[1]
+          if target in schemes:
+              print(target)
+          else:
+              preferred = [
+                  s for s in schemes
+                  if not s.startswith("Pods-")
+                  and "Tests" not in s
+                  and "UITests" not in s
+              ]
+              chosen = preferred[0] if preferred else (schemes[0] if schemes else "")
+              if chosen:
+                  print(chosen)
+          ' "$WORKSPACE_NAME")
+          if [[ -z "$SCHEME" ]]; then
+            echo "ERROR: Could not resolve an Xcode scheme from workspace '$WORKSPACE'"
+            exit 1
+          fi
+          echo "Building iOS Simulator workspace='$WORKSPACE' scheme='$SCHEME'"
+          echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package iOS Simulator .app.tar.gz artifact
+        id: package-ios-app
+        env:
+          BUILD_SCHEME: ${{ steps.ios-build.outputs.scheme }}
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="mobile/ios/build/Build/Products/Release-iphonesimulator"
+          if [[ ! -d "$PRODUCTS_DIR" ]]; then
+            echo "ERROR: Expected simulator products directory not found: $PRODUCTS_DIR"
+            exit 1
+          fi
+          APP_PATH=""
+          if [[ -n "${BUILD_SCHEME:-}" ]]; then
+            APP_PATH="$(find "$PRODUCTS_DIR" -maxdepth 2 -type d -name "${BUILD_SCHEME}.app" | sort | head -n 1 || true)"
+          fi
+          if [[ -z "$APP_PATH" ]]; then
+            APP_PATH="$(find "$PRODUCTS_DIR" -maxdepth 2 -type d -name "*.app" \
+              ! -name "*Tests*.app" \
+              ! -name "*UITests*.app" \
+              ! -name "*-Runner.app" \
+              | sort | head -n 1 || true)"
+          fi
+          if [[ -z "$APP_PATH" ]]; then
+            echo "ERROR: No non-test .app bundle found under $PRODUCTS_DIR"
+            ls -la "$PRODUCTS_DIR" || true
+            exit 1
+          fi
+
+          mkdir -p mobile/ios/build/artifacts
+          APP_DIR="$(dirname "$APP_PATH")"
+          APP_NAME="$(basename "$APP_PATH")"
+          TARBALL="mobile/ios/build/artifacts/${APP_NAME%.app}.app.tar.gz"
+          tar -C "$APP_DIR" -czf "$TARBALL" "$APP_NAME"
+          echo "Packaged iOS Simulator app '$APP_PATH' -> '$TARBALL'"
+          echo "app_path=$APP_PATH" >> "$GITHUB_OUTPUT"
+          echo "tarball_path=$TARBALL" >> "$GITHUB_OUTPUT"
+
+      - name: Upload iOS Simulator .app.tar.gz artifact
+        id: upload-ios-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact-meta.outputs.artifact_name }}
+          path: ${{ steps.package-ios-app.outputs.tarball_path }}
+          if-no-files-found: error
+          retention-days: ${{ steps.artifact-meta.outputs.retention_days }}
+
+      - name: Log iOS Release Simulator build status when live E2E API URL is unset
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL == '' }}
+        run: |
+          set -euo pipefail
+          echo "iOS Release Simulator build PASSED."
+          echo "Skipping iOS Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
+          echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
+
+      - name: Boot iOS Simulator & run Maestro E2E
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        env:
+          MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
+          MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
+          MAESTRO_UNIVERSAL_LINK: ${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}
+          MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
+        run: |
+          set -euo pipefail
+          curl -Ls "https://get.maestro.mobile.dev" | bash
+          export PATH="$PATH:$HOME/.maestro/bin"
+          UDID=$(xcrun simctl list devices available "iPhone" -j | python3 -c "import json,sys; devs=[d for r,ds in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in ds if d.get('isAvailable')]; print(devs[-1]['udid'] if devs else '')")
+          if [[ -z "$UDID" ]]; then
+            echo "ERROR: No available iPhone iOS Simulator device found"
+            exit 1
+          fi
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          APP_PATH="${{ steps.package-ios-app.outputs.app_path }}"
+          if [[ -z "$APP_PATH" || ! -d "$APP_PATH" ]]; then
+            echo "ERROR: Packaged iOS Simulator .app bundle not found at '$APP_PATH'"
+            exit 1
+          fi
+          xcrun simctl install "$UDID" "$APP_PATH"
+          if [ -n "${MAESTRO_TEST_EMAIL:-}" ] && [ -n "${MAESTRO_TEST_PASSWORD:-}" ]; then
+            maestro test \
+              -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
+              -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+              mobile/.maestro/
+          else
+            echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
+            maestro test \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+              mobile/.maestro/02-screener-dossier-source-drawer.yaml \
+              mobile/.maestro/03-stress-test-universal-links-offline.yaml \
+              mobile/.maestro/04-rbac-pdpl-export-delete.yaml
+          fi
+
+      - name: Upload iOS failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: finintel-ios-diagnostics-${{ steps.artifact-meta.outputs.identifier || github.run_id }}
+          path: ~/.maestro/tests/**
+          if-no-files-found: ignore
+          retention-days: 3
+
+  build-summary:
+    name: Build & Artifact Summary
+    runs-on: ubuntu-latest
+    needs: [android-16kb-and-maestro, ios-maestro-e2e]
+    if: always()
+    steps:
+      - name: Publish mobile artifact summary
+        env:
+          ANDROID_RESULT: ${{ needs.android-16kb-and-maestro.result }}
+          ANDROID_ARTIFACT_NAME: ${{ needs.android-16kb-and-maestro.outputs.artifact_name }}
+          ANDROID_ARTIFACT_ID: ${{ needs.android-16kb-and-maestro.outputs.artifact_id }}
+          ANDROID_ARTIFACT_URL: ${{ needs.android-16kb-and-maestro.outputs.artifact_url }}
+          IOS_RESULT: ${{ needs.ios-maestro-e2e.result }}
+          IOS_ARTIFACT_NAME: ${{ needs.ios-maestro-e2e.outputs.artifact_name }}
+          IOS_ARTIFACT_ID: ${{ needs.ios-maestro-e2e.outputs.artifact_id }}
+          IOS_ARTIFACT_URL: ${{ needs.ios-maestro-e2e.outputs.artifact_url }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          ANDROID_DISPLAY_NAME="${ANDROID_ARTIFACT_ID:+${ANDROID_ARTIFACT_NAME}}"
+          IOS_DISPLAY_NAME="${IOS_ARTIFACT_ID:+${IOS_ARTIFACT_NAME}}"
+          {
+            echo "## FinIntel Mobile CI Build Artifacts"
+            echo ""
+            echo "| Platform | Job Status | Artifact Name | Artifact ID | Download URL |"
+            echo "| --- | --- | --- | --- | --- |"
+            echo "| Android Release APK (16 KB verified) | \`${ANDROID_RESULT:-unknown}\` | \`${ANDROID_DISPLAY_NAME:-n/a}\` | \`${ANDROID_ARTIFACT_ID:-n/a}\` | ${ANDROID_ARTIFACT_URL:-n/a} |"
+            echo "| iOS Simulator (.app.tar.gz) | \`${IOS_RESULT:-unknown}\` | \`${IOS_DISPLAY_NAME:-n/a}\` | \`${IOS_ARTIFACT_ID:-n/a}\` | ${IOS_ARTIFACT_URL:-n/a} |"
+            echo ""
+            echo "### Download via GitHub CLI (\`gh\`)"
+            echo ""
+            echo '```bash'
+            if [[ -n "${ANDROID_DISPLAY_NAME:-}" ]]; then
+              echo "# Android Release APK"
+              echo "gh run download ${RUN_ID} -n ${ANDROID_DISPLAY_NAME} -D ./artifacts/android"
+            fi
+            if [[ -n "${IOS_DISPLAY_NAME:-}" ]]; then
+              echo "# iOS Simulator (.app.tar.gz)"
+              echo "gh run download ${RUN_ID} -n ${IOS_DISPLAY_NAME} -D ./artifacts/ios"
+            fi
+            if [[ -z "${ANDROID_DISPLAY_NAME:-}" && -z "${IOS_DISPLAY_NAME:-}" ]]; then
+              echo "# No build artifacts were uploaded for run ${RUN_ID}."
+            fi
+            echo '```'
+            echo ""
+            echo "> Note: Artifact URLs require authenticated GitHub access (\`permissions.actions: read\`)."
+          } >> "$GITHUB_STEP_SUMMARY"

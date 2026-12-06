@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class WatchlistCreateRequest(BaseModel):
@@ -121,6 +121,64 @@ class AuditLogsPageResponse(BaseModel):
     items: list[AuditLogItemResponse]
 
 
+def _has_control_char(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+class WorkspaceHandoffUpdateRequest(BaseModel):
+    route: str = Field(..., min_length=1, max_length=160)
+    ticker: str | None = Field(default=None, max_length=16)
+    tab: str | None = Field(default=None, max_length=32)
+    period: str | None = Field(default=None, max_length=32)
+    scope: str | None = Field(default=None, max_length=32)
+    source_device: Literal["web", "mobile"]
+
+    @field_validator("route")
+    @classmethod
+    def _validate_route(cls, value: str) -> str:
+        if not value.startswith("/") or value.startswith("//"):
+            raise ValueError("Route must be an app-relative path starting with '/'.")
+        if "://" in value or "\\" in value:
+            raise ValueError("Route must not contain URL schemes or backslashes.")
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("Route must not contain whitespace or control characters.")
+        return value
+
+    @field_validator("ticker")
+    @classmethod
+    def _normalize_ticker(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _has_control_char(value):
+            raise ValueError("Ticker must not contain control characters.")
+        cleaned = value.strip().upper()
+        if not cleaned:
+            return None
+        if any(ch.isspace() for ch in cleaned):
+            raise ValueError("Ticker must not contain internal whitespace.")
+        return cleaned
+
+    @field_validator("tab", "period", "scope")
+    @classmethod
+    def _normalize_optional_label(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _has_control_char(value):
+            raise ValueError("Field must not contain control characters.")
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class WorkspaceHandoffResponse(BaseModel):
+    route: str
+    ticker: str | None = None
+    tab: str | None = None
+    period: str | None = None
+    scope: str | None = None
+    source_device: Literal["web", "mobile"]
+    updated_at: datetime
+
+
 __all__ = [
     "AnalystNoteCreateRequest",
     "AnalystNoteItem",
@@ -139,4 +197,6 @@ __all__ = [
     "WatchlistResponseItem",
     "WatchlistsListResponse",
     "WorkspaceDeleteResponse",
+    "WorkspaceHandoffResponse",
+    "WorkspaceHandoffUpdateRequest",
 ]

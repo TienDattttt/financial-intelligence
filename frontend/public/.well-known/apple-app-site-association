@@ -1,0 +1,32 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "TEAM_ID_PENDING.vn.finintel.mobile",
+        "appIDs": [
+          "TEAM_ID_PENDING.vn.finintel.mobile"
+        ],
+        "paths": [
+          "/companies/*",
+          "/auth/reset-password*",
+          "/alerts*"
+        ],
+        "components": [
+          {
+            "/": "/companies/*",
+            "comment": "Deep link to company financial risk workspace; replace TEAM_ID_PENDING with Apple Developer Team ID via EAS before Store submission."
+          },
+          {
+            "/": "/auth/reset-password*",
+            "comment": "Deep link to password reset flow in FinIntel Mobile."
+          },
+          {
+            "/": "/alerts*",
+            "comment": "Deep link to alerts inbox and rules; /privacy and /account-deletion remain Web-only."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,71 @@
+appId: vn.finintel.mobile
+name: "01 - Guest Mode to Login & Watchlist Cloud Sync"
+env:
+  MAESTRO_TEST_EMAIL: ${MAESTRO_TEST_EMAIL}
+  MAESTRO_TEST_PASSWORD: ${MAESTRO_TEST_PASSWORD}
+---
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-watchlist"
+
+- extendedWaitUntil:
+    visible:
+      id: "s16-guest-watchlist-panel"
+    timeout: 10000
+
+- tapOn:
+    id: "s16-guest-ticker-input"
+- inputText: "VNM"
+- hideKeyboard
+
+- tapOn:
+    id: "s16-guest-add-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s16-guest-ticker-VNM"
+    timeout: 8000
+
+- tapOn:
+    id: "s16-guest-login-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s02-email-input"
+    timeout: 10000
+
+- tapOn:
+    id: "s02-email-input"
+- inputText: "${MAESTRO_TEST_EMAIL}"
+- tapOn:
+    id: "s02-password-input"
+- inputText: "${MAESTRO_TEST_PASSWORD}"
+- hideKeyboard
+
+- tapOn:
+    id: "s02-submit-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-watchlist"
+
+- extendedWaitUntil:
+    visible:
+      id: "s16-cloud-watchlist-panel"
+    timeout: 15000
+
+- extendedWaitUntil:
+    visible:
+      id: "s16-cloud-ticker-VNM"
+    timeout: 15000

@@ -312,7 +312,15 @@ def mount_api_gateway_router(
     )
     api.state._api_gateway_limiter = limiter
 
+    def _erase_api_gateway_for_user(user_id: UUID) -> None:
+        store = _resolve_gateway_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_api_gateway_store = _resolve_gateway_store
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_api_gateway_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_b2b_management_router(
             get_store=_resolve_gateway_store,

@@ -66,11 +66,17 @@ class PrivateCreditStoreProtocol(Protocol):
 
     def list_dossiers(self, *, user_id: UUID) -> list[PrivateCreditDossierRecord]: ...
 
+    def list_all_dossiers(
+        self, *, user_id: UUID
+    ) -> list[PrivateCreditDossierRecord]: ...
+
     def save_score_result(
         self, *, dossier_id: UUID, user_id: UUID, score_json: dict[str, object]
     ) -> PrivateCreditDossierRecord | None: ...
 
     def delete_dossier(self, *, dossier_id: UUID, user_id: UUID) -> bool: ...
+
+    def erase_for_user(self, user_id: UUID) -> None: ...
 
     def purge_expired_dossiers(self, *, now: datetime | None = None) -> int: ...
 
@@ -139,6 +145,9 @@ class InMemoryPrivateCreditStore:
         items.sort(key=lambda r: r.created_at, reverse=True)
         return items
 
+    def list_all_dossiers(self, *, user_id: UUID) -> list[PrivateCreditDossierRecord]:
+        return self.list_dossiers(user_id=user_id)
+
     def save_score_result(
         self, *, dossier_id: UUID, user_id: UUID, score_json: dict[str, object]
     ) -> PrivateCreditDossierRecord | None:
@@ -176,6 +185,13 @@ class InMemoryPrivateCreditStore:
                 return False
             del self._dossiers[dossier_id]
             return True
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._lock:
+            for did in [
+                k for k, v in self._dossiers.items() if v.user_id == user_id
+            ]:
+                del self._dossiers[did]
 
     def purge_expired_dossiers(self, *, now: datetime | None = None) -> int:
         cutoff = now or datetime.now(UTC)
@@ -396,6 +412,24 @@ class PostgresPrivateCreditStore:
                 rows = cur.fetchall()
         return [self._row_to_record(r, ()) for r in rows]
 
+    def list_all_dossiers(self, *, user_id: UUID) -> list[PrivateCreditDossierRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT dossier_id, user_id, company_name, tax_code, icb_code_level2,
+                           statement_scope, taxonomy_version, unit_multiplier, source_filename,
+                           source_sha256, qg1_status, qg1_report_json, periods_json,
+                           latest_score_json, retention_expires_at, created_at, updated_at
+                    FROM private_credit_dossiers
+                    WHERE user_id = %(user_id)s
+                    ORDER BY created_at DESC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_record(r, ()) for r in rows]
+
     def save_score_result(
         self, *, dossier_id: UUID, user_id: UUID, score_json: dict[str, object]
     ) -> PrivateCreditDossierRecord | None:
@@ -429,6 +463,19 @@ class PostgresPrivateCreditStore:
                 deleted = bool(cur.rowcount and cur.rowcount > 0)
             conn.commit()
         return deleted
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM private_credit_facts WHERE user_id = %(user_id)s",
+                    {"user_id": user_id},
+                )
+                cur.execute(
+                    "DELETE FROM private_credit_dossiers WHERE user_id = %(user_id)s",
+                    {"user_id": user_id},
+                )
+            conn.commit()
 
     def purge_expired_dossiers(self, *, now: datetime | None = None) -> int:
         cutoff = now or datetime.now(UTC)

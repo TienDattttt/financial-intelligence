@@ -100,6 +100,7 @@ SCREENER_SCHEMA = pl.Schema(
         "period_end_date": pl.Date,
         "taxonomy_version": pl.String,
         "roe_total": pl.Float64,
+        "roe_total_flag": pl.String,
         "roe_parent": pl.Float64,
         "roa": pl.Float64,
         "eps_ttm_estimated": pl.Float64,

@@ -1,0 +1,82 @@
+appId: vn.finintel.mobile
+name: "03 - Macro Stress-Test, Pin Scenario A, Universal Links & Offline Banner"
+---
+- evalScript: "${output.universalLink = (typeof MAESTRO_UNIVERSAL_LINK !== 'undefined' && MAESTRO_UNIVERSAL_LINK) ? MAESTRO_UNIVERSAL_LINK : 'finintel://companies/HPG'}"
+- evalScript: "${output.universalTicker = (typeof MAESTRO_UNIVERSAL_TICKER !== 'undefined' && MAESTRO_UNIVERSAL_TICKER) ? MAESTRO_UNIVERSAL_TICKER : 'HPG'}"
+
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "s05-goto-stress-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s20-stress-test-screen"
+    timeout: 12000
+
+- tapOn:
+    id: "s20-preset-rate-fx"
+
+- tapOn:
+    id: "s20-shock-revenue-dec"
+
+- scrollUntilVisible:
+    element:
+      id: "s20-stress-summary"
+    direction: DOWN
+    timeout: 12000
+
+- assertVisible:
+    id: "s20-stress-summary"
+
+- scrollUntilVisible:
+    element:
+      id: "s20-pin-scenario-a-btn"
+    direction: UP
+    timeout: 10000
+
+- tapOn:
+    id: "s20-pin-scenario-a-btn"
+
+- tapOn:
+    id: "s20-preset-mild"
+
+- scrollUntilVisible:
+    element:
+      id: "s20-scenario-diff-card"
+    direction: DOWN
+    timeout: 12000
+
+- assertVisible:
+    id: "s20-scenario-diff-card"
+
+- openLink: "${output.universalLink}"
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-screen"
+    timeout: 15000
+
+- assertVisible:
+    text: "${output.universalTicker}"
+
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - setAirplaneMode: true
+      - extendedWaitUntil:
+          visible:
+            id: "root-offline-stale-banner"
+          timeout: 10000
+      - setAirplaneMode: false
+      - extendedWaitUntil:
+          notVisible:
+            id: "root-offline-stale-banner"
+          timeout: 10000

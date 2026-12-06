@@ -26,6 +26,12 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class MobileLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=1, max_length=128)
+    device_label: str | None = Field(default=None, max_length=128)
+
+
 class PasswordResetRequestBody(BaseModel):
     email: str = Field(..., min_length=3, max_length=254)
 
@@ -81,6 +87,22 @@ class SessionSummaryItem(BaseModel):
     last_seen_at: datetime
     expires_at: datetime
     is_current: bool
+    device_label: str | None = None
+
+
+class MobileLoginResponse(BaseModel):
+    session_token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_at: datetime
+    max_expires_at: datetime
+    device_label: str | None = None
+    user: UserProfileResponse
+
+
+class MobileRefreshResponse(BaseModel):
+    session_token: str
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_at: datetime
 
 
 class SessionsListResponse(BaseModel):
@@ -107,6 +129,9 @@ __all__ = [
     "DataDeletionReceiptResponse",
     "DeleteAccountRequest",
     "LoginRequest",
+    "MobileLoginRequest",
+    "MobileLoginResponse",
+    "MobileRefreshResponse",
     "PasswordChangeBody",
     "PasswordResetConfirmBody",
     "PasswordResetRequestBody",

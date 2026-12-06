@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from finintel.alerts._expo_push import (
+    EXPO_PUSH_ENDPOINT,
+    EXPO_PUSH_MAX_BATCH_SIZE,
+    ExpoPushAdapter,
+    ExpoPushTicket,
+    dispatch_expo_push_for_subscriber,
+    sanitize_push_text,
+)
 from finintel.alerts._pg_store import PostgresAlertStore
 from finintel.alerts._store import (
     AlertChannel,
@@ -12,6 +20,8 @@ from finintel.alerts._store import (
     DeliveryStatus,
     EmailFrequency,
     InMemoryAlertStore,
+    PushDeviceRecord,
+    PushPlatform,
     UserNotificationRecord,
 )
 from finintel.alerts.detector import (
@@ -35,6 +45,8 @@ from finintel.alerts.dispatcher import (
 
 __all__ = [
     "DEFAULT_MERTON_DTD_THRESHOLD",
+    "EXPO_PUSH_ENDPOINT",
+    "EXPO_PUSH_MAX_BATCH_SIZE",
     "AlertChannel",
     "AlertDispatcher",
     "AlertEvent",
@@ -47,13 +59,19 @@ __all__ = [
     "DeliveryStatus",
     "DispatchSummary",
     "EmailFrequency",
+    "ExpoPushAdapter",
+    "ExpoPushTicket",
     "InMemoryAlertStore",
     "PostgresAlertStore",
+    "PushDeviceRecord",
+    "PushPlatform",
     "UserNotificationRecord",
     "WebhookDeliveryResult",
     "WebhookSSRFError",
     "compute_alert_dedup_key",
     "detect_snapshot_alerts",
+    "dispatch_expo_push_for_subscriber",
+    "sanitize_push_text",
     "send_signed_webhook",
     "sign_webhook_payload",
     "validate_webhook_url",

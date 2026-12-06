@@ -463,7 +463,15 @@ def mount_private_credit_router(
             api.state._private_credit_store = pg_store
             return pg_store
 
+    def _erase_private_credit_for_user(user_id: UUID) -> None:
+        store = _resolve_private_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_private_credit_store = _resolve_private_store
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_private_credit_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_private_credit_router(
             get_store=_resolve_private_store,

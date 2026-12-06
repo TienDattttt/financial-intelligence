@@ -13,9 +13,11 @@ from finintel.auth._store import (
     AuditLogRecord,
     ConsentDbRecord,
     DuplicateResourceError,
+    HandoffSourceDevice,
     ResetTokenRecord,
     SessionRecord,
     UserRecord,
+    WorkspaceHandoffRecord,
 )
 from finintel.auth.dependencies import UserRole
 from finintel.auth.passwords import sha256_hex
@@ -83,6 +85,25 @@ class PostgresAppStore(PostgresWorkspaceMixin):
             ip_hash=str(row[8]),
             metadata_json=dict(row[9]) if isinstance(row[9], dict) else {},
             created_at=row[10],
+        )
+
+    @staticmethod
+    def _row_to_handoff(row: tuple[Any, ...]) -> WorkspaceHandoffRecord:
+        raw_device = str(row[6])
+        if raw_device not in ("web", "mobile"):
+            raise ValueError(
+                f"Unexpected workspace handoff source_device: {raw_device!r}"
+            )
+        source_device: HandoffSourceDevice = "web" if raw_device == "web" else "mobile"
+        return WorkspaceHandoffRecord(
+            user_id=UUID(str(row[0])),
+            route=str(row[1]),
+            ticker=str(row[2]) if row[2] is not None else None,
+            tab=str(row[3]) if row[3] is not None else None,
+            period=str(row[4]) if row[4] is not None else None,
+            scope=str(row[5]) if row[5] is not None else None,
+            source_device=source_device,
+            updated_at=row[7],
         )
 
     def create_user(
@@ -251,6 +272,19 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
             conn.commit()
 
+    @staticmethod
+    def _row_to_consent(r: tuple[Any, ...]) -> ConsentDbRecord:
+        return ConsentDbRecord(
+            consent_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])),
+            purpose=ConsentPurpose(str(r[2])),
+            policy_version=str(r[3]),
+            granted=bool(r[4]),
+            source_channel=str(r[5]),
+            recorded_at=r[6],
+            withdrawn_at=r[7],
+        )
+
     def list_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -266,19 +300,23 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                     {"user_id": user_id},
                 )
                 rows = cur.fetchall()
-        return [
-            ConsentDbRecord(
-                consent_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])),
-                purpose=ConsentPurpose(str(r[2])),
-                policy_version=str(r[3]),
-                granted=bool(r[4]),
-                source_channel=str(r[5]),
-                recorded_at=r[6],
-                withdrawn_at=r[7],
-            )
-            for r in rows
-        ]
+        return [self._row_to_consent(r) for r in rows]
+
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT consent_id, user_id, purpose, policy_version, granted,
+                           source_channel, recorded_at, withdrawn_at
+                    FROM user_consents
+                    WHERE user_id = %(user_id)s
+                    ORDER BY recorded_at ASC, consent_id ASC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_consent(r) for r in rows]
 
     def upsert_consent(self, record: ConsentDbRecord) -> None:
         with self._connect() as conn:
@@ -307,6 +345,24 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
             conn.commit()
 
+    @staticmethod
+    def _row_to_session(r: tuple[Any, ...]) -> SessionRecord:
+        return SessionRecord(
+            session_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])),
+            token_sha256=str(r[2]),
+            user_agent_hash=str(r[3]) if r[3] is not None else None,
+            ip_hash=str(r[4]) if r[4] is not None else None,
+            created_at=r[5],
+            last_seen_at=r[6],
+            expires_at=r[7],
+            revoked_at=r[8],
+            device_label=str(r[9]) if r[9] is not None else None,
+            max_expires_at=r[10],
+            previous_token_sha256=str(r[11]) if r[11] is not None else None,
+            rotated_at=r[12],
+        )
+
     def create_session(self, session: SessionRecord) -> None:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -314,11 +370,13 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                     """
                     INSERT INTO user_sessions (
                         session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                        created_at, last_seen_at, expires_at, revoked_at
+                        created_at, last_seen_at, expires_at, revoked_at,
+                        device_label, max_expires_at, previous_token_sha256, rotated_at
                     )
                     VALUES (
                         %(session_id)s, %(user_id)s, %(token_sha256)s, %(user_agent_hash)s,
-                        %(ip_hash)s, %(created_at)s, %(last_seen_at)s, %(expires_at)s, %(revoked_at)s
+                        %(ip_hash)s, %(created_at)s, %(last_seen_at)s, %(expires_at)s, %(revoked_at)s,
+                        %(device_label)s, %(max_expires_at)s, %(previous_token_sha256)s, %(rotated_at)s
                     )
                     """,
                     {
@@ -331,6 +389,10 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                         "last_seen_at": session.last_seen_at,
                         "expires_at": session.expires_at,
                         "revoked_at": session.revoked_at,
+                        "device_label": session.device_label,
+                        "max_expires_at": session.max_expires_at,
+                        "previous_token_sha256": session.previous_token_sha256,
+                        "rotated_at": session.rotated_at,
                     },
                 )
             conn.commit()
@@ -341,26 +403,74 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 cur.execute(
                     """
                     SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                           created_at, last_seen_at, expires_at, revoked_at
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
                     FROM user_sessions
                     WHERE token_sha256 = %(token_sha256)s
                     """,
                     {"token_sha256": token_sha256},
                 )
                 r = cur.fetchone()
-        if r is None:
-            return None
-        return SessionRecord(
-            session_id=UUID(str(r[0])),
-            user_id=UUID(str(r[1])),
-            token_sha256=str(r[2]),
-            user_agent_hash=str(r[3]) if r[3] is not None else None,
-            ip_hash=str(r[4]) if r[4] is not None else None,
-            created_at=r[5],
-            last_seen_at=r[6],
-            expires_at=r[7],
-            revoked_at=r[8],
-        )
+        return self._row_to_session(r) if r is not None else None
+
+    def get_session_by_any_token_hash(self, token_sha256: str) -> SessionRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
+                    FROM user_sessions
+                    WHERE token_sha256 = %(token_sha256)s
+                       OR previous_token_sha256 = %(token_sha256)s
+                    ORDER BY (token_sha256 = %(token_sha256)s) DESC
+                    LIMIT 1
+                    """,
+                    {"token_sha256": token_sha256},
+                )
+                r = cur.fetchone()
+        return self._row_to_session(r) if r is not None else None
+
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE user_sessions
+                    SET previous_token_sha256 = token_sha256,
+                        token_sha256 = %(new_token_sha256)s,
+                        rotated_at = %(rotated_at)s,
+                        expires_at = %(new_expires_at)s,
+                        last_seen_at = %(rotated_at)s
+                    WHERE session_id = %(session_id)s
+                      AND token_sha256 = %(expected_token_sha256)s
+                      AND revoked_at IS NULL
+                      AND max_expires_at IS NOT NULL
+                      AND max_expires_at > %(rotated_at)s
+                    RETURNING session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                              created_at, last_seen_at, expires_at, revoked_at,
+                              device_label, max_expires_at, previous_token_sha256, rotated_at
+                    """,
+                    {
+                        "session_id": session_id,
+                        "expected_token_sha256": expected_token_sha256,
+                        "new_token_sha256": new_token_sha256,
+                        "rotated_at": rotated_at,
+                        "new_expires_at": new_expires_at,
+                    },
+                )
+                r = cur.fetchone()
+            conn.commit()
+        return self._row_to_session(r) if r is not None else None
 
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None:
         with self._connect() as conn:
@@ -377,30 +487,36 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 cur.execute(
                     """
                     SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                           created_at, last_seen_at, expires_at, revoked_at
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
                     FROM user_sessions
                     WHERE user_id = %(user_id)s
                       AND revoked_at IS NULL
                       AND expires_at > %(now)s
+                      AND (max_expires_at IS NULL OR max_expires_at > %(now)s)
                     ORDER BY created_at DESC
                     """,
                     {"user_id": user_id, "now": now},
                 )
                 rows = cur.fetchall()
-        return [
-            SessionRecord(
-                session_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])),
-                token_sha256=str(r[2]),
-                user_agent_hash=str(r[3]) if r[3] is not None else None,
-                ip_hash=str(r[4]) if r[4] is not None else None,
-                created_at=r[5],
-                last_seen_at=r[6],
-                expires_at=r[7],
-                revoked_at=r[8],
-            )
-            for r in rows
-        ]
+        return [self._row_to_session(r) for r in rows]
+
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
+                    FROM user_sessions
+                    WHERE user_id = %(user_id)s
+                    ORDER BY created_at DESC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_session(r) for r in rows]
 
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
@@ -609,6 +725,22 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 rows = cur.fetchall()
         return [self._row_to_audit(r) for r in rows], total
 
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT audit_id, actor_user_id, actor_subject_hash, actor_role, action,
+                           resource_type, resource_id, outcome, ip_hash, metadata_json, created_at
+                    FROM user_audit_logs
+                    WHERE actor_user_id = %(user_id)s
+                    ORDER BY created_at DESC, audit_id DESC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_audit(r) for r in rows]
+
     def list_audit_logs_ops(
         self,
         *,
@@ -647,6 +779,60 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
                 rows = cur.fetchall()
         return [self._row_to_audit(r) for r in rows], total
+
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    FROM workspace_handoff_state
+                    WHERE user_id = %(user_id)s
+                    """,
+                    {"user_id": user_id},
+                )
+                row = cur.fetchone()
+        return self._row_to_handoff(row) if row is not None else None
+
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO workspace_handoff_state (
+                        user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    )
+                    VALUES (
+                        %(user_id)s, %(route)s, %(ticker)s, %(tab)s, %(period)s,
+                        %(scope)s, %(source_device)s, %(updated_at)s
+                    )
+                    ON CONFLICT (user_id) DO UPDATE
+                    SET route = EXCLUDED.route,
+                        ticker = EXCLUDED.ticker,
+                        tab = EXCLUDED.tab,
+                        period = EXCLUDED.period,
+                        scope = EXCLUDED.scope,
+                        source_device = EXCLUDED.source_device,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    """,
+                    {
+                        "user_id": record.user_id,
+                        "route": record.route,
+                        "ticker": record.ticker,
+                        "tab": record.tab,
+                        "period": record.period,
+                        "scope": record.scope,
+                        "source_device": record.source_device,
+                        "updated_at": record.updated_at,
+                    },
+                )
+                row = cur.fetchone()
+            conn.commit()
+        assert row is not None
+        return self._row_to_handoff(row)
 
 
 __all__ = ["PostgresAppStore", "resolve_app_pg_dsn"]

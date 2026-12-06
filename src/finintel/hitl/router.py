@@ -3,6 +3,7 @@
 import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
+from uuid import UUID
 
 from finintel.auth._store import AppStoreProtocol, InMemoryAppStore
 from finintel.auth.dependencies import (
@@ -141,7 +142,15 @@ def mount_hitl_router(
             api.state._hitl_store = pg_hitl
             return pg_hitl
 
+    def _erase_hitl_for_user(user_id: UUID) -> None:
+        store = _resolve_hitl_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_hitl_store = _resolve_hitl_store
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_hitl_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_hitl_router(
             get_hitl_store=_resolve_hitl_store,

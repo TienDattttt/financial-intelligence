@@ -244,19 +244,36 @@ class PostgresWorkspaceMixin:
                     },
                 )
                 rows = cur.fetchall()
-        return [
-            AnalystNoteRecord(
-                note_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])),
-                ticker=str(r[2]),
-                period_end_date=r[3],
-                title=str(r[4]),
-                content=str(r[5]),
-                created_at=r[6],
-                updated_at=r[7],
-            )
-            for r in rows
-        ]
+        return [self._row_to_note(r) for r in rows]
+
+    @staticmethod
+    def _row_to_note(r: tuple[Any, ...]) -> AnalystNoteRecord:
+        return AnalystNoteRecord(
+            note_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])),
+            ticker=str(r[2]),
+            period_end_date=r[3],
+            title=str(r[4]),
+            content=str(r[5]),
+            created_at=r[6],
+            updated_at=r[7],
+        )
+
+    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT note_id, user_id, ticker, period_end_date, title, content,
+                           created_at, updated_at
+                    FROM analyst_notes
+                    WHERE user_id = %(user_id)s
+                    ORDER BY updated_at DESC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_note(r) for r in rows]
 
     def count_notes(self, *, user_id: UUID) -> int:
         with self._connect() as conn:

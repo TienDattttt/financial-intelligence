@@ -162,7 +162,16 @@ def _is_code_or_test_file(rel_path: str) -> bool:
     if not rel_path.endswith((".py", ".ts", ".tsx", ".js", ".mjs")):
         return False
     return rel_path.startswith(
-        ("src/", "scripts/", "tests/", "frontend/src/", "frontend/tests/")
+        (
+            "src/",
+            "scripts/",
+            "tests/",
+            "frontend/src/",
+            "frontend/tests/",
+            "mobile/app/",
+            "mobile/src/",
+            "mobile/tests/",
+        )
     )
 
 
@@ -172,7 +181,7 @@ def _is_test_file(rel_path: str) -> bool:
         name.startswith("test_") or name.endswith("_test.py")
     ):
         return True
-    if rel_path.startswith("frontend/tests/") and (
+    if rel_path.startswith(("frontend/tests/", "mobile/tests/")) and (
         ".test." in name or ".spec." in name
     ):
         return True
@@ -184,7 +193,15 @@ def _is_sized_source_file(rel_path: str) -> bool:
         return False
     if not rel_path.endswith((".py", ".ts", ".tsx")):
         return False
-    return rel_path.startswith(("src/", "scripts/", "frontend/src/"))
+    return rel_path.startswith(
+        (
+            "src/",
+            "scripts/",
+            "frontend/src/",
+            "mobile/app/",
+            "mobile/src/",
+        )
+    )
 
 
 def _count_lines_text(content: str) -> int:
@@ -463,7 +480,10 @@ def check_constraints_tamper(
     findings: list[Finding] = []
     if "CONSTRAINTS.md" not in changed_paths:
         return findings
-    touches_prod = any(p.startswith(("src/", "frontend/src/")) for p in changed_paths)
+    touches_prod = any(
+        p.startswith(("src/", "frontend/src/", "mobile/app/", "mobile/src/"))
+        for p in changed_paths
+    )
     if not touches_prod:
         return findings
 
@@ -506,8 +526,17 @@ def check_constraints_tamper(
     return findings
 
 
+_COMPLIANCE_SCAN_TARGETS: tuple[tuple[Path, tuple[str, ...]], ...] = (
+    (Path("frontend/src"), ("*.ts", "*.tsx")),
+    (Path("mobile/app"), ("*.ts", "*.tsx")),
+    (Path("mobile/src"), ("*.ts", "*.tsx")),
+    (Path("mobile/tests"), ("*.ts", "*.tsx")),
+    (Path("src/finintel/alerts"), ("*.py",)),
+)
+
+
 def check_frontend_compliance_text(rel_path: str, content: str) -> list[Finding]:
-    """Check one frontend/src file against NĐ 88/2014 & Securities Law 56/2024 wording bans."""
+    """Check one frontend, mobile, or alerts file against NĐ 88/2014 & Law 56/2024 wording bans."""
     findings: list[Finding] = []
     for line_no, line in enumerate(content.splitlines(), start=1):
         match = _FORBIDDEN_COMPLIANCE_WORDING_RE.search(line)
@@ -523,18 +552,27 @@ def check_frontend_compliance_text(rel_path: str, content: str) -> list[Finding]
 
 
 def check_frontend_compliance(repo_root: Path) -> list[Finding]:
-    """Scan all frontend/src/**/*.{ts,tsx} files for prohibited credit-rating/advisory phrases."""
+    """Scan frontend, mobile, and alerts files for prohibited credit-rating/advisory phrases."""
     findings: list[Finding] = []
-    frontend_src = repo_root / "frontend" / "src"
-    if not frontend_src.exists():
-        return findings
-    for src_file in sorted([*frontend_src.rglob("*.ts"), *frontend_src.rglob("*.tsx")]):
-        rel_path = src_file.relative_to(repo_root).as_posix()
-        try:
-            content = src_file.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
+    for rel_dir, patterns in _COMPLIANCE_SCAN_TARGETS:
+        target_dir = repo_root / rel_dir
+        if not target_dir.exists():
             continue
-        findings.extend(check_frontend_compliance_text(rel_path, content))
+        files = sorted(
+            {
+                src_file
+                for pattern in patterns
+                for src_file in target_dir.rglob(pattern)
+                if src_file.is_file()
+            }
+        )
+        for src_file in files:
+            rel_path = src_file.relative_to(repo_root).as_posix()
+            try:
+                content = src_file.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            findings.extend(check_frontend_compliance_text(rel_path, content))
     return findings
 
 
@@ -652,6 +690,26 @@ def _run_selftest() -> int:
     viol_skip = check_diff_floor([("tests/unit/test_demo.py", skip_line)], [], [])
     assert any(f.rule == "test-skip-added" for f in viol_skip), "Must catch test skip"
 
+    ts_sup_line = "// @" + "ts-ignore"
+    viol_mobile_sup = check_diff_floor(
+        [("mobile/app/companies/[ticker]/index.tsx", ts_sup_line)], [], []
+    )
+    assert any(f.rule == "silenced-checker" for f in viol_mobile_sup), (
+        "Must catch mobile suppression"
+    )
+
+    mobile_skip_line = "it" + ".skip('temp', () => {})"
+    viol_mobile_skip = check_diff_floor(
+        [("mobile/tests/sample.test.ts", mobile_skip_line)], [], []
+    )
+    assert any(f.rule == "test-skip-added" for f in viol_mobile_skip), (
+        "Must catch mobile test skip"
+    )
+
+    assert _is_sized_source_file("mobile/app/(tabs)/index.tsx")
+    assert _is_sized_source_file("mobile/src/screens/demo.tsx")
+    assert not _is_sized_source_file("mobile/src/api.generated.ts")
+
     viol_del = check_diff_floor([], [], ["tests/unit/test_demo.py"])
     assert any(f.rule == "test-file-deleted" for f in viol_del), (
         "Must catch deleted test file"
@@ -663,18 +721,21 @@ def _run_selftest() -> int:
     )
     assert clean_fe == [], "Clean compliance wording must pass"
 
-    for bad_phrase in (
-        "Xếp hạng tín nhiệm nội bộ",
-        "Bậc tín nhiệm R4",
-        "Khuyến nghị mua/bán cổ phiếu",
+    bad_phrases = (
+        "Xếp hạng " + "tín " + "nhiệm nội bộ",
+        "Bậc " + "tín " + "nhiệm R4",
+        "Khuyến " + "nghị " + "mua/bán cổ phiếu",
+    )
+    for target_path in (
+        "frontend/src/lib/domain-labels.ts",
+        "mobile/src/screens/demo.tsx",
+        "src/finintel/alerts/_expo_push.py",
     ):
-        viol_fe = check_frontend_compliance_text(
-            "frontend/src/lib/domain-labels.ts",
-            bad_phrase,
-        )
-        assert any(f.rule == "forbidden-compliance-wording" for f in viol_fe), (
-            f"Must catch forbidden compliance wording: {bad_phrase}"
-        )
+        for bad_phrase in bad_phrases:
+            viol_fe = check_frontend_compliance_text(target_path, bad_phrase)
+            assert any(f.rule == "forbidden-compliance-wording" for f in viol_fe), (
+                f"Must catch forbidden compliance wording in {target_path}"
+            )
 
     print(
         "check_constraints --selftest: PASS (all violation & control assertions verified)"
