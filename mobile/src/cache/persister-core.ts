@@ -5,6 +5,7 @@ import type {
   Persister,
 } from "@tanstack/react-query-persist-client";
 
+import { subscribeObservedSnapshotId } from "@/api/client";
 import { isPublicPersistableQueryKey } from "./public-cache-policy";
 
 export const PUBLIC_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -28,6 +29,12 @@ export interface PublicCachePersister extends Persister {
   readonly buster: string;
   readonly dehydrateOptions: DehydrateOptions;
   readonly persistOptions: Omit<PersistQueryClientOptions, "queryClient">;
+  readonly getLastRestoredSnapshotId: () => string | null;
+  readonly reconcileObservedSnapshot: (
+    queryClient: QueryClient,
+    observedSnapshotId: string | null | undefined,
+  ) => Promise<boolean>;
+  readonly attachSnapshotRollover: (queryClient: QueryClient) => () => void;
 }
 
 function sanitizePersistedClient(
@@ -55,6 +62,7 @@ export function buildPublicCachePersister(
 ): PublicCachePersister {
   const maxAge = options?.maxAge ?? PUBLIC_CACHE_MAX_AGE_MS;
   const storageKey = options?.key ?? PUBLIC_CACHE_STORAGE_KEY;
+  let lastRestoredSnapshotId: string | null = null;
 
   const resolveBuster = (): string => {
     const raw = getBuster();
@@ -68,11 +76,16 @@ export function buildPublicCachePersister(
   };
 
   const persistClient = async (persistedClient: PersistedClient): Promise<void> => {
-    const effectiveBuster = persistedClient.buster || resolveBuster();
+    const liveBuster = resolveBuster();
+    const effectiveBuster =
+      liveBuster || lastRestoredSnapshotId || persistedClient.buster || "";
     const sanitized = sanitizePersistedClient(persistedClient, effectiveBuster);
     if (sanitized.clientState.queries.length === 0) {
       await adapter.removeItem(storageKey);
       return;
+    }
+    if (effectiveBuster) {
+      lastRestoredSnapshotId = effectiveBuster;
     }
     await adapter.setItem(
       storageKey,
@@ -85,6 +98,7 @@ export function buildPublicCachePersister(
   const restoreClient = async (): Promise<PersistedClient | undefined> => {
     const raw = await adapter.getItem(storageKey);
     if (!raw) {
+      lastRestoredSnapshotId = null;
       return undefined;
     }
 
@@ -92,13 +106,16 @@ export function buildPublicCachePersister(
     try {
       parsed = JSON.parse(raw) as PersistedClient;
     } catch {
+      lastRestoredSnapshotId = null;
       await adapter.removeItem(storageKey);
       return undefined;
     }
 
     const currentBuster = resolveBuster();
-    const storedBuster = typeof parsed.buster === "string" ? parsed.buster : "";
+    const storedBuster = typeof parsed.buster === "string" ? parsed.buster.trim() : "";
+
     if (currentBuster && storedBuster !== currentBuster) {
+      lastRestoredSnapshotId = null;
       await adapter.removeItem(storageKey);
       return undefined;
     }
@@ -107,12 +124,18 @@ export function buildPublicCachePersister(
       typeof parsed.timestamp !== "number" ||
       Date.now() - parsed.timestamp > maxAge
     ) {
+      lastRestoredSnapshotId = null;
       await adapter.removeItem(storageKey);
       return undefined;
     }
 
-    const sanitized = sanitizePersistedClient(parsed, storedBuster);
+    // Track stored snapshot ID for rollover reconciliation while aligning returned
+    // buster with currentBuster ("") on cold-start/offline boots so TanStack hydrates.
+    lastRestoredSnapshotId = storedBuster || null;
+    const alignedBuster = currentBuster || "";
+    const sanitized = sanitizePersistedClient(parsed, alignedBuster);
     if (sanitized.clientState.queries.length === 0) {
+      lastRestoredSnapshotId = null;
       await adapter.removeItem(storageKey);
       return undefined;
     }
@@ -121,7 +144,35 @@ export function buildPublicCachePersister(
   };
 
   const removeClient = async (): Promise<void> => {
+    lastRestoredSnapshotId = null;
     await adapter.removeItem(storageKey);
+  };
+
+  const reconcileObservedSnapshot = async (
+    queryClient: QueryClient,
+    observedSnapshotId: string | null | undefined,
+  ): Promise<boolean> => {
+    const nextSnapshotId =
+      typeof observedSnapshotId === "string" ? observedSnapshotId.trim() : "";
+    if (!nextSnapshotId) {
+      return false;
+    }
+    if (lastRestoredSnapshotId && lastRestoredSnapshotId !== nextSnapshotId) {
+      lastRestoredSnapshotId = nextSnapshotId;
+      await adapter.removeItem(storageKey);
+      await queryClient.invalidateQueries({
+        predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
+      });
+      return true;
+    }
+    lastRestoredSnapshotId = nextSnapshotId;
+    return false;
+  };
+
+  const attachSnapshotRollover = (queryClient: QueryClient): (() => void) => {
+    return subscribeObservedSnapshotId((observedSnapshotId) => {
+      void reconcileObservedSnapshot(queryClient, observedSnapshotId);
+    }, 0);
   };
 
   const persister: Persister = {
@@ -148,6 +199,9 @@ export function buildPublicCachePersister(
         dehydrateOptions,
       };
     },
+    getLastRestoredSnapshotId: () => lastRestoredSnapshotId,
+    reconcileObservedSnapshot,
+    attachSnapshotRollover,
   };
 }
 

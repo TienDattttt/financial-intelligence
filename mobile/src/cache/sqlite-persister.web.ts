@@ -37,9 +37,12 @@ const webStorageAdapter: PublicCacheStorageAdapter = {
     const storage = getSafeWebStorage();
     if (storage) {
       try {
-        return storage.getItem(key);
+        const stored = storage.getItem(key);
+        if (stored !== null) {
+          return stored;
+        }
       } catch {
-        return memoryFallbackStore.get(key) ?? null;
+        // Fall through to in-memory fallback.
       }
     }
     return memoryFallbackStore.get(key) ?? null;
@@ -58,7 +61,12 @@ const webStorageAdapter: PublicCacheStorageAdapter = {
       try {
         storage.setItem(key, payload);
       } catch {
-        // Ignore quota errors on web; in-memory fallback remains populated.
+        // Evict stale localStorage value before falling back to in-memory cache.
+        try {
+          storage.removeItem(key);
+        } catch {
+          // Ignore restricted web storage errors.
+        }
       }
     }
   },

@@ -61,10 +61,17 @@ interface SnapshotSubscriberRecord {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+interface RefreshOutcome {
+  token: string | null;
+  authRejected: boolean;
+  transientError: boolean;
+}
+
 const snapshotSubscribers = new Set<SnapshotSubscriberRecord>();
 let pinnedSnapshotId: string | null = null;
 let authHandlers: ApiAuthHandlers = {};
-let inFlightRefresh: Promise<string | null> | null = null;
+let inFlightRefresh: Promise<RefreshOutcome> | null = null;
+let refreshEpoch = 0;
 
 export function configureApiAuthHandlers(handlers: ApiAuthHandlers): void {
   authHandlers = { ...handlers };
@@ -111,6 +118,7 @@ export function resetApiClientForTests(): void {
   pinnedSnapshotId = null;
   authHandlers = {};
   inFlightRefresh = null;
+  refreshEpoch = 0;
 }
 
 function normalizeRoutePath(path: string): string {
@@ -166,9 +174,9 @@ function observeResponseSnapshotHeader(res: Response): string | null {
 async function defaultMobileRefreshRequest(
   currentToken: string | null,
   explicitBaseUrl?: string,
-): Promise<string | null> {
+): Promise<RefreshOutcome> {
   if (!currentToken) {
-    return null;
+    return { token: null, authRejected: true, transientError: false };
   }
   try {
     const res = await fetch(buildRequestUrl("/api/v3/auth/mobile/refresh", explicitBaseUrl), {
@@ -180,47 +188,79 @@ async function defaultMobileRefreshRequest(
         Authorization: `Bearer ${currentToken}`,
       },
     });
+    if (res.status === 401 || res.status === 403) {
+      return { token: null, authRejected: true, transientError: false };
+    }
     if (!res.ok) {
-      return null;
+      return { token: null, authRejected: false, transientError: true };
     }
     const payload = (await res.json()) as { session_token?: unknown };
     if (typeof payload.session_token === "string" && payload.session_token.trim()) {
-      return payload.session_token.trim();
+      return {
+        token: payload.session_token.trim(),
+        authRejected: false,
+        transientError: false,
+      };
     }
-    return null;
+    return { token: null, authRejected: true, transientError: false };
   } catch {
-    return null;
+    return { token: null, authRejected: false, transientError: true };
   }
 }
 
-export function refreshAccessTokenSingleFlight(
+function runSingleFlightRefreshOutcome(
   failedToken?: string | null,
   explicitBaseUrl?: string,
-): Promise<string | null> {
+  epochAtRequestStart?: number,
+): Promise<RefreshOutcome> {
   if (inFlightRefresh) {
     return inFlightRefresh;
   }
 
-  const flight: Promise<string | null> = (async (): Promise<string | null> => {
+  const flight: Promise<RefreshOutcome> = (async (): Promise<RefreshOutcome> => {
     const latestToken = (await authHandlers.getAccessToken?.()) ?? null;
-    if (failedToken && latestToken && latestToken !== failedToken) {
-      return latestToken;
+    if (
+      epochAtRequestStart !== undefined &&
+      refreshEpoch > epochAtRequestStart &&
+      latestToken
+    ) {
+      return { token: latestToken, authRejected: false, transientError: false };
     }
 
-    try {
-      const nextToken = authHandlers.refreshAccessToken
-        ? await authHandlers.refreshAccessToken()
-        : await defaultMobileRefreshRequest(latestToken ?? failedToken ?? null, explicitBaseUrl);
-
-      if (typeof nextToken === "string" && nextToken.trim()) {
-        return nextToken.trim();
+    if (authHandlers.refreshAccessToken) {
+      try {
+        const nextToken = await authHandlers.refreshAccessToken();
+        if (typeof nextToken === "string" && nextToken.trim()) {
+          refreshEpoch += 1;
+          return {
+            token: nextToken.trim(),
+            authRejected: false,
+            transientError: false,
+          };
+        }
+        await authHandlers.onAuthFailure?.();
+        return { token: null, authRejected: true, transientError: false };
+      } catch (err) {
+        const isConfirmedAuthError =
+          err instanceof ApiError && (err.status === 401 || err.status === 403);
+        if (isConfirmedAuthError) {
+          await authHandlers.onAuthFailure?.();
+          return { token: null, authRejected: true, transientError: false };
+        }
+        return { token: null, authRejected: false, transientError: true };
       }
-      await authHandlers.onAuthFailure?.();
-      return null;
-    } catch {
-      await authHandlers.onAuthFailure?.();
-      return null;
     }
+
+    const outcome = await defaultMobileRefreshRequest(
+      failedToken ?? latestToken ?? null,
+      explicitBaseUrl,
+    );
+    if (outcome.token) {
+      refreshEpoch += 1;
+    } else if (outcome.authRejected) {
+      await authHandlers.onAuthFailure?.();
+    }
+    return outcome;
   })().finally(() => {
     if (inFlightRefresh === flight) {
       inFlightRefresh = null;
@@ -229,6 +269,14 @@ export function refreshAccessTokenSingleFlight(
 
   inFlightRefresh = flight;
   return flight;
+}
+
+export async function refreshAccessTokenSingleFlight(
+  failedToken?: string | null,
+  explicitBaseUrl?: string,
+): Promise<string | null> {
+  const outcome = await runSingleFlightRefreshOutcome(failedToken, explicitBaseUrl);
+  return outcome.token;
 }
 
 async function parseErrorDetail(res: Response): Promise<string> {
@@ -261,6 +309,9 @@ async function executeRequest<T>(
     Boolean(opts?.skipAuthRefresh) || AUTH_NO_REFRESH_PATHS.has(routePath);
 
   let token = state.overrideToken ?? (await authHandlers.getAccessToken?.()) ?? null;
+  const epochAtRequestStart = refreshEpoch;
+  let preRefreshAttempted = false;
+
   if (
     !state.overrideToken &&
     !state.hasRetriedAuth &&
@@ -270,10 +321,18 @@ async function executeRequest<T>(
   ) {
     const shouldPreRefresh = await authHandlers.shouldRefreshBeforeRequest();
     if (shouldPreRefresh) {
-      const refreshed = await refreshAccessTokenSingleFlight(token, opts?.baseUrl);
-      if (refreshed) {
-        token = refreshed;
+      preRefreshAttempted = true;
+      const outcome = await runSingleFlightRefreshOutcome(
+        token,
+        opts?.baseUrl,
+        epochAtRequestStart,
+      );
+      if (outcome.token) {
+        token = outcome.token;
+      } else if (outcome.authRejected) {
+        throw new ApiError(401, sanitizeClientError("", 401));
       }
+      // On transient network/5xx errors during <48h pre-refresh, proceed with unexpired token.
     }
   }
 
@@ -287,9 +346,17 @@ async function executeRequest<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  if (token && !headers.has("Authorization")) {
+  if (state.overrideToken) {
+    headers.set("Authorization", `Bearer ${state.overrideToken}`);
+  } else if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
+
+  const sentAuthHeader = headers.get("Authorization")?.trim() ?? "";
+  const hadAuthToken = /^Bearer\s+\S+/i.test(sentAuthHeader);
+  const usedToken =
+    state.overrideToken ??
+    (hadAuthToken ? sentAuthHeader.replace(/^Bearer\s+/i, "").trim() : null);
 
   const shouldPinSnapshot =
     !opts?.skipSnapshotPin &&
@@ -334,12 +401,22 @@ async function executeRequest<T>(
     });
   }
 
-  // Single-flight 401 refresh + replay.
-  if (res.status === 401 && !state.hasRetriedAuth && !skipRefresh) {
-    const refreshedToken = await refreshAccessTokenSingleFlight(token, opts?.baseUrl);
-    if (refreshedToken) {
+  // Single-flight 401 refresh + replay (only when an auth token was actually sent).
+  if (
+    res.status === 401 &&
+    hadAuthToken &&
+    !state.hasRetriedAuth &&
+    !preRefreshAttempted &&
+    !skipRefresh
+  ) {
+    const outcome = await runSingleFlightRefreshOutcome(
+      usedToken,
+      opts?.baseUrl,
+      epochAtRequestStart,
+    );
+    if (outcome.token) {
       return executeRequest<T>(path, init, opts, {
-        overrideToken: refreshedToken,
+        overrideToken: outcome.token,
         hasRetriedAuth: true,
         hasRetriedSnapshotPin: state.hasRetriedSnapshotPin,
       });

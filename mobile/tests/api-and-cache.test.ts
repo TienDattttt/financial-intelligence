@@ -2,6 +2,7 @@ import React from "react";
 import { Text, View } from "react-native";
 import { act, render, waitFor } from "@testing-library/react-native";
 import NetInfo from "@react-native-community/netinfo";
+import { openDatabaseAsync } from "expo-sqlite";
 import { QueryClient, onlineManager } from "@tanstack/react-query";
 import {
   persistQueryClientRestore,
@@ -29,6 +30,7 @@ import {
   clearPersistedCacheStorage,
   createPublicSqlitePersister,
   purgeAllClientCaches,
+  resetSqlitePersisterForTests,
 } from "@/cache/sqlite-persister";
 import {
   clearPersistedCacheStorage as clearWebPersistedCacheStorage,
@@ -400,11 +402,113 @@ describe("HTTP Client, Snapshot Pinning & Single-Flight Refresh", () => {
       expect((settled[0].reason as ApiError).status).toBe(401);
     }
   });
+
+  it("aborts immediately on < 48h pre-refresh auth rejection (1 refresh, 1 onAuthFailure) and preserves session on transient error", async () => {
+    const fetchMock = jest.fn(async () => makeJsonResponse(200, { ok: true }));
+    global.fetch = fetchMock as typeof fetch;
+
+    const onAuthFailure = jest.fn();
+    let refreshAttempts = 0;
+
+    // 1. Confirmed auth rejection during <48h pre-refresh
+    configureApiAuthHandlers({
+      getAccessToken: () => "expiring-soon-token",
+      shouldRefreshBeforeRequest: () => true,
+      refreshAccessToken: async () => {
+        refreshAttempts += 1;
+        return null;
+      },
+      onAuthFailure,
+    });
+
+    await expect(apiRequest("/api/v3/workspace/items")).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(refreshAttempts).toBe(1);
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 2. Transient network error during <48h pre-refresh must NOT call onAuthFailure and proceeds with unexpired token
+    onAuthFailure.mockClear();
+    refreshAttempts = 0;
+    configureApiAuthHandlers({
+      getAccessToken: () => "still-valid-token",
+      shouldRefreshBeforeRequest: () => true,
+      refreshAccessToken: async () => {
+        refreshAttempts += 1;
+        throw new TypeError("Network request failed");
+      },
+      onAuthFailure,
+    });
+
+    const okRes = await apiRequest<{ ok: boolean }>("/api/v1/snapshot/overview");
+    expect(okRes).toEqual({ ok: true });
+    expect(refreshAttempts).toBe(1);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sentAuth = new Headers(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].headers,
+    ).get("Authorization");
+    expect(sentAuth).toBe("Bearer still-valid-token");
+  });
+
+  it("overwrites explicit init.headers Authorization on 401 replay and skips refresh/onAuthFailure on Guest 401", async () => {
+    const seenAuthHeaders: Array<string | null> = [];
+    let refreshCount = 0;
+    const onAuthFailure = jest.fn();
+
+    global.fetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("Authorization");
+      seenAuthHeaders.push(auth);
+      if (auth === "Bearer refreshed-token") {
+        return makeJsonResponse(200, { replayed: true });
+      }
+      return makeJsonResponse(401, { detail: "Unauthorized" });
+    }) as typeof fetch;
+
+    configureApiAuthHandlers({
+      getAccessToken: () => "stale-from-store",
+      refreshAccessToken: async () => {
+        refreshCount += 1;
+        return "refreshed-token";
+      },
+      onAuthFailure,
+    });
+
+    const replayed = await apiRequest<{ replayed: boolean }>("/api/v3/workspace/me", {
+      headers: { Authorization: "Bearer explicit-stale-header" },
+    });
+    expect(replayed).toEqual({ replayed: true });
+    expect(refreshCount).toBe(1);
+    expect(seenAuthHeaders).toEqual([
+      "Bearer explicit-stale-header",
+      "Bearer refreshed-token",
+    ]);
+
+    // Guest 401 (no Authorization header) must NOT invoke refreshAccessToken or onAuthFailure
+    refreshCount = 0;
+    configureApiAuthHandlers({
+      getAccessToken: () => null,
+      refreshAccessToken: async () => {
+        refreshCount += 1;
+        return "should-not-run";
+      },
+      onAuthFailure,
+    });
+
+    await expect(apiRequest("/api/v3/workspace/me")).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(refreshCount).toBe(0);
+    expect(onAuthFailure).not.toHaveBeenCalled();
+  });
 });
 
 describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
   beforeEach(async () => {
     mockSqliteStore.clear();
+    resetSqlitePersisterForTests();
     await clearPersistedCacheStorage();
     await clearWebPersistedCacheStorage();
   });
@@ -609,6 +713,185 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
     });
     expect(afterPurge.getQueryData(["screener", "default"])).toBeUndefined();
     afterPurge.clear();
+  });
+
+  it("hydrates offline cold-start when pinnedSnapshotId is null and invalidates cleanly on subsequent snapshot rollover", async () => {
+    let pinnedSnapshot: string | null = "snap-2026-01";
+    const onlinePersister = createPublicSqlitePersister(() => pinnedSnapshot);
+
+    const onlineClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
+    onlineClient.setQueryData(["overview", "latest"], { total_issuers: 712 });
+
+    await persistQueryClientSave({
+      queryClient: onlineClient,
+      ...onlinePersister.persistOptions,
+    });
+    onlineClient.clear();
+
+    // Cold-start offline boot: pinnedSnapshot is null -> persistOptions.buster is ""
+    pinnedSnapshot = null;
+    const coldPersister = createPublicSqlitePersister(() => pinnedSnapshot);
+    expect(coldPersister.persistOptions.buster).toBe("");
+
+    const coldClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
+    await persistQueryClientRestore({
+      queryClient: coldClient,
+      ...coldPersister.persistOptions,
+    });
+
+    // Offline hydration MUST succeed and remember the stored snapshot ID
+    expect(coldClient.getQueryData(["overview", "latest"])).toEqual({ total_issuers: 712 });
+    expect(coldPersister.getLastRestoredSnapshotId()).toBe("snap-2026-01");
+
+    // When online response arrives with a different X-Snapshot-ID, invalidate stale public queries & clear old blob
+    const invalidateSpy = jest.spyOn(coldClient, "invalidateQueries");
+    pinnedSnapshot = "snap-2026-02";
+    const rolled = await coldPersister.reconcileObservedSnapshot(coldClient, "snap-2026-02");
+    expect(rolled).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledTimes(1);
+    expect(coldPersister.getLastRestoredSnapshotId()).toBe("snap-2026-02");
+    expect(mockSqliteStore.size).toBe(0);
+
+    // Subsequent save (even with stale "" mount buster) tags the blob with live "snap-2026-02"
+    coldClient.setQueryData(["overview", "latest"], { total_issuers: 725 });
+    await persistQueryClientSave({
+      queryClient: coldClient,
+      persister: coldPersister,
+      buster: "",
+      dehydrateOptions: coldPersister.dehydrateOptions,
+    });
+    const savedRow = Array.from(mockSqliteStore.values())[0];
+    expect(savedRow?.buster).toBe("snap-2026-02");
+
+    invalidateSpy.mockRestore();
+    coldClient.clear();
+  });
+
+  it("handles real web localStorage read/write/clear and evicts stale localStorage on QuotaExceededError", async () => {
+    const backing = new Map<string, string>();
+    let throwQuotaOnSet = false;
+    const removedKeys: string[] = [];
+
+    const fakeStorage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (throwQuotaOnSet) {
+          throw new Error("QuotaExceededError");
+        }
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        removedKeys.push(k);
+        backing.delete(k);
+      },
+      clear: () => backing.clear(),
+      key: () => null,
+      length: 0,
+    };
+
+    const g = globalThis as unknown as {
+      window?: Record<string, unknown>;
+      document?: Record<string, unknown>;
+    };
+    const prevWindow = g.window;
+    const prevDocument = g.document;
+    const prevWindowLocalStorage =
+      prevWindow && Object.getOwnPropertyDescriptor(prevWindow, "localStorage");
+
+    try {
+      if (g.window) {
+        Object.defineProperty(g.window, "localStorage", {
+          configurable: true,
+          value: fakeStorage,
+        });
+      } else {
+        g.window = { localStorage: fakeStorage };
+      }
+      if (!g.document) {
+        g.document = {};
+      }
+
+      const webPersister = createWebPublicPersister(() => "snap-web-quota");
+      const qc = new QueryClient({
+        defaultOptions: { queries: { gcTime: Infinity } },
+      });
+      qc.setQueryData(["overview", "v1"], { count: 10 });
+
+      await persistQueryClientSave({
+        queryClient: qc,
+        ...webPersister.persistOptions,
+      });
+      expect(backing.size).toBe(1);
+      expect(Array.from(backing.values())[0]).toContain("snap-web-quota");
+
+      // Now trigger QuotaExceededError on write -> must remove stale localStorage key and serve fresh memory value
+      throwQuotaOnSet = true;
+      qc.setQueryData(["overview", "v1"], { count: 99 });
+      await persistQueryClientSave({
+        queryClient: qc,
+        ...webPersister.persistOptions,
+      });
+      expect(removedKeys.length).toBeGreaterThan(0);
+      expect(backing.size).toBe(0);
+
+      const restored = new QueryClient({
+        defaultOptions: { queries: { gcTime: Infinity } },
+      });
+      await persistQueryClientRestore({
+        queryClient: restored,
+        ...webPersister.persistOptions,
+      });
+      expect(restored.getQueryData(["overview", "v1"])).toEqual({ count: 99 });
+
+      await purgeAllWebClientCaches(qc);
+      restored.clear();
+    } finally {
+      if (prevWindow === undefined) {
+        delete g.window;
+      } else if (prevWindowLocalStorage) {
+        Object.defineProperty(prevWindow, "localStorage", prevWindowLocalStorage);
+      }
+      if (prevDocument === undefined) {
+        delete g.document;
+      } else {
+        g.document = prevDocument;
+      }
+    }
+  });
+
+  it("recovers from transient SQLite openDatabaseAsync init failure instead of latching rejected promise", async () => {
+    resetSqlitePersisterForTests();
+    (openDatabaseAsync as jest.Mock).mockRejectedValueOnce(
+      new Error("Transient SQLite lock"),
+    );
+
+    const persister = createPublicSqlitePersister(() => "snap-recover");
+    await expect(persister.restoreClient()).rejects.toThrow("Transient SQLite lock");
+
+    // Next attempt must retry openDatabaseAsync cleanly and succeed
+    const qc = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
+    qc.setQueryData(["overview", "ok"], { recovered: true });
+    await persistQueryClientSave({
+      queryClient: qc,
+      ...persister.persistOptions,
+    });
+
+    const restored = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
+    await persistQueryClientRestore({
+      queryClient: restored,
+      ...persister.persistOptions,
+    });
+    expect(restored.getQueryData(["overview", "ok"])).toEqual({ recovered: true });
+    qc.clear();
+    restored.clear();
   });
 });
 

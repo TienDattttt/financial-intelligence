@@ -31,9 +31,16 @@ async function getDatabase(): Promise<SQLiteDatabase> {
           ");",
       );
       return db;
-    })();
+    })().catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
   }
   return dbPromise;
+}
+
+export function resetSqlitePersisterForTests(): void {
+  dbPromise = null;
 }
 
 const nativeSqliteAdapter: PublicCacheStorageAdapter = {
