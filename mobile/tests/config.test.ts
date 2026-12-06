@@ -1,0 +1,236 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { ConfigContext, ExpoConfig } from "expo/config";
+
+const MOBILE_ROOT = path.resolve(__dirname, "..");
+
+type AppConfigFactory = (ctx: ConfigContext) => ExpoConfig;
+
+function loadAppConfig(envOverrides: Record<string, string | undefined> = {}): ExpoConfig {
+  const configPath = path.join(MOBILE_ROOT, "app.config.ts");
+  expect(fs.existsSync(configPath)).toBe(true);
+
+  const prevValues: Record<string, string | undefined> = {};
+  for (const [key, val] of Object.entries(envOverrides)) {
+    prevValues[key] = process.env[key];
+    if (val === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = val;
+    }
+  }
+
+  try {
+    const loaded: unknown = jest.requireActual(configPath);
+    const maybeModule = loaded as { default?: AppConfigFactory } | AppConfigFactory;
+    const factory =
+      typeof maybeModule === "function" ? maybeModule : maybeModule.default;
+    expect(typeof factory).toBe("function");
+    return (factory as AppConfigFactory)({
+      config: {} as ExpoConfig,
+      projectRoot: MOBILE_ROOT,
+      staticConfigPath: null,
+      packageJsonPath: path.join(MOBILE_ROOT, "package.json"),
+    });
+  } finally {
+    for (const [key, prev] of Object.entries(prevValues)) {
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+  }
+}
+
+describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
+  it("exports dynamic app.config.ts with Store-compliant metadata and runtimeVersion", () => {
+    const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: undefined });
+
+    expect(cfg.name).toBe("FinIntel Continuity");
+    expect(cfg.slug).toBe("finintel-mobile");
+    expect(cfg.scheme).toBe("finintel");
+    expect(cfg.version).toBe("1.0.0");
+    expect(cfg.newArchEnabled).toBe(true);
+    expect(cfg.runtimeVersion).toEqual({ policy: "appVersion" });
+  });
+
+  it("configures iOS bundleIdentifier, encryption exemption, Face ID usage, Privacy Manifests, and associatedDomains", () => {
+    const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: undefined });
+
+    expect(cfg.ios?.bundleIdentifier).toBe("vn.finintel.mobile");
+    expect(cfg.ios?.infoPlist?.ITSAppUsesNonExemptEncryption).toBe(false);
+    expect(typeof cfg.ios?.infoPlist?.NSFaceIDUsageDescription).toBe("string");
+    expect((cfg.ios?.infoPlist?.NSFaceIDUsageDescription as string).trim().length).toBeGreaterThan(10);
+
+    const apiTypes = cfg.ios?.privacyManifests?.NSPrivacyAccessedAPITypes ?? [];
+    expect(apiTypes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryUserDefaults",
+          NSPrivacyAccessedAPITypeReasons: expect.arrayContaining(["CA92.1"]),
+        }),
+        expect.objectContaining({
+          NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryFileTimestamp",
+          NSPrivacyAccessedAPITypeReasons: expect.arrayContaining(["C617.1"]),
+        }),
+        expect.objectContaining({
+          NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategorySystemBootTime",
+          NSPrivacyAccessedAPITypeReasons: expect.arrayContaining(["35F9.1"]),
+        }),
+      ]),
+    );
+
+    expect(cfg.ios?.associatedDomains).toEqual(["applinks:app.finintel.vn"]);
+
+    const customDomainCfg = loadAppConfig({
+      EXPO_PUBLIC_WEB_DOMAIN: "https://staging.finintel.vn/",
+    });
+    expect(customDomainCfg.ios?.associatedDomains).toEqual(["applinks:staging.finintel.vn"]);
+  });
+
+  it("configures Android package, Target API 35+, and strictly scoped App Links (never /*)", () => {
+    const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: "app.finintel.vn" });
+
+    expect(cfg.android?.package).toBe("vn.finintel.mobile");
+
+    const buildPropsPlugin = (cfg.plugins ?? []).find(
+      (entry): entry is [string, { android?: { targetSdkVersion?: number } }] =>
+        Array.isArray(entry) && entry[0] === "expo-build-properties",
+    );
+    expect(buildPropsPlugin).toBeDefined();
+    expect(buildPropsPlugin?.[1].android?.targetSdkVersion).toBeGreaterThanOrEqual(35);
+
+    const filters = cfg.android?.intentFilters ?? [];
+    expect(filters.length).toBeGreaterThan(0);
+
+    const allDataEntries = filters.flatMap((filter) => {
+      const data = filter.data;
+      if (!data) return [];
+      return Array.isArray(data) ? data : [data];
+    });
+
+    const paths = allDataEntries
+      .map((entry) => entry.pathPrefix ?? entry.path ?? entry.pathPattern ?? "")
+      .filter(Boolean);
+
+    expect(paths).toEqual(
+      expect.arrayContaining(["/companies", "/auth/reset-password", "/alerts"]),
+    );
+    for (const entry of allDataEntries) {
+      expect(entry.scheme).toBe("https");
+      expect(entry.host).toBe("app.finintel.vn");
+      const rawPath = entry.pathPrefix ?? entry.path ?? entry.pathPattern ?? "";
+      expect(rawPath).not.toBe("/*");
+      expect(rawPath).not.toBe("/");
+      expect(rawPath).not.toContain("*");
+    }
+  });
+
+  it("defines eas.json with remote appVersionSource and development/preview/production channels", () => {
+    const easPath = path.join(MOBILE_ROOT, "eas.json");
+    expect(fs.existsSync(easPath)).toBe(true);
+
+    const eas = JSON.parse(fs.readFileSync(easPath, "utf8")) as {
+      cli?: { version?: string; appVersionSource?: string };
+      build?: Record<
+        string,
+        {
+          developmentClient?: boolean;
+          distribution?: string;
+          channel?: string;
+          autoIncrement?: boolean;
+        }
+      >;
+    };
+
+    expect(eas.cli?.version).toBe(">= 16.0.1");
+    expect(eas.cli?.appVersionSource).toBe("remote");
+    expect(eas.build?.development).toMatchObject({
+      developmentClient: true,
+      distribution: "internal",
+      channel: "development",
+    });
+    expect(eas.build?.preview).toMatchObject({
+      distribution: "internal",
+      channel: "preview",
+    });
+    expect(eas.build?.production).toMatchObject({
+      autoIncrement: true,
+      channel: "production",
+    });
+  });
+
+  it("defines .easignore and .gitignore excluding secrets, tests, artifacts, and parent workspace", () => {
+    const easIgnorePath = path.join(MOBILE_ROOT, ".easignore");
+    expect(fs.existsSync(easIgnorePath)).toBe(true);
+    const easIgnoreLines = fs
+      .readFileSync(easIgnorePath, "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+
+    for (const requiredPattern of [
+      ".env*",
+      "*.p8",
+      "*.p12",
+      "*.jks",
+      "*.keystore",
+      "coverage/",
+      "tests/",
+      ".expo/",
+      "../**",
+      "node_modules/",
+    ]) {
+      expect(easIgnoreLines).toContain(requiredPattern);
+    }
+
+    const gitIgnorePath = path.join(MOBILE_ROOT, ".gitignore");
+    expect(fs.existsSync(gitIgnorePath)).toBe(true);
+    const gitIgnoreLines = fs
+      .readFileSync(gitIgnorePath, "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+
+    for (const requiredGitPattern of [
+      "node_modules/",
+      ".expo/",
+      "dist/",
+      "web-build/",
+      "coverage/",
+      "*.log",
+      ".env*.local",
+    ]) {
+      expect(gitIgnoreLines).toContain(requiredGitPattern);
+    }
+  });
+
+  it("configures strict TypeScript paths and pinned SDK 53 + Reanimated v3 package dependencies", () => {
+    const tsconfigPath = path.join(MOBILE_ROOT, "tsconfig.json");
+    const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, "utf8")) as {
+      extends?: string;
+      compilerOptions?: {
+        strict?: boolean;
+        paths?: Record<string, string[]>;
+      };
+    };
+
+    expect(tsconfig.extends).toBe("expo/tsconfig.base");
+    expect(tsconfig.compilerOptions?.strict).toBe(true);
+    expect(tsconfig.compilerOptions?.paths?.["@/*"]).toEqual(["./src/*"]);
+
+    const pkgPath = path.join(MOBILE_ROOT, "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      main?: string;
+      dependencies?: Record<string, string>;
+    };
+
+    expect(pkg.main).toBe("expo-router/entry");
+    expect(pkg.dependencies?.expo).toMatch(/^~?53\./);
+    expect(pkg.dependencies?.["react-native"]).toMatch(/^0\.79\./);
+    expect(pkg.dependencies?.["react-native-reanimated"]).toMatch(/^~?3\.17\./);
+    expect(pkg.dependencies?.["@gorhom/bottom-sheet"]).toBe("^5");
+    expect(pkg.dependencies?.["@shopify/flash-list"]).toBe("^2");
+  });
+});

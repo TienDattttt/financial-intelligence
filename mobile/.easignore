@@ -1,0 +1,21 @@
+# Exclude parent workspace, dependencies, local secrets, and test/build artifacts from EAS archives
+../**
+node_modules/
+.expo/
+dist/
+web-build/
+coverage/
+tests/
+*.log
+*.tsbuildinfo
+
+# Secrets & signing material (never upload local keys)
+.env*
+*.p8
+*.p12
+*.jks
+*.keystore
+*.key
+*.pem
+*.mobileprovision
+*service-account*.json
