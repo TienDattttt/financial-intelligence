@@ -558,6 +558,16 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       expect(view.getByTestId("offline-banner")).toBeTruthy();
     });
     expect(NetInfo.fetch).toHaveBeenCalled();
+
+    // Numeric multiple delta (+1,5×) preserves IBM Plex Mono
+    view.unmount();
+    const numericMulTile = await renderWithProvidersAsync(
+      <KpiMetricTile testID="kpi-mul" label="Đòn bẩy" value="2,4×" deltaText="+1,5×" />,
+    );
+    expect(
+      StyleSheet.flatten(numericMulTile.getByTestId("kpi-mul-delta").props.style).fontFamily,
+    ).toBe("IBM Plex Mono");
+    numericMulTile.unmount();
   });
 
   it("renders Buttons, FormField (password toggle, reset token, numeric direct-edit, PDPL checkbox), TopBar, ContextPill, DesktopHandoffBanner, CompanyListCard, Tabs, System States, Toast, ConfirmDialog, Icons, and VN formatters", async () => {

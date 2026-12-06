@@ -70,7 +70,7 @@ export function KpiMetricTile({
           : "";
 
   const deltaColor = resolveDeltaColor();
-  const deltaHasProse = Boolean(deltaText && /[A-Za-zÀ-ỹ]/.test(deltaText));
+  const deltaHasProse = Boolean(deltaText && /\p{L}/u.test(deltaText));
 
   const body = (
     <>

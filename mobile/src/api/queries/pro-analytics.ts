@@ -400,10 +400,14 @@ export function useCompareCompaniesQueries(tickers: readonly string[]) {
 
   const refetchAll = async () => {
     await Promise.all(
-      entries.flatMap((entry) => [
-        entry.profileQuery.refetch(),
-        entry.summaryQuery.refetch(),
-      ]),
+      entries.flatMap((entry) => {
+        const isEligible =
+          Boolean(entry.profileQuery.data) &&
+          !isExcludedCorporateEntity(entry.ticker, entry.profileQuery.data);
+        return isEligible
+          ? [entry.profileQuery.refetch(), entry.summaryQuery.refetch()]
+          : [entry.profileQuery.refetch()];
+      }),
     );
   };
 

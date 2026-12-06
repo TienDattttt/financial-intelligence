@@ -805,19 +805,13 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       ).toBeTruthy();
     });
 
-    // EXCLUDED entity guard (VCB)
+    // EXCLUDED entity guard (VCB) + gated /filings
+    const vcbRequestedUrls: string[] = [];
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      vcbRequestedUrls.push(url);
       if (url.includes("/api/v1/companies/VCB/profile")) {
         return makeJsonResponse(200, SAMPLE_VCB_PROFILE);
-      }
-      if (url.includes("/api/v2/companies/VCB/filings")) {
-        return makeJsonResponse(200, {
-          snapshot_id: "snap-2026-q1",
-          ticker: "VCB",
-          issuer_id: "issuer-vcb",
-          items: [],
-        });
       }
       return makeJsonResponse(404, {});
     }) as typeof fetch;
@@ -827,6 +821,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       expect(vcbScreen.getByTestId("s08-financial-institution-notice")).toBeTruthy();
     });
     expect(vcbScreen.queryByTestId("s14-export-pdf-btn")).toBeNull();
+    expect(vcbRequestedUrls.some((u) => u.includes("/filings"))).toBe(false);
   });
 
   it("handles loading, error+retry, and empty states cleanly across S12, S13, S14 and round-trips base64", async () => {
@@ -922,10 +917,19 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       periodType: "QUARTER",
       periodEndDate: "2026-03-31",
       benchmarks: SAMPLE_DGC_SUMMARY.items,
-      filings: RICH_FILINGS.items,
+      filings: [
+        {
+          ...SAMPLE_DGC_FILINGS.items[0],
+          audit_status: "UNAUDITED",
+          audit_opinion: "NOT_APPLICABLE",
+          revision_reason: "ORIGINAL",
+        },
+      ],
       marketOverlay: negOverlay,
     });
     expect(negHtml.match(/N\/A · VCSH âm/g)?.length).toBe(2);
+    expect(negHtml).not.toContain("Điều chỉnh hồ sơ: ORIGINAL");
+    expect(negHtml).not.toContain("Không áp dụng kiểm toán");
 
     global.fetch = jest.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

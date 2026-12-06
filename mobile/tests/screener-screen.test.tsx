@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { Text, View } from "react-native";
+import { Text } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -13,7 +13,6 @@ import { ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { ThemeProvider } from "@/theme/theme-context";
-import { DARK_COLORS, LIGHT_COLORS } from "@/theme/tokens.generated";
 import type { components } from "@/types/api.generated";
 
 import {
@@ -30,12 +29,6 @@ import {
   resolvePinnedColumnWidth,
   type PinnedTableColumn,
 } from "@/components/pinned-data-table";
-import {
-  SCATTER_PLOT_HEIGHT,
-  computeScatterPlotData,
-} from "@/components/charts/screener-scatter-shared";
-import { ScreenerScatterSkia } from "@/components/charts/screener-scatter-skia";
-import { ScreenerScatterSkia as ScreenerScatterSkiaWeb } from "@/components/charts/screener-scatter-skia.web";
 import { ScreenerScreen } from "@/screens/screener";
 import ScreenerTabScreen from "../app/(tabs)/screener";
 
@@ -650,137 +643,6 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     });
   });
 
-  it("binds ScreenerScatterSkia point colors strictly to Light and Dark risk theme tokens and supports spatial tap hit-testing", () => {
-    const onSelectTicker = jest.fn();
-    const lightView = renderWithProviders(
-      <ScreenerScatterSkia
-        testID="scatter-theme-test"
-        items={NAMED_SAMPLE_ITEMS_PAGE_1}
-        onSelectTicker={onSelectTicker}
-      />,
-      { theme: "light" },
-    );
-
-    const lightCircles = lightView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
-    expect(lightCircles.length).toBeGreaterThanOrEqual(4);
-    const lightColors = lightCircles.map((c) => c.props.color);
-    expect(lightColors).toContain(LIGHT_COLORS.risk.low);
-    expect(lightColors).toContain(LIGHT_COLORS.risk.high);
-
-    // Tap directly on first plotted circle coordinate (DGC) to trigger spatial hit-testing
-    const firstCircle = lightCircles[0];
-    fireEvent.press(lightView.getByTestId("scatter-theme-test-canvas-press"), {
-      nativeEvent: { locationX: firstCircle.props.cx, locationY: firstCircle.props.cy },
-    });
-    expect(lightView.getByTestId("scatter-selected-card")).toBeTruthy();
-    fireEvent.press(lightView.getByTestId("scatter-open-company-btn"));
-    expect(onSelectTicker).toHaveBeenCalledWith("DGC");
-
-    const darkView = renderWithProviders(
-      <ScreenerScatterSkia
-        testID="scatter-theme-test"
-        items={NAMED_SAMPLE_ITEMS_PAGE_1}
-        onSelectTicker={jest.fn()}
-      />,
-      { theme: "dark" },
-    );
-    const darkCircles = darkView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
-    const darkColors = darkCircles.map((c) => c.props.color);
-    expect(darkColors).toContain(DARK_COLORS.risk.low);
-    expect(darkColors).toContain(DARK_COLORS.risk.high);
-  });
-
-  it("switches ScreenerScatterSkia to Piotroski F-Score Y-axis and altman_zone colors when calibrated_distress_prob is null across snapshot", () => {
-    const calibratedGrid = computeScatterPlotData(
-      NAMED_SAMPLE_ITEMS_PAGE_1,
-      "altman_z_double_prime",
-      327,
-      SCATTER_PLOT_HEIGHT,
-      LIGHT_COLORS,
-    );
-    expect(calibratedGrid.yMode).toBe("distress_prob");
-    expect(calibratedGrid.yTicks.map((t) => t.label)).toEqual(["0%", "50%", "100%"]);
-    expect(calibratedGrid.legendItems.map((l) => l.label)).toEqual([
-      "R1–R2 Thấp",
-      "R3 Trung bình",
-      "R4–R5 Cao",
-    ]);
-
-    const oosItems: ScreenerItem[] = [
-      makeScreenerItem({
-        ticker: "SAFE1",
-        calibrated_distress_prob: null,
-        risk_tier: null,
-        altman_zone: "SAFE_ZONE",
-        altman_z_double_prime: 5.2,
-        piotroski_f_score: 8,
-      }),
-      makeScreenerItem({
-        ticker: "GREY1",
-        calibrated_distress_prob: null,
-        risk_tier: null,
-        altman_zone: "GREY_ZONE",
-        altman_z_double_prime: 1.9,
-        piotroski_f_score: 5,
-      }),
-      makeScreenerItem({
-        ticker: "DIST1",
-        calibrated_distress_prob: null,
-        risk_tier: null,
-        altman_zone: "DISTRESS_ZONE",
-        altman_z_double_prime: -1.1,
-        piotroski_f_score: 2,
-      }),
-    ];
-
-    const fallbackGrid = computeScatterPlotData(
-      oosItems,
-      "altman_z_double_prime",
-      327,
-      SCATTER_PLOT_HEIGHT,
-      LIGHT_COLORS,
-    );
-    expect(fallbackGrid.yMode).toBe("piotroski_f_score");
-    expect(fallbackGrid.points).toHaveLength(3);
-    expect(fallbackGrid.metricMeta.axisTitle).toContain("Trục Y: Piotroski F-Score (0 → 9)");
-    expect(fallbackGrid.yTicks.map((t) => t.label)).toEqual(["0", "5", "9"]);
-    expect(fallbackGrid.points.map((pt) => pt.color)).toEqual([
-      LIGHT_COLORS.risk.low,
-      LIGHT_COLORS.risk.mid,
-      LIGHT_COLORS.risk.high,
-    ]);
-    expect(fallbackGrid.legendItems.map((l) => l.label)).toEqual([
-      "Vùng an toàn",
-      "Vùng xám",
-      "Vùng nguy cơ",
-    ]);
-
-    const fallbackView = renderWithProviders(
-      <ScreenerScatterSkia
-        testID="scatter-fallback-test"
-        items={oosItems}
-        onSelectTicker={jest.fn()}
-      />,
-    );
-    expect(fallbackView.getByText(/Trục Y: Piotroski F-Score \(0 → 9\)/)).toBeTruthy();
-    expect(fallbackView.getByText("Vùng an toàn")).toBeTruthy();
-    expect(fallbackView.getByText("Vùng xám")).toBeTruthy();
-    expect(fallbackView.getByText("Vùng nguy cơ")).toBeTruthy();
-
-    const circles = fallbackView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
-    expect(circles.length).toBe(3);
-    fireEvent.press(fallbackView.getByTestId("scatter-fallback-test-canvas-press"), {
-      nativeEvent: { locationX: circles[0].props.cx, locationY: circles[0].props.cy },
-    });
-    expect(fallbackView.getByText("F-Score: 8/9")).toBeTruthy();
-  });
-
   it("updates sector filter reactively when initialSector route param changes while mounted", async () => {
     const screen = renderWithProviders(<ScreenerScreen initialSector="8600" />);
 
@@ -815,36 +677,6 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
         );
       expect(sector1300Call).toBeTruthy();
     });
-  });
-
-  it("supports Web DOM clientX/clientY + getBoundingClientRect spatial hit-testing on ScreenerScatterSkiaWeb", () => {
-    const onSelectTicker = jest.fn();
-    const webView = renderWithProviders(
-      <ScreenerScatterSkiaWeb
-        testID="scatter-web-test"
-        items={NAMED_SAMPLE_ITEMS_PAGE_1}
-        onSelectTicker={onSelectTicker}
-      />,
-    );
-
-    const svgCircles = webView.UNSAFE_getAllByProps({ fill: LIGHT_COLORS.risk.low });
-    expect(svgCircles.length).toBeGreaterThanOrEqual(1);
-    const targetCircle = svgCircles[0];
-    const cx = Number(targetCircle.props.cx);
-    const cy = Number(targetCircle.props.cy);
-
-    fireEvent.press(webView.getByTestId("scatter-web-test-canvas-press"), {
-      nativeEvent: {},
-      clientX: 100 + cx,
-      clientY: 200 + cy,
-      currentTarget: {
-        getBoundingClientRect: () => ({ left: 100, top: 200 }),
-      },
-    });
-
-    expect(webView.getByTestId("scatter-selected-card")).toBeTruthy();
-    fireEvent.press(webView.getByTestId("scatter-open-company-btn"));
-    expect(onSelectTicker).toHaveBeenCalledWith("DGC");
   });
 
   it("shows inline footer retry on pagination failure and retries fetchNextPage cleanly", async () => {

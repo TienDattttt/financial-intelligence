@@ -48,6 +48,7 @@ import {
   SourceMetadataRow,
   SourceStatusPill,
 } from "./source-drawer-parts";
+import { formatAuditStatusSummaryVi } from "./company-dossier-utils";
 
 export interface SourceDrawerProps {
   readonly ticker: string;
@@ -55,27 +56,6 @@ export interface SourceDrawerProps {
   readonly filings?: readonly CompanyFilingItem[];
   readonly onClose: () => void;
   readonly testID?: string;
-}
-
-function formatAuditStatusSummaryVi(
-  auditStatusLabel: string,
-  auditOpinionLabel: string | null,
-  rawAuditOpinion?: string | null,
-): string {
-  if (!auditOpinionLabel) {
-    return auditStatusLabel;
-  }
-  const normalizedOpinion = rawAuditOpinion?.trim().toUpperCase();
-  if (
-    normalizedOpinion === "NOT_APPLICABLE" ||
-    auditOpinionLabel === "Không áp dụng kiểm toán"
-  ) {
-    return auditStatusLabel;
-  }
-  if (auditStatusLabel.includes("(")) {
-    return `${auditStatusLabel} · ${auditOpinionLabel}`;
-  }
-  return `${auditStatusLabel} (${auditOpinionLabel})`;
 }
 
 export function SourceDrawer({

@@ -446,7 +446,7 @@ export function StressTestScreen(): React.ReactElement {
                   },
                 ]}
               >
-                <View style={styles.flexOne}>
+                <View>
                   <Text
                     style={{
                       color: colors.risk.mid,
@@ -466,7 +466,7 @@ export function StressTestScreen(): React.ReactElement {
                       marginTop: 2,
                     }}
                   >
-                    Không có doanh nghiệp nào trong kỳ hiện tại công bố dư nợ ngoại tệ ròng (net_fx_debt_vnd), nên cú sốc tỷ giá khác 0% giữ các chỉ số nợ phụ thuộc ngoại tệ ở mức 0 / N/A.
+                    Không có doanh nghiệp nào trong kỳ hiện tại công bố dư nợ ngoại tệ ròng, nên cú sốc tỷ giá khác 0% giữ các chỉ số nợ phụ thuộc ngoại tệ ở mức 0 / N/A.
                   </Text>
                 </View>
                 <Button
@@ -606,6 +606,5 @@ const styles = StyleSheet.create({
   fxBanner: {
     borderWidth: 1,
     borderCurve: "continuous",
-    gap: 8,
   },
 });

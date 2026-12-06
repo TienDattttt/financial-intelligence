@@ -50,6 +50,8 @@ import {
   formatVndBillionsVi,
 } from "@/utils/format-vn";
 import {
+  extractNonOriginalRevisionReason,
+  formatAuditStatusSummaryVi,
   formatBenchmarkCompanyValueVi,
   formatMarketPbValueVi,
   parseShapExplanation,
@@ -304,9 +306,18 @@ export function buildTearSheetHtml({
     ? `<div class="tt99-banner"><strong>Lưu ý giao thời Thông tư 99/2025/TT-BTC:</strong> Dữ liệu chứa kỳ lập theo chuẩn TT200/2014 và TT99/2025; tỷ số tăng trưởng hoặc so sánh liên kỳ được gắn cờ tách biệt trên hệ thống.</div>`
     : "";
 
-  const revisionNoteHtml = latestFiling?.revision_reason
-    ? `<div class="muted-note">Điều chỉnh hồ sơ: ${safeHtmlText(latestFiling.revision_reason, "")}</div>`
+  const rawRevisionReason = extractNonOriginalRevisionReason(latestFiling?.revision_reason);
+  const cleanRevisionReason = rawRevisionReason
+    ? safeHtmlText(rawRevisionReason, "")
     : "";
+  const revisionNoteHtml = cleanRevisionReason
+    ? `<div class="muted-note">Điều chỉnh hồ sơ: ${cleanRevisionReason}</div>`
+    : "";
+  const auditSummaryText = formatAuditStatusSummaryVi(
+    auditStatusText,
+    auditOpinionText,
+    latestFiling?.audit_opinion,
+  );
 
   return `<!DOCTYPE html>
 <html lang="vi">
@@ -442,7 +453,7 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
     <div class="panel">
       <div class="section-title">5. Cờ đỏ Kế toán &amp; Kiểm định BCTC</div>
       ${redFlagsHtml}
-      <div class="muted-note">Hồ sơ: ${escapeHtml(sanitizeFilingReference(latestFiling?.filing_id, periodLabel))} · ${escapeHtml(auditStatusText)}${auditOpinionText ? ` (${escapeHtml(auditOpinionText)})` : ""} · ${escapeHtml(formatSourceProviderLabelVi(latestFiling?.source_provider))}</div>
+      <div class="muted-note">Hồ sơ: ${escapeHtml(sanitizeFilingReference(latestFiling?.filing_id, periodLabel))} · ${escapeHtml(auditSummaryText)} · ${escapeHtml(formatSourceProviderLabelVi(latestFiling?.source_provider))}</div>
       ${revisionNoteHtml}
     </div>
   </section>

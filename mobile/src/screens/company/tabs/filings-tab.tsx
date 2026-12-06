@@ -19,6 +19,7 @@ import {
   SkeletonShimmer,
 } from "@/components";
 import { STATEMENT_SCOPE_LABELS, type PeriodType } from "@/context/global-context";
+import { extractNonOriginalRevisionReason } from "../company-dossier-utils";
 import { useTheme } from "@/theme/theme-context";
 import {
   TABULAR_NUMS_STYLE,
@@ -248,11 +249,10 @@ export function FilingsTab({
               filing.audit_opinion &&
                 ADVERSE_OPINIONS.has(filing.audit_opinion.trim().toUpperCase()),
             );
-            const rawRevisionReason = filing.revision_reason?.trim() ?? "";
-            const cleanRevisionReason =
-              rawRevisionReason.toUpperCase() === "ORIGINAL"
-                ? ""
-                : sanitizeTextVi(rawRevisionReason, "");
+            const rawRevisionReason = extractNonOriginalRevisionReason(filing.revision_reason);
+            const cleanRevisionReason = rawRevisionReason
+              ? sanitizeTextVi(rawRevisionReason, "")
+              : "";
             const scopeText =
               filing.statement_scope === "CONSOLIDATED" || filing.statement_scope === "SEPARATE"
                 ? STATEMENT_SCOPE_LABELS[filing.statement_scope]

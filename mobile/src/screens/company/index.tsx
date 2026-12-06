@@ -223,7 +223,7 @@ export function CompanyDossierScreen({
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [activeTab]);
+  }, [activeTab, normalizedTicker]);
 
   const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
   const profile = profileQuery.data;
@@ -306,11 +306,15 @@ export function CompanyDossierScreen({
     if (!validTicker) return;
     setIsRefreshing(true);
     try {
-      await Promise.all([profileQuery.refetch(), filingsQuery.refetch()]);
+      await Promise.all(
+        canFetchCorporateData
+          ? [profileQuery.refetch(), filingsQuery.refetch()]
+          : [profileQuery.refetch()],
+      );
     } finally {
       setIsRefreshing(false);
     }
-  }, [filingsQuery, profileQuery, validTicker]);
+  }, [canFetchCorporateData, filingsQuery, profileQuery, validTicker]);
 
   const openModelSource = useCallback(
     (title: string, primaryLabel: string, primaryValue: string, ml: MLScoreItem) => {

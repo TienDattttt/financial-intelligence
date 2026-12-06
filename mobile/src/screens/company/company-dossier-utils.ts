@@ -49,6 +49,37 @@ export function deduplicateRedFlags(
   return unique;
 }
 
+export function formatAuditStatusSummaryVi(
+  auditStatusLabel: string,
+  auditOpinionLabel: string | null,
+  rawAuditOpinion?: string | null,
+): string {
+  if (!auditOpinionLabel) {
+    return auditStatusLabel;
+  }
+  const normalizedOpinion = rawAuditOpinion?.trim().toUpperCase();
+  if (
+    normalizedOpinion === "NOT_APPLICABLE" ||
+    auditOpinionLabel === "Không áp dụng kiểm toán"
+  ) {
+    return auditStatusLabel;
+  }
+  if (auditStatusLabel.includes("(")) {
+    return `${auditStatusLabel} · ${auditOpinionLabel}`;
+  }
+  return `${auditStatusLabel} (${auditOpinionLabel})`;
+}
+
+export function extractNonOriginalRevisionReason(
+  revisionReason: string | null | undefined,
+): string {
+  const raw = revisionReason?.trim() ?? "";
+  if (!raw || raw.toUpperCase() === "ORIGINAL") {
+    return "";
+  }
+  return raw;
+}
+
 export function selectLatestMlScore(
   scores: readonly MLScoreItem[] | undefined,
   periodEndDate: string | null,
@@ -204,9 +235,9 @@ export function selectActiveRedFlags(
   activePeriodEnd: string | null | undefined,
 ): RedFlagItem[] {
   if (!redFlags || redFlags.length === 0) return [];
-  if (!activePeriodEnd) return [...redFlags];
+  if (!activePeriodEnd) return deduplicateRedFlags(redFlags);
   const exact = redFlags.filter((rf) => rf.period_end_date === activePeriodEnd);
-  return exact.length > 0 ? exact : [...redFlags];
+  return deduplicateRedFlags(exact.length > 0 ? exact : redFlags);
 }
 
 export function selectActiveFiling(

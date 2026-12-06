@@ -1,0 +1,599 @@
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
+import { resetApiClientForTests } from "@/api/client";
+import {
+  STRESS_PRESETS,
+  buildStressScenarioRequest,
+  type StressTestResponse,
+} from "@/api/queries/pro-analytics";
+import * as SessionModule from "@/auth/session-provider";
+import { NetworkProvider } from "@/cache/network-context";
+import { ToastProvider } from "@/components";
+import { StressImpactSvg } from "@/components/charts/stress-impact-svg";
+import { GlobalContextProvider } from "@/context/global-context";
+import { OverlayProvider } from "@/screens/overlays/overlay-provider";
+import { StressTestScreen } from "@/screens/stress-test";
+import { ThemeProvider } from "@/theme/theme-context";
+
+import { makeSessionMock } from "./fixtures/company-dossier-fixtures";
+
+const mockRouter = {
+  push: jest.fn(),
+  replace: jest.fn(),
+  back: jest.fn(),
+  canGoBack: jest.fn(() => true),
+  setParams: jest.fn(),
+};
+
+jest.mock("expo-router", () => ({
+  useRouter: () => mockRouter,
+  usePathname: () => "/stress-test",
+  useLocalSearchParams: () => ({}),
+}));
+
+jest.mock("expo-haptics", () => ({
+  ImpactFeedbackStyle: { Light: "light", Medium: "medium", Heavy: "heavy" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
+  selectionAsync: jest.fn(async () => undefined),
+  impactAsync: jest.fn(async () => undefined),
+  notificationAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("@react-native-community/netinfo", () => ({
+  __esModule: true,
+  NetInfoStateType: {
+    unknown: "unknown",
+    none: "none",
+    cellular: "cellular",
+    wifi: "wifi",
+    other: "other",
+  },
+  default: {
+    addEventListener: jest.fn(() => jest.fn()),
+    fetch: jest.fn(async () => ({
+      type: "wifi",
+      isConnected: true,
+      isInternetReachable: true,
+      details: { isConnectionExpensive: false },
+    })),
+  },
+}));
+
+jest.mock("@gorhom/bottom-sheet", () => {
+  const ReactActual = require("react") as typeof import("react");
+  const { ScrollView, TextInput, View: RNView } = require("react-native");
+
+  const BottomSheetModal = ReactActual.forwardRef<
+    { present: () => void; dismiss: () => void; snapToIndex: () => void; close: () => void },
+    { children?: React.ReactNode; onDismiss?: () => void }
+  >((props, ref) => {
+    ReactActual.useImperativeHandle(ref, () => ({
+      present: jest.fn(),
+      dismiss: () => {
+        props.onDismiss?.();
+      },
+      snapToIndex: jest.fn(),
+      close: () => {
+        props.onDismiss?.();
+      },
+    }));
+    return ReactActual.createElement(
+      RNView,
+      { testID: "mock-bottom-sheet-modal" },
+      props.children,
+    );
+  });
+
+  const BottomSheetTextInput = ReactActual.forwardRef<
+    React.ElementRef<typeof TextInput>,
+    React.ComponentProps<typeof TextInput>
+  >((props, ref) => ReactActual.createElement(TextInput, { ...props, ref }));
+
+  return {
+    BottomSheetModalProvider: ({ children }: { children?: React.ReactNode }) =>
+      ReactActual.createElement(RNView, { testID: "mock-bs-provider" }, children),
+    BottomSheetModal,
+    BottomSheetBackdrop: () => null,
+    BottomSheetScrollView: ScrollView,
+    BottomSheetView: RNView,
+    BottomSheetTextInput,
+    useBottomSheetScrollableCreator: () => ScrollView,
+  };
+});
+
+jest.mock("react-native-screens", () => {
+  const ReactActual = require("react") as typeof import("react");
+  const { View: RNView } = require("react-native");
+  return {
+    FullWindowOverlay: ({ children }: { children?: React.ReactNode }) =>
+      ReactActual.createElement(RNView, { testID: "full-window-overlay" }, children),
+  };
+});
+
+const activeClients: QueryClient[] = [];
+
+function createTestQueryClient(): QueryClient {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: Infinity },
+      mutations: { retry: false },
+    },
+  });
+  activeClients.push(client);
+  return client;
+}
+
+function renderWithProviders(
+  ui: React.ReactElement,
+  preference: "light" | "dark" = "light",
+) {
+  const client = createTestQueryClient();
+  return render(
+    <ThemeProvider initialPreference={preference}>
+      <GlobalContextProvider
+        initialLastTicker="DGC"
+        initialScope="CONSOLIDATED"
+        initialPeriodType="QUARTER"
+      >
+        <NetworkProvider>
+          <QueryClientProvider client={client}>
+            <ToastProvider>
+              <OverlayProvider>{ui}</OverlayProvider>
+            </ToastProvider>
+          </QueryClientProvider>
+        </NetworkProvider>
+      </GlobalContextProvider>
+    </ThemeProvider>,
+  );
+}
+
+function makeStressResponse(overrides?: Partial<StressTestResponse>): StressTestResponse {
+  return {
+    snapshot_id: "snap-stress-1",
+    scenario_name: "Custom Stress",
+    statement_scope: "CONSOLIDATED",
+    period_type: "QUARTER",
+    period_end_date: "2025-12-31",
+    fx_depreciation_pct: 0,
+    fx_disclosed_issuers_count: 145,
+    total_issuers_evaluated: 620,
+    total_debt_sum: 2_100_000_000_000_000,
+    baseline_debt_at_risk_pct: 0.142,
+    stressed_debt_at_risk_pct: 0.142,
+    newly_distressed_count: 0,
+    total_newly_distressed: 0,
+    issuer_icrs: {
+      DGC: 12.4,
+      HPG: 2.3,
+    },
+    sector_summary: [
+      {
+        icb_code_level2: "8600",
+        icb_name_level2: "Bất động sản",
+        issuer_count: 92,
+        total_debt_sum: 680_000_000_000_000,
+        baseline_debt_at_risk_pct: 0.24,
+        stressed_debt_at_risk_pct: 0.31,
+        newly_distressed_count: 4,
+      },
+      {
+        icb_code_level2: "1700",
+        icb_name_level2: "Tài nguyên Cơ bản",
+        issuer_count: 54,
+        total_debt_sum: 390_000_000_000_000,
+        baseline_debt_at_risk_pct: 0.12,
+        stressed_debt_at_risk_pct: 0.19,
+        newly_distressed_count: 3,
+      },
+    ],
+    newly_distressed_issuers: [],
+    top_stressed_issuers: [
+      {
+        issuer_id: "HPG_ID",
+        ticker: "HPG",
+        company_name_vn: "CTCP Tập đoàn Hòa Phát",
+        icb_code_level2: "1700",
+        icb_name_level2: "Tài nguyên Cơ bản",
+        total_debt: 82_000_000_000_000,
+        interest_coverage: 2.3,
+        stressed_interest_coverage: 1.4,
+        scenario_a_icr: null,
+        stressed_interest_coverage_flag: "OK",
+        baseline_debt_at_risk: false,
+        stressed_debt_at_risk: true,
+        newly_distressed_under_shock: true,
+        fx_coverage_status: "REPORTED",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("S20 Stress-Test Screen & StressImpactSvg", () => {
+  beforeEach(() => {
+    resetApiClientForTests();
+    jest.clearAllMocks();
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("authenticated"));
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    for (const client of activeClients.splice(0, activeClients.length)) {
+      client.clear();
+    }
+    jest.restoreAllMocks();
+  });
+
+  it("buildStressScenarioRequest converts UI %/pp to exact decimal bounds and clamps limits", () => {
+    const req = buildStressScenarioRequest(
+      {
+        revenuePct: -15,
+        grossMarginPp: -5,
+        interestRateBps: 200,
+        fxDepreciationPct: 10,
+      },
+      {
+        scope: "CONSOLIDATED",
+        periodType: "QUARTER",
+        periodEndDate: "2025-12-31",
+      },
+    );
+
+    expect(req.revenue_shock_pct).toBe(-0.15);
+    expect(req.gross_margin_shock_pp).toBe(-0.05);
+    expect(req.interest_rate_shock_bps).toBe(200);
+    expect(req.fx_depreciation_pct).toBe(0.1);
+
+    const clamped = buildStressScenarioRequest(
+      {
+        revenuePct: -999,
+        grossMarginPp: 99,
+        interestRateBps: 5000,
+        fxDepreciationPct: -99,
+      },
+      { scope: "SEPARATE", periodType: "ANNUAL" },
+    );
+
+    expect(clamped.revenue_shock_pct).toBe(-0.8);
+    expect(clamped.gross_margin_shock_pp).toBe(0.2);
+    expect(clamped.interest_rate_shock_bps).toBe(1500);
+    expect(clamped.fx_depreciation_pct).toBe(-0.3);
+  });
+
+  it("S20 debounces 10 rapid shock edits in 150ms into 1 POST /api/v1/stress-test after 280ms and aborts prior in-flight request", async () => {
+    jest.useFakeTimers();
+
+    const capturedRequests: { body: Record<string, unknown>; signal?: AbortSignal }[] = [];
+    let pendingResolver: ((res: Response) => void) | null = null;
+    let pendingRejector: ((err: unknown) => void) | null = null;
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const signal = init?.signal as AbortSignal | undefined;
+        capturedRequests.push({ body: parsed, signal });
+
+        if (capturedRequests.length === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeStressResponse()), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+
+        if (capturedRequests.length === 2) {
+          return new Promise<Response>((resolve, reject) => {
+            pendingResolver = resolve;
+            pendingRejector = reject;
+            signal?.addEventListener("abort", () => {
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              reject(abortErr);
+            });
+          });
+        }
+
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              makeStressResponse({
+                stressed_debt_at_risk_pct: 0.285,
+                newly_distressed_count: 8,
+              }),
+            ),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        );
+      }
+
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, queryByTestId, findByTestId } = renderWithProviders(<StressTestScreen />);
+
+    await findByTestId("s20-stress-summary");
+    expect(capturedRequests).toHaveLength(1);
+
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.press(getByTestId("s20-shock-revenue-dec"));
+      await act(async () => {
+        jest.advanceTimersByTime(12);
+      });
+    }
+    for (let i = 0; i < 7; i += 1) {
+      fireEvent.press(getByTestId("s20-shock-margin-dec"));
+      await act(async () => {
+        jest.advanceTimersByTime(12);
+      });
+    }
+
+    expect(capturedRequests).toHaveLength(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+
+    await waitFor(() => {
+      expect(capturedRequests).toHaveLength(2);
+    });
+
+    const secondReq = capturedRequests[1];
+    expect(secondReq?.body.revenue_shock_pct).toBe(-0.15);
+    expect(secondReq?.body.gross_margin_shock_pp).toBe(-0.07);
+    expect(secondReq?.signal?.aborted).toBe(false);
+
+    fireEvent.press(getByTestId("s20-shock-rate-inc"));
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+
+    await waitFor(() => {
+      expect(capturedRequests).toHaveLength(3);
+    });
+
+    expect(secondReq?.signal?.aborted).toBe(true);
+    expect(capturedRequests[2]?.body.interest_rate_shock_bps).toBe(25);
+    expect(queryByTestId("s20-error-banner")).toBeNull();
+    expect(queryByTestId("s20-bulkhead-503-banner")).toBeNull();
+    expect(typeof pendingResolver).toBe("function");
+    expect(typeof pendingRejector).toBe("function");
+  });
+
+  it("S20 pins Scenario A, forwards reference_icrs to Scenario B, renders diff, and handles HTTP 503 bulkhead retry", async () => {
+    jest.useFakeTimers();
+
+    const scenarioAResp = makeStressResponse({
+      stressed_debt_at_risk_pct: 0.245,
+      newly_distressed_count: 12,
+      issuer_icrs: { DGC: 4.2, HPG: 1.8 },
+    });
+    const scenarioBResp = makeStressResponse({
+      stressed_debt_at_risk_pct: 0.362,
+      newly_distressed_count: 19,
+      issuer_icrs: { DGC: 3.1, HPG: 0.9 },
+      top_stressed_issuers: [
+        {
+          issuer_id: "HPG_ID",
+          ticker: "HPG",
+          company_name_vn: "CTCP Tập đoàn Hòa Phát",
+          icb_code_level2: "1700",
+          icb_name_level2: "Tài nguyên Cơ bản",
+          total_debt: 82_000_000_000_000,
+          interest_coverage: 2.3,
+          stressed_interest_coverage: 0.9,
+          scenario_a_icr: 1.8,
+          stressed_interest_coverage_flag: "OK",
+          baseline_debt_at_risk: false,
+          stressed_debt_at_risk: true,
+          newly_distressed_under_shock: true,
+          fx_coverage_status: "REPORTED",
+        },
+      ],
+    });
+
+    const bodies: Record<string, unknown>[] = [];
+    let callIdx = 0;
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        callIdx += 1;
+        bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        if (callIdx === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(scenarioAResp), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        if (callIdx === 2) {
+          return Promise.resolve(
+            new Response(JSON.stringify(scenarioBResp), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        if (callIdx === 3) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: "Stress bulkhead saturated" }), {
+              status: 503,
+              headers: { "Content-Type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(scenarioBResp), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId, getAllByText, getByText, queryByTestId } = renderWithProviders(
+      <StressTestScreen />,
+    );
+
+    await findByTestId("s20-stress-summary");
+
+    fireEvent.press(getByTestId("s20-pin-scenario-a-btn"));
+    await findByTestId("s20-unpin-scenario-a-btn");
+
+    fireEvent.press(getByTestId("s20-shock-revenue-dec"));
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+
+    await findByTestId("s20-scenario-diff-card");
+    expect(bodies[1]?.reference_icrs).toEqual({ DGC: 4.2, HPG: 1.8 });
+    expect(getAllByText(/36,2%/).length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/\+11,7 điểm %/)).toBeTruthy();
+    expect(getByText(/1,80× \(-0,90×\)|1,80× \(−0,90×\)/)).toBeTruthy();
+
+    fireEvent.press(getByTestId("s20-shock-rate-inc"));
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+
+    await findByTestId("s20-bulkhead-503-banner");
+    fireEvent.press(getByTestId("s20-bulkhead-503-retry"));
+    await waitFor(() => {
+      expect(queryByTestId("s20-bulkhead-503-banner")).toBeNull();
+    });
+  });
+
+  it("StressImpactSvg renders bars with Light/Dark theme tokens and Vietnamese accessibilityLabel", () => {
+    const sectors = makeStressResponse().sector_summary;
+    const { getByTestId } = renderWithProviders(
+      <StressImpactSvg testID="stress-svg" sectors={sectors} />,
+      "dark",
+    );
+    const chart = getByTestId("stress-svg-chart");
+    expect(chart.props.accessibilityLabel).toContain("Bất động sản");
+    expect(getByTestId("stress-svg-svg")).toBeTruthy();
+  });
+
+  it("S20 direct TextInput clamps out-of-bounds shocks to backend decimal limits and new files have zero hardcoded hex colors", async () => {
+    jest.useFakeTimers();
+    const sentBodies: Record<string, unknown>[] = [];
+
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(makeStressResponse()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId } = renderWithProviders(<StressTestScreen />);
+    await findByTestId("s20-stress-summary");
+
+    const revInput = getByTestId("s20-shock-revenue-input");
+    fireEvent.changeText(revInput, "-999");
+    fireEvent(revInput, "endEditing");
+
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+
+    await waitFor(() => {
+      expect(sentBodies.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(sentBodies[sentBodies.length - 1]?.revenue_shock_pct).toBe(-0.8);
+
+    const filesToAudit = [
+      "src/api/queries/pro-analytics.ts",
+      "src/components/charts/stress-impact-svg.tsx",
+      "src/screens/stress-test/index.tsx",
+      "src/screens/stress-test/stress-test-parts.tsx",
+      "app/stress-test.tsx",
+    ];
+    for (const rel of filesToAudit) {
+      const content = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
+      expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    }
+  });
+
+  it("S20 non-FX presets set fxDepreciationPct=0, renders slider thumb & PIT FX undisclosed banner with 1-tap reset", async () => {
+    jest.useFakeTimers();
+
+    expect(STRESS_PRESETS.map((p) => [p.id, p.label, p.shocks.fxDepreciationPct])).toEqual([
+      ["baseline", "Cơ sở (0)", 0],
+      ["mild", "Sốc nhẹ", 0],
+      ["rate-fx", "Lãi suất & Cầu", 0],
+      ["severe", "Suy giảm sâu", 0],
+    ]);
+
+    const sentFx: number[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        sentFx.push(Number(parsed.fx_depreciation_pct ?? 0));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            makeStressResponse({
+              fx_disclosed_issuers_count: 0,
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId, queryByTestId, getByText } = renderWithProviders(
+      <StressTestScreen />,
+    );
+    await findByTestId("s20-stress-summary");
+
+    expect(getByText("Phạm vi hợp lệ: -80% đến +50%.")).toBeTruthy();
+    expect(getByTestId("s20-shock-revenue-thumb").props.pointerEvents).toBe("none");
+    expect(getByTestId("s20-shock-revenue-track").props.hitSlop).toEqual({
+      top: 10,
+      bottom: 10,
+    });
+    expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
+
+    fireEvent.press(getByTestId("s20-shock-fx-inc"));
+    await findByTestId("s20-fx-undisclosed-banner");
+    expect(getByText(/dư nợ ngoại tệ ròng/)).toBeTruthy();
+    expect(queryByTestId("s20-fx-undisclosed-banner")?.props.children).toBeTruthy();
+
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+    await waitFor(() => {
+      expect(sentFx).toContain(0.05);
+    });
+
+    fireEvent.press(getByTestId("s20-reset-fx-btn"));
+    await waitFor(() => {
+      expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
+    });
+    expect(sentFx[sentFx.length - 1]).toBe(0);
+  });
+});

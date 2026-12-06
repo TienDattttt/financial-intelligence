@@ -61,6 +61,7 @@ import {
   triggerSuccessHaptic,
 } from "@/utils/haptics";
 import {
+  formatAuditStatusSummaryVi,
   formatBenchmarkCompanyValueVi,
   formatMarketPbValueVi,
   isExcludedCorporateEntity,
@@ -104,7 +105,6 @@ export function TearSheetScreen({
   const [bulkheadRetry, setBulkheadRetry] = useState(false);
 
   const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
-  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, { enabled: validTicker });
   const profile = profileQuery.data;
 
   const isExcluded = useMemo(
@@ -113,6 +113,9 @@ export function TearSheetScreen({
   );
   const canFetchCorporateData = validTicker && Boolean(profile) && !isExcluded;
 
+  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, {
+    enabled: canFetchCorporateData,
+  });
   const benchmarksQuery = useCompanyBenchmarksSummaryQuery(normalizedTicker, {
     periodEndDate,
     enabled: canFetchCorporateData,
@@ -773,7 +776,7 @@ export function TearSheetScreen({
                       fontSize: typography.scale.caption.fontSize,
                     }}
                   >
-                    {`Hồ sơ: ${sanitizeFilingReference(latestFiling?.filing_id, periodLabel)} · ${formatAuditStatusLabelVi(latestFiling?.audit_status)}${formatAuditOpinionLabelVi(latestFiling?.audit_opinion) ? ` (${formatAuditOpinionLabelVi(latestFiling?.audit_opinion)})` : ""} · Công bố ${formatDateVi(latestFiling?.published_at ?? activePeriodEnd)}`}
+                    {`Hồ sơ: ${sanitizeFilingReference(latestFiling?.filing_id, periodLabel)} · ${formatAuditStatusSummaryVi(formatAuditStatusLabelVi(latestFiling?.audit_status), formatAuditOpinionLabelVi(latestFiling?.audit_opinion), latestFiling?.audit_opinion)} · Công bố ${formatDateVi(latestFiling?.published_at ?? activePeriodEnd)}`}
                   </Text>
                 </View>
 
