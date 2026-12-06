@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, useRouter, type Href } from "expo-router";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -34,6 +34,7 @@ import { NetworkProvider } from "@/cache/network-context";
 import { PUBLIC_CACHE_MAX_AGE_MS, createPublicSqlitePersister } from "@/cache/sqlite-persister";
 import { OfflineStaleBanner, ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
+import { attachNotificationResponseListener } from "@/notifications/push-manager";
 import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
@@ -55,12 +56,19 @@ const DEFAULT_INITIAL_METRICS: Metrics = {
 };
 
 function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.ReactElement {
+  const router = useRouter();
   const { colors, mode, platform, spacing, zIndex } = useTheme();
   const session = useSession();
   const overlays = useOptionalOverlays();
   const closeAllOverlays = overlays?.closeAllOverlays;
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const splashHiddenRef = useRef(false);
+
+  useEffect(() => {
+    return attachNotificationResponseListener((href) => {
+      router.push(href as Href);
+    });
+  }, [router]);
 
   useEffect(() => {
     if (session.status !== "authenticated" && session.status !== "guest") {
