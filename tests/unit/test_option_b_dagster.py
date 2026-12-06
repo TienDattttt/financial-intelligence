@@ -16,6 +16,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1401,3 +1403,91 @@ def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() 
     )
     daemon_cmd_str = " ".join(str(x) for x in services["dagster-daemon"]["command"])
     assert "finintel.orchestration.resources" in daemon_cmd_str
+
+
+def test_platform_only_imports_succeed_without_ml_or_numpy_dependencies() -> None:
+    """Platform-only Docker containers (no numpy/scipy/sklearn/xgboost/shap) must load Dagster & pipeline cleanly."""
+    probe = """
+from datetime import date
+import importlib.abc
+import sys
+
+BLOCKED_TOP_LEVEL = frozenset({"numpy", "scipy", "sklearn", "xgboost", "shap"})
+
+
+class _BlockMLDependenciesFinder(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        top_level = fullname.split(".", 1)[0]
+        if top_level in BLOCKED_TOP_LEVEL:
+            raise ModuleNotFoundError(
+                f"No module named '{top_level}'",
+                name=top_level,
+            )
+        return None
+
+
+sys.meta_path.insert(0, _BlockMLDependenciesFinder())
+
+import dagster as dg
+import polars as pl
+
+import finintel.orchestration.definitions as defs_mod
+import finintel.orchestration.assets as assets_mod
+import finintel.pipeline.analytics as analytics_mod
+from finintel.analytics.disclosure_signals import (
+    DISCLOSURE_SIGNAL_FEATURES,
+    LEADING_DISCLOSURE_EVENTS_SCHEMA,
+    validate_leading_disclosure_events,
+)
+
+dg.Definitions.validate_loadable(defs_mod.defs)
+assert hasattr(analytics_mod, "AnalyticsHandler")
+assert len(DISCLOSURE_SIGNAL_FEATURES) == 5
+
+empty_events = pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA)
+validated_empty = validate_leading_disclosure_events(empty_events)
+assert validated_empty.is_empty()
+
+valid_events = pl.DataFrame(
+    {
+        "issuer_id": ["ISS_TEST_01"],
+        "event_date": [date(2025, 1, 15)],
+        "signal_type": ["EXCHANGE_WARNING_ENTRY"],
+    }
+)
+validated_non_empty = validate_leading_disclosure_events(valid_events)
+assert validated_non_empty.height == 1
+
+cfg_disabled = assets_mod._resolve_ml_config(
+    assets_mod.PublishMartsConfig(ml_enabled=False, ml_mode="disabled")
+)
+assert cfg_disabled.mode == "disabled"
+cfg_incremental = assets_mod._resolve_ml_config(
+    assets_mod.PublishMartsConfig(ml_enabled=False, ml_mode="incremental_score")
+)
+assert cfg_incremental.mode == "incremental_score"
+
+leaked = sorted(
+    name for name in sys.modules if name.split(".", 1)[0] in BLOCKED_TOP_LEVEL
+)
+assert not leaked, f"Blocked ML modules leaked into sys.modules: {leaked}"
+print("PLATFORM_ONLY_IMPORT_OK")
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(REPO_ROOT / "src"),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        "Platform-only import probe failed without ML/numpy dependencies.\n"
+        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    assert "PLATFORM_ONLY_IMPORT_OK" in proc.stdout

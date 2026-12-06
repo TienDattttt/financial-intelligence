@@ -21,11 +21,6 @@ from typing import Literal, NoReturn, cast
 
 import polars as pl
 
-from finintel.analytics.disclosure_signals import (
-    DISCLOSURE_SIGNAL_FEATURES,
-    validate_leading_disclosure_events,
-)
-from finintel.ml.supervised.train import resolve_feature_set
 from finintel.analytics.tables import (
     BENCHMARKS_TABLE,
     RATIOS_TABLE,
@@ -207,13 +202,20 @@ class AnalyticsHandler:
         leading_disclosure_events_df: pl.DataFrame | None = (
             ml_cfg.leading_disclosure_events
         )
-        needs_optional_lde_autoload = ml_cfg.mode == "incremental_score" or (
-            ml_cfg.enabled
-            and bool(
+        if ml_cfg.mode == "incremental_score":
+            needs_optional_lde_autoload = True
+        elif ml_cfg.enabled:
+            from finintel.analytics.disclosure_signals import (
+                DISCLOSURE_SIGNAL_FEATURES,
+            )
+            from finintel.ml.supervised.train import resolve_feature_set
+
+            needs_optional_lde_autoload = bool(
                 set(resolve_feature_set(ml_cfg.feature_set))
                 & set(DISCLOSURE_SIGNAL_FEATURES)
             )
-        )
+        else:
+            needs_optional_lde_autoload = False
         if leading_disclosure_events_df is None and needs_optional_lde_autoload:
             reg_dir = data_root / "regulatory_ledger"
             for lde_name in (
@@ -222,6 +224,10 @@ class AnalyticsHandler:
             ):
                 lde_candidate = reg_dir / lde_name
                 if lde_candidate.is_file():
+                    from finintel.analytics.disclosure_signals import (
+                        validate_leading_disclosure_events,
+                    )
+
                     try:
                         leading_disclosure_events_df = (
                             validate_leading_disclosure_events(
@@ -407,6 +413,10 @@ class AnalyticsHandler:
         lde_path = self._confined_ml_input_path(
             raw_lde_path, "ml.leading_disclosure_events_path"
         )
+        from finintel.analytics.disclosure_signals import (
+            validate_leading_disclosure_events,
+        )
+
         try:
             return validate_leading_disclosure_events(pl.read_parquet(lde_path))
         except (OSError, pl.exceptions.PolarsError) as exc:
