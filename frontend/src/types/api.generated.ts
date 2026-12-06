@@ -2487,6 +2487,8 @@ export interface components {
             tgt_missing_rate?: number | null;
             /** Missing Rate Delta */
             missing_rate_delta?: number | null;
+            /** Domain */
+            domain?: string | null;
         };
         /**
          * GlobalFeatureImportanceEntryItem
@@ -3174,6 +3176,12 @@ export interface components {
             platt_slope: number;
             /** Platt Intercept */
             platt_intercept: number;
+            /** Prior Shift Calibration */
+            prior_shift_calibration?: string | null;
+            /** Prior Shift Applied */
+            prior_shift_applied?: boolean | null;
+            /** Prior Shift Target Prior */
+            prior_shift_target_prior?: number | null;
             /** Train Prevalence */
             train_prevalence: number;
             risk_tier_cutoffs: components["schemas"]["RiskTierCutoffsItem"];
@@ -3191,6 +3199,7 @@ export interface components {
             case_studies: components["schemas"]["HistoricalCaseStudyItem"][];
             /** Limitations */
             limitations: string[];
+            survivorship_sensitivity?: components["schemas"]["SurvivorshipSensitivityItem"] | null;
         };
         /**
          * ModelMetricsItem
@@ -5025,6 +5034,54 @@ export interface components {
             };
         };
         /**
+         * StratifiedAggregateItem
+         * @description Within-year stratified bootstrap delta summary (macro or positive-weighted).
+         */
+        StratifiedAggregateItem: {
+            /** Delta Point */
+            delta_point?: {
+                [key: string]: number | null;
+            };
+            /** Delta Ci95 */
+            delta_ci95?: {
+                [key: string]: number[] | null;
+            };
+            /** P Value Two Sided */
+            p_value_two_sided?: {
+                [key: string]: number | null;
+            };
+        };
+        /**
+         * StratifiedPairComparisonItem
+         * @description Stratified within-year paired cluster bootstrap comparison between two models.
+         */
+        StratifiedPairComparisonItem: {
+            equal_year_macro: components["schemas"]["StratifiedAggregateItem"];
+            positive_weighted: components["schemas"]["StratifiedAggregateItem"];
+            /** Per Year Deltas */
+            per_year_deltas?: {
+                [key: string]: {
+                    [key: string]: number | null;
+                };
+            };
+            /** Per Year Win Count */
+            per_year_win_count?: {
+                [key: string]: number[];
+            };
+            /** Evaluated Years */
+            evaluated_years?: number[];
+            /**
+             * N Bootstrap Valid
+             * @default 0
+             */
+            n_bootstrap_valid: number;
+            /**
+             * N Clusters
+             * @default 0
+             */
+            n_clusters: number;
+        };
+        /**
          * StressIssuerItem
          * @description Single corporate issuer result from ``simulate_financial_stress()``.
          */
@@ -5271,6 +5328,106 @@ export interface components {
             peers: components["schemas"]["SuggestedPeerItem"][];
         };
         /**
+         * SurvivorshipScenarioItem
+         * @description Single Manski (1990) & EBA/GL/2017/16 MoC survivorship exposure scenario.
+         */
+        SurvivorshipScenarioItem: {
+            /** Avg Positive Quarters */
+            avg_positive_quarters: number;
+            /** Avg Total Quarters */
+            avg_total_quarters: number;
+            /** Adjusted Base Rate */
+            adjusted_base_rate: number;
+            /** Moc Odds Multiplier */
+            moc_odds_multiplier?: number | null;
+        };
+        /**
+         * SurvivorshipSensitivityItem
+         * @description Manski base-rate bounds, EBA MoC multipliers & V3 onset verification summary.
+         */
+        SurvivorshipSensitivityItem: {
+            /** Full Window Start Year */
+            full_window_start_year?: number | null;
+            /** Full Window End Year */
+            full_window_end_year?: number | null;
+            /**
+             * Full Window Total Forced
+             * @default 0
+             */
+            full_window_total_forced: number;
+            /**
+             * Full Window Covered
+             * @default 0
+             */
+            full_window_covered: number;
+            /**
+             * Full Window Missing
+             * @default 0
+             */
+            full_window_missing: number;
+            /** Full Window Omission Rate */
+            full_window_omission_rate?: number | null;
+            /**
+             * Corporate Only Forced Total
+             * @default 0
+             */
+            corporate_only_forced_total: number;
+            /**
+             * Corporate Only Missing Count
+             * @default 0
+             */
+            corporate_only_missing_count: number;
+            /** Corporate Only Omission Rate */
+            corporate_only_omission_rate?: number | null;
+            /** Evaluated Years */
+            evaluated_years?: number[];
+            /**
+             * Window Total Forced
+             * @default 0
+             */
+            window_total_forced: number;
+            /**
+             * Window Covered
+             * @default 0
+             */
+            window_covered: number;
+            /**
+             * Window Missing Total
+             * @default 0
+             */
+            window_missing_total: number;
+            /**
+             * Window Missing Corporate Count
+             * @default 0
+             */
+            window_missing_corporate_count: number;
+            /**
+             * Observed Rows
+             * @default 0
+             */
+            observed_rows: number;
+            /**
+             * Observed Positives
+             * @default 0
+             */
+            observed_positives: number;
+            /**
+             * Observed Base Rate
+             * @default 0
+             */
+            observed_base_rate: number;
+            /** Scenarios */
+            scenarios?: {
+                [key: string]: components["schemas"]["SurvivorshipScenarioItem"];
+            };
+            /** External Forced In Catalog Absent From V3 Tickers */
+            external_forced_in_catalog_absent_from_v3_tickers?: string[];
+            /** V3 Onset Verified Tickers */
+            v3_onset_verified_tickers?: string[];
+            /** V3 Onset Verified Count */
+            v3_onset_verified_count?: number | null;
+        };
+        /**
          * TT99MrmGateItem
          * @description TT200/2014 -> TT99/2025 Model Risk Management drift gate status (V3-02).
          */
@@ -5303,6 +5460,27 @@ export interface components {
             non_finite_features?: string[];
             /** Summary Vi */
             summary_vi: string;
+            /** Gate Scope */
+            gate_scope?: string | null;
+            /** Accounting Max Psi */
+            accounting_max_psi?: number | null;
+            /** Accounting Max Missing Jump */
+            accounting_max_missing_jump?: number | null;
+            /** Score Psi */
+            score_psi?: number | null;
+            /** Shap Weighted Psi */
+            shap_weighted_psi?: number | null;
+            /** Gain Weighted Psi */
+            gain_weighted_psi?: number | null;
+            /**
+             * Market Regime Advisory
+             * @default false
+             */
+            market_regime_advisory: boolean;
+            /** Market Advisory Features */
+            market_advisory_features?: string[];
+            /** Active Missing Psi Features */
+            active_missing_psi_features?: string[];
         };
         /**
          * TaxonomyDriftPSIItem
@@ -5330,6 +5508,14 @@ export interface components {
             score_drift?: components["schemas"]["TaxonomyScoreDriftItem"] | null;
             /** Feature Drift */
             feature_drift: components["schemas"]["FeatureDriftItem"][];
+            /** Shap Weighted Psi */
+            shap_weighted_psi?: number | null;
+            /** Gain Weighted Psi */
+            gain_weighted_psi?: number | null;
+            /** Active Feature Max Psi */
+            active_feature_max_psi?: number | null;
+            /** Active Missing Psi Features */
+            active_missing_psi_features?: string[];
         };
         /**
          * TaxonomyScoreDriftItem
@@ -5348,6 +5534,40 @@ export interface components {
             tgt_r4_r5_share?: number | null;
             /** R4 R5 Share Delta */
             r4_r5_share_delta?: number | null;
+        };
+        /**
+         * TierOccupancyAuditItem
+         * @description Per-year R1..R5 occupancy and pooled monotonicity audit for GATE-ML-5.
+         */
+        TierOccupancyAuditItem: {
+            /**
+             * Pooled Is Monotone Non Decreasing
+             * @default false
+             */
+            pooled_is_monotone_non_decreasing: boolean;
+            /** All Years R1 Non Empty */
+            all_years_r1_non_empty?: boolean | null;
+            /** Empty R1 Years */
+            empty_r1_years?: string[];
+            /** Min R1 Share Across Years */
+            min_r1_share_across_years?: number | null;
+            /** Per Year R1 Counts */
+            per_year_r1_counts?: {
+                [key: string]: number;
+            };
+            /** Per Year R1 Shares */
+            per_year_r1_shares?: {
+                [key: string]: number;
+            };
+            /** Empty Tier Years */
+            empty_tier_years?: {
+                [key: string]: string[];
+            };
+            /**
+             * Evaluated Year Count
+             * @default 0
+             */
+            evaluated_year_count: number;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -5455,6 +5675,11 @@ export interface components {
             /** Summary True Unseen */
             summary_true_unseen: components["schemas"]["WalkForwardModelSummaryItem"][];
             pooled_oos_risk_tier_reliability?: components["schemas"]["RiskTierReliabilityReportItem"] | null;
+            /** Stratified Oos Comparisons */
+            stratified_oos_comparisons?: {
+                [key: string]: components["schemas"]["StratifiedPairComparisonItem"];
+            } | null;
+            tier_occupancy_audit?: components["schemas"]["TierOccupancyAuditItem"] | null;
         };
         /**
          * WalkForwardYearItem

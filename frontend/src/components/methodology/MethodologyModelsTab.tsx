@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import type { UseQueryResult } from "@tanstack/react-query";
+import { AlertTriangle } from "lucide-react";
 import {
   TierReliabilityChart,
   WalkForwardCharts,
@@ -9,8 +10,19 @@ import {
 import { MethodologyFormulaCards } from "@/components/financial/MethodologyFormulaCards";
 import { RiskBadge, RiskTierBadge } from "@/components/financial/RiskBadge";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
+import {
+  ManskiSurvivorshipCard,
+  StratifiedBootstrapCard,
+} from "@/components/methodology/MethodologyV21Cards";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { getTt99GateVerdictMeta } from "@/lib/compliance";
+import { Badge } from "@/components/ui/primitives";
+import {
+  getMrmFeatureDomainMeta,
+  getTt99GateVerdictMeta,
+  resolveFeatureDriftBadge,
+  TT99_MARKET_ADVISORY_DESCRIPTION_VI,
+  TT99_MARKET_ADVISORY_TITLE_VI,
+} from "@/lib/compliance";
 import {
   formatCreditTrio,
   formatPeerStandardizationMode,
@@ -18,6 +30,7 @@ import {
   formatTargetModeLabel,
   getMlFeatureLabel,
   MODEL_ROLE_LABELS,
+  type RiskTone,
   sanitizeModelLimitationText,
   STATEMENT_SCOPE_LABELS,
   TAXONOMY_LABELS,
@@ -30,6 +43,13 @@ import {
   formatPeriodLabel,
 } from "@/lib/format";
 import type { ModelCardResponse } from "@/types/api";
+
+const DOMAIN_BADGE_TONES: Record<RiskTone, string> = {
+  low: "border border-risk-low/20 bg-risk-low-soft text-risk-low",
+  mid: "border border-risk-mid/25 bg-risk-mid-soft text-risk-mid",
+  high: "border border-risk-high/25 bg-risk-high-soft text-risk-high",
+  neutral: "border border-border bg-surface-muted text-ink-muted",
+};
 
 export function MethodologyModelsTab({
   modelCardQuery,
@@ -63,6 +83,14 @@ export function MethodologyModelsTab({
   const cutoffs = card.risk_tier_cutoffs;
   const tt99Gate = card.tt99_mrm_gate;
   const tt99GateMeta = getTt99GateVerdictMeta(tt99Gate?.verdict);
+  const stratifiedXgbVsLogit =
+    card.walk_forward.stratified_oos_comparisons?.XGBoost_vs_Logit;
+  const accountingMaxPsi = tt99Gate?.accounting_max_psi ?? drift.max_feature_psi;
+  const scorePsi = tt99Gate?.score_psi ?? drift.score_drift?.score_psi ?? null;
+  const shapWeightedPsi = tt99Gate?.shap_weighted_psi ?? drift.shap_weighted_psi ?? null;
+  const gainWeightedPsi = tt99Gate?.gain_weighted_psi ?? drift.gain_weighted_psi ?? null;
+  const advisoryFeatures = tt99Gate?.market_advisory_features ?? [];
+  const featurePsiByName = new Map(drift.feature_drift.map((r) => [r.feature, r.psi]));
 
   return (
     <div className="space-y-5">
@@ -140,6 +168,13 @@ export function MethodologyModelsTab({
       </Card>
 
       <WalkForwardCharts walkForward={card.walk_forward} />
+
+      {stratifiedXgbVsLogit ? (
+        <StratifiedBootstrapCard
+          comparison={stratifiedXgbVsLogit}
+          scrollRegionClassName={scrollRegionClassName}
+        />
+      ) : null}
 
       <TierReliabilityChart reliability={card.risk_tier_reliability} />
 
@@ -376,30 +411,80 @@ export function MethodologyModelsTab({
                 {formatNumber(drift.reference_rows, 0)} vs{" "}
                 {formatNumber(drift.target_rows, 0)}
               </p>
+              {tt99Gate?.min_ga_samples ? (
+                <p className="num mt-0.5 text-[11px] text-ink-subtle">
+                  Ngưỡng GA ≥ {formatNumber(tt99Gate.min_ga_samples, 0)} mẫu TT99
+                </p>
+              ) : null}
             </div>
             <div className="rounded border border-border bg-canvas p-2.5">
-              <p className="text-[11px] text-ink-muted">PSI trung bình / tối đa</p>
+              <p className="text-[11px] text-ink-muted">PSI Kế toán TT99 tối đa</p>
               <p className="num mt-0.5 text-sm font-semibold text-ink">
-                {formatNumber(drift.mean_feature_psi, 3)} /{" "}
+                {formatNumber(accountingMaxPsi, 3)}
+              </p>
+              <p className="num mt-0.5 text-[11px] text-ink-subtle">
+                TB/Max toàn bộ: {formatNumber(drift.mean_feature_psi, 3)} /{" "}
                 {formatNumber(drift.max_feature_psi, 3)}
               </p>
             </div>
             <div className="rounded border border-border bg-canvas p-2.5">
-              <p className="text-[11px] text-ink-muted">Biến có PSI &gt; 0,25</p>
+              <p className="text-[11px] text-ink-muted">PSI điểm số (BBSD) &amp; R4/R5</p>
               <p className="num mt-0.5 text-sm font-semibold text-ink">
-                {formatNumber(drift.features_psi_gt_0_25.length, 0)} /{" "}
-                {formatNumber(drift.feature_drift.length, 0)}
+                {scorePsi !== null ? formatNumber(scorePsi, 3) : "Chưa đủ mẫu TT99"}
               </p>
+              {drift.score_drift?.r4_r5_share_delta !== null &&
+              drift.score_drift?.r4_r5_share_delta !== undefined ? (
+                <p className="num mt-0.5 text-[11px] text-ink-subtle">
+                  Chênh lệch R4/R5: {formatPercentPoints(drift.score_drift.r4_r5_share_delta, 1)}
+                </p>
+              ) : null}
             </div>
             <div className="rounded border border-border bg-canvas p-2.5">
-              <p className="text-[11px] text-ink-muted">PSI điểm số &amp; Tỷ lệ R4/R5</p>
+              <p className="text-[11px] text-ink-muted">SHAP-weighted PSI</p>
               <p className="num mt-0.5 text-sm font-semibold text-ink">
-                {drift.score_drift
-                  ? `${formatNumber(drift.score_drift.score_psi, 3)} (${formatPercentPoints(drift.score_drift.r4_r5_share_delta, 1)})`
-                  : "Chưa đủ mẫu TT99"}
+                {shapWeightedPsi !== null ? formatNumber(shapWeightedPsi, 3) : "—"}
               </p>
+              {gainWeightedPsi !== null ? (
+                <p className="num mt-0.5 text-[11px] text-ink-subtle">
+                  Gain-weighted: {formatNumber(gainWeightedPsi, 3)}
+                </p>
+              ) : null}
             </div>
           </div>
+
+          {tt99Gate?.market_regime_advisory === true ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-start gap-2.5 rounded-md border border-risk-mid/35 bg-risk-mid-soft px-3 py-2.5 text-xs text-ink"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-risk-mid" aria-hidden="true" />
+              <div className="space-y-1.5">
+                <p className="font-semibold text-risk-mid">{TT99_MARKET_ADVISORY_TITLE_VI}</p>
+                <p className="leading-5 text-ink-muted">{TT99_MARKET_ADVISORY_DESCRIPTION_VI}</p>
+                {advisoryFeatures.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {advisoryFeatures.map((feat) => {
+                      const featPsi = featurePsiByName.get(feat);
+                      return (
+                        <Badge
+                          key={feat}
+                          className="border border-risk-mid/30 bg-surface text-risk-mid"
+                        >
+                          <span>{getMlFeatureLabel(feat)}</span>
+                          {typeof featPsi === "number" && Number.isFinite(featPsi) ? (
+                            <span className="num font-mono">
+                              (PSI {formatNumber(featPsi, 3)})
+                            </span>
+                          ) : null}
+                        </Badge>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           {drift.feature_drift.length === 0 ? (
             <p className="text-xs text-ink-muted">
@@ -409,14 +494,17 @@ export function MethodologyModelsTab({
             <div
               tabIndex={0}
               role="region"
-              aria-label="Bảng độ ổn định PSI 23 biến đầu vào"
+              aria-label={`Bảng độ ổn định PSI ${drift.feature_drift.length} biến đầu vào`}
               className="max-h-[340px] overflow-auto rounded-lg border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <table className="w-full min-w-[680px] border-collapse text-xs">
+              <table className="w-full min-w-[760px] border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-border bg-surface-muted/70 text-ink-muted">
                     <th scope="col" className="sticky top-0 bg-surface-muted px-3 py-2 text-left font-semibold">
                       Đặc trưng mô hình
+                    </th>
+                    <th scope="col" className="sticky top-0 bg-surface-muted px-3 py-2 text-left font-semibold">
+                      Nhóm biến
                     </th>
                     <th scope="col" className="sticky top-0 bg-surface-muted px-3 py-2 text-right font-semibold">
                       Chỉ số PSI
@@ -437,23 +525,12 @@ export function MethodologyModelsTab({
                 </thead>
                 <tbody>
                   {drift.feature_drift.map((row) => {
-                    const psiVal = row.psi;
-                    const psiTone =
-                      psiVal === null || psiVal === undefined
-                        ? ("neutral" as const)
-                        : psiVal > 0.25
-                          ? ("high" as const)
-                          : psiVal > 0.1
-                            ? ("mid" as const)
-                            : ("low" as const);
-                    const psiLabel =
-                      psiVal === null || psiVal === undefined
-                        ? "Chưa đủ mẫu"
-                        : psiVal > 0.25
-                          ? "Dịch chuyển cao"
-                          : psiVal > 0.1
-                            ? "Cần theo dõi"
-                            : "Ổn định";
+                    const domainMeta = getMrmFeatureDomainMeta(row.domain);
+                    const badge = resolveFeatureDriftBadge(
+                      row.psi,
+                      row.domain,
+                      tt99Gate?.verdict,
+                    );
                     return (
                       <tr
                         key={row.feature}
@@ -461,6 +538,15 @@ export function MethodologyModelsTab({
                       >
                         <td className="px-3 py-2 font-medium text-ink">
                           {getMlFeatureLabel(row.feature)}
+                        </td>
+                        <td className="px-3 py-2">
+                          {domainMeta ? (
+                            <Badge className={DOMAIN_BADGE_TONES[domainMeta.tone]}>
+                              {domainMeta.label}
+                            </Badge>
+                          ) : (
+                            <span className="text-ink-subtle">—</span>
+                          )}
                         </td>
                         <td className="num px-3 py-2 text-right font-medium text-ink">
                           {formatNumber(row.psi, 3)}
@@ -475,7 +561,7 @@ export function MethodologyModelsTab({
                           {formatPercentPoints(row.missing_rate_delta, 1)}
                         </td>
                         <td className="px-3 py-2">
-                          <RiskBadge tone={psiTone} label={psiLabel} />
+                          <RiskBadge tone={badge.tone} label={badge.label} />
                         </td>
                       </tr>
                     );
@@ -486,6 +572,10 @@ export function MethodologyModelsTab({
           )}
         </CardContent>
       </Card>
+
+      {card.survivorship_sensitivity ? (
+        <ManskiSurvivorshipCard sensitivity={card.survivorship_sensitivity} />
+      ) : null}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card className="md:col-span-2">
