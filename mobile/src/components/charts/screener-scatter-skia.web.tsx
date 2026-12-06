@@ -56,11 +56,40 @@ export function ScreenerScatterSkia({
 
   const handleSurfacePress = useCallback(
     (event: GestureResponderEvent) => {
-      const { locationX, locationY } = event.nativeEvent;
-      if (typeof locationX !== "number" || typeof locationY !== "number") {
+      const native = event.nativeEvent as unknown as {
+        locationX?: number;
+        locationY?: number;
+        clientX?: number;
+        clientY?: number;
+        currentTarget?: { getBoundingClientRect?: () => { left: number; top: number } };
+      };
+      const directEvent = event as unknown as {
+        clientX?: number;
+        clientY?: number;
+        currentTarget?: { getBoundingClientRect?: () => { left: number; top: number } };
+      };
+
+      let tapX: number | null =
+        typeof native?.locationX === "number" ? native.locationX : null;
+      let tapY: number | null =
+        typeof native?.locationY === "number" ? native.locationY : null;
+
+      if (tapX === null || tapY === null) {
+        const clientX = native?.clientX ?? directEvent.clientX;
+        const clientY = native?.clientY ?? directEvent.clientY;
+        const rectSource = native?.currentTarget ?? directEvent.currentTarget;
+        const rect = rectSource?.getBoundingClientRect?.();
+        if (typeof clientX === "number" && typeof clientY === "number" && rect) {
+          tapX = clientX - rect.left;
+          tapY = clientY - rect.top;
+        }
+      }
+
+      if (tapX === null || tapY === null) {
         return;
       }
-      const nearest = findNearestScatterPoint(grid.points, locationX, locationY);
+
+      const nearest = findNearestScatterPoint(grid.points, tapX, tapY);
       if (nearest) {
         void triggerFilterToggleHaptic();
         setSelectedTicker(nearest.item.ticker);
@@ -113,7 +142,7 @@ export function ScreenerScatterSkia({
           accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và xác suất kiệt quệ 1 năm`}
           style={styles.canvasPressable}
         >
-          <View style={styles.canvasInner}>
+          <View pointerEvents="none" style={styles.canvasInner}>
             <Svg width={chartWidth} height={SCATTER_PLOT_HEIGHT}>
               {grid.yTicks.map((tick, idx) => (
                 <Line
@@ -154,10 +183,6 @@ export function ScreenerScatterSkia({
                       cy={pt.cy}
                       r={isSelected ? pt.radius + 1.5 : pt.radius}
                       fill={pt.color}
-                      onPress={() => {
-                        void triggerFilterToggleHaptic();
-                        setSelectedTicker(pt.item.ticker);
-                      }}
                     />
                   </React.Fragment>
                 );

@@ -26,6 +26,7 @@ export type ScreenerSortDir = NonNullable<ScreenerQueryParams["sort_dir"]>;
 
 export const SCREENER_PAGE_LIMIT = 100;
 export const SCREENER_MAX_BACKEND_LIMIT = 200;
+export const SCREENER_SEARCH_MAX_LENGTH = 80;
 
 export interface ScreenerFiltersState {
   readonly q: string;
@@ -136,7 +137,7 @@ export function buildScreenerQueryParams({
     params.period_end_date = cleanedDate;
   }
 
-  const cleanedQ = filters.q.trim();
+  const cleanedQ = filters.q.trim().slice(0, SCREENER_SEARCH_MAX_LENGTH);
   if (cleanedQ) {
     params.q = cleanedQ;
   }
@@ -211,7 +212,7 @@ export function buildScreenerQueryKey(
     periodType,
     periodEndDate ?? "latest",
     {
-      q: filters.q.trim().toUpperCase(),
+      q: filters.q.trim().slice(0, SCREENER_SEARCH_MAX_LENGTH).toUpperCase(),
       sector: normalizeSectorCode(filters.icbCodeLevel2),
       exchange: filters.exchange,
       riskTiers: normalizedTiers,
@@ -298,6 +299,7 @@ export interface UseScreenerFiltersResult {
 
 export function useScreenerFilters(
   initialSector?: string | null,
+  onClearSectorParam?: () => void,
 ): UseScreenerFiltersResult {
   const normalizedInitialSector = normalizeSectorCode(initialSector);
   const [filters, setFilters] = useState<ScreenerFiltersState>(() =>
@@ -306,36 +308,53 @@ export function useScreenerFilters(
   const prevSectorParamRef = useRef<string | null>(normalizedInitialSector);
 
   useEffect(() => {
-    if (normalizedInitialSector !== prevSectorParamRef.current) {
+    const prevSector = prevSectorParamRef.current;
+    if (normalizedInitialSector !== prevSector) {
       prevSectorParamRef.current = normalizedInitialSector;
       if (normalizedInitialSector) {
         setFilters((curr) => ({
           ...curr,
           icbCodeLevel2: normalizedInitialSector,
         }));
+      } else {
+        setFilters((curr) =>
+          curr.icbCodeLevel2 === prevSector
+            ? { ...curr, icbCodeLevel2: null }
+            : curr,
+        );
       }
     }
   }, [normalizedInitialSector]);
 
   const setSearchQuery = useCallback((q: string) => {
-    setFilters((curr) => (curr.q === q ? curr : { ...curr, q }));
+    const clamped = q.slice(0, SCREENER_SEARCH_MAX_LENGTH);
+    setFilters((curr) => (curr.q === clamped ? curr : { ...curr, q: clamped }));
   }, []);
 
-  const applyFilters = useCallback((next: ScreenerFiltersState) => {
-    setFilters({
-      ...next,
-      icbCodeLevel2: normalizeSectorCode(next.icbCodeLevel2),
-      riskTiers: normalizeRiskTiers(next.riskTiers),
-    });
-  }, []);
+  const applyFilters = useCallback(
+    (next: ScreenerFiltersState) => {
+      const nextSector = normalizeSectorCode(next.icbCodeLevel2);
+      if (nextSector !== prevSectorParamRef.current) {
+        onClearSectorParam?.();
+      }
+      setFilters({
+        ...next,
+        icbCodeLevel2: nextSector,
+        riskTiers: normalizeRiskTiers(next.riskTiers),
+      });
+    },
+    [onClearSectorParam],
+  );
 
   const resetFilters = useCallback(() => {
+    onClearSectorParam?.();
     setFilters(DEFAULT_SCREENER_FILTERS);
-  }, []);
+  }, [onClearSectorParam]);
 
   const clearSector = useCallback(() => {
+    onClearSectorParam?.();
     setFilters((curr) => ({ ...curr, icbCodeLevel2: null }));
-  }, []);
+  }, [onClearSectorParam]);
 
   const setSort = useCallback((sortBy: ScreenerSortBy, sortDir?: ScreenerSortDir) => {
     setFilters((curr) => {

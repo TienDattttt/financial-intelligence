@@ -13,6 +13,7 @@ import { useRouter, type Href } from "expo-router";
 
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
+  SCREENER_SEARCH_MAX_LENGTH,
   countActiveScreenerFilters,
   useInfiniteScreenerQuery,
   useScreenerFilters,
@@ -78,6 +79,7 @@ const SORT_OPTIONS: readonly { readonly key: ScreenerSortBy; readonly label: str
 
 export interface ScreenerScreenProps {
   readonly initialSector?: string | null;
+  readonly onClearSectorParam?: () => void;
 }
 
 function ScreenerLoadingSkeleton({ gutter }: { readonly gutter: number }): React.ReactElement {
@@ -93,6 +95,7 @@ function ScreenerLoadingSkeleton({ gutter }: { readonly gutter: number }): React
 
 export function ScreenerScreen({
   initialSector = null,
+  onClearSectorParam,
 }: ScreenerScreenProps): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
@@ -111,7 +114,7 @@ export function ScreenerScreen({
     resetFilters,
     clearSector,
     setSort,
-  } = useScreenerFilters(initialSector);
+  } = useScreenerFilters(initialSector, onClearSectorParam);
 
   const metaQuery = useMetaPeriodsQuery();
   const screenerQuery = useInfiniteScreenerQuery({
@@ -226,6 +229,7 @@ export function ScreenerScreen({
         totalCount={totalCount}
         hasNextPage={Boolean(screenerQuery.hasNextPage)}
         isFetchingNextPage={screenerQuery.isFetchingNextPage}
+        isFetchNextPageError={screenerQuery.isFetchNextPageError}
         bottomSpacer={bottomSpacer}
         onLoadMore={handleLoadMore}
       />
@@ -235,6 +239,7 @@ export function ScreenerScreen({
       handleLoadMore,
       items.length,
       screenerQuery.hasNextPage,
+      screenerQuery.isFetchNextPageError,
       screenerQuery.isFetchingNextPage,
       totalCount,
     ],
@@ -271,12 +276,15 @@ export function ScreenerScreen({
     [gutter, handleOpenCompany, handleToggleCompare, selectedTickers, spacing],
   );
 
+  const maxCellScale = typography.numericRules.dynamicType.tableCellMaxScale;
+
   const renderPinnedTableCell = useCallback(
     (row: ScreenerItem) => (
       <View style={{ gap: 2 }}>
         <View style={styles.pinnedTopRow}>
           <Text
             numberOfLines={1}
+            maxFontSizeMultiplier={maxCellScale}
             style={[
               TABULAR_NUMS_STYLE,
               {
@@ -292,6 +300,7 @@ export function ScreenerScreen({
           {row.exchange ? (
             <Text
               numberOfLines={1}
+              maxFontSizeMultiplier={maxCellScale}
               style={{
                 color: colors.ink.subtle,
                 fontFamily: typography.fontFamily.sansPrimary,
@@ -308,6 +317,7 @@ export function ScreenerScreen({
     [
       colors.ink.primary,
       colors.ink.subtle,
+      maxCellScale,
       typography.fontFamily.monoPrimary,
       typography.fontFamily.sansPrimary,
     ],
@@ -377,6 +387,7 @@ export function ScreenerScreen({
               testID="s06-search-input"
               value={filters.q}
               onChangeText={setSearchQuery}
+              maxLength={SCREENER_SEARCH_MAX_LENGTH}
               placeholder="Lọc mã CK hoặc tên công ty..."
               placeholderTextColor={colors.ink.subtle}
               autoCapitalize="characters"

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
@@ -142,13 +142,17 @@ export function ScreenerFilterSheet({
     formatNumericDraft(filters.maxDebtToEquity),
   );
 
-  useEffect(() => {
+  const syncDraftFromFilters = useCallback(() => {
     setDraft(filters);
     setMinRoeText(formatNumericDraft(filters.minRoePct));
     setMaxRoeText(formatNumericDraft(filters.maxRoePct));
     setMinDeText(formatNumericDraft(filters.minDebtToEquity));
     setMaxDeText(formatNumericDraft(filters.maxDebtToEquity));
   }, [filters]);
+
+  useEffect(() => {
+    syncDraftFromFilters();
+  }, [syncDraftFromFilters]);
 
   const toggleRiskTier = useCallback((tier: ScreenerRiskTier) => {
     setDraft((curr) => {
@@ -213,6 +217,7 @@ export function ScreenerFilterSheet({
       sheetRef={sheetRef}
       snapPoints={["58%", "92%"]}
       initialSnapIndex={1}
+      onDismiss={syncDraftFromFilters}
       title="Bộ lọc đa tiêu chí"
       subtitle="Thu hẹp danh sách theo ngành, sàn, nhóm cảnh báo và chỉ số định lượng"
     >
@@ -370,7 +375,9 @@ export function ScreenerFilterSheet({
                   testID="s07-roe-min"
                   value={minRoeText}
                   onChangeText={setMinRoeText}
-                  keyboardType="decimal-pad"
+                  keyboardType={
+                    Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad"
+                  }
                   placeholder="Từ %"
                   placeholderTextColor={colors.ink.subtle}
                   accessibilityLabel="ROE tối thiểu phần trăm"
@@ -382,7 +389,9 @@ export function ScreenerFilterSheet({
                   testID="s07-roe-max"
                   value={maxRoeText}
                   onChangeText={setMaxRoeText}
-                  keyboardType="decimal-pad"
+                  keyboardType={
+                    Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad"
+                  }
                   placeholder="Đến %"
                   placeholderTextColor={colors.ink.subtle}
                   accessibilityLabel="ROE tối đa phần trăm"

@@ -91,6 +91,7 @@ export interface ScreenerListFooterProps {
   readonly totalCount: number;
   readonly hasNextPage: boolean;
   readonly isFetchingNextPage: boolean;
+  readonly isFetchNextPageError?: boolean;
   readonly bottomSpacer: number;
   readonly onLoadMore: () => void;
 }
@@ -100,6 +101,7 @@ export function ScreenerListFooter({
   totalCount,
   hasNextPage,
   isFetchingNextPage,
+  isFetchNextPageError = false,
   bottomSpacer,
   onLoadMore,
 }: ScreenerListFooterProps): React.ReactElement {
@@ -140,6 +142,27 @@ export function ScreenerListFooter({
             >
               Đang tải thêm 100 doanh nghiệp...
             </Text>
+          </View>
+        ) : isFetchNextPageError ? (
+          <View style={[styles.retryMoreRow, { gap: spacing[2] }]}>
+            <Text
+              testID="s06-load-more-error"
+              style={{
+                color: colors.risk.high,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.caption.fontSize,
+                textAlign: "center",
+              }}
+            >
+              Không thể tải trang tiếp theo. Vui lòng thử lại.
+            </Text>
+            <Button
+              testID="s06-load-more-retry-btn"
+              title="Thử tải tiếp"
+              variant="secondary"
+              size="sm"
+              onPress={onLoadMore}
+            />
           </View>
         ) : hasNextPage ? (
           <Button
@@ -264,6 +287,10 @@ const styles = StyleSheet.create({
   },
   loadingMoreRow: {
     flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  retryMoreRow: {
     alignItems: "center",
     justifyContent: "center",
   },

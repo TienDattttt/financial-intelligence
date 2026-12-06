@@ -18,6 +18,7 @@ import type { components } from "@/types/api.generated";
 
 import {
   SCREENER_PAGE_LIMIT,
+  SCREENER_SEARCH_MAX_LENGTH,
   buildScreenerPath,
   buildScreenerQueryKey,
   buildScreenerQueryParams,
@@ -30,6 +31,7 @@ import {
   type PinnedTableColumn,
 } from "@/components/pinned-data-table";
 import { ScreenerScatterSkia } from "@/components/charts/screener-scatter-skia";
+import { ScreenerScatterSkia as ScreenerScatterSkiaWeb } from "@/components/charts/screener-scatter-skia.web";
 import { ScreenerScreen } from "@/screens/screener";
 import ScreenerTabScreen from "../app/(tabs)/screener";
 
@@ -40,6 +42,7 @@ const mockRouter = {
   replace: jest.fn(),
   back: jest.fn(),
   canGoBack: jest.fn(() => true),
+  setParams: jest.fn(),
 };
 
 let mockSearchParams: { sector?: string | string[] } = {};
@@ -418,6 +421,17 @@ describe("Screener query builder & public cache policy", () => {
     expect(params.min_debt_to_equity).toBe(0.5);
     expect(params.max_debt_to_equity).toBe(2.5);
 
+    const longQueryParams = buildScreenerQueryParams({
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      filters: {
+        ...baseFilters,
+        q: "A".repeat(120),
+      },
+    });
+    expect(SCREENER_SEARCH_MAX_LENGTH).toBe(80);
+    expect(longQueryParams.q).toHaveLength(80);
+
     const pathStr = buildScreenerPath({ ...params, limit: SCREENER_PAGE_LIMIT });
     expect(pathStr).toContain("/api/v1/screener?");
     expect(pathStr).toContain("limit=100");
@@ -702,6 +716,108 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
         );
       expect(sector1300Call).toBeTruthy();
     });
+  });
+
+  it("supports Web DOM clientX/clientY + getBoundingClientRect spatial hit-testing on ScreenerScatterSkiaWeb", () => {
+    const onSelectTicker = jest.fn();
+    const webView = renderWithProviders(
+      <ScreenerScatterSkiaWeb
+        testID="scatter-web-test"
+        items={NAMED_SAMPLE_ITEMS_PAGE_1}
+        onSelectTicker={onSelectTicker}
+      />,
+    );
+
+    const svgCircles = webView.UNSAFE_getAllByProps({ fill: LIGHT_COLORS.risk.low });
+    expect(svgCircles.length).toBeGreaterThanOrEqual(1);
+    const targetCircle = svgCircles[0];
+    const cx = Number(targetCircle.props.cx);
+    const cy = Number(targetCircle.props.cy);
+
+    fireEvent.press(webView.getByTestId("scatter-web-test-canvas-press"), {
+      nativeEvent: {},
+      clientX: 100 + cx,
+      clientY: 200 + cy,
+      currentTarget: {
+        getBoundingClientRect: () => ({ left: 100, top: 200 }),
+      },
+    });
+
+    expect(webView.getByTestId("scatter-selected-card")).toBeTruthy();
+    fireEvent.press(webView.getByTestId("scatter-open-company-btn"));
+    expect(onSelectTicker).toHaveBeenCalledWith("DGC");
+  });
+
+  it("shows inline footer retry on pagination failure and retries fetchNextPage cleanly", async () => {
+    let page2Attempt = 0;
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/api/v2/meta/periods")) {
+        return makeJsonResponse(SAMPLE_META_PERIODS);
+      }
+      if (url.includes("/api/v1/screener")) {
+        const parsed = new URL(url, "http://localhost");
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        if (offset === 100) {
+          page2Attempt += 1;
+          if (page2Attempt === 1) {
+            return makeJsonResponse({ detail: "Temporary upstream failure" }, 502);
+          }
+          return makeJsonResponse({
+            snapshot_id: "snap-2026-q1",
+            statement_scope: "CONSOLIDATED",
+            period_type: "QUARTER",
+            period_end_date: "2026-03-31",
+            total: 101,
+            limit: SCREENER_PAGE_LIMIT,
+            offset: 100,
+            items: SAMPLE_ITEMS_PAGE_2,
+          });
+        }
+        return makeJsonResponse({
+          snapshot_id: "snap-2026-q1",
+          statement_scope: "CONSOLIDATED",
+          period_type: "QUARTER",
+          period_end_date: "2026-03-31",
+          total: 101,
+          limit: SCREENER_PAGE_LIMIT,
+          offset: 0,
+          items: SAMPLE_ITEMS_PAGE_1,
+        });
+      }
+      return makeJsonResponse({}, 404);
+    });
+
+    const screen = renderWithProviders(<ScreenerScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-load-more-btn")).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByTestId("s06-load-more-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-load-more-error")).toBeTruthy();
+      expect(screen.getByTestId("s06-load-more-retry-btn")).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByTestId("s06-load-more-retry-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-card-MWG")).toBeTruthy();
+    });
+  });
+
+  it("clears ?sector= route param when user removes the active sector chip", async () => {
+    mockSearchParams = { sector: "8600" };
+    const screen = renderWithProviders(<ScreenerTabScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s06-active-sector-chip")).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByTestId("s06-active-sector-chip"));
+    expect(mockRouter.setParams).toHaveBeenCalledWith({ sector: undefined });
   });
 
   it("opens S07 Multi-Filter Sheet and applies risk tier, exchange, and F-Score filters", async () => {

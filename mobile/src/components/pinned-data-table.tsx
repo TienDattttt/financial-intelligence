@@ -24,7 +24,7 @@ import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE } from "@/utils/format-vn";
 import { triggerFilterToggleHaptic } from "@/utils/haptics";
 import { Button } from "./button";
-import { ChevronRightIcon, CloseIcon } from "./icons";
+import { CloseIcon } from "./icons";
 
 export const PINNED_LEFT_COLUMN_WIDTH = 138;
 export const DEFAULT_MIN_COL_WIDTH = 72;
@@ -145,6 +145,7 @@ export function PinnedDataTable<T>({
     () =>
       Gesture.Pan()
         .enabled(maxScrollX > 0)
+        .hitSlop({ left: -PINNED_LEFT_COLUMN_WIDTH })
         .activeOffsetX([-15, 15])
         .failOffsetY([-10, 10])
         .onStart(() => {
@@ -313,21 +314,16 @@ export function PinnedDataTable<T>({
         </Animated.View>
 
         {maxScrollX > 0 ? (
-          <Pressable
-            testID={testID ? `${testID}-scroll-hint-next` : undefined}
-            onPress={() => handleStepHorizontal(1)}
-            accessibilityRole="button"
-            accessibilityLabel="Cuộn ngang xem thêm cột chỉ số"
+          <View
+            pointerEvents="none"
             style={[
-              styles.scrollHintEdgeBtn,
+              styles.scrollHintEdgeStrip,
               {
-                backgroundColor: colors.surface.surfaceMuted,
-                borderLeftColor: colors.border.default,
+                backgroundColor: colors.surface.surfaceHover,
+                borderLeftColor: colors.border.strong,
               },
             ]}
-          >
-            <ChevronRightIcon size={14} color={colors.brand.accentInk} />
-          </Pressable>
+          />
         ) : null}
       </View>
     </View>
@@ -564,7 +560,7 @@ export function PinnedDataTable<T>({
         </View>
       ) : null}
 
-      <GestureDetector gesture={panGesture}>
+      <GestureDetector gesture={panGesture} touchAction="pan-y">
         <View style={styles.flexOne} {...webWheelProps}>
           {renderHeaderRow()}
 
@@ -794,15 +790,14 @@ const styles = StyleSheet.create({
     minHeight: 52,
     justifyContent: "center",
   },
-  scrollHintEdgeBtn: {
+  scrollHintEdgeStrip: {
     position: "absolute",
     right: 0,
     top: 0,
     bottom: 0,
-    width: 24,
+    width: 4,
     borderLeftWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
+    opacity: 0.75,
   },
   modalOverlay: {
     flex: 1,
