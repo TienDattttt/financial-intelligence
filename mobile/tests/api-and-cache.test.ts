@@ -54,12 +54,18 @@ describe("API Config & Error Sanitizer", () => {
     expect(msg403).not.toContain("/profile");
     expect(msg403.toLowerCase()).not.toContain("rag");
     expect(msg403).toContain("không có quyền");
+    expect(msg403).toContain("quản trị viên");
 
     const msg404 = sanitizeClientError("C:\\finintel\\snap.parquet missing", 404);
     expect(msg404).toContain("Không tìm thấy dữ liệu");
 
     const msg422 = sanitizeClientError("BS_110 invalid", 422);
-    expect(msg422).toContain("không hợp lệ");
+    expect(msg422).toContain("chưa hợp lệ");
+
+    const msgStress = sanitizeClientError("missing required stress-test intermediate columns", 422);
+    expect(msgStress).not.toContain("cột trung gian");
+    expect(msgStress).not.toContain("V2");
+    expect(msgStress).toContain("mô phỏng kịch bản sốc");
 
     const msg429 = sanitizeClientError("", 429);
     expect(msg429).toContain("quá nhiều yêu cầu");

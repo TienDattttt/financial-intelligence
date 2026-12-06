@@ -56,11 +56,23 @@ export function LoginScreen(): React.ReactElement {
     }
   }, [email, login, password, router, submitting]);
 
+  const handleContinueAsGuest = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace("/");
+    }
+  }, [router]);
+
+  const canGoBack = router.canGoBack();
+
   return (
     <AuthScreenShell>
       <AuthHeader
         title="Đăng nhập FinIntel"
         subtitle="Đồng bộ danh sách theo dõi, bộ lọc và cảnh báo định lượng"
+        onBack={canGoBack ? () => router.back() : undefined}
+        backTestID="s02-back-btn"
       />
 
       <AuthCard>
@@ -148,7 +160,7 @@ export function LoginScreen(): React.ReactElement {
           testID="s02-guest-btn"
           label="Tiếp tục với chế độ Khách"
           variant="soft"
-          onPress={() => router.replace("/")}
+          onPress={handleContinueAsGuest}
           disabled={submitting}
         />
 

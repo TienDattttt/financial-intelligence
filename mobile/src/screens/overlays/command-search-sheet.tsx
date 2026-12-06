@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useContext, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, View, type TextStyle } from "react-native";
 import { useRouter, type Href } from "expo-router";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { useIssuerSearchQuery, type IssuerItem } from "@/api/queries/meta-and-issuers";
 import {
@@ -92,7 +93,7 @@ export const FININTEL_MODULE_SHORTCUTS: readonly FinIntelModuleShortcut[] = [
   {
     id: "profile",
     label: "Tài khoản",
-    subtitle: "Phiên đăng nhập, PDPL & giao diện",
+    subtitle: "Phiên đăng nhập, bảo mật & quyền dữ liệu",
     getRoute: () => "/profile",
   },
 ] as const;
@@ -145,6 +146,7 @@ const FINANCIAL_INSTITUTION_TICKERS = new Set<string>([
 ]);
 
 const SEARCH_DEBOUNCE_MS = 200;
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 function rankMatchedIssuers(
   items: readonly IssuerItem[],
@@ -181,6 +183,7 @@ function rankMatchedIssuers(
 export function CommandSearchSheet(): React.ReactElement {
   const router = useRouter();
   const { colors, radius, spacing, typography } = useTheme();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { lastTicker, setLastTicker } = useGlobalContext();
   const {
     searchSheetRef,
@@ -193,6 +196,15 @@ export function CommandSearchSheet(): React.ReactElement {
 
   const [inputValue, setInputValue] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [isSearchFocused, setIsSearchFocused] = useState(false);
+
+  const webInputOutlineStyle = useMemo(
+    () =>
+      Platform.OS === "web"
+        ? ({ outlineStyle: "none" } as unknown as TextStyle)
+        : undefined,
+    [],
+  );
 
   useEffect(() => {
     const trimmed = inputValue.trim();
@@ -205,6 +217,7 @@ export function CommandSearchSheet(): React.ReactElement {
   const handleSheetDismiss = useCallback(() => {
     setInputValue("");
     setDebouncedQuery("");
+    setIsSearchFocused(false);
     handleSearchDismiss();
   }, [handleSearchDismiss]);
 
@@ -212,7 +225,8 @@ export function CommandSearchSheet(): React.ReactElement {
     enabled: isSearchOpen,
   });
 
-  const normQuery = useMemo(() => normalizeSearchText(inputValue), [inputValue]);
+  const deferredInputValue = useDeferredValue(inputValue);
+  const normQuery = useMemo(() => normalizeSearchText(deferredInputValue), [deferredInputValue]);
 
   const matchedShortcuts = useMemo(() => {
     if (!normQuery) return FININTEL_MODULE_SHORTCUTS;
@@ -292,7 +306,7 @@ export function CommandSearchSheet(): React.ReactElement {
             styles.searchInputBox,
             {
               backgroundColor: colors.surface.surfaceMuted,
-              borderColor: colors.border.strong,
+              borderColor: isSearchFocused ? colors.brand.accentInk : colors.border.strong,
               borderRadius: radius.lg,
               paddingLeft: spacing[3],
               paddingRight: spacing[1],
@@ -305,6 +319,8 @@ export function CommandSearchSheet(): React.ReactElement {
             testID="o02-search-input"
             value={inputValue}
             onChangeText={setInputValue}
+            onFocus={() => setIsSearchFocused(true)}
+            onBlur={() => setIsSearchFocused(false)}
             placeholder="Nhập mã CK (DGC, FPT...) hoặc phân hệ..."
             placeholderTextColor={colors.ink.subtle}
             autoCapitalize="characters"
@@ -313,6 +329,7 @@ export function CommandSearchSheet(): React.ReactElement {
             accessibilityLabel="Tìm kiếm mã chứng khoán hoặc phân hệ"
             style={[
               styles.searchInput,
+              webInputOutlineStyle,
               {
                 color: colors.ink.primary,
                 fontFamily: typography.fontFamily.sansPrimary,
@@ -347,7 +364,11 @@ export function CommandSearchSheet(): React.ReactElement {
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[
           styles.scrollContent,
-          { padding: spacing[4], gap: spacing[4] },
+          {
+            padding: spacing[4],
+            paddingBottom: spacing[4] + insets.bottom,
+            gap: spacing[4],
+          },
         ]}
       >
         {!normQuery && recentTickers.length > 0 ? (

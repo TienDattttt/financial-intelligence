@@ -73,7 +73,7 @@ export function NotFoundScreen(): React.ReactElement {
               letterSpacing: typography.scale.monoBadge.letterSpacing,
             }}
           >
-            404 · ROUTE NOT FOUND
+            404 · KHÔNG TÌM THẤY TRANG
           </Text>
         </View>
 

@@ -363,8 +363,24 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
     const bioRes = await authenticateWithBiometrics();
     expect(bioRes.success).toBe(true);
 
+    // Tapping switch-account opens 2-step DestructiveConfirmDialog before revoking session
     await act(async () => {
       fireEvent.press(getByTestId("s01-switch-account-btn"));
+    });
+    expect(getByTestId("s01-switch-account-dialog")).toBeTruthy();
+    expect(
+      getByTestId("session-status", { includeHiddenElements: true }).props.children,
+    ).toBe("authenticated");
+
+    await act(async () => {
+      fireEvent.press(getByTestId("s01-switch-account-dialog-step1-btn"));
+    });
+    expect(
+      getByTestId("session-status", { includeHiddenElements: true }).props.children,
+    ).toBe("authenticated");
+
+    await act(async () => {
+      fireEvent.press(getByTestId("s01-switch-account-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(getByTestId("session-status").props.children).toBe("guest");

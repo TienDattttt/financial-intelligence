@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { AccessibilityInfo, Dimensions, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, BackHandler, Dimensions, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import NetInfo, { type NetInfoState, NetInfoStateType } from "@react-native-community/netinfo";
 import * as SplashScreen from "expo-splash-screen";
@@ -75,7 +75,7 @@ import {
   triggerTabSwitchHaptic as triggerWebTabSwitchHaptic,
 } from "@/utils/haptics.web";
 
-import RootLayout from "../app/_layout";
+import RootLayout, { unstable_settings as rootUnstableSettings } from "../app/_layout";
 import TabsLayout from "../app/(tabs)/_layout";
 import CompanyEntryPlaceholder from "../app/(tabs)/company-entry";
 
@@ -97,6 +97,7 @@ interface CapturedTabScreen {
 }
 
 const capturedTabScreens: CapturedTabScreen[] = [];
+let lastCapturedTabsScreenOptions: Record<string, unknown> | undefined;
 
 jest.mock("expo-router", () => {
   const ReactActual = require("react") as typeof import("react");
@@ -106,6 +107,9 @@ jest.mock("expo-router", () => {
     ReactActual.createElement(RNView, { testID: "mock-root-stack" }, children);
   MockStack.Screen = () => null;
 
+  const MockRedirect = ({ href }: { href: string }) =>
+    ReactActual.createElement(RNView, { testID: "mock-redirect", accessibilityLabel: href });
+
   const MockTabs = ({
     children,
     screenOptions,
@@ -113,7 +117,7 @@ jest.mock("expo-router", () => {
     children?: React.ReactNode;
     screenOptions?: Record<string, unknown>;
   }) => {
-    void screenOptions;
+    lastCapturedTabsScreenOptions = screenOptions;
     capturedTabScreens.length = 0;
     ReactActual.Children.forEach(children, (child) => {
       if (ReactActual.isValidElement(child)) {
@@ -150,6 +154,7 @@ jest.mock("expo-router", () => {
     useRouter: () => mockRouter,
     usePathname: () => "/",
     useLocalSearchParams: () => ({}),
+    Redirect: MockRedirect,
     Stack: MockStack,
     Tabs: MockTabs,
   };
@@ -252,13 +257,17 @@ jest.mock("@react-native-community/netinfo", () => {
 interface CapturedSheetProps {
   enableDynamicSizing?: boolean;
   snapPoints?: (string | number)[];
+  topInset?: number;
+  android_keyboardInputMode?: string;
   containerComponent?: (props: { children?: React.ReactNode }) => React.ReactElement;
   backdropComponent?: (props: unknown) => React.ReactElement | null;
+  onChange?: (index: number) => void;
   onDismiss?: () => void;
   children?: React.ReactNode;
 }
 
 let lastCapturedBottomSheetProps: CapturedSheetProps | null = null;
+const mockDismissAllBottomSheets = jest.fn();
 
 jest.mock("@gorhom/bottom-sheet", () => {
   const ReactActual = require("react") as typeof import("react");
@@ -293,6 +302,10 @@ jest.mock("@gorhom/bottom-sheet", () => {
     BottomSheetView: RNView,
     BottomSheetTextInput: TextInput,
     useBottomSheetScrollableCreator: () => ScrollView,
+    useBottomSheetModal: () => ({
+      dismiss: jest.fn(() => true),
+      dismissAll: mockDismissAllBottomSheets,
+    }),
   };
 });
 
@@ -385,7 +398,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     jest.restoreAllMocks();
   });
 
-  it("Tab 3 tabPress calls e.preventDefault() and router.push('/companies/DGC') cleanly with inert placeholder (Review Focus #3)", async () => {
+  it("Tab 3 tabPress calls e.preventDefault() and router.push('/companies/DGC'), sets accessible tab labels, and direct /company-entry redirects cleanly", async () => {
     await renderWithProvidersAsync(<TabsLayout />, { initialLastTicker: "DGC" });
 
     expect(capturedTabScreens.map((s) => s.name)).toEqual([
@@ -395,6 +408,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       "watchlist",
       "more",
     ]);
+
+    for (const tab of capturedTabScreens) {
+      expect(typeof tab.options?.tabBarAccessibilityLabel).toBe("string");
+      expect(String(tab.options?.tabBarAccessibilityLabel)).toContain("trên 5");
+    }
+    const tabBarStyle = lastCapturedTabsScreenOptions?.tabBarStyle as { height?: number } | undefined;
+    expect(Number(tabBarStyle?.height)).toBeGreaterThanOrEqual(62);
+    expect(lastCapturedTabsScreenOptions?.tabBarIconStyle).toEqual({ height: 22 });
 
     const companyTab = capturedTabScreens.find((s) => s.name === "company-entry");
     expect(companyTab?.listeners?.tabPress).toBeDefined();
@@ -407,16 +428,13 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/DGC");
 
-    // Placeholder screen renders inert UI and NEVER issues a <Redirect> loop
-    const placeholderRender = await renderWithProvidersAsync(<CompanyEntryPlaceholder />);
-    expect(placeholderRender.toJSON()).not.toBeNull();
-    expect(mockRouter.replace).not.toHaveBeenCalled();
-
-    const entrySource = fs.readFileSync(
-      path.join(MOBILE_ROOT, "app", "(tabs)", "company-entry.tsx"),
-      "utf8",
+    // Direct navigation to /company-entry redirects cleanly to encoded lastTicker
+    const redirectRender = await renderWithProvidersAsync(<CompanyEntryPlaceholder />, {
+      initialLastTicker: "FPT",
+    });
+    expect(redirectRender.getByTestId("mock-redirect").props.accessibilityLabel).toBe(
+      "/companies/FPT",
     );
-    expect(entrySource).not.toContain("<Redirect");
   });
 
   it("PermissionGate blocks USER role with E05 notice on ['RESEARCHER', 'INTERNAL_OPS'] and renders children for RESEARCHER", async () => {
@@ -473,13 +491,26 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
 
     expect(lastCapturedBottomSheetProps?.enableDynamicSizing).toBe(false);
     expect(lastCapturedBottomSheetProps?.snapPoints).toEqual(["36%", "58%", "92%"]);
+    expect(lastCapturedBottomSheetProps?.topInset).toBe(0);
+    expect(lastCapturedBottomSheetProps?.android_keyboardInputMode).toBe("adjustResize");
     expect(typeof lastCapturedBottomSheetProps?.containerComponent).toBe("function");
     expect(iosRender.getByTestId("full-window-overlay")).toBeTruthy();
 
-    // Android does not wrap with iOS FullWindowOverlay
+    // Android does not wrap with iOS FullWindowOverlay and binds hardware BackHandler while open
     Object.defineProperty(Platform, "OS", { configurable: true, value: "android" });
+    const androidBackRef: { current: (() => boolean | null | undefined) | null } = {
+      current: null,
+    };
+    const backRemoveMock = jest.fn();
+    const backAddSpy = jest
+      .spyOn(BackHandler, "addEventListener")
+      .mockImplementation((_event, cb) => {
+        androidBackRef.current = cb;
+        return { remove: backRemoveMock };
+      });
+    const onAndroidDismiss = jest.fn();
     const androidRender = await renderWithProvidersAsync(
-      <ContinuitySheet sheetRef={sheetRef} title="Bộ lọc">
+      <ContinuitySheet sheetRef={sheetRef} title="Bộ lọc" onDismiss={onAndroidDismiss}>
         <Text>Android Content</Text>
       </ContinuitySheet>,
     );
@@ -487,19 +518,51 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(lastCapturedBottomSheetProps?.containerComponent).toBeUndefined();
     expect(androidRender.queryByTestId("full-window-overlay")).toBeNull();
 
-    // Web adapter presents & dismisses cleanly via imperative ref
+    act(() => {
+      lastCapturedBottomSheetProps?.onChange?.(1);
+    });
+    expect(backAddSpy).toHaveBeenCalledWith("hardwareBackPress", expect.any(Function));
+    act(() => {
+      expect(androidBackRef.current?.()).toBe(true);
+    });
+    expect(onAndroidDismiss).toHaveBeenCalledTimes(1);
+    backAddSpy.mockRestore();
+
+    // Web adapter presents, toggles detent via handle bar, guards redundant dismiss, and dismisses cleanly
     const onWebDismiss = jest.fn();
     const webSheetRef = React.createRef<ContinuitySheetRef>();
     const webRender = await renderWithProvidersAsync(
-      <WebContinuitySheet sheetRef={webSheetRef} title="Tìm kiếm nhanh" onDismiss={onWebDismiss}>
+      <WebContinuitySheet
+        testID="web-test-sheet"
+        sheetRef={webSheetRef}
+        title="Tìm kiếm nhanh"
+        onDismiss={onWebDismiss}
+      >
         <Text testID="web-sheet-body">Nội dung web</Text>
       </WebContinuitySheet>,
     );
     expect(webRender.queryByTestId("web-sheet-body")).toBeNull();
+    // Dismissing while already closed must NOT fire onDismiss
+    act(() => {
+      webSheetRef.current?.dismiss();
+    });
+    expect(onWebDismiss).not.toHaveBeenCalled();
+
     act(() => {
       webSheetRef.current?.present();
     });
     expect(webRender.getByTestId("web-sheet-body")).toBeTruthy();
+    expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("58%");
+    fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
+    expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("92%");
+    fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
+    expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("58%");
+
+    act(() => {
+      webSheetRef.current?.dismiss();
+    });
+    expect(onWebDismiss).toHaveBeenCalledTimes(1);
+    // Repeated dismiss after close must NOT double-fire onDismiss
     act(() => {
       webSheetRef.current?.dismiss();
     });
@@ -856,6 +919,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
   });
 
   it("RootLayout holds SplashScreen until fonts + session ready, renders S01 UnlockScreen when locked, and passes static craft/compliance checks", async () => {
+    expect(rootUnstableSettings).toEqual({ anchor: "(tabs)" });
     const useSessionSpy = jest.spyOn(SessionModule, "useSession");
 
     // Case 1: Fonts still loading -> SplashScreen.hideAsync NOT called yet
@@ -870,7 +934,17 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
     loadingRoot.unmount();
 
-    // Case 2: Fonts loaded & session === "locked" -> SplashScreen hides, S01 UnlockScreen mounts, and offline banner stays hidden
+    // Case 2: Fonts loaded & session === "locked" -> SplashScreen hides, S01 UnlockScreen mounts,
+    // all bottom sheets dismiss, Android back is intercepted, and offline banner stays hidden
+    const lockBackRef: { current: (() => boolean | null | undefined) | null } = {
+      current: null,
+    };
+    const lockBackSpy = jest
+      .spyOn(BackHandler, "addEventListener")
+      .mockImplementation((_event, cb) => {
+        lockBackRef.current = cb;
+        return { remove: jest.fn() };
+      });
     mockFontsLoaded = true;
     mockNetInfoState = {
       type: NetInfoStateType.none,
@@ -891,9 +965,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     });
     expect(lockedRoot.getByTestId("s01-biometric-unlock-btn")).toBeTruthy();
     expect(lockedRoot.queryByTestId("root-offline-stale-banner")).toBeNull();
+    expect(mockDismissAllBottomSheets).toHaveBeenCalled();
+    expect(lockBackSpy).toHaveBeenCalledWith("hardwareBackPress", expect.any(Function));
+    expect(lockBackRef.current?.()).toBe(true);
     lockedRoot.unmount();
+    lockBackSpy.mockRestore();
 
-    // Case 3: Offline + unlocked (guest/authenticated) -> OfflineStaleBanner renders at floatingCompareBar zIndex (45 < scrim 60 / sheet 70 / modal 80)
+    // Case 3: Offline + unlocked (guest/authenticated) -> OfflineStaleBanner renders in normal flow (no absolute overlap)
+    // at floatingCompareBar zIndex (45 < scrim 60 / sheet 70 / modal 80)
     useSessionSpy.mockReturnValue(makeMockSession({ status: "guest" }));
     const unlockedOfflineRoot = render(<RootLayout />);
     await waitFor(() => {
@@ -901,13 +980,53 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     });
     const offlineWrap = unlockedOfflineRoot.getByTestId("root-offline-overlay");
     const offlineWrapStyle = StyleSheet.flatten(offlineWrap.props.style);
+    expect(offlineWrapStyle.position).not.toBe("absolute");
     expect(offlineWrapStyle.zIndex).toBe(Z_INDEX.floatingCompareBar);
     expect(offlineWrapStyle.zIndex).toBeLessThan(Z_INDEX.scrim);
     unlockedOfflineRoot.unmount();
 
-    // Verify compact 375px width keeps top-bar-search-btn 44x44
+    // Case 4: Online + unlocked -> root-offline-overlay is not rendered at all
+    mockNetInfoState = {
+      type: NetInfoStateType.other,
+      isConnected: true,
+      isInternetReachable: true,
+      details: { isConnectionExpensive: false },
+    };
+    const unlockedOnlineRoot = render(<RootLayout />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(unlockedOnlineRoot.queryByTestId("root-offline-overlay")).toBeNull();
+    unlockedOnlineRoot.unmount();
+
+    // Verify phone viewports (375px / 390px) omit ⌘K keycap, keep 44x44 search icon,
+    // hide ContextPill by default on push headers to prevent title crushing, and add Android 48dp hitSlop
     const origWindow = Dimensions.get("window");
     try {
+      act(() => {
+        Dimensions.set({ window: { width: 390, height: 844, scale: 2, fontScale: 1 } });
+      });
+      const phonePushBar = await renderWithProvidersAsync(
+        <ContinuityTopBar variant="push" title="So sánh Doanh nghiệp" />,
+      );
+      expect(phonePushBar.queryByTestId("top-bar-context-pill")).toBeNull();
+      expect(phonePushBar.queryByText("⌘K")).toBeNull();
+      phonePushBar.unmount();
+
+      Object.defineProperty(Platform, "OS", { configurable: true, value: "android" });
+      const androidPushBar = await renderWithProvidersAsync(
+        <ContinuityTopBar variant="push" title="Stress-Test Vĩ mô" showContextPill />,
+      );
+      expect(androidPushBar.getByTestId("top-bar-context-pill")).toBeTruthy();
+      expect(androidPushBar.getByTestId("top-bar-back-btn").props.hitSlop).toEqual({
+        top: 2,
+        bottom: 2,
+        left: 2,
+        right: 2,
+      });
+      androidPushBar.unmount();
+      Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
+
       act(() => {
         Dimensions.set({ window: { width: 375, height: 812, scale: 2, fontScale: 1 } });
       });
@@ -919,6 +1038,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       );
       expect(compactSearchStyle.height).toBe(44);
       expect(compactSearchStyle.width).toBe(44);
+      expect(compactTopBar.queryByText("⌘K")).toBeNull();
       compactTopBar.unmount();
     } finally {
       act(() => {

@@ -2,11 +2,15 @@ import React, { useCallback, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 
-import { ApiError } from "@/api/client";
+import { ApiError, apiRequest } from "@/api/client";
 import { sanitizeClientError } from "@/api/sanitizer";
 import { isValidEmail, validatePasswordStrengthVi } from "@/auth/auth-validation";
-import { useSession } from "@/auth/session-provider";
-import { PDPL_PURPOSES_VI, type PdplPurposeMeta } from "@/compliance/legal";
+import { useSession, type UserProfileResponse } from "@/auth/session-provider";
+import {
+  CURRENT_CONSENT_POLICY_VERSION,
+  PDPL_PURPOSES_VI,
+  type PdplPurposeMeta,
+} from "@/compliance/legal";
 import { useTheme } from "@/theme/theme-context";
 import {
   AuthBanner,
@@ -124,7 +128,7 @@ function PdplConsentCheckbox({
 export function RegisterScreen(): React.ReactElement {
   const router = useRouter();
   const { colors, spacing, typography } = useTheme();
-  const { register } = useSession();
+  const { login } = useSession();
 
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
@@ -134,6 +138,8 @@ export function RegisterScreen(): React.ReactElement {
   const [acceptAlertNotifications, setAcceptAlertNotifications] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [accountCreatedNotice, setAccountCreatedNotice] = useState<string | null>(null);
 
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {
@@ -145,7 +151,8 @@ export function RegisterScreen(): React.ReactElement {
 
   const handleSubmit = useCallback(async () => {
     if (submitting) return;
-    if (!isValidEmail(email)) {
+    const normalizedEmail = email.trim();
+    if (!isValidEmail(normalizedEmail)) {
       setErrorMessage("Địa chỉ email không hợp lệ.");
       return;
     }
@@ -163,15 +170,41 @@ export function RegisterScreen(): React.ReactElement {
 
     setSubmitting(true);
     setErrorMessage(null);
+    setAccountCreatedNotice(null);
+    let createdInThisAttemptOrPrior = registeredEmail === normalizedEmail;
     try {
-      await register({
-        displayName,
-        email,
-        password,
-        acceptAccountCore,
-        acceptAlertNotifications,
-      });
-      router.replace("/");
+      if (!createdInThisAttemptOrPrior) {
+        await apiRequest<UserProfileResponse>(
+          "/api/v3/auth/register",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              email: normalizedEmail,
+              password,
+              display_name: displayName.trim(),
+              accepted_consent_version: CURRENT_CONSENT_POLICY_VERSION,
+              accept_account_core: acceptAccountCore,
+              accept_alert_notifications: acceptAlertNotifications,
+            }),
+          },
+          { skipAuthRefresh: true, skipSnapshotPin: true },
+        );
+        setRegisteredEmail(normalizedEmail);
+        createdInThisAttemptOrPrior = true;
+      }
+
+      try {
+        await login({ email: normalizedEmail, password });
+        router.replace("/");
+      } catch (loginErr) {
+        const loginMsg =
+          loginErr instanceof ApiError
+            ? loginErr.message
+            : sanitizeClientError(loginErr instanceof Error ? loginErr.message : "", 0);
+        setAccountCreatedNotice(
+          `Tài khoản đã được tạo thành công, nhưng chưa thể tự động đăng nhập (${loginMsg}). Vui lòng chuyển sang màn hình Đăng nhập.`,
+        );
+      }
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -186,8 +219,9 @@ export function RegisterScreen(): React.ReactElement {
     acceptAlertNotifications,
     displayName,
     email,
+    login,
     password,
-    register,
+    registeredEmail,
     router,
     submitting,
   ]);
@@ -206,6 +240,22 @@ export function RegisterScreen(): React.ReactElement {
           <AuthBanner testID="s03-error-banner" message={errorMessage} tone="error" />
         ) : null}
 
+        {accountCreatedNotice ? (
+          <View style={{ gap: spacing[2] }}>
+            <AuthBanner
+              testID="s03-created-login-notice"
+              message={accountCreatedNotice}
+              tone="info"
+            />
+            <AuthButton
+              testID="s03-go-login-after-register-btn"
+              label="Chuyển sang Đăng nhập"
+              variant="soft"
+              onPress={() => router.replace("/(auth)/login")}
+            />
+          </View>
+        ) : null}
+
         <AuthField
           testID="s03-display-name-input"
           label="Họ và tên"
@@ -220,7 +270,12 @@ export function RegisterScreen(): React.ReactElement {
           testID="s03-email-input"
           label="Email công việc"
           value={email}
-          onChangeText={setEmail}
+          onChangeText={(next) => {
+            setEmail(next);
+            if (accountCreatedNotice && next.trim() !== registeredEmail) {
+              setAccountCreatedNotice(null);
+            }
+          }}
           placeholder="ten@congty.vn"
           keyboardType="email-address"
           autoCapitalize="none"

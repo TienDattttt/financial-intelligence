@@ -368,4 +368,28 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(src).toContain("cancelAnimation");
     }
   });
+
+  it("registers only one root reduceMotionChanged listener across multiple consumers and nested ThemeProviders", async () => {
+    const addListenerSpy = jest.spyOn(AccessibilityInfo, "addEventListener");
+    const isReduceSpy = jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled");
+
+    const screen = await renderWithTheme(
+      <View>
+        <Button testID="rm-btn-1" title="Một" onPress={jest.fn()} />
+        <Button testID="rm-btn-2" title="Hai" onPress={jest.fn()} />
+        <RedFlagAccordionRow
+          testID="rm-rf-1"
+          flag={SAMPLE_FLAG}
+          onInspectSource={jest.fn()}
+        />
+        <ThemeProvider initialPreference="light">
+          <Button testID="rm-btn-nested" title="Lồng nhau" onPress={jest.fn()} />
+        </ThemeProvider>
+      </View>,
+    );
+
+    expect(addListenerSpy).toHaveBeenCalledTimes(1);
+    expect(isReduceSpy).toHaveBeenCalledTimes(1);
+    screen.unmount();
+  });
 });

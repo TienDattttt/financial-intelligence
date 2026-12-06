@@ -1,32 +1,42 @@
 import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Modal, Platform, StyleSheet, Text, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 
 import { useTheme } from "@/theme/theme-context";
 
 export interface AppSwitcherShieldProps {
   readonly visible: boolean;
+  /**
+   * Render inside a dedicated native `<Modal>` window so other modals or sheets
+   * cannot paint above the privacy veil. Set to `false` when already nested inside
+   * a top-level native lock modal to prevent nested UIKit modal conflicts on iOS.
+   */
+  readonly useModal?: boolean;
 }
 
 /**
  * Opaque privacy veil rendered immediately when `AppState !== "active"` for signed-in sessions
  * so iOS/Android App Switcher snapshots never expose portfolio, watchlist, or dossier data.
  */
-export function AppSwitcherShield({ visible }: AppSwitcherShieldProps): React.ReactElement | null {
+export function AppSwitcherShield({
+  visible,
+  useModal = Platform.OS !== "web",
+}: AppSwitcherShieldProps): React.ReactElement | null {
   const { colors, radius, spacing, typography, zIndex } = useTheme();
 
   if (!visible) {
     return null;
   }
 
-  return (
+  const content = (
     <View
       testID="app-switcher-shield"
       pointerEvents="auto"
       accessibilityViewIsModal
+      importantForAccessibility="yes"
       accessibilityLabel="Màn hình bảo vệ quyền riêng tư FinIntel"
       style={[
-        StyleSheet.absoluteFillObject,
+        useModal ? styles.modalFill : StyleSheet.absoluteFillObject,
         styles.overlay,
         {
           backgroundColor: colors.surface.canvas,
@@ -92,9 +102,32 @@ export function AppSwitcherShield({ visible }: AppSwitcherShieldProps): React.Re
       </Text>
     </View>
   );
+
+  if (useModal) {
+    return (
+      <Modal
+        visible
+        transparent={false}
+        presentationStyle="overFullScreen"
+        statusBarTranslucent
+        navigationBarTranslucent
+        animationType="none"
+        onRequestClose={() => {
+          // Non-dismissable while AppState !== "active".
+        }}
+      >
+        {content}
+      </Modal>
+    );
+  }
+
+  return content;
 }
 
 const styles = StyleSheet.create({
+  modalFill: {
+    flex: 1,
+  },
   overlay: {
     alignItems: "center",
     justifyContent: "center",

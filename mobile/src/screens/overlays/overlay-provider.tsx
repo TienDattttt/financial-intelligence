@@ -14,6 +14,21 @@ import { DEFAULT_LAST_TICKER } from "@/context/global-context";
 
 const MAX_RECENT_TICKERS = 6;
 
+export interface OverlayActionsValue {
+  readonly openContextSheet: () => void;
+  readonly closeContextSheet: () => void;
+  readonly openCommandSearch: () => void;
+  readonly closeCommandSearch: () => void;
+  readonly closeAllOverlays: () => void;
+  readonly recordRecentTicker: (ticker: string) => void;
+}
+
+export interface OverlayStateValue {
+  readonly isContextOpen: boolean;
+  readonly isSearchOpen: boolean;
+  readonly recentTickers: readonly string[];
+}
+
 export interface OverlayContextValue {
   readonly openContextSheet: () => void;
   readonly closeContextSheet: () => void;
@@ -33,7 +48,15 @@ export interface OverlayControllerContextValue extends OverlayContextValue {
   readonly recordRecentTicker: (ticker: string) => void;
 }
 
-const OverlayControllerContext = createContext<OverlayControllerContextValue | null>(null);
+interface OverlayInternalActionsValue extends OverlayActionsValue {
+  readonly contextSheetRef: React.RefObject<ContinuitySheetRef | null>;
+  readonly searchSheetRef: React.RefObject<ContinuitySheetRef | null>;
+  readonly handleContextDismiss: () => void;
+  readonly handleSearchDismiss: () => void;
+}
+
+const OverlayActionsContext = createContext<OverlayInternalActionsValue | null>(null);
+const OverlayStateContext = createContext<OverlayStateValue | null>(null);
 
 export interface OverlayProviderProps {
   readonly children: React.ReactNode;
@@ -116,7 +139,9 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
   const recordRecentTicker = useCallback((rawTicker: string) => {
     const clean = rawTicker.trim().toUpperCase();
     if (!clean) return;
-    setRecentTickers((prev) => [clean, ...prev.filter((t) => t !== clean)].slice(0, MAX_RECENT_TICKERS));
+    setRecentTickers((prev) =>
+      [clean, ...prev.filter((t) => t !== clean)].slice(0, MAX_RECENT_TICKERS),
+    );
   }, []);
 
   useEffect(() => {
@@ -133,21 +158,18 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [toggleCommandSearch]);
 
-  const value = useMemo<OverlayControllerContextValue>(
+  const actionsValue = useMemo<OverlayInternalActionsValue>(
     () => ({
       openContextSheet,
       closeContextSheet,
       openCommandSearch,
       closeCommandSearch,
       closeAllOverlays,
-      isContextOpen,
-      isSearchOpen,
+      recordRecentTicker,
       contextSheetRef,
       searchSheetRef,
       handleContextDismiss,
       handleSearchDismiss,
-      recentTickers,
-      recordRecentTicker,
     }),
     [
       openContextSheet,
@@ -155,30 +177,56 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
       openCommandSearch,
       closeCommandSearch,
       closeAllOverlays,
-      isContextOpen,
-      isSearchOpen,
+      recordRecentTicker,
       handleContextDismiss,
       handleSearchDismiss,
-      recentTickers,
-      recordRecentTicker,
     ],
   );
 
-  return React.createElement(OverlayControllerContext.Provider, { value }, children);
+  const stateValue = useMemo<OverlayStateValue>(
+    () => ({
+      isContextOpen,
+      isSearchOpen,
+      recentTickers,
+    }),
+    [isContextOpen, isSearchOpen, recentTickers],
+  );
+
+  return React.createElement(
+    OverlayActionsContext.Provider,
+    { value: actionsValue },
+    React.createElement(OverlayStateContext.Provider, { value: stateValue }, children),
+  );
+}
+
+export function useOptionalOverlayActions(): OverlayActionsValue | null {
+  return useContext(OverlayActionsContext);
+}
+
+export function useOverlayActions(): OverlayActionsValue {
+  const actions = useOptionalOverlayActions();
+  if (!actions) {
+    throw new Error("useOverlayActions must be used within an OverlayProvider");
+  }
+  return actions;
 }
 
 export function useOptionalOverlays(): OverlayContextValue | null {
-  const ctx = useContext(OverlayControllerContext);
-  if (!ctx) return null;
-  return {
-    openContextSheet: ctx.openContextSheet,
-    closeContextSheet: ctx.closeContextSheet,
-    openCommandSearch: ctx.openCommandSearch,
-    closeCommandSearch: ctx.closeCommandSearch,
-    closeAllOverlays: ctx.closeAllOverlays,
-    isContextOpen: ctx.isContextOpen,
-    isSearchOpen: ctx.isSearchOpen,
-  };
+  const actions = useContext(OverlayActionsContext);
+  const state = useContext(OverlayStateContext);
+
+  return useMemo(() => {
+    if (!actions || !state) return null;
+    return {
+      openContextSheet: actions.openContextSheet,
+      closeContextSheet: actions.closeContextSheet,
+      openCommandSearch: actions.openCommandSearch,
+      closeCommandSearch: actions.closeCommandSearch,
+      closeAllOverlays: actions.closeAllOverlays,
+      isContextOpen: state.isContextOpen,
+      isSearchOpen: state.isSearchOpen,
+    };
+  }, [actions, state]);
 }
 
 export function useOverlays(): OverlayContextValue {
@@ -190,9 +238,29 @@ export function useOverlays(): OverlayContextValue {
 }
 
 export function useOverlayController(): OverlayControllerContextValue {
-  const ctx = useContext(OverlayControllerContext);
-  if (!ctx) {
+  const actions = useContext(OverlayActionsContext);
+  const state = useContext(OverlayStateContext);
+
+  if (!actions || !state) {
     throw new Error("useOverlayController must be used within an OverlayProvider");
   }
-  return ctx;
+
+  return useMemo(
+    () => ({
+      openContextSheet: actions.openContextSheet,
+      closeContextSheet: actions.closeContextSheet,
+      openCommandSearch: actions.openCommandSearch,
+      closeCommandSearch: actions.closeCommandSearch,
+      closeAllOverlays: actions.closeAllOverlays,
+      isContextOpen: state.isContextOpen,
+      isSearchOpen: state.isSearchOpen,
+      contextSheetRef: actions.contextSheetRef,
+      searchSheetRef: actions.searchSheetRef,
+      handleContextDismiss: actions.handleContextDismiss,
+      handleSearchDismiss: actions.handleSearchDismiss,
+      recentTickers: state.recentTickers,
+      recordRecentTicker: actions.recordRecentTicker,
+    }),
+    [actions, state],
+  );
 }

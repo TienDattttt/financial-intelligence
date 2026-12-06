@@ -211,7 +211,7 @@ export async function registerMobilePushDevice(
         ok: false,
         reason: "token_unavailable",
         messageVi:
-          "Không thể lấy mã định danh Expo Push trên thiết bị này. Vui lòng thử trên thiết bị thật hoặc kiểm tra cấu hình EAS.",
+          "Không thể đăng ký thông báo đẩy trên thiết bị này. Vui lòng thử lại trên điện thoại có kết nối mạng hoặc kiểm tra quyền thông báo trong Cài đặt.",
       };
     }
 
@@ -238,7 +238,7 @@ export async function registerMobilePushDevice(
       ok: false,
       reason: "token_unavailable",
       messageVi:
-        "Không thể lấy mã định danh Expo Push trên thiết bị này. Vui lòng thử trên thiết bị thật hoặc kiểm tra cấu hình EAS.",
+        "Không thể đăng ký thông báo đẩy trên thiết bị này. Vui lòng thử lại trên điện thoại có kết nối mạng hoặc kiểm tra quyền thông báo trong Cài đặt.",
     };
   }
 }

@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { BackHandler, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import {
   BottomSheetBackdrop,
   BottomSheetModal,
@@ -36,6 +37,7 @@ export interface ContinuitySheetProps {
 }
 
 const DEFAULT_SNAP_POINTS: (string | number)[] = ["36%", "58%", "92%"];
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 export const ContinuitySheetScrollView = BottomSheetScrollView;
 export const ContinuitySheetView = BottomSheetView;
@@ -58,11 +60,29 @@ export function ContinuitySheet({
   testID,
 }: ContinuitySheetProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const memoSnapPoints = useMemo(() => snapPoints, [snapPoints]);
+  const [isOpen, setIsOpen] = useState(false);
 
   const handleClose = useCallback(() => {
     sheetRef.current?.dismiss();
   }, [sheetRef]);
+
+  const handleSheetDismiss = useCallback(() => {
+    setIsOpen(false);
+    onDismiss?.();
+  }, [onDismiss]);
+
+  useEffect(() => {
+    if (Platform.OS !== "android" || !isOpen) {
+      return;
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      sheetRef.current?.dismiss();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [isOpen, sheetRef]);
 
   const renderBackdrop = useCallback(
     (props: BottomSheetBackdropProps) => (
@@ -87,7 +107,10 @@ export function ContinuitySheet({
 
   const handleChange = useCallback((index: number) => {
     if (index >= 0) {
+      setIsOpen(true);
       void triggerFilterToggleHaptic();
+    } else {
+      setIsOpen(false);
     }
   }, []);
 
@@ -96,16 +119,18 @@ export function ContinuitySheet({
       ref={sheetRef as React.RefObject<BottomSheetModal>}
       index={initialSnapIndex}
       snapPoints={memoSnapPoints}
+      topInset={insets.top}
       enableDynamicSizing={false}
       enablePanDownToClose={true}
       enableDismissOnClose={true}
       keyboardBehavior={keyboardBehavior}
       keyboardBlurBehavior="restore"
+      android_keyboardInputMode="adjustResize"
       enableBlurKeyboardOnGesture={true}
       backdropComponent={renderBackdrop}
       containerComponent={Platform.OS === "ios" ? renderIosOverlay : undefined}
       onChange={handleChange}
-      onDismiss={onDismiss}
+      onDismiss={handleSheetDismiss}
       backgroundStyle={{
         backgroundColor: colors.surface.surface,
         borderTopLeftRadius: radius.sheetTop,
@@ -120,7 +145,12 @@ export function ContinuitySheet({
         borderRadius: radius.pill,
       }}
     >
-      <View testID={testID} style={styles.sheetContainer}>
+      <View
+        testID={testID}
+        accessibilityViewIsModal
+        importantForAccessibility="yes"
+        style={styles.sheetContainer}
+      >
         {title || headerRight ? (
           <View
             style={[

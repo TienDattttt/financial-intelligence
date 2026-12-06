@@ -4,12 +4,9 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { ApiError } from "@/api/client";
 import { sanitizeClientError } from "@/api/sanitizer";
-import {
-  RESET_TOKEN_EXPECTED_LENGTH,
-  isValidEmail,
-  validatePasswordStrengthVi,
-} from "@/auth/auth-validation";
+import { isValidEmail, validatePasswordStrengthVi } from "@/auth/auth-validation";
 import { useSession } from "@/auth/session-provider";
+import { sanitizeTextVi } from "@/compliance/legal";
 import { useTheme } from "@/theme/theme-context";
 import {
   AuthBanner,
@@ -72,7 +69,12 @@ export function ResetPasswordScreen(): React.ReactElement {
     setRequestMessage(null);
     try {
       const res = await requestPasswordReset(email);
-      setRequestMessage(res.message);
+      setRequestMessage(
+        sanitizeTextVi(
+          res.message,
+          "Nếu email tồn tại trong hệ thống, hướng dẫn đặt lại mật khẩu đã được gửi.",
+        ),
+      );
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -88,7 +90,7 @@ export function ResetPasswordScreen(): React.ReactElement {
     if (confirmBusy) return;
     const cleanedToken = resetToken.trim();
     if (cleanedToken.length < 10) {
-      setErrorMessage("Vui lòng dán mã xác thực đặt lại mật khẩu từ email (43 ký tự).");
+      setErrorMessage("Vui lòng dán mã xác thực đặt lại mật khẩu từ email khôi phục.");
       return;
     }
     const passwordErr = validatePasswordStrengthVi(newPassword);
@@ -102,7 +104,9 @@ export function ResetPasswordScreen(): React.ReactElement {
     setConfirmMessage(null);
     try {
       const res = await confirmPasswordReset(cleanedToken, newPassword);
-      setConfirmMessage(res.message);
+      setConfirmMessage(
+        sanitizeTextVi(res.message, "Mật khẩu đã được đặt lại thành công."),
+      );
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -114,13 +118,11 @@ export function ResetPasswordScreen(): React.ReactElement {
     }
   }, [confirmBusy, confirmPasswordReset, newPassword, resetToken]);
 
-  const tokenLen = resetToken.trim().length;
-
   return (
     <AuthScreenShell>
       <AuthHeader
         title="Khôi phục Mật khẩu"
-        subtitle="Yêu cầu email đặt lại hoặc dán mã xác thực 43 ký tự từ liên kết khôi phục"
+        subtitle="Yêu cầu email đặt lại hoặc dán mã xác thực từ liên kết khôi phục"
         onBack={handleBack}
         backTestID="s04-back-btn"
       />
@@ -186,27 +188,13 @@ export function ResetPasswordScreen(): React.ReactElement {
 
           <AuthField
             testID="s04-token-input"
-            label="Mã đặt lại mật khẩu (43 ký tự)"
+            label="Mã đặt lại mật khẩu"
             value={resetToken}
             onChangeText={setResetToken}
-            placeholder="Dán mã 43 ký tự từ email hoặc liên kết"
+            placeholder="Dán mã xác thực từ email hoặc liên kết"
             autoCapitalize="none"
             autoCorrect={false}
             monospace
-            rightAction={
-              <Text
-                style={[
-                  styles.tokenCounter,
-                  {
-                    color: colors.ink.muted,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.caption.fontSize,
-                  },
-                ]}
-              >
-                {tokenLen}/{RESET_TOKEN_EXPECTED_LENGTH}
-              </Text>
-            }
           />
 
           <AuthField
@@ -266,9 +254,6 @@ export function ResetPasswordScreen(): React.ReactElement {
 }
 
 const styles = StyleSheet.create({
-  tokenCounter: {
-    fontVariant: ["tabular-nums"],
-  },
   toggleBtn: {
     minHeight: 44,
     flexDirection: "row",

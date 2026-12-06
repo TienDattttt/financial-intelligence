@@ -7,7 +7,7 @@ import {
   Text,
   type AppStateStatus,
 } from "react-native";
-import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import NetInfo, { type NetInfoState, NetInfoStateType } from "@react-native-community/netinfo";
 import {
   QueryClient,
@@ -345,6 +345,7 @@ describe("Data fetching lifecycle: AppState focus, NetInfo onlineManager, and pa
   });
 
   afterEach(() => {
+    cleanup();
     for (const client of activeClients.splice(0)) {
       client.clear();
     }

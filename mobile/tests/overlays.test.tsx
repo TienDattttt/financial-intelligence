@@ -16,7 +16,11 @@ import { ThemeProvider } from "@/theme/theme-context";
 import { useMetaPeriodsQuery, useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
 import { CommandSearchSheet, FININTEL_MODULE_SHORTCUTS } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
-import { OverlayProvider, useOverlays } from "@/screens/overlays/overlay-provider";
+import {
+  OverlayProvider,
+  useOptionalOverlayActions,
+  useOverlays,
+} from "@/screens/overlays/overlay-provider";
 
 const MOBILE_ROOT = path.resolve(__dirname, "..");
 
@@ -684,6 +688,54 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     } finally {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
+  });
+
+  it("keeps OverlayActionsContext consumers render-stable when overlay open state toggles and fixes Tài khoản shortcut copy", () => {
+    const profileShortcut = FININTEL_MODULE_SHORTCUTS.find((m) => m.id === "profile");
+    expect(profileShortcut?.subtitle).toBe("Phiên đăng nhập, bảo mật & quyền dữ liệu");
+    expect(profileShortcut?.subtitle).not.toContain("giao diện");
+
+    let actionsRenderCount = 0;
+    const ActionOnlyConsumer = React.memo(function ActionOnlyConsumer() {
+      actionsRenderCount += 1;
+      const actions = useOptionalOverlayActions();
+      return (
+        <View>
+          <Text testID="action-only-open-search" onPress={actions?.openCommandSearch}>
+            Open Search
+          </Text>
+          <Text testID="action-only-close-all" onPress={actions?.closeAllOverlays}>
+            Close All
+          </Text>
+        </View>
+      );
+    });
+
+    const queryClient = makeQueryClient();
+    const screen = render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider initialPreference="light">
+          <GlobalContextProvider>
+            <NetworkProvider>
+              <OverlayProvider>
+                <ActionOnlyConsumer />
+                <ContextInspector />
+                <GlobalContextSheet />
+                <CommandSearchSheet />
+              </OverlayProvider>
+            </NetworkProvider>
+          </GlobalContextProvider>
+        </ThemeProvider>
+      </QueryClientProvider>,
+    );
+
+    const initialRenders = actionsRenderCount;
+    fireEvent.press(screen.getByTestId("action-only-open-search"));
+    expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
+    fireEvent.press(screen.getByTestId("action-only-close-all"));
+    expect(screen.getByTestId("overlay-search-open").props.children).toBe("false");
+    expect(actionsRenderCount).toBe(initialRenders);
+    screen.unmount();
   });
 
   it("exposes standalone query hooks and enforces <= 1,000 LOC, zero hex colors, zero suppressions, and clean VN compliance", () => {

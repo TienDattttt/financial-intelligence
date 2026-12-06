@@ -31,8 +31,11 @@ export default function TabsLayout(): React.ReactElement {
         tabBarHideOnKeyboard: true,
         tabBarActiveTintColor: colors.brand.accentInk,
         tabBarInactiveTintColor: colors.ink.muted,
+        tabBarIconStyle: {
+          height: 22,
+        },
         tabBarStyle: {
-          height: platform.chrome.tabBarHeight + insets.bottom,
+          height: Math.max(platform.chrome.tabBarHeight, 62) + insets.bottom,
           paddingBottom: insets.bottom,
           paddingTop: spacing["1_5"],
           backgroundColor: colors.surface.surface,
@@ -60,6 +63,7 @@ export default function TabsLayout(): React.ReactElement {
         name="index"
         options={{
           title: "Tổng quan",
+          tabBarAccessibilityLabel: "Tổng quan, thẻ 1 trên 5",
           tabBarButtonTestID: "tab-overview",
           tabBarIcon: ({ color }) => <OverviewIcon size={20} color={color} />,
         }}
@@ -74,6 +78,7 @@ export default function TabsLayout(): React.ReactElement {
         name="screener"
         options={{
           title: "Sàng lọc",
+          tabBarAccessibilityLabel: "Sàng lọc, thẻ 2 trên 5",
           tabBarButtonTestID: "tab-screener",
           tabBarIcon: ({ color }) => <ScreenerIcon size={20} color={color} />,
         }}
@@ -88,6 +93,7 @@ export default function TabsLayout(): React.ReactElement {
         name="company-entry"
         options={{
           title: "Hồ sơ",
+          tabBarAccessibilityLabel: "Hồ sơ doanh nghiệp, thẻ 3 trên 5",
           tabBarButtonTestID: "tab-company-entry",
           tabBarIcon: ({ color }) => <CompanyIcon size={20} color={color} />,
         }}
@@ -95,7 +101,7 @@ export default function TabsLayout(): React.ReactElement {
           tabPress: (e) => {
             e.preventDefault();
             void triggerTabSwitchHaptic();
-            router.push(`/companies/${lastTicker}` as Href);
+            router.push(`/companies/${encodeURIComponent(lastTicker)}` as Href);
           },
         }}
       />
@@ -104,6 +110,7 @@ export default function TabsLayout(): React.ReactElement {
         name="watchlist"
         options={{
           title: "Theo dõi",
+          tabBarAccessibilityLabel: "Theo dõi, thẻ 4 trên 5",
           tabBarButtonTestID: "tab-watchlist",
           tabBarIcon: ({ color }) => <WatchlistIcon size={20} color={color} />,
         }}
@@ -118,6 +125,7 @@ export default function TabsLayout(): React.ReactElement {
         name="more"
         options={{
           title: "Thêm",
+          tabBarAccessibilityLabel: "Thêm, thẻ 5 trên 5",
           tabBarButtonTestID: "tab-more",
           tabBarIcon: ({ color }) => <MoreIcon size={20} color={color} />,
         }}

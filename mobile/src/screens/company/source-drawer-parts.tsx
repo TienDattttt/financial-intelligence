@@ -77,10 +77,12 @@ export function SourceMetadataRow({
   label,
   value,
   mono = false,
+  truncateMiddle = false,
 }: {
   readonly label: string;
   readonly value: string;
   readonly mono?: boolean;
+  readonly truncateMiddle?: boolean;
 }): React.ReactElement {
   const { colors, spacing, typography } = useTheme();
   const bodyMaxScale = typography.numericRules.dynamicType.bodyMaxScale;
@@ -101,6 +103,8 @@ export function SourceMetadataRow({
       </Text>
       <Text
         selectable
+        numberOfLines={truncateMiddle ? 1 : undefined}
+        ellipsizeMode={truncateMiddle ? "middle" : undefined}
         maxFontSizeMultiplier={bodyMaxScale}
         style={[
           mono ? TABULAR_NUMS_STYLE : undefined,
@@ -115,6 +119,7 @@ export function SourceMetadataRow({
             textAlign: "right",
             flex: 1,
             flexShrink: 1,
+            minWidth: 0,
           },
         ]}
       >
@@ -203,7 +208,12 @@ export function LineageComponentCard({
         {basisLabel ? <SourceMetadataRow label="Căn cứ ngày" value={basisLabel} /> : null}
         <SourceMetadataRow label="Hồ sơ nguồn" value={filingRef} mono />
         {item.canonical_content_sha256 ? (
-          <SourceMetadataRow label="SHA-256" value={item.canonical_content_sha256} mono />
+          <SourceMetadataRow
+            label="SHA-256"
+            value={item.canonical_content_sha256}
+            mono
+            truncateMiddle
+          />
         ) : null}
       </View>
     </View>

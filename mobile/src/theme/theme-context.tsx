@@ -34,10 +34,82 @@ export interface ThemeContextValue {
   platform: PlatformTokens;
   motion: MotionTokens;
   zIndex: ZIndexTokens;
+  reducedMotion: boolean;
   setPreference: (preference: ThemePreference) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
+
+function readInitialReducedMotion(): boolean {
+  if (
+    Platform.OS === "web" &&
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  return false;
+}
+
+function useSystemReducedMotion(enabled: boolean): boolean {
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    enabled ? readInitialReducedMotion() : false,
+  );
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    let active = true;
+
+    if (
+      Platform.OS === "web" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      setReducedMotion(mq.matches);
+      const onChange = (event: MediaQueryListEvent) => {
+        if (active) setReducedMotion(event.matches);
+      };
+      mq.addEventListener("change", onChange);
+      return () => {
+        active = false;
+        mq.removeEventListener("change", onChange);
+      };
+    }
+
+    if (typeof AccessibilityInfo?.isReduceMotionEnabled === "function") {
+      AccessibilityInfo.isReduceMotionEnabled()
+        .then((isEnabled) => {
+          const next = Boolean(isEnabled);
+          if (active) setReducedMotion((prev) => (prev === next ? prev : next));
+        })
+        .catch(() => {
+          // Keep default false if platform query is unavailable.
+        });
+    }
+
+    if (typeof AccessibilityInfo?.addEventListener === "function") {
+      const subscription = AccessibilityInfo.addEventListener(
+        "reduceMotionChanged",
+        (isEnabled) => {
+          if (active) setReducedMotion(Boolean(isEnabled));
+        },
+      );
+      return () => {
+        active = false;
+        subscription.remove();
+      };
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [enabled]);
+
+  return reducedMotion;
+}
 
 export interface ThemeProviderProps {
   children: React.ReactNode;
@@ -48,8 +120,11 @@ export function ThemeProvider({
   children,
   initialPreference = "system",
 }: ThemeProviderProps): React.ReactElement {
+  const parentTheme = useContext(ThemeContext);
   const systemColorScheme = useColorScheme();
   const [preference, setPreferenceState] = useState<ThemePreference>(initialPreference);
+  const ownReducedMotion = useSystemReducedMotion(parentTheme === null);
+  const reducedMotion = parentTheme ? parentTheme.reducedMotion : ownReducedMotion;
 
   const setPreference = useCallback((next: ThemePreference) => {
     setPreferenceState(next);
@@ -75,9 +150,10 @@ export function ThemeProvider({
       platform: PLATFORM_TOKENS,
       motion: MOTION_TOKENS,
       zIndex: Z_INDEX,
+      reducedMotion,
       setPreference,
     };
-  }, [mode, preference, setPreference]);
+  }, [mode, preference, reducedMotion, setPreference]);
 
   return React.createElement(ThemeContext.Provider, { value }, children);
 }
@@ -91,53 +167,7 @@ export function useTheme(): ThemeContextValue {
 }
 
 export function useReducedMotion(): boolean {
-  const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
-    if (Platform.OS === "web" && typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    }
-    return false;
-  });
-
-  useEffect(() => {
-    let active = true;
-
-    if (Platform.OS === "web" && typeof window !== "undefined" && typeof window.matchMedia === "function") {
-      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-      setReducedMotion(mq.matches);
-      const onChange = (event: MediaQueryListEvent) => {
-        if (active) setReducedMotion(event.matches);
-      };
-      mq.addEventListener("change", onChange);
-      return () => {
-        active = false;
-        mq.removeEventListener("change", onChange);
-      };
-    }
-
-    if (typeof AccessibilityInfo?.isReduceMotionEnabled === "function") {
-      AccessibilityInfo.isReduceMotionEnabled()
-        .then((enabled) => {
-          if (active) setReducedMotion(Boolean(enabled));
-        })
-        .catch(() => {
-          // Keep default false if platform query is unavailable.
-        });
-    }
-
-    if (typeof AccessibilityInfo?.addEventListener === "function") {
-      const subscription = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
-        if (active) setReducedMotion(Boolean(enabled));
-      });
-      return () => {
-        active = false;
-        subscription.remove();
-      };
-    }
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  return reducedMotion;
+  const ctx = useContext(ThemeContext);
+  const fallbackReducedMotion = useSystemReducedMotion(ctx === null);
+  return ctx ? ctx.reducedMotion : fallbackReducedMotion;
 }

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  BackHandler,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -28,6 +30,11 @@ export interface DestructiveConfirmDialogProps {
   readonly errorMessage?: string | null;
   readonly onCancel: () => void;
   readonly onConfirm: (password?: string) => void | Promise<void>;
+  /**
+   * Render as an absolute-fill overlay instead of a native `<Modal>` when the dialog
+   * is hosted inside an existing top-level native modal (e.g. biometric lock gate).
+   */
+  readonly inlineOverlay?: boolean;
   readonly testID?: string;
 }
 
@@ -44,8 +51,9 @@ export function DestructiveConfirmDialog({
   errorMessage,
   onCancel,
   onConfirm,
+  inlineOverlay = false,
   testID,
-}: DestructiveConfirmDialogProps): React.ReactElement {
+}: DestructiveConfirmDialogProps): React.ReactElement | null {
   const { colors, radius, spacing, typography, zIndex } = useTheme();
   const reducedMotion = useReducedMotion();
   const [step, setStep] = useState<1 | 2>(1);
@@ -59,6 +67,19 @@ export function DestructiveConfirmDialog({
       setLocalError(null);
     }
   }, [visible]);
+
+  useEffect(() => {
+    if (!inlineOverlay || !visible || Platform.OS !== "android") {
+      return;
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (!loading) {
+        onCancel();
+      }
+      return true;
+    });
+    return () => subscription.remove();
+  }, [inlineOverlay, loading, onCancel, visible]);
 
   const handleAdvanceStep = useCallback(() => {
     void triggerDestructiveWarningHaptic();
@@ -79,155 +100,179 @@ export function DestructiveConfirmDialog({
   const resolvedError = errorMessage || localError;
   const dialogId = testID ?? "destructive-confirm-dialog";
 
+  if (inlineOverlay && !visible) {
+    return null;
+  }
+
+  const overlayContent = (
+    <View
+      style={[
+        inlineOverlay ? StyleSheet.absoluteFillObject : null,
+        styles.overlay,
+        {
+          backgroundColor: colors.surface.scrim,
+          padding: spacing[4],
+          zIndex: inlineOverlay ? zIndex.modal + 5 : zIndex.modal,
+        },
+      ]}
+    >
+      <Pressable
+        onPress={loading ? undefined : onCancel}
+        accessibilityRole="button"
+        accessibilityLabel="Đóng hộp thoại"
+        style={StyleSheet.absoluteFillObject}
+      />
+
+      <KeyboardAvoidingView
+        behavior="padding"
+        pointerEvents="box-none"
+        style={styles.keyboardAvoider}
+      >
+        <View
+          testID={dialogId}
+          accessibilityViewIsModal
+          style={[
+            styles.dialogCard,
+            {
+              backgroundColor: colors.surface.surface,
+              borderColor: colors.border.strong,
+              borderRadius: radius.xl,
+            },
+          ]}
+        >
+          <ScrollView
+            bounces={false}
+            keyboardShouldPersistTaps="handled"
+            style={styles.dialogScroll}
+            contentContainerStyle={{
+              padding: spacing[4],
+              gap: spacing[3],
+            }}
+          >
+            <View style={[styles.headerRow, { gap: spacing["2_5"] }]}>
+              <View
+                style={[
+                  styles.iconBadge,
+                  {
+                    backgroundColor: colors.risk.highSoft,
+                    borderRadius: radius.pill,
+                  },
+                ]}
+              >
+                <AlertTriangleIcon size={20} color={colors.risk.high} />
+              </View>
+              <View style={styles.titleCol}>
+                <Text
+                  style={{
+                    color: colors.ink.primary,
+                    fontFamily: typography.fontFamily.sansPrimary,
+                    fontSize: typography.scale.sectionTitle.fontSize,
+                    lineHeight: typography.scale.sectionTitle.lineHeight,
+                    fontWeight: "700",
+                  }}
+                >
+                  {title}
+                </Text>
+                <Text
+                  style={{
+                    color: colors.ink.muted,
+                    fontFamily: typography.fontFamily.sansPrimary,
+                    fontSize: typography.scale.caption.fontSize,
+                    fontWeight: "600",
+                  }}
+                >
+                  {`Bước ${step}/2 · Xác nhận thao tác nhạy cảm`}
+                </Text>
+              </View>
+            </View>
+
+            <Text
+              style={{
+                color: colors.ink.muted,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.bodyCompact.fontSize,
+                lineHeight: typography.scale.bodyCompact.lineHeight,
+              }}
+            >
+              {description}
+            </Text>
+
+            {step === 2 && requirePassword ? (
+              <FormField
+                testID={`${dialogId}-password-input`}
+                label={passwordLabel}
+                variant="password"
+                value={password}
+                onChangeText={(next) => {
+                  setPassword(next);
+                  if (localError) setLocalError(null);
+                }}
+                placeholder="••••••••"
+                errorText={resolvedError}
+              />
+            ) : resolvedError ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={{
+                  color: colors.risk.high,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                }}
+              >
+                {resolvedError}
+              </Text>
+            ) : null}
+
+            <View style={[styles.actionsRow, { gap: spacing[2] }]}>
+              <Button
+                testID={`${dialogId}-cancel-btn`}
+                title={cancelLabel}
+                variant="secondary"
+                disabled={loading}
+                onPress={onCancel}
+                style={styles.actionBtn}
+              />
+
+              {step === 1 ? (
+                <Button
+                  testID={`${dialogId}-step1-btn`}
+                  title={stepOneActionLabel}
+                  variant="destructive"
+                  disabled={loading}
+                  onPress={handleAdvanceStep}
+                  style={styles.actionBtn}
+                />
+              ) : (
+                <Button
+                  testID={`${dialogId}-confirm-btn`}
+                  title={confirmLabel}
+                  variant="destructive"
+                  loading={loading}
+                  onPress={handleFinalConfirm}
+                  style={styles.actionBtn}
+                />
+              )}
+            </View>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </View>
+  );
+
+  if (inlineOverlay) {
+    return overlayContent;
+  }
+
   return (
     <Modal
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       visible={visible}
-      animationType={reducedMotion ? "none" : "fade"}
+      animationType={Platform.OS === "web" || reducedMotion ? "none" : "fade"}
       onRequestClose={loading ? undefined : onCancel}
     >
-      <View
-        style={[
-          styles.overlay,
-          {
-            backgroundColor: colors.surface.scrim,
-            padding: spacing[4],
-            zIndex: zIndex.modal,
-          },
-        ]}
-      >
-        <Pressable
-          onPress={loading ? undefined : onCancel}
-          accessibilityRole="button"
-          accessibilityLabel="Đóng hộp thoại"
-          style={StyleSheet.absoluteFillObject}
-        />
-
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          style={styles.keyboardAvoider}
-        >
-          <View
-            testID={dialogId}
-            accessibilityViewIsModal
-            style={[
-              styles.dialogCard,
-              {
-                backgroundColor: colors.surface.surface,
-                borderColor: colors.border.strong,
-                borderRadius: radius.xl,
-                padding: spacing[4],
-                gap: spacing[3],
-              },
-            ]}
-          >
-          <View style={[styles.headerRow, { gap: spacing["2_5"] }]}>
-            <View
-              style={[
-                styles.iconBadge,
-                {
-                  backgroundColor: colors.risk.highSoft,
-                  borderRadius: radius.pill,
-                },
-              ]}
-            >
-              <AlertTriangleIcon size={20} color={colors.risk.high} />
-            </View>
-            <View style={styles.titleCol}>
-              <Text
-                style={{
-                  color: colors.ink.primary,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.sectionTitle.fontSize,
-                  lineHeight: typography.scale.sectionTitle.lineHeight,
-                  fontWeight: "700",
-                }}
-              >
-                {title}
-              </Text>
-              <Text
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                  fontWeight: "600",
-                }}
-              >
-                {`Bước ${step}/2 · Xác nhận thao tác nhạy cảm`}
-              </Text>
-            </View>
-          </View>
-
-          <Text
-            style={{
-              color: colors.ink.muted,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.bodyCompact.fontSize,
-              lineHeight: typography.scale.bodyCompact.lineHeight,
-            }}
-          >
-            {description}
-          </Text>
-
-          {step === 2 && requirePassword ? (
-            <FormField
-              testID={`${dialogId}-password-input`}
-              label={passwordLabel}
-              variant="password"
-              value={password}
-              onChangeText={(next) => {
-                setPassword(next);
-                if (localError) setLocalError(null);
-              }}
-              placeholder="••••••••"
-              errorText={resolvedError}
-            />
-          ) : resolvedError ? (
-            <Text
-              accessibilityLiveRegion="polite"
-              style={{
-                color: colors.risk.high,
-                fontFamily: typography.fontFamily.sansPrimary,
-                fontSize: typography.scale.caption.fontSize,
-              }}
-            >
-              {resolvedError}
-            </Text>
-          ) : null}
-
-          <View style={[styles.actionsRow, { gap: spacing[2] }]}>
-            <Button
-              testID={`${dialogId}-cancel-btn`}
-              title={cancelLabel}
-              variant="secondary"
-              disabled={loading}
-              onPress={onCancel}
-              style={styles.actionBtn}
-            />
-
-            {step === 1 ? (
-              <Button
-                testID={`${dialogId}-step1-btn`}
-                title={stepOneActionLabel}
-                variant="destructive"
-                disabled={loading}
-                onPress={handleAdvanceStep}
-                style={styles.actionBtn}
-              />
-            ) : (
-              <Button
-                testID={`${dialogId}-confirm-btn`}
-                title={confirmLabel}
-                variant="destructive"
-                loading={loading}
-                onPress={handleFinalConfirm}
-                style={styles.actionBtn}
-              />
-            )}
-          </View>
-          </View>
-        </KeyboardAvoidingView>
-      </View>
+      {overlayContent}
     </Modal>
   );
 }
@@ -239,15 +284,23 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   keyboardAvoider: {
+    flex: 1,
     width: "100%",
     maxWidth: 400,
     alignItems: "center",
+    justifyContent: "center",
   },
   dialogCard: {
     width: "100%",
     maxWidth: 400,
+    maxHeight: "88%",
     borderWidth: 1,
     borderCurve: "continuous",
+    overflow: "hidden",
+  },
+  dialogScroll: {
+    width: "100%",
+    flexGrow: 0,
   },
   headerRow: {
     flexDirection: "row",

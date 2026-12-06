@@ -54,35 +54,46 @@ export function ActiveSessionsCard({
   const revokeMutation = useRevokeSessionMutation();
   const logoutAllMutation = useLogoutAllSessionsMutation();
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [pendingRevokeSession, setPendingRevokeSession] = useState<{
+    readonly sessionId: string;
+    readonly deviceLabel: string;
+  } | null>(null);
+  const [revokeDialogError, setRevokeDialogError] = useState<string | null>(null);
+  const [logoutAllConfirmVisible, setLogoutAllConfirmVisible] = useState(false);
+  const [logoutAllError, setLogoutAllError] = useState<string | null>(null);
 
   const sessions = data?.sessions ?? [];
 
-  const handleRevokeSession = useCallback(
-    async (sessionId: string) => {
-      if (revokeMutation.isPending) return;
-      setRevokingId(sessionId);
-      void triggerDestructiveWarningHaptic();
-      try {
-        await revokeMutation.mutateAsync(sessionId);
-        showToast("Đã thu hồi phiên đăng nhập trên thiết bị.", "success");
-      } catch (err) {
-        void triggerErrorHaptic();
-        showToast(
-          err instanceof ApiError ? err.message : sanitizeClientError("", 500),
-          "error",
-        );
-      } finally {
-        setRevokingId(null);
-      }
-    },
-    [revokeMutation, showToast],
-  );
+  const handleConfirmRevokeSession = useCallback(async () => {
+    if (!pendingRevokeSession || revokeMutation.isPending) return;
+    const { sessionId } = pendingRevokeSession;
+    setRevokingId(sessionId);
+    setRevokeDialogError(null);
+    void triggerDestructiveWarningHaptic();
+    try {
+      await revokeMutation.mutateAsync(sessionId);
+      setPendingRevokeSession(null);
+      showToast("Đã thu hồi phiên đăng nhập trên thiết bị.", "success");
+    } catch (err) {
+      void triggerErrorHaptic();
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+      setRevokeDialogError(msg);
+      showToast(msg, "error");
+    } finally {
+      setRevokingId(null);
+    }
+  }, [pendingRevokeSession, revokeMutation, showToast]);
 
-  const handleLogoutAll = useCallback(async () => {
+  const handleConfirmLogoutAll = useCallback(async () => {
     if (logoutAllMutation.isPending) return;
+    setLogoutAllError(null);
     void triggerDestructiveWarningHaptic();
     try {
       const res = await logoutAllMutation.mutateAsync();
+      setLogoutAllConfirmVisible(false);
       showToast(
         sanitizeTextVi(res.message, "Đã đăng xuất tất cả thiết bị."),
         "info",
@@ -90,10 +101,12 @@ export function ActiveSessionsCard({
       router.replace("/(tabs)" as Href);
     } catch (err) {
       void triggerErrorHaptic();
-      showToast(
-        err instanceof ApiError ? err.message : sanitizeClientError("", 500),
-        "error",
-      );
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+      setLogoutAllError(msg);
+      showToast(msg, "error");
     }
   }, [logoutAllMutation, router, showToast]);
 
@@ -202,7 +215,11 @@ export function ActiveSessionsCard({
                     size="sm"
                     loading={revokingId === item.session_id}
                     onPress={() => {
-                      void handleRevokeSession(item.session_id);
+                      setRevokeDialogError(null);
+                      setPendingRevokeSession({
+                        sessionId: item.session_id,
+                        deviceLabel: sanitizeTextVi(item.device_label, "Thiết bị di động"),
+                      });
                     }}
                   />
                 )}
@@ -241,11 +258,54 @@ export function ActiveSessionsCard({
             variant="secondary"
             loading={logoutAllMutation.isPending}
             onPress={() => {
-              void handleLogoutAll();
+              setLogoutAllError(null);
+              setLogoutAllConfirmVisible(true);
             }}
           />
         </View>
       )}
+
+      <DestructiveConfirmDialog
+        testID="s24-revoke-session-dialog"
+        visible={pendingRevokeSession !== null}
+        title="Thu hồi phiên đăng nhập?"
+        description={
+          pendingRevokeSession
+            ? `Thiết bị "${pendingRevokeSession.deviceLabel}" sẽ bị đăng xuất ngay lập tức và cần đăng nhập lại để tiếp tục sử dụng.`
+            : ""
+        }
+        confirmLabel="Thu hồi phiên"
+        loading={revokeMutation.isPending}
+        errorMessage={revokeDialogError}
+        onCancel={() => {
+          if (!revokeMutation.isPending) {
+            setPendingRevokeSession(null);
+            setRevokeDialogError(null);
+          }
+        }}
+        onConfirm={() => {
+          void handleConfirmRevokeSession();
+        }}
+      />
+
+      <DestructiveConfirmDialog
+        testID="s24-logout-all-dialog"
+        visible={logoutAllConfirmVisible}
+        title="Đăng xuất tất cả thiết bị?"
+        description="Thao tác này thu hồi mọi phiên đang hoạt động trên điện thoại và trình duyệt, đồng thời đăng xuất khỏi thiết bị hiện tại."
+        confirmLabel="Đăng xuất tất cả"
+        loading={logoutAllMutation.isPending}
+        errorMessage={logoutAllError}
+        onCancel={() => {
+          if (!logoutAllMutation.isPending) {
+            setLogoutAllConfirmVisible(false);
+            setLogoutAllError(null);
+          }
+        }}
+        onConfirm={() => {
+          void handleConfirmLogoutAll();
+        }}
+      />
     </View>
   );
 }
@@ -293,7 +353,9 @@ export function PasswordChangeCard(): React.ReactElement {
     } catch (err) {
       void triggerErrorHaptic();
       setFormError(
-        err instanceof ApiError ? err.message : sanitizeClientError("", 500),
+        err instanceof ApiError
+          ? err.message
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0),
       );
     }
   }, [changePasswordMutation, confirmPassword, currentPassword, newPassword, showToast]);
@@ -390,8 +452,8 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
       void triggerPrimaryActionHaptic();
       showToast(
         outcome.status === "downloaded"
-          ? `Đã tải xuống tệp ${outcome.filename}.`
-          : `Đã xuất tệp ${outcome.filename}.`,
+          ? "Đã tải xuống bản sao dữ liệu cá nhân (JSON)."
+          : "Đã xuất bản sao dữ liệu cá nhân (JSON).",
         "success",
       );
     } catch (err) {
@@ -399,7 +461,7 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
       const message =
         err instanceof ApiError
           ? err.message
-          : sanitizeClientError(err instanceof Error ? err.message : "", 500);
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0);
       showToast(message, "error");
     }
   }, [exportMutation, showToast]);
@@ -416,7 +478,9 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
       } catch (err) {
         void triggerErrorHaptic();
         setDeleteError(
-          err instanceof ApiError ? err.message : sanitizeClientError("", 401),
+          err instanceof ApiError
+            ? err.message
+            : sanitizeClientError(err instanceof Error ? err.message : "", 0),
         );
       }
     },

@@ -203,7 +203,7 @@ export function AuthScreenShell({
   return (
     <KeyboardAvoidingView
       style={[styles.flex, { backgroundColor: colors.surface.canvas }]}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior="padding"
     >
       <ScrollView
         style={styles.flex}
@@ -243,6 +243,7 @@ export function AuthHeader({
           <Pressable
             testID={backTestID}
             onPress={onBack}
+            hitSlop={Platform.OS === "android" ? { top: 2, bottom: 2, left: 2, right: 2 } : undefined}
             accessibilityRole="button"
             accessibilityLabel="Quay lại"
             style={({ pressed }) => [

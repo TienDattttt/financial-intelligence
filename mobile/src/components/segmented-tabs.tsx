@@ -151,7 +151,7 @@ export function ScrollablePillTabs<T extends string = string>({
       horizontal
       showsHorizontalScrollIndicator={false}
       accessibilityRole="tablist"
-      style={style}
+      style={[styles.pillScrollView, style]}
       contentContainerStyle={[styles.pillListContent, { gap: spacing[2] }]}
     >
       {options.map((option) => {
@@ -237,6 +237,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
+  },
+  pillScrollView: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
   pillListContent: {
     flexDirection: "row",

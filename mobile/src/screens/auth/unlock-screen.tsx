@@ -1,8 +1,9 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { usePathname, useRouter } from "expo-router";
 
 import { useSession } from "@/auth/session-provider";
+import { DestructiveConfirmDialog } from "@/components/destructive-confirm-dialog";
 import { useTheme } from "@/theme/theme-context";
 import {
   AuthBanner,
@@ -38,13 +39,20 @@ export function UnlockScreen(): React.ReactElement {
   const router = useRouter();
   const pathname = usePathname();
   const { colors, radius, spacing, typography } = useTheme();
-  const { lockedEmail, user, unlockWithBiometrics, signOut } = useSession();
+  const { lockedEmail, user, isPrivacyShieldVisible, unlockWithBiometrics, signOut } = useSession();
 
   const [busy, setBusy] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [confirmSwitchVisible, setConfirmSwitchVisible] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const activeEmail = lockedEmail ?? user?.email ?? null;
+
+  useEffect(() => {
+    if (isPrivacyShieldVisible) {
+      setConfirmSwitchVisible(false);
+    }
+  }, [isPrivacyShieldVisible]);
 
   const handleBiometricOrPinUnlock = useCallback(async () => {
     if (busy || switchingAccount) return;
@@ -64,12 +72,24 @@ export function UnlockScreen(): React.ReactElement {
     }
   }, [busy, pathname, router, switchingAccount, unlockWithBiometrics]);
 
-  const handleSwitchAccount = useCallback(async () => {
+  const handleRequestSwitchAccount = useCallback(() => {
+    if (busy || switchingAccount) return;
+    setErrorMessage(null);
+    setConfirmSwitchVisible(true);
+  }, [busy, switchingAccount]);
+
+  const handleCancelSwitchAccount = useCallback(() => {
+    if (switchingAccount) return;
+    setConfirmSwitchVisible(false);
+  }, [switchingAccount]);
+
+  const handleConfirmSwitchAccount = useCallback(async () => {
     if (busy || switchingAccount) return;
     setSwitchingAccount(true);
     setErrorMessage(null);
     try {
       await signOut({ revokeRemote: true });
+      setConfirmSwitchVisible(false);
       router.replace("/(auth)/login");
     } finally {
       setSwitchingAccount(false);
@@ -77,7 +97,8 @@ export function UnlockScreen(): React.ReactElement {
   }, [busy, router, signOut, switchingAccount]);
 
   return (
-    <AuthScreenShell>
+    <View style={styles.root}>
+      <AuthScreenShell>
       <View style={[styles.hero, { marginBottom: spacing[5], gap: spacing["2_5"] }]}>
         <View
           style={[
@@ -180,18 +201,36 @@ export function UnlockScreen(): React.ReactElement {
           testID="s01-switch-account-btn"
           label="Đăng nhập bằng tài khoản khác"
           variant="destructive"
-          onPress={handleSwitchAccount}
+          onPress={handleRequestSwitchAccount}
           loading={switchingAccount}
           disabled={busy}
         />
       </AuthCard>
 
       <AuthLegalDisclaimer />
-    </AuthScreenShell>
+      </AuthScreenShell>
+
+      <DestructiveConfirmDialog
+        testID="s01-switch-account-dialog"
+        visible={confirmSwitchVisible}
+        inlineOverlay
+        title="Đăng nhập bằng tài khoản khác?"
+        description="Phiên hiện tại sẽ bị đăng xuất khỏi thiết bị và toàn bộ dữ liệu đệm phiên sẽ được xóa sạch trước khi chuyển sang màn hình đăng nhập."
+        stepOneActionLabel="Tiếp tục đăng xuất"
+        confirmLabel="Xác nhận đổi tài khoản"
+        cancelLabel="Ở lại"
+        loading={switchingAccount}
+        onCancel={handleCancelSwitchAccount}
+        onConfirm={handleConfirmSwitchAccount}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
   hero: {
     alignItems: "center",
   },

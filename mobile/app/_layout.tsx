@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { BackHandler, Modal, Platform, StyleSheet, View } from "react-native";
 import { Stack, useRouter, type ErrorBoundaryProps, type Href } from "expo-router";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
@@ -13,7 +13,7 @@ import {
 } from "react-native-safe-area-context";
 import { QueryClient } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
-import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { BottomSheetModalProvider, useBottomSheetModal } from "@gorhom/bottom-sheet";
 import {
   IBMPlexSans_400Regular,
   IBMPlexSans_500Medium,
@@ -30,7 +30,7 @@ import {
 import { getPinnedSnapshotId, shouldRetryQuery } from "@/api/client";
 import { AppSwitcherShield } from "@/auth/app-switcher-shield";
 import { SessionProvider, useSession } from "@/auth/session-provider";
-import { NetworkProvider } from "@/cache/network-context";
+import { NetworkProvider, useNetworkStatus } from "@/cache/network-context";
 import { PUBLIC_CACHE_MAX_AGE_MS, createPublicSqlitePersister } from "@/cache/sqlite-persister";
 import { OfflineStaleBanner, ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
@@ -38,7 +38,10 @@ import { attachNotificationResponseListener } from "@/notifications/push-manager
 import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
-import { OverlayProvider, useOptionalOverlays } from "@/screens/overlays/overlay-provider";
+import {
+  OverlayProvider,
+  useOptionalOverlayActions,
+} from "@/screens/overlays/overlay-provider";
 import { RouteErrorBoundary } from "@/screens/system/route-error-boundary";
 import { initSentryTelemetry } from "@/telemetry/sentry";
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
@@ -53,18 +56,30 @@ try {
   // Ignore synchronous splash screen guards in headless test runners.
 }
 
+export const unstable_settings = {
+  anchor: "(tabs)",
+};
+
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 const DEFAULT_INITIAL_METRICS: Metrics = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: ZERO_INSETS,
 };
 
+const useSafeBottomSheetModal =
+  typeof useBottomSheetModal === "function"
+    ? useBottomSheetModal
+    : () => ({ dismiss: () => false, dismissAll: () => undefined });
+
 function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.ReactElement {
   const router = useRouter();
-  const { colors, mode, platform, spacing, zIndex } = useTheme();
+  const { colors, mode, spacing, zIndex } = useTheme();
   const session = useSession();
-  const overlays = useOptionalOverlays();
-  const closeAllOverlays = overlays?.closeAllOverlays;
+  const network = useNetworkStatus();
+  const overlayActions = useOptionalOverlayActions();
+  const closeAllOverlays = overlayActions?.closeAllOverlays;
+  const bottomSheetModal = useSafeBottomSheetModal();
+  const dismissAllBottomSheets = bottomSheetModal?.dismissAll;
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const splashHiddenRef = useRef(false);
 
@@ -75,10 +90,27 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
   }, [router]);
 
   useEffect(() => {
-    if (session.status !== "authenticated" && session.status !== "guest") {
+    const shouldDismissTransientSheets =
+      session.status === "locked" ||
+      session.isPrivacyShieldVisible ||
+      (session.status !== "authenticated" && session.status !== "guest");
+    if (shouldDismissTransientSheets) {
       closeAllOverlays?.();
+      try {
+        dismissAllBottomSheets?.();
+      } catch {
+        // Ignore teardown errors when running inside stripped Jest mocks.
+      }
     }
-  }, [closeAllOverlays, session.status]);
+  }, [closeAllOverlays, dismissAllBottomSheets, session.isPrivacyShieldVisible, session.status]);
+
+  useEffect(() => {
+    if (session.status !== "locked") {
+      return;
+    }
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => true);
+    return () => subscription.remove();
+  }, [session.status]);
 
   useEffect(() => {
     if (!splashHiddenRef.current && fontsReady && session.status !== "loading") {
@@ -89,51 +121,86 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
     }
   }, [fontsReady, session.status]);
 
+  const showOfflineBanner = session.status !== "locked" && !network.isOnline;
+
   return (
     <View style={[styles.rootFlex, { backgroundColor: colors.surface.canvas }]}>
       <StatusBar style={mode === "dark" ? "light" : "dark"} />
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="+not-found" options={{ title: "Không tìm thấy trang" }} />
-      </Stack>
+
+      {showOfflineBanner ? (
+        <View
+          testID="root-offline-overlay"
+          style={{
+            paddingTop: insets.top + spacing[1],
+            paddingHorizontal: spacing[3],
+            paddingBottom: spacing[1],
+            backgroundColor: colors.surface.canvas,
+            zIndex: zIndex.floatingCompareBar,
+          }}
+        >
+          <OfflineStaleBanner testID="root-offline-stale-banner" />
+        </View>
+      ) : null}
+
+      <View style={styles.rootFlex}>
+        <Stack screenOptions={{ headerShown: false }}>
+          <Stack.Screen name="+not-found" options={{ title: "Không tìm thấy trang" }} />
+        </Stack>
+      </View>
 
       {session.status !== "locked" ? (
         <>
-          <View
-            testID="root-offline-overlay"
-            pointerEvents="box-none"
-            style={[
-              styles.offlineOverlay,
-              {
-                top: insets.top + platform.chrome.topBarHeight + spacing[1],
-                paddingHorizontal: spacing[3],
-                zIndex: zIndex.floatingCompareBar,
-              },
-            ]}
-          >
-            <OfflineStaleBanner testID="root-offline-stale-banner" />
-          </View>
           <GlobalContextSheet />
           <CommandSearchSheet />
         </>
       ) : null}
 
       {session.status === "locked" ? (
-        <View
-          testID="root-biometric-lock-gate"
-          accessibilityViewIsModal
-          style={[
-            StyleSheet.absoluteFillObject,
-            {
-              backgroundColor: colors.surface.canvas,
-              zIndex: zIndex.modal,
-            },
-          ]}
-        >
-          <UnlockScreen />
-        </View>
+        Platform.OS === "web" ? (
+          <View
+            testID="root-biometric-lock-gate"
+            accessibilityViewIsModal
+            style={[
+              StyleSheet.absoluteFillObject,
+              {
+                backgroundColor: colors.surface.canvas,
+                zIndex: zIndex.modal,
+              },
+            ]}
+          >
+            <UnlockScreen />
+          </View>
+        ) : (
+          <Modal
+            visible
+            transparent={false}
+            statusBarTranslucent
+            navigationBarTranslucent
+            animationType="none"
+            onRequestClose={() => {
+              // Prevent Android hardware back from popping routes behind the lock gate.
+            }}
+          >
+            <View
+              testID="root-biometric-lock-gate"
+              accessibilityViewIsModal
+              style={[
+                styles.rootFlex,
+                {
+                  backgroundColor: colors.surface.canvas,
+                },
+              ]}
+            >
+              <UnlockScreen />
+              <AppSwitcherShield visible={session.isPrivacyShieldVisible} useModal={false} />
+            </View>
+          </Modal>
+        )
       ) : null}
 
-      <AppSwitcherShield visible={session.isPrivacyShieldVisible} />
+      {session.status !== "locked" || Platform.OS === "web" ? (
+        <AppSwitcherShield visible={session.isPrivacyShieldVisible} />
+      ) : null}
     </View>
   );
 }
@@ -216,10 +283,5 @@ export default function RootLayout(): React.ReactElement {
 const styles = StyleSheet.create({
   rootFlex: {
     flex: 1,
-  },
-  offlineOverlay: {
-    position: "absolute",
-    left: 0,
-    right: 0,
   },
 });

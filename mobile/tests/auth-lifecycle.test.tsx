@@ -624,6 +624,37 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
     });
   });
 
+  it("S02 login header back and guest continue respect router.canGoBack() and fallback to '/'", async () => {
+    mockRouter.canGoBack.mockReturnValue(true);
+    const withHistory = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(SessionProvider, null, React.createElement(LoginScreen)),
+      ),
+    );
+    fireEvent.press(withHistory.getByTestId("s02-back-btn"));
+    fireEvent.press(withHistory.getByTestId("s02-guest-btn"));
+    expect(mockRouter.back).toHaveBeenCalledTimes(2);
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    withHistory.unmount();
+
+    mockRouter.back.mockClear();
+    mockRouter.replace.mockClear();
+    mockRouter.canGoBack.mockReturnValue(false);
+    const rootLaunch = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(SessionProvider, null, React.createElement(LoginScreen)),
+      ),
+    );
+    expect(rootLaunch.queryByTestId("s02-back-btn")).toBeNull();
+    fireEvent.press(rootLaunch.getByTestId("s02-guest-btn"));
+    expect(mockRouter.replace).toHaveBeenCalledWith("/");
+    rootLaunch.unmount();
+  });
+
   it("contains zero hardcoded hex colors in mobile/src/auth and mobile/src/screens/auth", () => {
     const dirsToScan = [
       path.resolve(__dirname, "..", "src", "auth"),

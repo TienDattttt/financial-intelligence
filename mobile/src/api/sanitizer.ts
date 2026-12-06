@@ -10,10 +10,10 @@ export { INTERNAL_CODE_CS_RE, INTERNAL_LEAK_RE };
 const STATUS_FALLBACKS_VI: Readonly<Record<number, string>> = {
   0: "Không thể kết nối tới máy chủ. Vui lòng kiểm tra kết nối mạng.",
   401: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
-  403: "Bạn không có quyền truy cập tài nguyên hoặc thực hiện thao tác này.",
+  403: "Bạn không có quyền truy cập mục này. Vui lòng kiểm tra vai trò tài khoản hoặc liên hệ quản trị viên.",
   404: "Không tìm thấy dữ liệu cho yêu cầu này trong kỳ hiện hành.",
   410: "Bản phát hành dữ liệu đã được cập nhật. Vui lòng tải lại dữ liệu.",
-  422: "Tham số truy vấn không hợp lệ.",
+  422: "Thông tin gửi lên chưa hợp lệ. Vui lòng kiểm tra lại các trường đã nhập.",
   429: "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau.",
   503: "Dịch vụ tra cứu hiện tạm thời chưa sẵn sàng, vui lòng thử lại sau giây lát.",
 };
@@ -37,7 +37,7 @@ export function sanitizeClientError(
   const fallback = statusFallbackVi(status);
 
   if (/missing required stress-test intermediate columns/i.test(cleaned)) {
-    return "Bản phát hành dữ liệu hiện tại là phiên bản cũ chưa bao gồm các cột trung gian phục vụ mô phỏng kịch bản sốc (cần bản phát hành V2).";
+    return "Dữ liệu kỳ báo cáo này chưa đủ chỉ tiêu chi tiết để chạy mô phỏng kịch bản sốc. Vui lòng chọn kỳ báo cáo mới hơn hoặc tải lại dữ liệu.";
   }
 
   if (!cleaned || INTERNAL_LEAK_RE.test(cleaned) || INTERNAL_CODE_CS_RE.test(cleaned)) {

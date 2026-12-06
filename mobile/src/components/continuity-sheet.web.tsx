@@ -1,4 +1,4 @@
-import React, { useCallback, useImperativeHandle, useState } from "react";
+import React, { useCallback, useImperativeHandle, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -77,17 +77,37 @@ export function ContinuitySheet({
   const reducedMotion = useReducedMotion();
   const [visible, setVisible] = useState(false);
   const [snapIndex, setSnapIndex] = useState(initialSnapIndex);
+  const visibleRef = useRef(false);
+
+  const maxSnapIndex = Math.max(0, snapPoints.length - 1);
+  const clampedInitialIndex = Math.min(Math.max(initialSnapIndex, 0), maxSnapIndex);
+  const collapsedSnapIndex =
+    clampedInitialIndex < maxSnapIndex
+      ? clampedInitialIndex
+      : Math.max(0, clampedInitialIndex - 1);
 
   const handleDismiss = useCallback(() => {
+    if (!visibleRef.current) {
+      return;
+    }
+    visibleRef.current = false;
     setVisible(false);
     onDismiss?.();
   }, [onDismiss]);
+
+  const handleToggleDetent = useCallback(() => {
+    if (snapPoints.length <= 1) {
+      return;
+    }
+    setSnapIndex((prev) => (prev === maxSnapIndex ? collapsedSnapIndex : maxSnapIndex));
+  }, [collapsedSnapIndex, maxSnapIndex, snapPoints.length]);
 
   useImperativeHandle(
     sheetRef,
     () => ({
       present: () => {
-        setSnapIndex(initialSnapIndex);
+        visibleRef.current = true;
+        setSnapIndex(clampedInitialIndex);
         setVisible(true);
       },
       dismiss: handleDismiss,
@@ -96,12 +116,13 @@ export function ContinuitySheet({
         if (index < 0) {
           handleDismiss();
         } else {
+          visibleRef.current = true;
           setSnapIndex(index);
           setVisible(true);
         }
       },
     }),
-    [handleDismiss, initialSnapIndex],
+    [clampedInitialIndex, handleDismiss],
   );
 
   const selectedDetent =
@@ -145,17 +166,44 @@ export function ContinuitySheet({
               },
             ]}
           >
-            <View style={[styles.handleRow, { paddingTop: spacing[2], paddingBottom: spacing[1] }]}>
-              <View
-                style={[
-                  styles.handleBar,
+            {snapPoints.length > 1 ? (
+              <Pressable
+                testID={testID ? `${testID}-handle-btn` : "continuity-sheet-handle-btn"}
+                onPress={handleToggleDetent}
+                accessibilityRole="button"
+                accessibilityLabel="Mở rộng hoặc thu gọn bảng"
+                style={({ pressed }) => [
+                  styles.handleRow,
                   {
-                    backgroundColor: colors.surface.sheetHandle,
-                    borderRadius: radius.pill,
+                    paddingTop: spacing[2],
+                    paddingBottom: spacing[1],
+                    backgroundColor: pressed ? colors.surface.surfaceHover : "transparent",
                   },
                 ]}
-              />
-            </View>
+              >
+                <View
+                  style={[
+                    styles.handleBar,
+                    {
+                      backgroundColor: colors.surface.sheetHandle,
+                      borderRadius: radius.pill,
+                    },
+                  ]}
+                />
+              </Pressable>
+            ) : (
+              <View style={[styles.handleRow, { paddingTop: spacing[2], paddingBottom: spacing[1] }]}>
+                <View
+                  style={[
+                    styles.handleBar,
+                    {
+                      backgroundColor: colors.surface.sheetHandle,
+                      borderRadius: radius.pill,
+                    },
+                  ]}
+                />
+              </View>
+            )}
 
             {title || headerRight ? (
               <View
@@ -220,7 +268,7 @@ export function ContinuitySheet({
               </View>
             ) : null}
 
-            <View style={[styles.body, { paddingBottom: spacing[4] }]}>{children}</View>
+            <View style={styles.body}>{children}</View>
           </View>
         </KeyboardAvoidingView>
       </View>

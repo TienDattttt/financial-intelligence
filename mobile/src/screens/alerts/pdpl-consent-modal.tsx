@@ -1,5 +1,5 @@
 import React from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { PDPL_PURPOSES_VI } from "@/compliance/legal";
 import { Button, ShieldLockIcon } from "@/components";
@@ -27,8 +27,10 @@ export function PdplAlertConsentModal({
   return (
     <Modal
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       visible={visible}
-      animationType={reducedMotion ? "none" : "fade"}
+      animationType={Platform.OS === "web" || reducedMotion ? "none" : "fade"}
       onRequestClose={loading ? undefined : onCancel}
     >
       <View
@@ -48,20 +50,26 @@ export function PdplAlertConsentModal({
           style={StyleSheet.absoluteFillObject}
         />
 
-        <View
-          testID="s18-pdpl-consent-modal"
-          accessibilityViewIsModal
-          style={[
-            styles.card,
-            {
-              backgroundColor: colors.surface.surface,
-              borderColor: colors.border.strong,
-              borderRadius: radius.xl,
-              padding: spacing[4],
-              gap: spacing[3],
-            },
-          ]}
+        <ScrollView
+          style={styles.modalScroll}
+          contentContainerStyle={styles.modalScrollContent}
+          bounces={false}
+          showsVerticalScrollIndicator={false}
         >
+          <View
+            testID="s18-pdpl-consent-modal"
+            accessibilityViewIsModal
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface.surface,
+                borderColor: colors.border.strong,
+                borderRadius: radius.xl,
+                padding: spacing[4],
+                gap: spacing[3],
+              },
+            ]}
+          >
           <View style={[styles.headerRow, { gap: spacing["2_5"] }]}>
             <View
               style={[
@@ -142,7 +150,7 @@ export function PdplAlertConsentModal({
               lineHeight: typography.scale.caption.lineHeight,
             }}
           >
-            Sau khi bạn đồng ý xử lý dữ liệu thông báo cảnh báo, thiết bị sẽ yêu cầu quyền gửi thông báo hệ thống và đăng ký mã Expo Push Token. Bạn có thể rút lại đồng thuận bất cứ lúc nào.
+            Sau khi bạn đồng ý xử lý dữ liệu thông báo cảnh báo, thiết bị sẽ yêu cầu quyền thông báo của thiết bị và đăng ký mã định danh thiết bị nhận thông báo. Bạn có thể rút lại đồng thuận bất cứ lúc nào.
           </Text>
 
           {errorMessage ? (
@@ -177,7 +185,8 @@ export function PdplAlertConsentModal({
               style={styles.actionBtn}
             />
           </View>
-        </View>
+          </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -187,6 +196,15 @@ const styles = StyleSheet.create({
   overlay: {
     flex: 1,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  modalScroll: {
+    maxHeight: "88%",
+    width: "100%",
+    maxWidth: 420,
+  },
+  modalScrollContent: {
+    flexGrow: 1,
     justifyContent: "center",
   },
   card: {

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { Text } from "react-native";
-import { act, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ConfigContext, ExpoConfig } from "expo/config";
 
@@ -30,10 +30,15 @@ import { ScrollablePillTabs } from "@/components/segmented-tabs";
 import { ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
 import { isSafeInternalPushRoute } from "@/notifications/push-route";
+import { AlertsChannelsTab } from "@/screens/alerts/channels-tab";
+import { RegisterScreen } from "@/screens/auth/register-screen";
+import { CodeSnippetsCard } from "@/screens/developers/developers-parts";
+import { Tt99MrmTabView } from "@/screens/methodology/methodology-parts";
 import { OpsQaScreen } from "@/screens/ops/qa-screen";
 import { RecentActivityCard } from "@/screens/profile/quota-and-activity-section";
 import { ThemeProvider } from "@/theme/theme-context";
 import { normalizeSearchText } from "@/utils/format-vn";
+import { SAMPLE_MODEL_CARD, SAMPLE_QUALITY_SUMMARY } from "./fixtures/pro-tools-fixtures";
 
 const MOBILE_ROOT = path.resolve(__dirname, "..");
 
@@ -527,5 +532,210 @@ describe("Stage E Round #2 Hardening Suite", () => {
     expect(opsUrls.some((u) => u.includes("/api/v3/hitl/summary"))).toBe(false);
     expect(opsUrls.some((u) => u.includes("/api/v3/ops/audit-logs"))).toBe(false);
     opsClient.clear();
+  });
+
+  it("verifies UX copy & safety regressions: Alerts Telegram P0 fix, Register 201+login-fail recovery, MRM drift float formatting, and public API snippets", async () => {
+    // 1. RegisterScreen: 201 register + failed subsequent login shows created notice & direct login CTA without re-registering 409
+    let registerCalls = 0;
+    let loginCalls = 0;
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v3/auth/register")) {
+        registerCalls += 1;
+        return makeJsonResponse(201, {
+          user_id: "u-reg-1",
+          email: "moi@congty.vn",
+          display_name: "Minh Quân",
+          role: "USER",
+          consents: [],
+          active_sessions_count: 0,
+          created_at: "2026-12-06T00:00:00Z",
+        });
+      }
+      if (url.endsWith("/api/v3/auth/mobile/login")) {
+        loginCalls += 1;
+        return makeJsonResponse(503, { detail: "Service temporarily busy" });
+      }
+      return makeJsonResponse(200, {});
+    }) as typeof fetch;
+
+    const regTree = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(SessionProvider, null, React.createElement(RegisterScreen)),
+      ),
+    );
+    fireEvent.changeText(regTree.getByTestId("s03-display-name-input"), "Minh Quân");
+    fireEvent.changeText(regTree.getByTestId("s03-email-input"), "moi@congty.vn");
+    fireEvent.changeText(regTree.getByTestId("s03-password-input"), "FinIntelSecure!2026");
+    fireEvent.press(regTree.getByTestId("s03-consent-account-core"));
+    await act(async () => {
+      fireEvent.press(regTree.getByTestId("s03-submit-btn"));
+    });
+    await waitFor(() => {
+      expect(regTree.getByTestId("s03-created-login-notice")).toBeTruthy();
+      expect(regTree.getByTestId("s03-go-login-after-register-btn")).toBeTruthy();
+    });
+    expect(registerCalls).toBe(1);
+    expect(loginCalls).toBe(1);
+    // Retrying submit for the same email skips /register (no 409 loop) and retries /mobile/login
+    await act(async () => {
+      fireEvent.press(regTree.getByTestId("s03-submit-btn"));
+    });
+    expect(registerCalls).toBe(1);
+    expect(loginCalls).toBe(2);
+    regTree.unmount();
+
+    // 2. AlertsChannelsTab P0 fix: empty telegram_chat_id with telegram_enabled=true saves cleanly with telegram_enabled=false
+    const putPayloads: Array<Record<string, unknown>> = [];
+    const baseSub = {
+      subscription_id: "sub-p0",
+      watchlist_id: null,
+      event_types: ["NEW_FILING_PUBLISHED"],
+      in_app_enabled: true,
+      email_digest_enabled: false,
+      email_frequency: "DAILY_DIGEST",
+      telegram_enabled: true,
+      telegram_chat_id: null as string | null,
+      webhook_enabled: false,
+      webhook_url: null,
+      webhook_secret_configured: false,
+      merton_dtd_threshold: 1.5,
+      is_active: true,
+      push_enabled: true,
+      has_alert_consent: true,
+      updated_at: "2026-12-06T00:00:00Z",
+    };
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v3/alerts/subscriptions") && method === "GET") {
+        return makeJsonResponse(200, baseSub);
+      }
+      if (url.endsWith("/api/v3/alerts/subscriptions") && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        putPayloads.push(body);
+        return makeJsonResponse(200, { ...baseSub, ...body });
+      }
+      if (url.endsWith("/api/v3/alerts/devices")) {
+        return makeJsonResponse(200, { devices: [] });
+      }
+      if (url.endsWith("/api/v3/auth/me")) {
+        return makeJsonResponse(200, {
+          user_id: "u1",
+          email: "u1@finintel.vn",
+          display_name: "U1",
+          role: "USER",
+          consents: [{ purpose: "ALERT_NOTIFICATIONS", policy_version: "2026.01", granted: true, active: true, recorded_at: "2026-12-01T00:00:00Z", withdrawn_at: null }],
+          active_sessions_count: 1,
+          created_at: "2026-12-01T00:00:00Z",
+        });
+      }
+      return makeJsonResponse(200, {});
+    }) as typeof fetch;
+
+    const sessionMod = require("@/auth/session-provider") as typeof import("@/auth/session-provider");
+    const sessionSpy = jest.spyOn(sessionMod, "useSession").mockReturnValue({
+      status: "authenticated",
+      user: {
+        user_id: "u1",
+        email: "u1@finintel.vn",
+        display_name: "U1",
+        role: "USER",
+        consents: [{ purpose: "ALERT_NOTIFICATIONS", policy_version: "2026.01", granted: true, active: true, recorded_at: "2026-12-01T00:00:00Z", withdrawn_at: null }],
+        active_sessions_count: 1,
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      lockedEmail: null,
+      isPrivacyShieldVisible: false,
+      isLoading: false,
+      isAuthenticated: true,
+      login: jest.fn(),
+      register: jest.fn(),
+      signOut: jest.fn(),
+      unlockWithBiometrics: jest.fn(),
+      refreshProfile: jest.fn(),
+      requestPasswordReset: jest.fn(),
+      confirmPasswordReset: jest.fn(),
+    });
+    const alertsClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false } },
+    });
+    const chTree = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(
+          QueryClientProvider,
+          { client: alertsClient },
+          React.createElement(
+            ToastProvider,
+            null,
+            React.createElement(AlertsChannelsTab, { enabled: true }),
+          ),
+        ),
+      ),
+    );
+    await waitFor(() => {
+      expect(chTree.getByTestId("s18-save-rules-btn")).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(chTree.getByTestId("s18-save-rules-btn"));
+    });
+    await waitFor(() => {
+      expect(putPayloads).toHaveLength(1);
+    });
+    expect(chTree.queryByTestId("s18-form-error")).toBeNull();
+    expect(putPayloads[0]).toMatchObject({ telegram_enabled: false, telegram_chat_id: null });
+    chTree.unmount();
+    alertsClient.clear();
+    sessionSpy.mockRestore();
+
+    // 3. Tt99MrmTabView formats DRIFT_BREACH 17-digit floats cleanly and localizes enums
+    const driftModelCard = {
+      ...SAMPLE_MODEL_CARD,
+      tt99_mrm_gate: {
+        ...SAMPLE_MODEL_CARD.tt99_mrm_gate!,
+        verdict: "DRIFT_BREACH",
+        max_feature_psi: 0.48392103489210347,
+        max_missing_jump: 0.18234567890123456,
+        summary_vi:
+          "Phát hiện dịch chuyển phân bố TT200→TT99 vượt ngưỡng MRM (max PSI=0.48392103489210347, max thiếu hụt=0.18234567890123456): chặn tự động nâng cấp GA.",
+      },
+    };
+    const mrmTree = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(Tt99MrmTabView, {
+          modelCard: driftModelCard,
+          qualitySummary: SAMPLE_QUALITY_SUMMARY,
+        }),
+      ),
+    );
+    expect(mrmTree.getByText("Vượt ngưỡng dịch chuyển")).toBeTruthy();
+    expect(mrmTree.getByText(/PSI tối đa 0,484/)).toBeTruthy();
+    expect(mrmTree.getByText(/mức tăng khuyết thiếu 18,2%/)).toBeTruthy();
+    expect(mrmTree.queryByText(/0\.48392103489210347/)).toBeNull();
+    mrmTree.unmount();
+
+    // 4. CodeSnippetsCard falls back to https://api.finintel.vn instead of 127.0.0.1:8010
+    const prevBase = process.env.EXPO_PUBLIC_API_BASE_URL;
+    delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    try {
+      const snipTree = render(
+        React.createElement(
+          ThemeProvider,
+          null,
+          React.createElement(CodeSnippetsCard, { onCopy: jest.fn() }),
+        ),
+      );
+      expect(snipTree.getByText(/https:\/\/api\.finintel\.vn\/api\/v3\/open\/companies\/DGC\/risk/)).toBeTruthy();
+      expect(snipTree.queryByText(/127\.0\.0\.1/)).toBeNull();
+      snipTree.unmount();
+    } finally {
+      if (prevBase !== undefined) process.env.EXPO_PUBLIC_API_BASE_URL = prevBase;
+    }
   });
 });

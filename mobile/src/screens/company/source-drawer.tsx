@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useContext, useEffect, useMemo, useRef } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import {
   useRatioLineageQuery,
@@ -50,6 +51,9 @@ import {
 } from "./source-drawer-parts";
 import { formatAuditStatusSummaryVi } from "./company-dossier-utils";
 
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+const SOURCE_DRAWER_SNAP_POINTS: (string | number)[] = ["54%", "92%"];
+
 export interface SourceDrawerProps {
   readonly ticker: string;
   readonly request: SourceDrawerRequest | null;
@@ -66,6 +70,7 @@ export function SourceDrawer({
   testID = "s15-source-drawer",
 }: SourceDrawerProps): React.ReactElement {
   const router = useRouter();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, radius, spacing, typography } = useTheme();
   const { scope, periodType, periodEndDate } = useGlobalContext();
   const sheetRef = useRef<ContinuitySheetRef | null>(null);
@@ -705,7 +710,7 @@ export function SourceDrawer({
   return (
     <ContinuitySheet
       sheetRef={sheetRef}
-      snapPoints={["54%", "92%"]}
+      snapPoints={SOURCE_DRAWER_SNAP_POINTS}
       initialSnapIndex={0}
       title={sheetHeader.title}
       subtitle={sheetHeader.subtitle}
@@ -717,7 +722,7 @@ export function SourceDrawer({
           contentContainerStyle={{
             paddingHorizontal: spacing[4],
             paddingTop: spacing[3],
-            paddingBottom: spacing[6],
+            paddingBottom: spacing[6] + insets.bottom,
             gap: spacing[3],
           }}
         >

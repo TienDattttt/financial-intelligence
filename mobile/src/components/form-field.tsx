@@ -468,7 +468,9 @@ export function NumericDirectInput({
             onChangeText={handleChangeDraft}
             onEndEditing={commitDraft}
             onBlur={commitDraft}
-            keyboardType="numbers-and-punctuation"
+            keyboardType={
+              Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad"
+            }
             accessibilityLabel={`Nhập giá trị ${label}`}
             style={[
               styles.numericTextInput,
@@ -482,10 +484,12 @@ export function NumericDirectInput({
           />
           {unit ? (
             <Text
+              numberOfLines={1}
               style={{
                 color: colors.ink.subtle,
                 fontFamily: typography.fontFamily.monoPrimary,
                 fontSize: typography.scale.caption.fontSize,
+                flexShrink: 0,
                 paddingRight: spacing[2],
               }}
             >
@@ -720,20 +724,27 @@ const styles = StyleSheet.create({
     borderCurve: "continuous",
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   numericFieldBox: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     minHeight: 44,
     borderWidth: 1,
     borderCurve: "continuous",
+    overflow: "hidden",
+    gap: 4,
   },
   numericTextInput: {
     flex: 1,
+    minWidth: 0,
     minHeight: 42,
     textAlign: "right",
-    paddingHorizontal: 10,
+    paddingLeft: 10,
+    paddingRight: 2,
+    paddingVertical: 0,
   },
   checkboxRow: {
     flexDirection: "row",
