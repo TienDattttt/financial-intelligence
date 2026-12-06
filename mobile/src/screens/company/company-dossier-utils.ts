@@ -1,11 +1,15 @@
 import type {
+  CompanyFilingItem,
   CompanyMarketOverlayResponse,
   CompanyProfileResponse,
   MLScoreItem,
+  RedFlagItem,
   ShapExplanationItem,
 } from "@/api/queries/company";
+import { formatNegativeEquityLabel } from "@/compliance/legal";
 import { RATIO_LINEAGE_CATALOG, isCatalogRatioName } from "@/compliance/ratio-lineage-catalog";
 import type { components } from "@/types/api.generated";
+import { formatRatioByTypeVi } from "@/utils/format-vn";
 
 export type PriceOverlayPointItem = components["schemas"]["PriceOverlayPointItem"];
 
@@ -179,4 +183,67 @@ export function resolveMlFeatureFormatType(feature: string): string {
     return "CURRENCY_PER_SHARE";
   }
   return "NUMBER";
+}
+
+export function selectActiveRedFlags(
+  redFlags: readonly RedFlagItem[] | undefined,
+  activePeriodEnd: string | null | undefined,
+): RedFlagItem[] {
+  if (!redFlags || redFlags.length === 0) return [];
+  if (!activePeriodEnd) return [...redFlags];
+  const exact = redFlags.filter((rf) => rf.period_end_date === activePeriodEnd);
+  return exact.length > 0 ? exact : [...redFlags];
+}
+
+export function selectActiveFiling(
+  filings: readonly CompanyFilingItem[] | undefined,
+  preferredFilingId?: string | null,
+  activePeriodEnd?: string | null,
+): CompanyFilingItem | null {
+  if (!filings || filings.length === 0) return null;
+  if (preferredFilingId) {
+    const byId = filings.find((f) => f.filing_id === preferredFilingId);
+    if (byId) return byId;
+  }
+  const sorted = [...filings].sort((a, b) => {
+    const periodCmp = (b.period_end_date ?? "").localeCompare(a.period_end_date ?? "");
+    if (periodCmp !== 0) return periodCmp;
+    const pubCmp = (b.published_at ?? "").localeCompare(a.published_at ?? "");
+    if (pubCmp !== 0) return pubCmp;
+    return (b.revision_no ?? 0) - (a.revision_no ?? 0);
+  });
+  if (activePeriodEnd) {
+    const exactPeriod = sorted.find((f) => f.period_end_date === activePeriodEnd);
+    if (exactPeriod) return exactPeriod;
+  }
+  return sorted[0] ?? null;
+}
+
+export function resolveRatioFlag(
+  ratioRow: Record<string, unknown> | null | undefined,
+  metricName: string,
+): string | null {
+  if (!ratioRow) return null;
+  const raw = ratioRow[`${metricName}_flag`];
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+export function formatBenchmarkCompanyValueVi(
+  metricName: string,
+  companyValue: number | null | undefined,
+  formatType: string | null | undefined,
+  ratioRow: Record<string, unknown> | null | undefined,
+): string {
+  const negLabel = formatNegativeEquityLabel(resolveRatioFlag(ratioRow, metricName));
+  if (negLabel) return negLabel;
+  return formatRatioByTypeVi(companyValue, formatType);
+}
+
+export function formatMarketPbValueVi(
+  pbRatio: number | null | undefined,
+  pbFlag: string | null | undefined,
+): string {
+  const negLabel = formatNegativeEquityLabel(pbFlag);
+  if (negLabel) return negLabel;
+  return formatRatioByTypeVi(pbRatio, "MULTIPLE");
 }

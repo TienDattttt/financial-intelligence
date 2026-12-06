@@ -61,9 +61,14 @@ import {
   triggerSuccessHaptic,
 } from "@/utils/haptics";
 import {
+  formatBenchmarkCompanyValueVi,
+  formatMarketPbValueVi,
   isExcludedCorporateEntity,
   parseShapExplanation,
+  selectActiveFiling,
+  selectActiveRedFlags,
   selectLatestMlScore,
+  selectLatestRatioRow,
   selectMertonOverlayPoint,
 } from "./company-dossier-utils";
 import { DossierLoadingSkeleton, FinancialInstitutionNotice } from "./dossier-header";
@@ -125,7 +130,6 @@ export function TearSheetScreen({
     () => filingsQuery.data?.items ?? [],
     [filingsQuery.data?.items],
   );
-  const latestFiling = filings[0] ?? null;
   const benchmarks = useMemo(
     () => benchmarksQuery.data?.items ?? [],
     [benchmarksQuery.data?.items],
@@ -136,6 +140,14 @@ export function TearSheetScreen({
     [periodEndDate, profile?.ml_scores],
   );
   const activePeriodEnd = periodEndDate ?? latestMl?.period_end_date ?? null;
+  const activeRatioRow = useMemo(
+    () => selectLatestRatioRow(profile?.ratios_table, activePeriodEnd),
+    [activePeriodEnd, profile?.ratios_table],
+  );
+  const latestFiling = useMemo(
+    () => selectActiveFiling(filings, latestMl?.filing_id, activePeriodEnd),
+    [activePeriodEnd, filings, latestMl?.filing_id],
+  );
   const periodLabel = formatPeriodLabelVi(activePeriodEnd, periodType);
   const scopeLabel = STATEMENT_SCOPE_LABELS[scope];
 
@@ -170,12 +182,10 @@ export function TearSheetScreen({
     );
   }, [filings, profile]);
 
-  const activeRedFlags = useMemo(() => {
-    const flags = profile?.red_flags ?? [];
-    if (!activePeriodEnd) return flags;
-    const exact = flags.filter((rf) => rf.period_end_date === activePeriodEnd);
-    return exact.length > 0 ? exact : flags;
-  }, [activePeriodEnd, profile?.red_flags]);
+  const activeRedFlags = useMemo(
+    () => selectActiveRedFlags(profile?.red_flags, activePeriodEnd),
+    [activePeriodEnd, profile?.red_flags],
+  );
 
   const tearSheetHtml = useMemo(() => {
     if (!profile) return "";
@@ -233,7 +243,7 @@ export function TearSheetScreen({
       setAuthRequired(true);
       void triggerErrorHaptic();
       showToast(
-        "Cần đăng nhập tài khoản để tải bảng tính XLSX (/api/v3/exports/...).",
+        "Cần đăng nhập tài khoản để tải bảng tính Excel (.xlsx).",
         "error",
       );
       return;
@@ -496,23 +506,12 @@ export function TearSheetScreen({
                 >
                   <View style={styles.flexOne}>
                     <Text
-                      style={{
-                        color: LIGHT_COLORS.brand.accentInk,
-                        fontFamily: typography.fontFamily.sansPrimary,
-                        fontSize: typography.scale.caption.fontSize,
-                        fontWeight: "700",
-                      }}
-                    >
-                      FININTEL · HỒ SƠ PHÂN TÍCH ĐỊNH LƯỢNG (A4)
-                    </Text>
-                    <Text
                       selectable
                       style={{
                         color: LIGHT_COLORS.ink.primary,
                         fontFamily: typography.fontFamily.sansPrimary,
                         fontSize: typography.scale.screenTitle.fontSize,
                         fontWeight: "700",
-                        marginTop: 2,
                       }}
                     >
                       {`${profile.ticker} · ${cleanCompanyName}`}
@@ -522,10 +521,10 @@ export function TearSheetScreen({
                         color: LIGHT_COLORS.ink.muted,
                         fontFamily: typography.fontFamily.sansPrimary,
                         fontSize: typography.scale.caption.fontSize,
-                        marginTop: 2,
+                        marginTop: 3,
                       }}
                     >
-                      {`${scopeLabel} · Kỳ ${periodLabel}${profile.latest_taxonomy_version ? ` · ${formatTaxonomyLabelVi(profile.latest_taxonomy_version)}` : ""}`}
+                      {`Hồ sơ phân tích định lượng (A4) · ${scopeLabel} · Kỳ ${periodLabel}${profile.latest_taxonomy_version ? ` · ${formatTaxonomyLabelVi(profile.latest_taxonomy_version)}` : ""}`}
                     </Text>
                   </View>
                   <RiskTierBadge tier={latestMl?.risk_tier ?? null} compact />
@@ -597,6 +596,19 @@ export function TearSheetScreen({
                       >
                         {item.value}
                       </Text>
+                      {item.sub ? (
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            color: LIGHT_COLORS.ink.subtle,
+                            fontFamily: typography.fontFamily.sansPrimary,
+                            fontSize: typography.scale.caption.fontSize,
+                            marginTop: 2,
+                          }}
+                        >
+                          {item.sub}
+                        </Text>
+                      ) : null}
                     </View>
                   ))}
                 </View>
@@ -634,7 +646,7 @@ export function TearSheetScreen({
                       },
                     ]}
                   >
-                    {`DTD: ${mertonDtd !== null ? `${formatNumberVi(mertonDtd, 2)} σ` : "—"} · EDF 1 năm: ${formatPercentVi(naiveEdf, { decimals: 2 })} · ${formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag)}`}
+                    {`DTD: ${mertonDtd !== null ? `${formatNumberVi(mertonDtd, 2)} σ` : "—"} · EDF 1 năm: ${formatPercentVi(naiveEdf, { decimals: 2 })} · P/B: ${formatMarketPbValueVi(mertonPoint?.pb_ratio, mertonPoint?.pb_flag)} · ${formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag)}`}
                   </Text>
                 </View>
 
@@ -700,7 +712,12 @@ export function TearSheetScreen({
                             },
                           ]}
                         >
-                          {formatRatioByTypeVi(item.company_value, item.format_type)}
+                          {formatBenchmarkCompanyValueVi(
+                            item.metric_name,
+                            item.company_value,
+                            item.format_type,
+                            activeRatioRow,
+                          )}
                         </Text>
                         <Text
                           style={[

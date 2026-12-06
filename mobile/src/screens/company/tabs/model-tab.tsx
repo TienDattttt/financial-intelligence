@@ -505,6 +505,7 @@ export function ModelTab({
             <Pressable
               testID="s12-merton-source-btn"
               onPress={handleInspectMerton}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
               accessibilityRole="button"
               style={({ pressed }) => [
                 styles.inlineAction,

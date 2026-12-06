@@ -175,7 +175,7 @@ export function ShapWaterfallSvg({
       onLayout={handleLayout}
       style={{ gap: spacing[2] }}
     >
-      <View style={[styles.axisLegendRow, { gap: spacing[2] }]}>
+      <View style={[styles.axisLegendRow, { gap: spacing[2], rowGap: spacing[1] }]}>
         <View style={[styles.legendItem, { gap: 4 }]}>
           <View style={[styles.legendDot, { backgroundColor: colors.risk.low, borderRadius: radius.sm }]} />
           <Text
@@ -428,6 +428,7 @@ const styles = StyleSheet.create({
   },
   axisLegendRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
   },

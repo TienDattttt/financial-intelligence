@@ -75,3 +75,9 @@ export function resolveExportFilename(
       : "";
   return `finintel-${safeTicker}${periodSuffix}.xlsx`;
 }
+
+export function resolveHtmlFallbackFilename(ticker: string): string {
+  const safeTicker =
+    ticker.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "") || "company";
+  return `finintel-${safeTicker}-tear-sheet.html`;
+}

@@ -3,6 +3,7 @@ import { buildCompanyXlsxExportPath } from "@/api/queries/company";
 import {
   XLSX_MIME_TYPE,
   resolveExportFilename,
+  resolveHtmlFallbackFilename,
   type TearSheetPdfOutcome,
   type TearSheetPrintInput,
   type TearSheetXlsxInput,
@@ -60,7 +61,10 @@ export async function exportTearSheetPdf({
       iframe.remove();
     };
 
+    let settled = false;
     const printOrFallback = () => {
+      if (settled) return;
+      settled = true;
       try {
         const win = iframe.contentWindow;
         if (win && typeof win.print === "function") {
@@ -75,10 +79,7 @@ export async function exportTearSheetPdf({
       }
       cleanup();
       const htmlBlob = new Blob([html], { type: "text/html;charset=utf-8" });
-      triggerWebBlobDownload(
-        htmlBlob,
-        `finintel-${ticker.trim().toUpperCase()}-tear-sheet.html`,
-      );
+      triggerWebBlobDownload(htmlBlob, resolveHtmlFallbackFilename(ticker));
       resolve({ status: "downloaded" });
     };
 

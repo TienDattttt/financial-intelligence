@@ -20,7 +20,6 @@ import {
   COMPLIANCE_DISCLAIMER_VI,
   COMPLIANCE_LAW_REFERENCES_VI,
   RISK_TIER_LEGAL_LABEL_VI,
-  formatNegativeEquityLabel,
   isTt99BridgeActive,
   sanitizeTextVi,
 } from "@/compliance/legal";
@@ -51,8 +50,13 @@ import {
   formatVndBillionsVi,
 } from "@/utils/format-vn";
 import {
+  formatBenchmarkCompanyValueVi,
+  formatMarketPbValueVi,
   parseShapExplanation,
+  selectActiveFiling,
+  selectActiveRedFlags,
   selectLatestMlScore,
+  selectLatestRatioRow,
   selectMertonOverlayPoint,
 } from "./company-dossier-utils";
 
@@ -187,7 +191,10 @@ function buildShapSvgHtml(profile: CompanyProfileResponse, periodEndDate?: strin
       const isPos = drv.delta >= 0;
       const color = isPos ? LIGHT_PALETTE.risk.high : LIGHT_PALETTE.risk.low;
       const ratio = Math.min(1, Math.max(0, Math.abs(drv.delta) / maxAbs));
-      const barW = Math.max(4, Number((ratio * halfTrack).toFixed(1)));
+      const barW =
+        Math.abs(drv.delta) > 0
+          ? Math.max(4, Number((ratio * halfTrack).toFixed(1)))
+          : 0;
       const barX = isPos ? centerX : Number((centerX - barW).toFixed(1));
       const signed = `${isPos ? "+" : MINUS_SIGN}${formatNumberVi(Math.abs(drv.delta), 3)}`;
       return `<text x="4" y="${y + 9}" fill="${LIGHT_PALETTE.ink.primary}" font-size="8.5" font-weight="600">${escapeHtml(drv.label)}</text><text x="${width - 4}" y="${y + 9}" fill="${color}" font-size="8.5" font-weight="700" text-anchor="end" class="mono">${escapeHtml(signed)}</text><rect x="24" y="${y + 13}" width="272" height="8" rx="3" fill="${LIGHT_PALETTE.surface.surfaceMuted}"/><rect x="${barX}" y="${y + 13}" width="${barW}" height="8" rx="2" fill="${color}"/>`;
@@ -244,7 +251,8 @@ export function buildTearSheetHtml({
   const mcapVnd = finiteOrNull(mertonPoint?.market_cap_vnd);
   const dtdFlagText = formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag);
 
-  const latestFiling = filings[0] ?? null;
+  const latestFiling = selectActiveFiling(filings, latestMl?.filing_id, activePeriodEnd);
+  const activeRatioRow = selectLatestRatioRow(profile.ratios_table, activePeriodEnd);
   const auditStatusText = latestFiling?.audit_status
     ? formatAuditStatusLabelVi(latestFiling.audit_status)
     : "Theo hồ sơ BCTC";
@@ -261,15 +269,15 @@ export function buildTearSheetHtml({
     profile.latest_quality_status ?? null,
   );
 
-  const activeRedFlags = (profile.red_flags ?? [])
-    .filter((rf) => !activePeriodEnd || rf.period_end_date === activePeriodEnd)
-    .slice(0, 4);
+  const activeRedFlags = selectActiveRedFlags(profile.red_flags, activePeriodEnd).slice(0, 4);
 
   const ratioRowsHtml = benchmarks.slice(0, 8).map((item) => {
-    const negLabel = formatNegativeEquityLabel(
-      typeof item.company_value === "number" ? null : undefined,
+    const compVal = formatBenchmarkCompanyValueVi(
+      item.metric_name,
+      item.company_value,
+      item.format_type,
+      activeRatioRow,
     );
-    const compVal = negLabel ?? formatRatioByTypeVi(item.company_value, item.format_type);
     const medVal = formatRatioByTypeVi(item.peer_median, item.format_type);
     const pctVal =
       typeof item.percentile_rank === "number" && Number.isFinite(item.percentile_rank)
@@ -326,8 +334,7 @@ html, body {
 .mono, .num { font-family: 'IBM Plex Mono', monospace; font-variant-numeric: tabular-nums lining-nums; }
 .num { text-align: right; }
 .masthead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 2px solid ${LIGHT_PALETTE.brand.primary}; padding-bottom: 10px; margin-bottom: 10px; }
-.eyebrow { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px; color: ${LIGHT_PALETTE.brand.accentInk}; }
-.title-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
+.title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .ticker-pill { background: ${LIGHT_PALETTE.brand.primary}; color: ${LIGHT_PALETTE.brand.primaryForeground}; padding: 2px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; }
 .company-name { font-size: 16px; font-weight: 700; color: ${LIGHT_PALETTE.ink.primary}; margin: 0; }
 .sub-meta { font-size: 10px; color: ${LIGHT_PALETTE.ink.muted}; margin-top: 3px; }
@@ -340,7 +347,7 @@ html, body {
 .kpi-val { font-size: 14px; font-weight: 700; color: ${LIGHT_PALETTE.ink.primary}; margin-top: 2px; }
 .kpi-sub { font-size: 8.5px; color: ${LIGHT_PALETTE.ink.subtle}; margin-top: 1px; }
 .section { margin-bottom: 10px; break-inside: avoid; }
-.section-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; color: ${LIGHT_PALETTE.brand.accentInk}; border-bottom: 1px solid ${LIGHT_PALETTE.border.default}; padding-bottom: 3px; margin-bottom: 6px; }
+.section-title { font-size: 11px; font-weight: 700; color: ${LIGHT_PALETTE.brand.accentInk}; border-bottom: 1px solid ${LIGHT_PALETTE.border.default}; padding-bottom: 3px; margin-bottom: 6px; }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
 .panel { border: 1px solid ${LIGHT_PALETTE.border.default}; border-radius: 6px; padding: 8px; background: ${LIGHT_PALETTE.surface.surface}; }
 .merton-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
@@ -364,12 +371,11 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
 <div class="page">
   <header class="masthead">
     <div>
-      <div class="eyebrow">FinIntel · Hồ sơ Phân tích Định lượng (Forced-Light A4)</div>
       <div class="title-row">
         <span class="ticker-pill mono">${tickerText}</span>
         <h1 class="company-name">${companyName}</h1>
       </div>
-      <div class="sub-meta">${escapeHtml(scopeLabel)} · Kỳ ${escapeHtml(periodLabel)}${profile.latest_taxonomy_version ? ` · ${escapeHtml(formatTaxonomyLabelVi(profile.latest_taxonomy_version))}` : ""}</div>
+      <div class="sub-meta">Hồ sơ phân tích định lượng (A4) · ${escapeHtml(scopeLabel)} · Kỳ ${escapeHtml(periodLabel)}${profile.latest_taxonomy_version ? ` · ${escapeHtml(formatTaxonomyLabelVi(profile.latest_taxonomy_version))}` : ""}${profile.snapshot_id ? ` · Bản phát hành ${escapeHtml(profile.snapshot_id.slice(0, 12))}` : ""}</div>
     </div>
     <div class="risk-box">
       <span class="risk-pill mono">${escapeHtml(riskMeta.code)} · ${escapeHtml(riskMeta.label)}</span>
@@ -409,7 +415,7 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
       <div class="merton-cell"><div class="kpi-label">EDF 1 năm</div><div class="kpi-val mono">${escapeHtml(formatPercentVi(naiveEdf, { decimals: 2 }))}</div><div class="kpi-sub">Biến động ${escapeHtml(formatPercentVi(eqVol, { decimals: 1 }))}</div></div>
       <div class="merton-cell"><div class="kpi-label">Vốn hóa PIT</div><div class="kpi-val mono">${escapeHtml(formatVndBillionsVi(mcapVnd, { withUnit: true }))}</div><div class="kpi-sub">${escapeHtml(formatDateVi(mertonPoint?.trade_date ?? marketOverlay?.as_of))}</div></div>
       <div class="merton-cell"><div class="kpi-label">P/E (TTM)</div><div class="kpi-val mono">${escapeHtml(formatRatioByTypeVi(peTtm, "MULTIPLE"))}</div><div class="kpi-sub">Theo ngày công bố</div></div>
-      <div class="merton-cell"><div class="kpi-label">P/B</div><div class="kpi-val mono">${escapeHtml(formatRatioByTypeVi(pbRatio, "MULTIPLE"))}</div><div class="kpi-sub">Giá EOD</div></div>
+      <div class="merton-cell"><div class="kpi-label">P/B</div><div class="kpi-val mono">${escapeHtml(formatMarketPbValueVi(pbRatio, mertonPoint?.pb_flag))}</div><div class="kpi-sub">Giá EOD</div></div>
     </div>
   </section>
 

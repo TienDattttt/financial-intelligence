@@ -400,6 +400,12 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(within(screen.getByTestId("s12-merton-card")).getByText(/31,2%/)).toBeTruthy();
     expect(within(screen.getByTestId("s12-anomaly-card")).getByText(/96,4%/)).toBeTruthy();
     expect(within(screen.getByTestId("s12-anomaly-card")).getByText(/Bất thường thống kê/)).toBeTruthy();
+    expect(screen.getByTestId("s12-merton-source-btn").props.hitSlop).toEqual({
+      top: 6,
+      bottom: 6,
+      left: 4,
+      right: 4,
+    });
 
     fireEvent.press(screen.getByTestId("s08-model-inspect-btn"));
     await waitFor(() => {
@@ -483,7 +489,13 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(serialized).not.toMatch(/https?:\/\/[^\s"]+\.pdf/i);
     expect(screen.queryByText(/Tải PDF gốc/i)).toBeNull();
 
-    // Filter to restatements only
+    // Filter to restatements only (with >=44pt hitSlop)
+    expect(screen.getByTestId("s13-filter-all").props.hitSlop).toEqual({
+      top: 6,
+      bottom: 6,
+      left: 4,
+      right: 4,
+    });
     fireEvent.press(screen.getByTestId("s13-filter-restated"));
     expect(screen.queryByText(/FILING-DGC-2026Q1/)).toBeNull();
     expect(screen.getByText(/FILING-DGC-2025Q4-REV/)).toBeTruthy();
@@ -534,6 +546,8 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(html).toContain("@font-face");
     expect(html).toContain("data:font/woff2;base64,");
     expect(html).not.toMatch(/fonts\.googleapis\.com|fonts\.gstatic\.com|https?:\/\//i);
+    expect(html).not.toContain('class="eyebrow"');
+    expect(html).not.toContain("text-transform: uppercase");
     expect(html).toContain(LIGHT_COLORS.surface.surface);
     expect(html).toContain(LIGHT_COLORS.brand.primary);
     expect(html).toContain(COMPLIANCE_DISCLAIMER_VI);
@@ -541,6 +555,29 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain("<svg");
+
+    // Zero-delta SHAP bar renders width="0" (never clamped to 4px)
+    const zeroShapHtml = buildTearSheetHtml({
+      profile: {
+        ...SAMPLE_DGC_PROFILE,
+        ml_scores: [
+          {
+            ...SAMPLE_DGC_PROFILE.ml_scores[0],
+            shap_top_drivers: {
+              base_value: 0.05,
+              prediction_score: 0.05,
+              other_features_delta: 0,
+              top_risk_increasing: [{ feature: "dso", display_name_vn: "DSO", shap_delta: 0 }],
+              top_risk_decreasing: [],
+            },
+          },
+        ],
+      },
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      periodEndDate: "2026-03-31",
+    });
+    expect(zeroShapHtml).toContain('width="0"');
   });
 
   it("supports authenticated binary XLSX download with Bearer + snapshot pin + single-flight refresh", async () => {
@@ -790,11 +827,12 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
 
   it("handles loading, error+retry, and empty states cleanly across S12, S13, S14 and round-trips base64", async () => {
     jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
-    const { arrayBufferToBase64 } = require("@/screens/company/tear-sheet-export-shared") as typeof import("@/screens/company/tear-sheet-export-shared");
+    const { arrayBufferToBase64, resolveHtmlFallbackFilename } = require("@/screens/company/tear-sheet-export-shared") as typeof import("@/screens/company/tear-sheet-export-shared");
     const sampleBytes = makeXlsxBytes();
     expect(arrayBufferToBase64(sampleBytes.buffer as ArrayBuffer)).toBe(
       Buffer.from(sampleBytes).toString("base64"),
     );
+    expect(resolveHtmlFallbackFilename("../dgc?x=1")).toBe("finintel-DGCX1-tear-sheet.html");
 
     const onRetryFilings = jest.fn();
     const filingsError = renderWithProviders(
@@ -854,6 +892,67 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
 
     const invalidTearSheet = renderWithProviders(<TearSheetScreen ticker="invalid!" />);
     expect(invalidTearSheet.getByText("Mã chứng khoán không hợp lệ")).toBeTruthy();
+
+    // Negative-equity flags on ratio row & Merton pb_flag render "N/A · VCSH âm" in both HTML & Preview
+    const negEquityProfile = {
+      ...SAMPLE_DGC_PROFILE,
+      ratios_table: [
+        {
+          period_end_date: "2026-03-31",
+          roe_total: -1.42,
+          roe_total_flag: "NEGATIVE_OR_ZERO_EQUITY",
+        },
+      ],
+    };
+    const negOverlay = {
+      ...RICH_OVERLAY,
+      latest_valuation: {
+        ...RICH_OVERLAY.latest_valuation,
+        pb_ratio: -2.1,
+        pb_flag: "NEGATIVE_OR_ZERO_EQUITY",
+      },
+    };
+    const negHtml = buildTearSheetHtml({
+      profile: negEquityProfile,
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      periodEndDate: "2026-03-31",
+      benchmarks: SAMPLE_DGC_SUMMARY.items,
+      filings: RICH_FILINGS.items,
+      marketOverlay: negOverlay,
+    });
+    expect(negHtml.match(/N\/A · VCSH âm/g)?.length).toBe(2);
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/companies/DGC/profile")) {
+        return makeJsonResponse(200, negEquityProfile);
+      }
+      if (url.includes("/api/v2/companies/DGC/filings")) {
+        return makeJsonResponse(200, RICH_FILINGS);
+      }
+      if (url.includes("/api/v2/companies/DGC/benchmarks/summary")) {
+        return makeJsonResponse(200, SAMPLE_DGC_SUMMARY);
+      }
+      if (url.includes("/api/v2/companies/DGC/market-overlay")) {
+        return makeJsonResponse(200, negOverlay);
+      }
+      return makeJsonResponse(200, {});
+    }) as typeof fetch;
+
+    const negPreview = renderWithProviders(<TearSheetScreen ticker="DGC" />);
+    await waitFor(() => {
+      expect(negPreview.getAllByText(/N\/A · VCSH âm/).length).toBeGreaterThanOrEqual(2);
+    });
+    expect(negPreview.queryByText(/FININTEL ·/)).toBeNull();
+    expect(negPreview.getByText("Vùng an toàn")).toBeTruthy();
+    expect(negPreview.getByText("Bình thường")).toBeTruthy();
+
+    fireEvent.press(negPreview.getByTestId("s14-export-xlsx-btn"));
+    await waitFor(() => {
+      expect(negPreview.getByTestId("toast-snackbar")).toBeTruthy();
+    });
+    expect(negPreview.queryByText(/\/api\/v3\/exports/)).toBeNull();
   });
 
   it("enforces zero hardcoded hex colors across S12-S14 source and route files", () => {
@@ -861,6 +960,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     const checkedFiles = [
       path.join(mobileRoot, "app", "companies", "[ticker]", "tear-sheet.tsx"),
       path.join(mobileRoot, "src", "components", "charts", "shap-waterfall-svg.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "company-dossier-utils.ts"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "model-tab.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "filings-tab.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tear-sheet-html.ts"),

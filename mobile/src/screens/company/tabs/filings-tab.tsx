@@ -192,6 +192,7 @@ export function FilingsTab({
                 key={chip.key}
                 testID={chip.testID}
                 onPress={() => setFilter(chip.key)}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
                 style={({ pressed }) => [
