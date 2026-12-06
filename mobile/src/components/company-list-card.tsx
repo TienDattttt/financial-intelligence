@@ -81,8 +81,8 @@ export function CompanyListCard({
             {
               color: colors.ink.primary,
               fontFamily: typography.fontFamily.monoPrimary,
-              fontSize: 16,
-              lineHeight: 20,
+              fontSize: typography.scale.monoKpi.fontSize,
+              lineHeight: typography.scale.monoKpi.lineHeight,
               fontWeight: "700",
             },
           ]}
@@ -301,6 +301,8 @@ export function CompanyListCard({
       {onPress ? (
         <Pressable
           accessible={false}
+          accessibilityRole="button"
+          accessibilityLabel={`Mở hồ sơ doanh nghiệp ${ticker.toUpperCase()}`}
           onPress={onPress}
           style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
         >

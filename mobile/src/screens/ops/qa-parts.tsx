@@ -470,6 +470,9 @@ export function HitlPanelView({
               <Pressable
                 key={opt.value}
                 testID={`s25-hitl-verdict-${opt.value}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Chọn kết luận ${opt.label}`}
+                accessibilityState={{ selected: active }}
                 onPress={() => setVerdict(opt.value)}
                 style={[
                   styles.chip,

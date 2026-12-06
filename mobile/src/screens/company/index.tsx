@@ -551,6 +551,18 @@ export function CompanyDossierScreen({
             )}
             <LegalFooter showLaws />
           </ScrollView>
+        ) : !profile && profileQuery.fetchStatus === "paused" ? (
+          <View style={{ paddingHorizontal: gutter, paddingTop: spacing[3], gap: spacing[3] }}>
+            <ErrorRetry
+              testID="s08-offline-retry"
+              title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+              message={`Thiết bị đang mất kết nối mạng và chưa có bản lưu hồ sơ doanh nghiệp ${normalizedTicker}.`}
+              onRetry={() => {
+                void profileQuery.refetch();
+              }}
+            />
+            <LegalFooter />
+          </View>
         ) : !profile ? (
           <View style={{ paddingHorizontal: gutter, paddingTop: spacing[3], gap: spacing[3] }}>
             <EmptyState

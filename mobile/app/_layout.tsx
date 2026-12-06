@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
-import { Stack, useRouter, type Href } from "expo-router";
+import { Stack, useRouter, type ErrorBoundaryProps, type Href } from "expo-router";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -39,6 +39,7 @@ import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
 import { OverlayProvider, useOptionalOverlays } from "@/screens/overlays/overlay-provider";
+import { RouteErrorBoundary } from "@/screens/system/route-error-boundary";
 import { initSentryTelemetry } from "@/telemetry/sentry";
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
 
@@ -91,7 +92,9 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
   return (
     <View style={[styles.rootFlex, { backgroundColor: colors.surface.canvas }]}>
       <StatusBar style={mode === "dark" ? "light" : "dark"} />
-      <Stack screenOptions={{ headerShown: false }} />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="+not-found" options={{ title: "Không tìm thấy trang" }} />
+      </Stack>
 
       {session.status !== "locked" ? (
         <>
@@ -133,6 +136,10 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
       <AppSwitcherShield visible={session.isPrivacyShieldVisible} />
     </View>
   );
+}
+
+export function ErrorBoundary(props: ErrorBoundaryProps): React.ReactElement {
+  return <RouteErrorBoundary {...props} />;
 }
 
 export default function RootLayout(): React.ReactElement {

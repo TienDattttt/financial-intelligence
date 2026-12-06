@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { AppState, Platform, type AppStateStatus } from "react-native";
 import NetInfo, { type NetInfoState, NetInfoStateType } from "@react-native-community/netinfo";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 
 export interface NetworkStatus {
   readonly isConnected: boolean;
@@ -61,6 +62,22 @@ export function NetworkProvider({ children }: NetworkProviderProps): React.React
     return () => {
       active = false;
       unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    focusManager.setFocused(AppState.currentState === "active");
+
+    const subscription = AppState.addEventListener("change", (nextState: AppStateStatus) => {
+      focusManager.setFocused(nextState === "active");
+    });
+
+    return () => {
+      subscription.remove();
     };
   }, []);
 

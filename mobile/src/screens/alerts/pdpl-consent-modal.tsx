@@ -43,7 +43,8 @@ export function PdplAlertConsentModal({
       >
         <Pressable
           onPress={loading ? undefined : onCancel}
-          accessibilityLabel="Đóng hộp thoại đồng thuận PDPL"
+          accessibilityRole="button"
+          accessibilityLabel="Đóng thông báo bảo vệ dữ liệu"
           style={StyleSheet.absoluteFillObject}
         />
 

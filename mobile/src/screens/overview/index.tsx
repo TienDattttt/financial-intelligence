@@ -188,8 +188,8 @@ function MarketChangeCard({ item, onPress }: MarketChangeCardProps): React.React
                 {
                   color: colors.ink.primary,
                   fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: 15,
-                  lineHeight: 20,
+                  fontSize: typography.scale.sectionTitle.fontSize,
+                  lineHeight: typography.scale.sectionTitle.lineHeight,
                   fontWeight: "700",
                 },
               ]}
@@ -503,7 +503,10 @@ export function OverviewScreen(): React.ReactElement {
     : null;
 
   const isPrimaryError = sectorSummaryQuery.isError && !summary;
-  const isPrimaryLoading = !isPrimaryError && sectorSummaryQuery.isLoading && !summary;
+  const isPrimaryPaused =
+    !isPrimaryError && !summary && sectorSummaryQuery.fetchStatus === "paused";
+  const isPrimaryLoading =
+    !isPrimaryError && !isPrimaryPaused && sectorSummaryQuery.isLoading && !summary;
 
   const isEmptyResolved =
     Boolean(summary) &&
@@ -540,6 +543,16 @@ export function OverviewScreen(): React.ReactElement {
               testID="s05-error-retry"
               title="Không thể tải tổng quan thị trường"
               message={sectorSummaryQuery.error?.message ?? "Đã xảy ra sự cố kết nối."}
+              onRetry={handleRetryAll}
+            />
+            <LegalFooter />
+          </View>
+        ) : isPrimaryPaused ? (
+          <View style={{ paddingHorizontal: gutter, paddingTop: spacing[3], gap: spacing[4] }}>
+            <ErrorRetry
+              testID="s05-offline-retry"
+              title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+              message="Thiết bị đang mất kết nối mạng và chưa có bản lưu tổng quan thị trường cho kỳ đã chọn."
               onRetry={handleRetryAll}
             />
             <LegalFooter />
@@ -763,6 +776,17 @@ export function OverviewScreen(): React.ReactElement {
                   testID="s05-changes-error"
                   title="Không thể tải biến động thị trường"
                   message={marketChangesQuery.error?.message ?? "Vui lòng thử lại."}
+                  onRetry={() => {
+                    void marketChangesQuery.refetch();
+                  }}
+                />
+              ) : !marketChangesQuery.data &&
+                allChanges.length === 0 &&
+                marketChangesQuery.fetchStatus === "paused" ? (
+                <ErrorRetry
+                  testID="s05-changes-offline"
+                  title="Đang ngoại tuyến"
+                  message="Chưa thể tải biến động thị trường mới khi thiết bị mất kết nối."
                   onRetry={() => {
                     void marketChangesQuery.refetch();
                   }}

@@ -202,6 +202,7 @@ export function GlobalContextSheet(): React.ReactElement {
             testID="o01-period-latest"
             onPress={() => handleSelectPeriod(null)}
             accessibilityRole="button"
+            accessibilityLabel="Chọn kỳ báo cáo mới nhất (mặc định)"
             accessibilityState={{ selected: periodEndDate === null }}
             style={({ pressed }) => [
               styles.periodRow,

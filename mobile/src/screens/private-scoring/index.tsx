@@ -322,6 +322,9 @@ function PrivateScoringContent(): React.ReactElement {
               <Pressable
                 key={opt.value}
                 testID={`s21-unit-${opt.value}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Chọn đơn vị ${opt.label}`}
+                accessibilityState={{ selected: active }}
                 onPress={() => setUnitMultiplier(opt.value)}
                 style={[
                   styles.unitChip,

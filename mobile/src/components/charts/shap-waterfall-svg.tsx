@@ -333,6 +333,7 @@ export function ShapWaterfallSvg({
                 testID={`${testID}-row-${idx}`}
                 onPress={driver.onPress}
                 accessibilityRole="button"
+                accessibilityLabel={`Xem nguồn nhân tố ${driver.label}`}
                 style={({ pressed }) => [
                   styles.driverRow,
                   {

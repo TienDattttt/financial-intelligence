@@ -443,7 +443,7 @@ export function NumericDirectInput({
               {
                 color: value <= min ? colors.state.disabledFg : colors.ink.primary,
                 fontFamily: typography.fontFamily.monoPrimary,
-                fontSize: 18,
+                fontSize: typography.scale.monoKpi.fontSize,
                 fontWeight: "700",
               },
             ]}
@@ -520,7 +520,7 @@ export function NumericDirectInput({
               {
                 color: value >= max ? colors.state.disabledFg : colors.ink.primary,
                 fontFamily: typography.fontFamily.monoPrimary,
-                fontSize: 18,
+                fontSize: typography.scale.monoKpi.fontSize,
                 fontWeight: "700",
               },
             ]}

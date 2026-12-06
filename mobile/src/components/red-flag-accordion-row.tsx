@@ -1,5 +1,12 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
 import type { RedFlagItem } from "@/api/queries/company";
 import { sanitizeTextVi } from "@/compliance/legal";
@@ -7,9 +14,11 @@ import {
   formatRedFlagCodeLabelVi,
   formatRedFlagEvidenceEntriesVi,
 } from "@/compliance/ratio-lineage-catalog";
-import { useTheme } from "@/theme/theme-context";
+import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatDateVi } from "@/utils/format-vn";
-import { ChevronDownIcon, ChevronRightIcon, FileCheckIcon } from "./icons";
+import { ChevronDownIcon, FileCheckIcon } from "./icons";
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 export interface RedFlagAccordionRowProps {
   readonly flag: RedFlagItem;
@@ -44,7 +53,34 @@ export function RedFlagAccordionRow({
   testID = "red-flag-accordion-row",
 }: RedFlagAccordionRowProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const reducedMotion = useReducedMotion();
   const [expanded, setExpanded] = useState<boolean>(defaultExpanded);
+  const chevronRotation = useSharedValue(defaultExpanded ? 180 : 0);
+
+  useEffect(() => {
+    const target = expanded ? 180 : 0;
+    if (reducedMotion) {
+      cancelAnimation(chevronRotation);
+      chevronRotation.set(target);
+      return;
+    }
+    chevronRotation.set(
+      withTiming(target, {
+        duration: 180,
+        easing: EASE_OUT,
+      }),
+    );
+  }, [chevronRotation, expanded, reducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(chevronRotation);
+    };
+  }, [chevronRotation]);
+
+  const chevronAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${chevronRotation.get()}deg` }],
+  }));
 
   const severityMeta = useMemo(() => getSeverityDisplay(flag.severity), [flag.severity]);
   const badgeColors = useMemo(() => {
@@ -156,11 +192,12 @@ export function RedFlagAccordionRow({
           </Text>
         </View>
 
-        {expanded ? (
-          <ChevronDownIcon size={16} color={colors.ink.muted} />
-        ) : (
-          <ChevronRightIcon size={16} color={colors.ink.subtle} />
-        )}
+        <Animated.View style={chevronAnimatedStyle}>
+          <ChevronDownIcon
+            size={16}
+            color={expanded ? colors.ink.muted : colors.ink.subtle}
+          />
+        </Animated.View>
       </Pressable>
 
       {expanded ? (
@@ -313,7 +350,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     alignSelf: "flex-start",
-    minHeight: 36,
+    minHeight: 44,
     borderCurve: "continuous",
   },
 });

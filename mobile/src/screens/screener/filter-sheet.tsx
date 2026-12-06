@@ -86,6 +86,7 @@ function FilterChip({
         onPress();
       }}
       accessibilityRole="button"
+      accessibilityLabel={`Bộ lọc ${label}`}
       accessibilityState={{ selected }}
       hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
       style={({ pressed }) => [
@@ -223,6 +224,7 @@ export function ScreenerFilterSheet({
     >
       <View style={styles.container}>
         <ContinuitySheetScrollView
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={{
             paddingHorizontal: spacing[4],
             paddingTop: spacing[3],
@@ -234,6 +236,7 @@ export function ScreenerFilterSheet({
             <Text style={sectionLabelStyle}>Ngành ICB cấp 2</Text>
             <ScrollView
               horizontal
+              keyboardShouldPersistTaps="handled"
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={[styles.rowWrap, { gap: spacing[2] }]}
             >

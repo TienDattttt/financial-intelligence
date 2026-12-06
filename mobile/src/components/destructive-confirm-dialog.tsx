@@ -98,7 +98,8 @@ export function DestructiveConfirmDialog({
       >
         <Pressable
           onPress={loading ? undefined : onCancel}
-          accessibilityLabel="Đóng hộp thoại xác nhận"
+          accessibilityRole="button"
+          accessibilityLabel="Đóng hộp thoại"
           style={StyleSheet.absoluteFillObject}
         />
 

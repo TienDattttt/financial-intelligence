@@ -8,10 +8,17 @@ import React, {
   useState,
 } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { sanitizeTextVi } from "@/compliance/legal";
-import { useTheme } from "@/theme/theme-context";
+import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { AlertTriangleIcon, CheckCircleIcon, CloseIcon, FileCheckIcon } from "./icons";
 
 export type ToastTone = "info" | "success" | "error";
@@ -29,6 +36,7 @@ interface ActiveToast {
 
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 const TOAST_DURATION_MS = 3200;
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
@@ -38,10 +46,15 @@ export interface ToastProviderProps {
 
 export function ToastProvider({ children }: ToastProviderProps): React.ReactElement {
   const { colors, platform, radius, spacing, typography, zIndex } = useTheme();
+  const reducedMotion = useReducedMotion();
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const [activeToast, setActiveToast] = useState<ActiveToast | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seqRef = useRef(0);
+
+  const translateY = useSharedValue(reducedMotion ? 0 : 12);
+  const scale = useSharedValue(reducedMotion ? 1 : 0.97);
+  const opacity = useSharedValue(reducedMotion ? 1 : 0);
 
   const dismissToast = useCallback(() => {
     if (timerRef.current !== null) {
@@ -69,14 +82,61 @@ export function ToastProvider({ children }: ToastProviderProps): React.ReactElem
     [],
   );
 
+  const activeToastId = activeToast?.id ?? null;
+
+  useEffect(() => {
+    if (activeToastId === null) {
+      cancelAnimation(translateY);
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+      return;
+    }
+
+    if (reducedMotion) {
+      cancelAnimation(translateY);
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+      translateY.set(0);
+      scale.set(1);
+      opacity.set(1);
+      return;
+    }
+
+    cancelAnimation(translateY);
+    cancelAnimation(scale);
+    cancelAnimation(opacity);
+    translateY.set(12);
+    scale.set(0.97);
+    opacity.set(0);
+
+    const timingConfig = { duration: 200, easing: EASE_OUT };
+    translateY.set(withTiming(0, timingConfig));
+    scale.set(withTiming(1, timingConfig));
+    opacity.set(withTiming(1, timingConfig));
+
+    return () => {
+      cancelAnimation(translateY);
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+    };
+  }, [activeToastId, opacity, reducedMotion, scale, translateY]);
+
   useEffect(() => {
     return () => {
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      cancelAnimation(translateY);
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
     };
-  }, []);
+  }, [opacity, scale, translateY]);
+
+  const toastAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: opacity.get(),
+    transform: [{ translateY: translateY.get() }, { scale: scale.get() }],
+  }));
 
   const value = useMemo<ToastContextValue>(
     () => ({ showToast, dismissToast }),
@@ -122,7 +182,7 @@ export function ToastProvider({ children }: ToastProviderProps): React.ReactElem
             },
           ]}
         >
-          <View
+          <Animated.View
             testID="toast-snackbar"
             accessibilityRole="alert"
             accessibilityLiveRegion="polite"
@@ -137,6 +197,7 @@ export function ToastProvider({ children }: ToastProviderProps): React.ReactElem
                 paddingRight: spacing[1],
                 gap: spacing[2],
               },
+              toastAnimatedStyle,
             ]}
           >
             {activeToast.tone === "success" ? (
@@ -177,7 +238,7 @@ export function ToastProvider({ children }: ToastProviderProps): React.ReactElem
             >
               <CloseIcon size={16} color={colors.ink.muted} />
             </Pressable>
-          </View>
+          </Animated.View>
         </View>
       ) : null}
     </ToastContext.Provider>

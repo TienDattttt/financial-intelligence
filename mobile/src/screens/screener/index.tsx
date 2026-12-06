@@ -303,7 +303,7 @@ export function ScreenerScreen({
               {
                 color: colors.ink.primary,
                 fontFamily: typography.fontFamily.monoPrimary,
-                fontSize: 13,
+                fontSize: typography.scale.cardTitle.fontSize,
                 fontWeight: "700",
               },
             ]}
@@ -317,6 +317,7 @@ export function ScreenerScreen({
               style={{
                 color: colors.ink.subtle,
                 fontFamily: typography.fontFamily.sansPrimary,
+                // optical: 10px exchange micro-label beside pinned ticker
                 fontSize: 10,
               }}
             >
@@ -333,6 +334,7 @@ export function ScreenerScreen({
       maxCellScale,
       typography.fontFamily.monoPrimary,
       typography.fontFamily.sansPrimary,
+      typography.scale.cardTitle.fontSize,
     ],
   );
 
@@ -340,6 +342,8 @@ export function ScreenerScreen({
   const scopeLabel = STATEMENT_SCOPE_LABELS[scope];
   const isInitialLoading = screenerQuery.isLoading && items.length === 0;
   const isInitialError = screenerQuery.isError && items.length === 0;
+  const isInitialPaused =
+    !isInitialError && items.length === 0 && screenerQuery.fetchStatus === "paused";
 
   return (
     <View
@@ -473,6 +477,7 @@ export function ScreenerScreen({
         {activeSectorLabel || activeFilterCount > 0 ? (
           <ScrollView
             horizontal
+            keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={[styles.activeChipsRow, { gap: spacing[2] }]}
           >
@@ -547,6 +552,7 @@ export function ScreenerScreen({
 
         <ScrollView
           horizontal
+          keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={[styles.sortRow, { gap: spacing["1_5"] }]}
         >
@@ -563,6 +569,7 @@ export function ScreenerScreen({
                 }}
                 hitSlop={{ top: 4, bottom: 4 }}
                 accessibilityRole="button"
+                accessibilityLabel={`Sắp xếp theo ${opt.label}${isSorted ? (filters.sortDir === "asc" ? ", tăng dần" : ", giảm dần") : ""}`}
                 accessibilityState={{ selected: isSorted }}
                 style={[
                   styles.sortChip,
@@ -606,8 +613,23 @@ export function ScreenerScreen({
           />
           <LegalFooter />
         </View>
+      ) : isInitialPaused ? (
+        <View style={{ paddingHorizontal: gutter, gap: spacing[4] }}>
+          <ErrorRetry
+            testID="s06-offline-retry"
+            title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+            message="Thiết bị đang mất kết nối mạng và chưa có bản lưu danh sách sàng lọc phù hợp."
+            onRetry={() => {
+              void screenerQuery.refetch();
+            }}
+          />
+          <LegalFooter />
+        </View>
       ) : items.length === 0 ? (
-        <ScrollView contentContainerStyle={{ paddingHorizontal: gutter, gap: spacing[4] }}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: gutter, gap: spacing[4] }}
+        >
           <EmptyState
             testID="s06-empty-state"
             title="Không tìm thấy doanh nghiệp phù hợp"
@@ -658,6 +680,7 @@ export function ScreenerScreen({
       ) : (
         <ScrollView
           testID="s06-scatter-scroll"
+          keyboardShouldPersistTaps="handled"
           style={styles.flexOne}
           contentContainerStyle={{
             paddingHorizontal: gutter,

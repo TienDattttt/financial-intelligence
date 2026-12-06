@@ -225,10 +225,12 @@ const styles = StyleSheet.create({
   yTickLabel: {
     position: "absolute",
     left: 4,
+    // optical: 10px Skia chart axis tick micro-label
     fontSize: 10,
   },
   xTickLabel: {
     position: "absolute",
+    // optical: 10px Skia chart axis tick micro-label
     fontSize: 10,
   },
 });

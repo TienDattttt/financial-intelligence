@@ -79,6 +79,15 @@ export function MethodologyScreen(): React.ReactElement {
                 void dictionaryQuery.refetch();
               }}
             />
+          ) : !dictionaryQuery.data && dictionaryQuery.fetchStatus === "paused" ? (
+            <ErrorRetry
+              testID="s22-offline-retry"
+              title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+              message="Thiết bị đang mất kết nối mạng và chưa có bản lưu từ điển chỉ tiêu."
+              onRetry={() => {
+                void dictionaryQuery.refetch();
+              }}
+            />
           ) : dictionaryQuery.data ? (
             <DictionaryTabView dictionary={dictionaryQuery.data} />
           ) : null
@@ -94,6 +103,15 @@ export function MethodologyScreen(): React.ReactElement {
                 void modelCardQuery.refetch();
               }}
             />
+          ) : !modelCardQuery.data && modelCardQuery.fetchStatus === "paused" ? (
+            <ErrorRetry
+              testID="s22-offline-retry"
+              title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+              message="Thiết bị đang mất kết nối mạng và chưa có bản lưu thẻ mô hình."
+              onRetry={() => {
+                void modelCardQuery.refetch();
+              }}
+            />
           ) : modelCardQuery.data ? (
             <ModelCardTabView modelCard={modelCardQuery.data} />
           ) : null
@@ -105,6 +123,19 @@ export function MethodologyScreen(): React.ReactElement {
           ) : modelCardQuery.isError && qualitySummaryQuery.isError ? (
             <ErrorRetry
               message={modelCardQuery.error.message}
+              onRetry={() => {
+                void modelCardQuery.refetch();
+                void qualitySummaryQuery.refetch();
+              }}
+            />
+          ) : !modelCardQuery.data &&
+            !qualitySummaryQuery.data &&
+            (modelCardQuery.fetchStatus === "paused" ||
+              qualitySummaryQuery.fetchStatus === "paused") ? (
+            <ErrorRetry
+              testID="s22-offline-retry"
+              title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
+              message="Thiết bị đang mất kết nối mạng và chưa có bản lưu dữ liệu TT99/2025 & MRM."
               onRetry={() => {
                 void modelCardQuery.refetch();
                 void qualitySummaryQuery.refetch();

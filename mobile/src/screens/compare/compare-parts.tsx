@@ -370,7 +370,7 @@ export function CompareSelectionCard({
               <Pressable
                 testID={`s19-remove-${ticker}`}
                 onPress={() => onRemoveTicker(ticker)}
-                hitSlop={6}
+                hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel={`Xóa ${ticker} khỏi danh sách so sánh`}
                 style={styles.chipRemoveBtn}
@@ -421,6 +421,7 @@ export function CompareSelectionCard({
       {tickerInput.trim().length > 0 && searchResults.length > 0 ? (
         <ScrollView
           horizontal
+          keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: spacing["1_5"] }}
         >
@@ -433,6 +434,7 @@ export function CompareSelectionCard({
                 testID={`s19-search-add-${item.ticker}`}
                 onPress={() => onAddTicker(item.ticker)}
                 accessibilityRole="button"
+                accessibilityLabel={`Thêm ${item.ticker} vào bảng so sánh`}
                 style={[
                   styles.peerChip,
                   {
@@ -476,6 +478,7 @@ export function CompareSelectionCard({
           </Text>
           <ScrollView
             horizontal
+            keyboardShouldPersistTaps="handled"
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={{ gap: spacing["1_5"] }}
           >

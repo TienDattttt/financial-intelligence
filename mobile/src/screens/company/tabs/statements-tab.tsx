@@ -271,6 +271,7 @@ export function StatementsTab({
                       style={{
                         color: colors.risk.mid,
                         fontFamily: typography.fontFamily.sansPrimary,
+                        // optical: 9.5px micro pill inside pinned table row
                         fontSize: 9.5,
                         fontWeight: "600",
                       }}

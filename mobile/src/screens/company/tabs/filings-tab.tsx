@@ -195,6 +195,7 @@ export function FilingsTab({
                 onPress={() => setFilter(chip.key)}
                 hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 accessibilityRole="tab"
+                accessibilityLabel={`Lọc hồ sơ: ${chip.label}`}
                 accessibilityState={{ selected: active }}
                 style={({ pressed }) => [
                   styles.filterChip,
@@ -295,6 +296,7 @@ export function FilingsTab({
                   })
                 }
                 accessibilityRole="button"
+                accessibilityLabel={`${stmtLabel} ${periodText} · ${auditText}`}
                 style={({ pressed }) => [
                   styles.card,
                   {

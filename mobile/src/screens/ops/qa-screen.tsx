@@ -203,6 +203,9 @@ function OpsQaContent(): React.ReactElement {
                 <Pressable
                   key={f.value ?? "ALL"}
                   testID={`s25-status-${f.value ?? "ALL"}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Lọc trạng thái ${f.label}`}
+                  accessibilityState={{ selected: active }}
                   onPress={() => setStatusFilter(f.value)}
                   style={[
                     styles.chip,

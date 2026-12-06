@@ -392,7 +392,7 @@ export function ScatterFooterLegendAndInspect({
                   {
                     color: colors.ink.primary,
                     fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: 15,
+                    fontSize: typography.scale.sectionTitle.fontSize,
                     fontWeight: "700",
                   },
                 ]}

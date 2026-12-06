@@ -507,6 +507,7 @@ export function ModelTab({
               onPress={handleInspectMerton}
               hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
               accessibilityRole="button"
+              accessibilityLabel="Kiểm chứng nguồn mô hình Merton"
               style={({ pressed }) => [
                 styles.inlineAction,
                 {
@@ -630,6 +631,7 @@ export function ModelTab({
                     testID={`s12-anomaly-driver-${idx}`}
                     onPress={() => handleInspectAnomalyDriver(drv)}
                     accessibilityRole="button"
+                    accessibilityLabel={`Nhân tố bất thường: ${sanitizeTextVi(drv.display_name_vn, "Chỉ tiêu đặc trưng")}`}
                     style={({ pressed }) => [
                       styles.listRow,
                       {
@@ -764,6 +766,7 @@ export function ModelTab({
               )
             }
             accessibilityRole="button"
+            accessibilityLabel="Kiểm chứng nguồn mô hình định lượng 1Y PD"
             style={({ pressed }) => [
               styles.listRow,
               {

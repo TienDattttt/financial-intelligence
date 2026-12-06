@@ -187,8 +187,8 @@ export function ContinuityTopBar({
                 style={{
                   color: colors.ink.primary,
                   fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: 16,
-                  lineHeight: 20,
+                  fontSize: typography.scale.sectionTitle.fontSize,
+                  lineHeight: typography.scale.sectionTitle.lineHeight,
                   fontWeight: "700",
                 }}
               >
@@ -279,6 +279,7 @@ export function ContinuityTopBar({
                       {
                         color: colors.risk.high,
                         fontFamily: typography.fontFamily.monoPrimary,
+                        // optical: 9.5px micro-badge counter inside 18px alert pill
                         fontSize: 9.5,
                         lineHeight: 12,
                         fontWeight: "700",

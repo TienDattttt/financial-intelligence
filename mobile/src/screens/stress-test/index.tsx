@@ -351,6 +351,8 @@ export function StressTestScreen(): React.ReactElement {
                   testID={`s20-preset-${preset.id}`}
                   onPress={() => handleApplyPreset(preset)}
                   accessibilityRole="button"
+                  accessibilityLabel={`Áp dụng kịch bản ${preset.label}`}
+                  accessibilityState={{ selected: isSelected }}
                   style={[
                     styles.presetChip,
                     {

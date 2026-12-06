@@ -314,6 +314,8 @@ export function RatiosTab({
                   testID="s10-scope-core"
                   onPress={() => onChangeShowAllRatios(false)}
                   accessibilityRole="button"
+                  accessibilityLabel="Hiển thị nhóm tỷ số cốt lõi"
+                  accessibilityState={{ selected: !showAllRatios }}
                   style={[
                     styles.modeBtn,
                     {
@@ -342,6 +344,8 @@ export function RatiosTab({
                   testID="s10-scope-all"
                   onPress={() => onChangeShowAllRatios(true)}
                   accessibilityRole="button"
+                  accessibilityLabel="Hiển thị tất cả tỷ số"
+                  accessibilityState={{ selected: showAllRatios }}
                   style={[
                     styles.modeBtn,
                     {
@@ -383,6 +387,7 @@ export function RatiosTab({
                   testID={`s10-filter-${group.key}`}
                   onPress={() => setActiveGroup(group.key)}
                   accessibilityRole="button"
+                  accessibilityLabel={`Lọc nhóm tỷ số ${group.label}`}
                   accessibilityState={{ selected }}
                   style={[
                     styles.chip,
@@ -464,6 +469,7 @@ export function RatiosTab({
                     }
                   }}
                   accessibilityRole="button"
+                  accessibilityLabel={`${labelVi}: ${formatted}`}
                   style={({ pressed }) => [
                     styles.ratioRowCard,
                     {

@@ -402,6 +402,7 @@ export function OverviewTab({
               testID={`s08-red-flag-item-${idx}`}
               onPress={() => onOpenRedFlagSource(flag)}
               accessibilityRole="button"
+              accessibilityLabel={`Cảnh báo cờ đỏ: ${sanitizeTextVi(flag.flag_title_vn, formatRedFlagCodeLabelVi(flag.flag_code))}`}
               style={({ pressed }) => [
                 styles.listRow,
                 {

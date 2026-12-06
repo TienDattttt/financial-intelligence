@@ -508,7 +508,7 @@ export function PinnedDataTable<T>({
           <View style={[styles.hintButtons, { gap: spacing[1] }]}>
             <Pressable
               onPress={() => handleStepHorizontal(-1)}
-              hitSlop={6}
+              hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Cuộn bảng sang trái"
               style={[
@@ -524,7 +524,7 @@ export function PinnedDataTable<T>({
                 style={{
                   color: colors.ink.primary,
                   fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: 12,
+                  fontSize: typography.scale.monoCell.fontSize,
                   fontWeight: "700",
                 }}
               >
@@ -533,7 +533,7 @@ export function PinnedDataTable<T>({
             </Pressable>
             <Pressable
               onPress={() => handleStepHorizontal(1)}
-              hitSlop={6}
+              hitSlop={8}
               accessibilityRole="button"
               accessibilityLabel="Cuộn bảng sang phải"
               style={[
@@ -549,7 +549,7 @@ export function PinnedDataTable<T>({
                 style={{
                   color: colors.ink.primary,
                   fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: 12,
+                  fontSize: typography.scale.monoCell.fontSize,
                   fontWeight: "700",
                 }}
               >

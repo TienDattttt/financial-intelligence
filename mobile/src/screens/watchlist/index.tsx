@@ -389,9 +389,29 @@ export function WatchlistScreen(): React.ReactElement {
                   void watchlistsQuery.refetch();
                 }}
               />
+            ) : !watchlistsQuery.data && watchlistsQuery.fetchStatus === "paused" ? (
+              <ErrorRetry
+                testID="s16-cloud-offline-retry"
+                title="Đang ngoại tuyến · Chưa tải được danh sách"
+                message="Thiết bị đang mất kết nối mạng. Vui lòng kết nối lại và thử tải lại danh sách theo dõi."
+                onRetry={() => {
+                  void watchlistsQuery.refetch();
+                }}
+              />
             ) : (
-              <View
-                style={[
+              <>
+                {watchlistsQuery.error && watchlistsQuery.data ? (
+                  <ErrorRetry
+                    testID="s16-cloud-refresh-error"
+                    title="Không thể làm mới danh sách theo dõi"
+                    message={sanitizeClientError(watchlistsQuery.error.message, 0)}
+                    onRetry={() => {
+                      void watchlistsQuery.refetch();
+                    }}
+                  />
+                ) : null}
+                <View
+                  style={[
                   styles.card,
                   {
                     backgroundColor: colors.surface.surface,
@@ -737,7 +757,8 @@ export function WatchlistScreen(): React.ReactElement {
                     )}
                   </>
                 )}
-              </View>
+                </View>
+              </>
             )}
 
             <NotesAndScreensSection

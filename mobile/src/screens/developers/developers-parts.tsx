@@ -462,6 +462,8 @@ export function CodeSnippetsCard({
       />
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Sao chép mã mẫu ${lang.toUpperCase()}`}
         onPress={() => onCopy(snippet)}
         style={[
           styles.secretBox,

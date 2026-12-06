@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useCallback, useEffect } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -10,8 +10,17 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 
-import { useTheme } from "@/theme/theme-context";
+import { useReducedMotion, useTheme } from "@/theme/theme-context";
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive";
 export type ButtonSize = "sm" | "md" | "lg";
@@ -50,7 +59,53 @@ export function Button({
   accessibilityHint,
 }: ButtonProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const reducedMotion = useReducedMotion();
   const isDisabled = disabled || loading;
+  const pressProgress = useSharedValue(0);
+
+  useEffect(() => {
+    if (isDisabled || reducedMotion) {
+      cancelAnimation(pressProgress);
+      pressProgress.set(0);
+    }
+  }, [isDisabled, pressProgress, reducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(pressProgress);
+    };
+  }, [pressProgress]);
+
+  const handlePressIn = useCallback(() => {
+    if (isDisabled || reducedMotion) return;
+    pressProgress.set(
+      withTiming(1, {
+        duration: 110,
+        easing: EASE_OUT,
+      }),
+    );
+  }, [isDisabled, pressProgress, reducedMotion]);
+
+  const handlePressOut = useCallback(() => {
+    if (isDisabled || reducedMotion) {
+      pressProgress.set(0);
+      return;
+    }
+    pressProgress.set(
+      withTiming(0, {
+        duration: 110,
+        easing: EASE_OUT,
+      }),
+    );
+  }, [isDisabled, pressProgress, reducedMotion]);
+
+  const animatedPressStyle = useAnimatedStyle(() => {
+    const progress = pressProgress.get();
+    return {
+      opacity: 1 - progress * 0.08,
+      transform: [{ scale: 1 - progress * 0.018 }],
+    };
+  });
 
   const minHeight =
     size === "sm"
@@ -120,75 +175,82 @@ export function Button({
     hitSlop ?? (Platform.OS === "android" && size === "sm" ? { top: 2, bottom: 2 } : undefined);
 
   return (
-    <Pressable
-      testID={testID}
-      disabled={isDisabled}
-      onPress={onPress}
-      hitSlop={effectiveHitSlop}
-      pressRetentionOffset={{ top: 8, bottom: 8, left: 8, right: 8 }}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? title}
-      accessibilityHint={accessibilityHint}
-      accessibilityState={{ disabled: isDisabled, busy: loading }}
-      style={({ pressed }) => [
-        styles.base,
-        {
-          minHeight,
-          minWidth: 44,
-          paddingHorizontal: horizontalPadding,
-          backgroundColor: resolveBackground(pressed),
-          borderRadius: radius.md,
-          borderWidth: variant === "secondary" || variant === "destructive" ? 1 : 0,
-          borderColor: resolveBorderColor(),
-          alignSelf: fullWidth ? "stretch" : "auto",
-          opacity: pressed && !isDisabled ? 0.92 : 1,
-          transform: [{ scale: pressed && !isDisabled ? 0.985 : 1 }],
-        },
+    <Animated.View
+      style={[
+        { alignSelf: fullWidth ? "stretch" : "auto" },
+        animatedPressStyle,
         style,
       ]}
     >
-      {loading ? (
-        <View style={[styles.contentRow, { gap: spacing[2] }]}>
-          <ActivityIndicator size="small" color={fg} />
-          <Text
-            numberOfLines={1}
-            style={{
-              color: fg,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.label.fontSize,
-              lineHeight: typography.scale.label.lineHeight,
-              fontWeight: "600",
-            }}
-          >
-            {title}
-          </Text>
-        </View>
-      ) : (
-        <View style={[styles.contentRow, { gap: spacing[2] }]}>
-          {leftIcon}
-          <Text
-            numberOfLines={1}
-            style={{
-              color: fg,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize:
-                size === "sm"
-                  ? typography.scale.label.fontSize
-                  : typography.scale.body.fontSize,
-              lineHeight:
-                size === "sm"
-                  ? typography.scale.label.lineHeight
-                  : typography.scale.body.lineHeight,
-              fontWeight: "600",
-              textAlign: "center",
-            }}
-          >
-            {title}
-          </Text>
-          {rightIcon}
-        </View>
-      )}
-    </Pressable>
+      <Pressable
+        testID={testID}
+        disabled={isDisabled}
+        onPress={onPress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        hitSlop={effectiveHitSlop}
+        pressRetentionOffset={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel ?? title}
+        accessibilityHint={accessibilityHint}
+        accessibilityState={{ disabled: isDisabled, busy: loading }}
+        style={({ pressed }) => [
+          styles.base,
+          {
+            minHeight,
+            minWidth: 44,
+            paddingHorizontal: horizontalPadding,
+            backgroundColor: resolveBackground(pressed),
+            borderRadius: radius.md,
+            borderWidth: variant === "secondary" || variant === "destructive" ? 1 : 0,
+            borderColor: resolveBorderColor(),
+            alignSelf: "stretch",
+          },
+        ]}
+      >
+        {loading ? (
+          <View style={[styles.contentRow, { gap: spacing[2] }]}>
+            <ActivityIndicator size="small" color={fg} />
+            <Text
+              numberOfLines={1}
+              style={{
+                color: fg,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.label.fontSize,
+                lineHeight: typography.scale.label.lineHeight,
+                fontWeight: "600",
+              }}
+            >
+              {title}
+            </Text>
+          </View>
+        ) : (
+          <View style={[styles.contentRow, { gap: spacing[2] }]}>
+            {leftIcon}
+            <Text
+              numberOfLines={1}
+              style={{
+                color: fg,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize:
+                  size === "sm"
+                    ? typography.scale.label.fontSize
+                    : typography.scale.body.fontSize,
+                lineHeight:
+                  size === "sm"
+                    ? typography.scale.label.lineHeight
+                    : typography.scale.body.lineHeight,
+                fontWeight: "600",
+                textAlign: "center",
+              }}
+            >
+              {title}
+            </Text>
+            {rightIcon}
+          </View>
+        )}
+      </Pressable>
+    </Animated.View>
   );
 }
 

@@ -433,6 +433,9 @@ export function DossierHistoryRow({
   return (
     <Pressable
       testID={`s21-dossier-${item.dossier_id}`}
+      accessibilityRole="button"
+      accessibilityLabel={`Chọn hồ sơ ${sanitizeTextVi(item.company_name, "Doanh nghiệp")}`}
+      accessibilityState={{ selected }}
       onPress={onSelect}
       style={({ pressed }) => [
         styles.subCard,

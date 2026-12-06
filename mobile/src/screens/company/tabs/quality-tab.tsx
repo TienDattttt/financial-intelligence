@@ -353,6 +353,7 @@ export function QualityTab({
                   )
                 }
                 accessibilityRole="button"
+                accessibilityLabel={`Xem nguồn chỉ số ${metric.label}: ${metric.formatted}`}
                 style={({ pressed }) => [
                   styles.metricTile,
                   {
@@ -623,6 +624,8 @@ export function QualityTab({
               )
             }
             accessibilityRole="button"
+            hitSlop={{ top: 4, bottom: 4 }}
+            accessibilityLabel="Kiểm chứng nguồn mô hình Beneish M-Score"
             style={({ pressed }) => [
               styles.sourceBtn,
               {
@@ -795,6 +798,8 @@ export function QualityTab({
               )
             }
             accessibilityRole="button"
+            hitSlop={{ top: 4, bottom: 4 }}
+            accessibilityLabel="Kiểm chứng nguồn mô hình Piotroski F-Score"
             style={({ pressed }) => [
               styles.sourceBtn,
               {

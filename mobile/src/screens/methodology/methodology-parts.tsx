@@ -88,6 +88,9 @@ export function DictionaryTabView({
             <Pressable
               key={cat}
               testID={`s22-cat-${cat}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Lọc nhóm ${CATEGORY_LABELS[cat]}`}
+              accessibilityState={{ selected: active }}
               onPress={() => setCategory(cat)}
               style={[
                 styles.chip,

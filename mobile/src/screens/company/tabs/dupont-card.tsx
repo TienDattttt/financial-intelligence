@@ -221,6 +221,7 @@ export function DuPontCard({
                 key={dp.period_end_date}
                 onPress={() => setSelectedPeriod(dp.period_end_date)}
                 accessibilityRole="button"
+                accessibilityLabel={`Xem DuPont kỳ ${formatPeriodLabelVi(dp.period_end_date, periodType)}`}
                 accessibilityState={{ selected }}
                 style={[
                   styles.chip,
@@ -297,6 +298,7 @@ export function DuPontCard({
               openCatalogRatio("roe_total", roeDupontDisplay, dupontDate, "ROE Tổng", "PERCENT")
             }
             accessibilityRole="button"
+            accessibilityLabel={`ROE Tổng (VCSH bình quân): ${roeDupontDisplay}`}
             style={({ pressed }) => [
               styles.dupontNode,
               {
@@ -362,6 +364,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`ROA: ${formatPercentVi(roaVal, { decimals: 1 })}`}
               style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
             >
               <Text
@@ -403,6 +406,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Đòn bẩy tài chính (TS/VCSH): ${formatMultipleVi(activeDupont.equity_multiplier_total, 2)}`}
               style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
             >
               <Text
@@ -445,6 +449,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Biên lợi nhuận ròng: ${formatPercentVi(netMarginVal, { decimals: 1 })}`}
               style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
             >
               <Text
@@ -485,6 +490,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Vòng quay tổng tài sản: ${formatMultipleVi(activeDupont.asset_turnover, 2)}`}
               style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
             >
               <Text
@@ -528,6 +534,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Gánh nặng thuế: ${formatPercentVi(activeDupont.tax_burden, { decimals: 1 })}`}
               style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
             >
               <Text
@@ -569,6 +576,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Gánh nặng lãi vay: ${formatPercentVi(activeDupont.interest_burden, { decimals: 1 })}`}
               style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
             >
               <Text
@@ -609,6 +617,7 @@ export function DuPontCard({
                 )
               }
               accessibilityRole="button"
+              accessibilityLabel={`Biên EBIT: ${formatPercentVi(activeDupont.ebit_margin, { decimals: 1 })}`}
               style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
             >
               <Text

@@ -65,7 +65,7 @@ jobs:
         run: npm --prefix mobile run lint
 
       - name: Run Jest unit & screen test suites
-        run: npm --prefix mobile test -- --ci
+        run: npm --prefix mobile test -- --ci --maxWorkers=2
 
       - name: Check mechanical & compliance constraints
         run: >-

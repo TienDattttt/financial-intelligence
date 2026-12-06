@@ -8,6 +8,11 @@ coverage/
 tests/
 *.log
 *.tsbuildinfo
+*.apk
+*.aab
+*.ipa
+.expo-verify*/
+.superpowers/
 
 # Secrets & signing material (never upload local keys)
 .env*

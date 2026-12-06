@@ -252,7 +252,10 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
                         <View
                           style={[
                             styles.unreadDot,
-                            { backgroundColor: colors.risk.high },
+                            {
+                              backgroundColor: colors.risk.high,
+                              borderRadius: radius.sm,
+                            },
                           ]}
                         />
                       ) : null}
@@ -437,7 +440,6 @@ const styles = StyleSheet.create({
   unreadDot: {
     width: 8,
     height: 8,
-    borderRadius: 4,
   },
   pillBadge: {
     borderCurve: "continuous",
