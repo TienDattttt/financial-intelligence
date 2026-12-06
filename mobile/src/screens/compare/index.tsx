@@ -140,7 +140,14 @@ export function CompareScreen({
   );
 
   const compareData = useCompareCompaniesQueries(selectedTickers);
-  const suggestedPeersQuery = useCompareSuggestedPeers(selectedTickers[0]);
+  const primaryEntry = compareData.entries[0];
+  const primaryProfile = primaryEntry?.profileQuery.data;
+  const isPrimaryEligible =
+    Boolean(primaryProfile) &&
+    !isExcludedCorporateEntity(primaryEntry.ticker, primaryProfile);
+  const suggestedPeersQuery = useCompareSuggestedPeers(selectedTickers[0], {
+    enabled: isPrimaryEligible,
+  });
   const issuerSearchQuery = useIssuerSearchQuery(tickerInput, {
     enabled: tickerInput.trim().length > 0,
   });

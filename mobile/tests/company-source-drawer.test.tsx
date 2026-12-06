@@ -552,6 +552,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
 
     const forbiddenSegments = [
+      "/filings",
       "/bond-signals",
       "/statements",
       "/benchmarks/summary",
@@ -577,6 +578,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
 
     const corporateSegments = [
+      "/filings",
       "/bond-signals",
       "/statements",
       "/benchmarks",
@@ -673,6 +675,26 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
     expect(directScreen.queryByText("EXPERIMENTAL_ALLCAPS_MODEL")).toBeNull();
     expect(directScreen.queryByText("SOME_RAW_ENUM")).toBeNull();
+
+    // UNAUDITED + NOT_APPLICABLE avoids double-parenthetical "Tự lập (chưa kiểm toán) (Không áp dụng kiểm toán)"
+    const unauditedScreen = renderWithProviders(
+      <SourceDrawer
+        ticker="DGC"
+        request={{
+          kind: "statement_row",
+          title: "Doanh thu thuần",
+          provenance: {
+            auditStatus: "UNAUDITED",
+            auditOpinion: "NOT_APPLICABLE",
+          },
+        }}
+        onClose={jest.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(unauditedScreen.getByText("Tự lập (chưa kiểm toán)")).toBeTruthy();
+    });
+    expect(unauditedScreen.queryByText(/Không áp dụng kiểm toán/)).toBeNull();
   });
 
   it("guards s08-kpi-roe-total when empty, switches tabs, forwards periodEndDate in RatiosTabPreview, and enforces zero hardcoded hex", async () => {
@@ -775,5 +797,46 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       const content = fs.readFileSync(filePath, "utf8");
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+  });
+
+  it("deduplicates identical red flags in Overview/Quality, uses concise ROE subtitle, and gates /filings until profile resolves", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
+    const dupFlagsProfile = {
+      ...SAMPLE_DGC_PROFILE,
+      red_flags: [
+        SAMPLE_DGC_PROFILE.red_flags[0],
+        { ...SAMPLE_DGC_PROFILE.red_flags[0] },
+      ],
+    };
+    const requestedUrls: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("/api/v1/companies/DGC/profile")) {
+        return makeJsonResponse(200, dupFlagsProfile);
+      }
+      if (url.includes("/api/v2/companies/DGC/filings")) {
+        return makeJsonResponse(200, SAMPLE_DGC_FILINGS);
+      }
+      if (url.includes("/api/v3/companies/DGC/bond-signals")) {
+        return makeJsonResponse(200, SAMPLE_DGC_BOND);
+      }
+      return makeJsonResponse(200, {});
+    }) as typeof fetch;
+
+    const dedupCheck = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    await waitFor(() => {
+      expect(dedupCheck.getByText("Chạm xem công thức")).toBeTruthy();
+    });
+    expect(dedupCheck.queryByText(/Chạm xem công thức & SHA/)).toBeNull();
+    expect(dedupCheck.getAllByTestId(/^s08-red-flag-item-\d+$/)).toHaveLength(1);
+
+    fireEvent.press(dedupCheck.getByTestId("s08-tab-quality"));
+    await waitFor(() => {
+      expect(dedupCheck.getByTestId("s08-quality-panel")).toBeTruthy();
+    });
+    expect(dedupCheck.getAllByTestId(/^s08-quality-flag-\d+$/)).toHaveLength(1);
+    expect(dedupCheck.getByText("1 cờ đỏ")).toBeTruthy();
+    expect(requestedUrls[0]).toContain("/api/v1/companies/DGC/profile");
   });
 });

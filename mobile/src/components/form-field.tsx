@@ -297,6 +297,7 @@ export function NumericDirectInput({
   );
 
   const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
+  const fillPct = Math.round(ratio * 100);
 
   const handleChangeDraft = useCallback((nextText: string) => {
     draftTextRef.current = nextText;
@@ -369,6 +370,7 @@ export function NumericDirectInput({
 
       <View
         testID={testID ? `${testID}-track` : undefined}
+        hitSlop={{ top: 10, bottom: 10 }}
         onLayout={(e) => {
           const w = e.nativeEvent.layout.width;
           if (Number.isFinite(w) && w > 0) {
@@ -377,6 +379,7 @@ export function NumericDirectInput({
         }}
         onStartShouldSetResponder={() => true}
         onMoveShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
         onResponderGrant={(e) => updateFromLocationX(e.nativeEvent.locationX)}
         onResponderMove={(e) => updateFromLocationX(e.nativeEvent.locationX)}
         style={[
@@ -388,11 +391,25 @@ export function NumericDirectInput({
         ]}
       >
         <View
+          pointerEvents="none"
           style={[
             styles.trackFill,
             {
-              width: `${Math.round(ratio * 100)}%`,
+              width: `${fillPct}%`,
               backgroundColor: colors.brand.accentInk,
+              borderRadius: radius.pill,
+            },
+          ]}
+        />
+        <View
+          pointerEvents="none"
+          testID={testID ? `${testID}-thumb` : undefined}
+          style={[
+            styles.trackThumb,
+            {
+              left: `${fillPct}%`,
+              backgroundColor: colors.brand.accentInk,
+              borderColor: colors.surface.surface,
               borderRadius: radius.pill,
             },
           ]}
@@ -677,10 +694,20 @@ const styles = StyleSheet.create({
   },
   trackOuter: {
     height: 6,
-    overflow: "hidden",
+    overflow: "visible",
+    position: "relative",
+    justifyContent: "center",
   },
   trackFill: {
     height: "100%",
+  },
+  trackThumb: {
+    position: "absolute",
+    width: 16,
+    height: 16,
+    marginLeft: -8,
+    top: -5,
+    borderWidth: 2,
   },
   numericControlsRow: {
     flexDirection: "row",

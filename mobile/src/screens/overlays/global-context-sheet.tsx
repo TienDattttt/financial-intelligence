@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
@@ -45,8 +46,11 @@ const PERIOD_TYPE_OPTIONS: readonly {
   { key: "ANNUAL", label: "Theo Năm", testID: "o01-period-type-ANNUAL" },
 ];
 
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+
 export function GlobalContextSheet(): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const queryClient = useQueryClient();
   const {
     scope,
@@ -147,6 +151,7 @@ export function GlobalContextSheet(): React.ReactElement {
       subtitle="Phạm vi báo cáo, kỳ phân tích & độ tươi dữ liệu 3 tầng"
     >
       <ContinuitySheetScrollView
+        style={styles.scrollArea}
         contentContainerStyle={[
           styles.scrollContent,
           { padding: spacing[4], gap: spacing[4] },
@@ -385,7 +390,21 @@ export function GlobalContextSheet(): React.ReactElement {
             </Text>
           ) : null}
         </View>
+      </ContinuitySheetScrollView>
 
+      <View
+        testID="o01-footer-bar"
+        style={[
+          styles.footerBar,
+          {
+            backgroundColor: colors.surface.surface,
+            borderTopColor: colors.border.default,
+            paddingHorizontal: spacing[4],
+            paddingTop: spacing[3],
+            paddingBottom: Math.max(spacing[4], insets.bottom + spacing[2]),
+          },
+        ]}
+      >
         <Button
           testID="o01-apply-btn"
           title="Áp dụng toàn hệ thống"
@@ -393,7 +412,7 @@ export function GlobalContextSheet(): React.ReactElement {
           fullWidth
           onPress={closeContextSheet}
         />
-      </ContinuitySheetScrollView>
+      </View>
     </ContinuitySheet>
   );
 }
@@ -469,8 +488,15 @@ function FreshnessRow({
 }
 
 const styles = StyleSheet.create({
+  scrollArea: {
+    flex: 1,
+    minHeight: 0,
+  },
   scrollContent: {
     flexGrow: 1,
+  },
+  footerBar: {
+    borderTopWidth: 1,
   },
   periodRow: {
     minHeight: 44,

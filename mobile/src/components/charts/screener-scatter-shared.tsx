@@ -93,8 +93,17 @@ export interface ScatterProjectedPoint {
   readonly yValue: number;
 }
 
+export type ScatterYMode = "distress_prob" | "piotroski_f_score";
+
+export interface ScatterLegendItem {
+  readonly label: string;
+  readonly color: string;
+}
+
 export interface ScatterGridResult {
   readonly metricMeta: ScatterMetricMeta;
+  readonly yMode: ScatterYMode;
+  readonly legendItems: readonly ScatterLegendItem[];
   readonly points: readonly ScatterProjectedPoint[];
   readonly xTicks: readonly { readonly pos: number; readonly label: string }[];
   readonly yTicks: readonly { readonly pos: number; readonly label: string }[];
@@ -105,14 +114,22 @@ export interface ScatterGridResult {
   readonly skippedCount: number;
 }
 
+const RISK_TIER_CODES = new Set(["R1", "R2", "R3", "R4", "R5"]);
+
 export function resolveScatterPointColor(
   riskTier: string | null | undefined,
   colors: SemanticColorTokens,
+  altmanZone?: string | null,
 ): string {
   const normalized = typeof riskTier === "string" ? riskTier.trim().toUpperCase() : "";
   if (normalized === "R1" || normalized === "R2") return colors.risk.low;
   if (normalized === "R3") return colors.risk.mid;
   if (normalized === "R4" || normalized === "R5") return colors.risk.high;
+
+  const zone = typeof altmanZone === "string" ? altmanZone.trim().toUpperCase() : "";
+  if (zone === "SAFE_ZONE") return colors.risk.low;
+  if (zone === "GREY_ZONE") return colors.risk.mid;
+  if (zone === "DISTRESS_ZONE") return colors.risk.high;
   return colors.risk.neutralFlag;
 }
 
@@ -127,8 +144,25 @@ export function computeScatterPlotData(
   chartHeight: number,
   colors: SemanticColorTokens,
 ): ScatterGridResult {
-  const metricMeta =
+  const hasCalibratedPd = items.some(
+    (it) =>
+      typeof it.calibrated_distress_prob === "number" &&
+      Number.isFinite(it.calibrated_distress_prob),
+  );
+  const yMode: ScatterYMode = hasCalibratedPd ? "distress_prob" : "piotroski_f_score";
+
+  const baseMeta =
     SCATTER_X_METRICS.find((m) => m.key === xMetric) ?? SCATTER_X_METRICS[0];
+  const metricMeta: ScatterMetricMeta =
+    yMode === "piotroski_f_score"
+      ? {
+          ...baseMeta,
+          axisTitle: baseMeta.axisTitle.replace(
+            "Trục Y: XS kiệt quệ 1Y (%)",
+            "Trục Y: Piotroski F-Score (0 → 9)",
+          ),
+        }
+      : baseMeta;
   const [xMin, xMax] = metricMeta.domain;
   const xSpan = Math.max(0.0001, xMax - xMin);
 
@@ -145,7 +179,8 @@ export function computeScatterPlotData(
 
   for (const item of sliced) {
     const rawX = item[xMetric];
-    const rawY = item.calibrated_distress_prob;
+    const rawY =
+      yMode === "distress_prob" ? item.calibrated_distress_prob : item.piotroski_f_score;
     if (
       typeof rawX !== "number" ||
       !Number.isFinite(rawX) ||
@@ -157,17 +192,18 @@ export function computeScatterPlotData(
     }
 
     const clampedX = clamp(rawX, xMin, xMax);
-    const clampedY = clamp(rawY, 0, 1);
+    const yNormalized =
+      yMode === "distress_prob" ? clamp(rawY, 0, 1) : clamp(rawY, 0, 9) / 9;
 
     const cx = plotLeft + ((clampedX - xMin) / xSpan) * plotW;
-    const cy = plotBottom - clampedY * plotH;
+    const cy = plotBottom - yNormalized * plotH;
 
     points.push({
       item,
       cx,
       cy,
       radius: item.critical_red_flag_count > 0 ? 5.5 : 4.5,
-      color: resolveScatterPointColor(item.risk_tier, colors),
+      color: resolveScatterPointColor(item.risk_tier, colors, item.altman_zone),
       xValue: rawX,
       yValue: rawY,
     });
@@ -182,13 +218,42 @@ export function computeScatterPlotData(
         : formatNumberVi(val, 1),
   }));
 
-  const yTicks = [0, 0.5, 1].map((val) => ({
-    pos: plotBottom - val * plotH,
-    label: formatPercentVi(val, { decimals: 0 }),
-  }));
+  const yTicks =
+    yMode === "distress_prob"
+      ? [0, 0.5, 1].map((val) => ({
+          pos: plotBottom - val * plotH,
+          label: formatPercentVi(val, { decimals: 0 }),
+        }))
+      : [0, 5, 9].map((val) => ({
+          pos: plotBottom - (val / 9) * plotH,
+          label: formatIntegerVi(val),
+        }));
+
+  const hasRiskTier = points.some((pt) => {
+    const t =
+      typeof pt.item.risk_tier === "string"
+        ? pt.item.risk_tier.trim().toUpperCase()
+        : "";
+    return RISK_TIER_CODES.has(t);
+  });
+
+  const legendItems: readonly ScatterLegendItem[] =
+    hasRiskTier || (yMode === "distress_prob" && points.length === 0)
+      ? [
+          { label: "R1–R2 Thấp", color: colors.risk.low },
+          { label: "R3 Trung bình", color: colors.risk.mid },
+          { label: "R4–R5 Cao", color: colors.risk.high },
+        ]
+      : [
+          { label: "Vùng an toàn", color: colors.risk.low },
+          { label: "Vùng xám", color: colors.risk.mid },
+          { label: "Vùng nguy cơ", color: colors.risk.high },
+        ];
 
   return {
     metricMeta,
+    yMode,
+    legendItems,
     points,
     xTicks,
     yTicks,
@@ -281,16 +346,10 @@ export function ScatterFooterLegendAndInspect({
 }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
 
-  const legendItems = [
-    { label: "R1–R2 Thấp", color: colors.risk.low },
-    { label: "R3 Trung bình", color: colors.risk.mid },
-    { label: "R4–R5 Cao", color: colors.risk.high },
-  ];
-
   return (
     <View style={{ gap: spacing[2] }}>
       <View style={[styles.legendRow, { gap: spacing[3] }]}>
-        {legendItems.map((entry) => (
+        {grid.legendItems.map((entry) => (
           <View key={entry.label} style={[styles.legendItem, { gap: spacing[1] }]}>
             <View
               style={[
@@ -377,7 +436,9 @@ export function ScatterFooterLegendAndInspect({
                 },
               ]}
             >
-              {`1Y PD: ${formatPercentVi(selectedPoint.yValue)}`}
+              {grid.yMode === "piotroski_f_score"
+                ? `F-Score: ${formatIntegerVi(selectedPoint.yValue)}/9`
+                : `1Y PD: ${formatPercentVi(selectedPoint.yValue)}`}
             </Text>
           </View>
 

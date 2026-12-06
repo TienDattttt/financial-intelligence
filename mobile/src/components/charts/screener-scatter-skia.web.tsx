@@ -139,7 +139,7 @@ export function ScreenerScatterSkia({
           testID={testID ? `${testID}-canvas-press` : "screener-scatter-canvas-press"}
           onPress={handleSurfacePress}
           accessibilityRole="imagebutton"
-          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và xác suất kiệt quệ 1 năm`}
+          accessibilityLabel={`Đồ thị phân tán ${formatIntegerVi(grid.points.length)} doanh nghiệp theo ${grid.metricMeta.label} và ${grid.yMode === "piotroski_f_score" ? "điểm số Piotroski F-Score" : "xác suất kiệt quệ 1 năm"}`}
           style={styles.canvasPressable}
         >
           <View pointerEvents="none" style={styles.canvasInner}>

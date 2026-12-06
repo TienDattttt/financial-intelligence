@@ -531,11 +531,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(view.getByText("Rủi ro cao")).toBeTruthy();
     expect(view.getByText("Chưa phân nhóm")).toBeTruthy();
 
-    // KpiMetricTile applies IBM Plex Mono + tabular-nums
+    // KpiMetricTile applies IBM Plex Mono + tabular-nums on numeric values and IBM Plex Sans on Vietnamese prose
     const kpiValueNode = view.getByTestId("kpi-1ypd-value");
     const flattenedStyle = StyleSheet.flatten(kpiValueNode.props.style);
     expect(flattenedStyle.fontFamily).toBe("IBM Plex Mono");
     expect(flattenedStyle.fontVariant).toEqual(expect.arrayContaining(["tabular-nums"]));
+    const kpiDeltaStyle = StyleSheet.flatten(view.getByTestId("kpi-1ypd-delta").props.style);
+    expect(kpiDeltaStyle.fontFamily).toBe("IBM Plex Sans");
+    expect(kpiDeltaStyle.fontVariant).toEqual(expect.arrayContaining(["tabular-nums"]));
 
     // LegalFooter renders canonical VN compliance disclaimer
     expect(view.getByTestId("legal-footer")).toBeTruthy();
@@ -776,9 +779,21 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(onConfirmDestructive).toHaveBeenCalledWith("MyPass!2026");
 
     // Verify alertBadge WCAG AA contrast in Dark Mode (highSoft fill + risk.high text)
+    // and SegmentedTabs active pill tinted fill in Dark Mode (brand.accentSoft)
     screen.unmount();
     const darkTopBar = await renderWithProvidersAsync(
-      <ContinuityTopBar variant="root" unreadAlertsCount={5} />,
+      <View>
+        <ContinuityTopBar variant="root" unreadAlertsCount={5} />
+        <SegmentedTabs
+          testID="dark-seg-tabs"
+          value="IS"
+          onChange={jest.fn()}
+          options={[
+            { key: "IS", label: "KQKD" },
+            { key: "BS", label: "CĐKT" },
+          ]}
+        />
+      </View>,
       { initialTheme: "dark" },
     );
     const darkBadge = darkTopBar.getByTestId("top-bar-alerts-badge");
@@ -786,6 +801,11 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(darkBadgeStyle.backgroundColor).toBe(DARK_COLORS.risk.highSoft);
     const darkBadgeTextStyle = StyleSheet.flatten(darkTopBar.getByText("5").props.style);
     expect(darkBadgeTextStyle.color).toBe(DARK_COLORS.risk.high);
+    const darkActiveSegStyle = StyleSheet.flatten(
+      darkTopBar.getByTestId("dark-seg-tabs-IS").props.style,
+    );
+    expect(darkActiveSegStyle.backgroundColor).toBe(DARK_COLORS.brand.accentSoft);
+    expect(darkActiveSegStyle.borderColor).toBe(DARK_COLORS.brand.accentInk);
     darkTopBar.unmount();
 
     // Fix 4: CompanyListCard has no nested Pressable; pressing Compare does NOT fire card onPress

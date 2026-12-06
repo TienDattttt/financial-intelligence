@@ -27,7 +27,7 @@ import {
   IBMPlexMono_700Bold,
 } from "@expo-google-fonts/ibm-plex-mono";
 
-import { getPinnedSnapshotId } from "@/api/client";
+import { getPinnedSnapshotId, shouldRetryQuery } from "@/api/client";
 import { AppSwitcherShield } from "@/auth/app-switcher-shield";
 import { SessionProvider, useSession } from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
@@ -156,7 +156,7 @@ export default function RootLayout(): React.ReactElement {
           queries: {
             staleTime: 60_000,
             gcTime: PUBLIC_CACHE_MAX_AGE_MS,
-            retry: 1,
+            retry: shouldRetryQuery,
           },
         },
       }),

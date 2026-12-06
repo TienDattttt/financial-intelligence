@@ -57,6 +57,27 @@ export interface SourceDrawerProps {
   readonly testID?: string;
 }
 
+function formatAuditStatusSummaryVi(
+  auditStatusLabel: string,
+  auditOpinionLabel: string | null,
+  rawAuditOpinion?: string | null,
+): string {
+  if (!auditOpinionLabel) {
+    return auditStatusLabel;
+  }
+  const normalizedOpinion = rawAuditOpinion?.trim().toUpperCase();
+  if (
+    normalizedOpinion === "NOT_APPLICABLE" ||
+    auditOpinionLabel === "Không áp dụng kiểm toán"
+  ) {
+    return auditStatusLabel;
+  }
+  if (auditStatusLabel.includes("(")) {
+    return `${auditStatusLabel} · ${auditOpinionLabel}`;
+  }
+  return `${auditStatusLabel} (${auditOpinionLabel})`;
+}
+
 export function SourceDrawer({
   ticker,
   request,
@@ -383,11 +404,11 @@ export function SourceDrawer({
           <SourceMetadataRow label="Mã hồ sơ neo" value={anchorRef} mono />
           <SourceMetadataRow
             label="Trạng thái kiểm toán"
-            value={
-              auditOpinionLabel
-                ? `${auditStatusLabel} (${auditOpinionLabel})`
-                : auditStatusLabel
-            }
+            value={formatAuditStatusSummaryVi(
+              auditStatusLabel,
+              auditOpinionLabel,
+              matchedFiling?.audit_opinion,
+            )}
           />
           <SourceMetadataRow
             label="Số hồ sơ nguồn"
@@ -598,11 +619,11 @@ export function SourceDrawer({
           {resolvedAuditStatus ? (
             <SourceMetadataRow
               label="Trạng thái kiểm toán"
-              value={
-                auditOpinionText
-                  ? `${formatAuditStatusLabelVi(resolvedAuditStatus)} (${auditOpinionText})`
-                  : formatAuditStatusLabelVi(resolvedAuditStatus)
-              }
+              value={formatAuditStatusSummaryVi(
+                formatAuditStatusLabelVi(resolvedAuditStatus),
+                auditOpinionText,
+                resolvedAuditOpinion,
+              )}
             />
           ) : null}
           {resolvedProvider ? (

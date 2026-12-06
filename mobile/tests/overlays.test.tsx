@@ -433,7 +433,8 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     fireEvent.press(annualBtn);
     expect(screen.getByTestId("ctx-period-label").props.children).toBe("Năm 2025");
 
-    // Close via apply CTA
+    // Apply CTA is pinned in bottom footer bar outside scroll area and closes sheet
+    expect(screen.getByTestId("o01-footer-bar")).toBeTruthy();
     fireEvent.press(screen.getByTestId("o01-apply-btn"));
     expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
   });

@@ -118,7 +118,7 @@ export function Qg1VerificationCard({
       {isTt99 ? (
         <TT99WarningBanner
           visible
-          message="Hồ sơ đang sử dụng biểu mẫu Thông tư 99/2025/TT-BTC; đối chiếu chuyển đổi chỉ tiêu với DN niêm yết TT200 theo metadata backend."
+          message="Hồ sơ đang sử dụng biểu mẫu Thông tư 99/2025/TT-BTC; đối chiếu chuyển đổi chỉ tiêu với DN niêm yết TT200 theo dữ liệu chuyển đổi chuẩn mực."
         />
       ) : null}
 

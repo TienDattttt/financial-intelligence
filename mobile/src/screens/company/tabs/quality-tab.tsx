@@ -18,6 +18,7 @@ import {
 import { ChevronRightIcon, FileCheckIcon } from "@/components";
 import { RedFlagAccordionRow } from "@/components/red-flag-accordion-row";
 import type { PeriodType } from "@/context/global-context";
+import { deduplicateRedFlags } from "../company-dossier-utils";
 import { useTheme } from "@/theme/theme-context";
 import {
   TABULAR_NUMS_STYLE,
@@ -226,6 +227,10 @@ export function QualityTab({
   const piotroskiNaReason = useMemo(
     () => formatPiotroskiNaReasonVi(latestMl?.piotroski_na_reason),
     [latestMl?.piotroski_na_reason],
+  );
+  const dedupedRedFlags = useMemo(
+    () => deduplicateRedFlags(activeRedFlags),
+    [activeRedFlags],
   );
 
   const openRatio = (
@@ -850,7 +855,7 @@ export function QualityTab({
               styles.statusBadge,
               {
                 backgroundColor:
-                  activeRedFlags.length > 0
+                  dedupedRedFlags.length > 0
                     ? colors.risk.highSoft
                     : colors.risk.lowSoft,
                 borderRadius: radius.sm,
@@ -865,19 +870,19 @@ export function QualityTab({
                 TABULAR_NUMS_STYLE,
                 {
                   color:
-                    activeRedFlags.length > 0 ? colors.risk.high : colors.risk.low,
+                    dedupedRedFlags.length > 0 ? colors.risk.high : colors.risk.low,
                   fontFamily: typography.fontFamily.sansPrimary,
                   fontSize: typography.scale.caption.fontSize,
                   fontWeight: "700",
                 },
               ]}
             >
-              {`${formatIntegerVi(activeRedFlags.length)} cờ đỏ`}
+              {`${formatIntegerVi(dedupedRedFlags.length)} cờ đỏ`}
             </Text>
           </View>
         </View>
 
-        {activeRedFlags.length === 0 ? (
+        {dedupedRedFlags.length === 0 ? (
           <Text
             style={{
               color: colors.ink.muted,
@@ -888,7 +893,7 @@ export function QualityTab({
             Không ghi nhận cờ đỏ kế toán nào trong kỳ đã chọn.
           </Text>
         ) : (
-          activeRedFlags.map((flag, idx) => (
+          dedupedRedFlags.map((flag, idx) => (
             <RedFlagAccordionRow
               key={`${flag.flag_code}-${idx}`}
               testID={`s08-quality-flag-${idx}`}

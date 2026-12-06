@@ -196,6 +196,20 @@ export function StressTestScreen(): React.ReactElement {
     [scheduleDebouncedSimulation],
   );
 
+  const handleResetFx = useCallback(() => {
+    void triggerFilterToggleHaptic();
+    clearPendingDebounce();
+    const next = clampStressUiShocks({
+      ...shocksRef.current,
+      fxDepreciationPct: 0,
+    });
+    shocksRef.current = next;
+    scenarioNameRef.current = "Custom Stress";
+    setShocks(next);
+    setScenarioName("Custom Stress");
+    void executeSimulation(next, pinnedARef.current, "Custom Stress");
+  }, [clearPendingDebounce, executeSimulation]);
+
   const handleApplyPreset = useCallback(
     (preset: StressPresetDef) => {
       void triggerFilterToggleHaptic();
@@ -376,7 +390,7 @@ export function StressTestScreen(): React.ReactElement {
               max={STRESS_SHOCK_BOUNDS.revenuePct.uiMax}
               step={STRESS_SHOCK_BOUNDS.revenuePct.step}
               unit={STRESS_SHOCK_BOUNDS.revenuePct.unit}
-              helperText="Phạm vi hợp lệ: -80% đến +50% (quy đổi hệ số thập phân gửi máy chủ)."
+              helperText="Phạm vi hợp lệ: -80% đến +50%."
               onChangeValue={(v) => handleUpdateShock("revenuePct", v)}
             />
 
@@ -415,6 +429,55 @@ export function StressTestScreen(): React.ReactElement {
               helperText="Phạm vi hợp lệ: -30% đến +50% (áp dụng cho DN có công bố nợ ngoại tệ)."
               onChangeValue={(v) => handleUpdateShock("fxDepreciationPct", v)}
             />
+
+            {shocks.fxDepreciationPct !== 0 &&
+            result &&
+            result.fx_disclosed_issuers_count === 0 ? (
+              <View
+                testID="s20-fx-undisclosed-banner"
+                style={[
+                  styles.fxBanner,
+                  {
+                    backgroundColor: colors.risk.midSoft,
+                    borderColor: colors.risk.mid,
+                    borderRadius: radius.md,
+                    padding: spacing["2_5"],
+                    gap: spacing[2],
+                  },
+                ]}
+              >
+                <View style={styles.flexOne}>
+                  <Text
+                    style={{
+                      color: colors.risk.mid,
+                      fontFamily: typography.fontFamily.sansPrimary,
+                      fontSize: typography.scale.label.fontSize,
+                      fontWeight: "700",
+                    }}
+                  >
+                    Chưa có doanh nghiệp công bố dư nợ ngoại tệ (PIT)
+                  </Text>
+                  <Text
+                    style={{
+                      color: colors.ink.primary,
+                      fontFamily: typography.fontFamily.sansPrimary,
+                      fontSize: typography.scale.caption.fontSize,
+                      lineHeight: typography.scale.caption.lineHeight,
+                      marginTop: 2,
+                    }}
+                  >
+                    Không có doanh nghiệp nào trong kỳ hiện tại công bố dư nợ ngoại tệ ròng (net_fx_debt_vnd), nên cú sốc tỷ giá khác 0% giữ các chỉ số nợ phụ thuộc ngoại tệ ở mức 0 / N/A.
+                  </Text>
+                </View>
+                <Button
+                  testID="s20-reset-fx-btn"
+                  title="Đặt FX về 0%"
+                  variant="secondary"
+                  size="sm"
+                  onPress={handleResetFx}
+                />
+              </View>
+            ) : null}
           </View>
         </View>
 
@@ -539,5 +602,10 @@ const styles = StyleSheet.create({
     borderCurve: "continuous",
     alignItems: "center",
     justifyContent: "center",
+  },
+  fxBanner: {
+    borderWidth: 1,
+    borderCurve: "continuous",
+    gap: 8,
   },
 });

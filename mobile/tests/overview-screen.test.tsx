@@ -596,6 +596,39 @@ describe("S05 OverviewScreen", () => {
     expect(darkTree.getByTestId("sector-heatmap-tile-8600")).toBeTruthy();
   });
 
+  it("defaults SectorHeatmapSvg to distress_zone_pct when median_distress_prob is null across sectors, while preserving manual metric switching", () => {
+    const nullPdSectors = SAMPLE_SECTORS_RESPONSE.sectors.map((sector) => ({
+      ...sector,
+      median_distress_prob: null,
+    }));
+    const tree = render(
+      <ThemeProvider initialPreference="light">
+        <SectorHeatmapSvg sectors={nullPdSectors} onSelectSector={jest.fn()} />
+      </ThemeProvider>,
+    );
+
+    // Automatically selects % Nguy cơ instead of rendering blank "—" tiles
+    const distressZoneTab = tree.getByTestId("sector-heatmap-metric-distress_zone_pct");
+    expect(distressZoneTab.props.accessibilityState?.selected).toBe(true);
+    expect(tree.queryByText("—")).toBeNull();
+    const rect = tree.getByTestId("sector-heatmap-rect-8600");
+    const fillPayload =
+      typeof rect.props.fill === "object" && rect.props.fill !== null
+        ? (rect.props.fill as { payload?: number }).payload
+        : rect.props.fill;
+    expect(fillPayload).not.toBe(processColor(LIGHT_COLORS.surface.surfaceMuted));
+
+    // User can still switch to XS kiệt quệ or Cờ đỏ TB anytime
+    fireEvent.press(tree.getByTestId("sector-heatmap-metric-distress_prob"));
+    expect(
+      tree.getByTestId("sector-heatmap-metric-distress_prob").props.accessibilityState?.selected,
+    ).toBe(true);
+    fireEvent.press(tree.getByTestId("sector-heatmap-metric-avg_red_flags"));
+    expect(
+      tree.getByTestId("sector-heatmap-metric-avg_red_flags").props.accessibilityState?.selected,
+    ).toBe(true);
+  });
+
   it("renders SkeletonShimmer while loading and ErrorRetry (E01/E03) on failure with working retry", async () => {
     jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
 

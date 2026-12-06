@@ -520,7 +520,7 @@ export function TT99WarningBanner({
           }}
         >
           {message ??
-            "Chuỗi báo cáo có chuyển đổi phân loại giữa Thông tư 200/2014 và Thông tư 99/2025/TT-BTC; các chỉ tiêu gắn nhãn không so sánh trực tiếp theo metadata backend."}
+            "Chuỗi báo cáo có chuyển đổi phân loại giữa Thông tư 200/2014 và Thông tư 99/2025/TT-BTC; các chỉ tiêu gắn nhãn không so sánh trực tiếp theo dữ liệu chuyển đổi chuẩn mực."}
         </Text>
       </View>
     </View>

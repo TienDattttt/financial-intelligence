@@ -30,6 +30,7 @@ import {
 } from "@/components";
 import { BondWallSvg } from "@/components/charts/bond-wall-svg";
 import { SparklineSvg, type SparklinePoint } from "@/components/charts/sparkline-svg";
+import { deduplicateRedFlags } from "../company-dossier-utils";
 import { useTheme } from "@/theme/theme-context";
 import {
   TABULAR_NUMS_STYLE,
@@ -131,6 +132,10 @@ export function OverviewTab({
 
   const fScoreDisplay =
     fVal !== null && fVal !== undefined ? `${formatIntegerVi(fVal)}/9` : "—";
+  const dedupedRedFlags = useMemo(
+    () => deduplicateRedFlags(activeRedFlags),
+    [activeRedFlags],
+  );
 
   return (
     <View testID="s08-overview-panel" style={{ gap: spacing[3] }}>
@@ -309,7 +314,7 @@ export function OverviewTab({
             testID="s08-kpi-roe-total"
             label="ROE Tổng"
             value={roeDisplay}
-            subtitle={hasRoe ? "Chạm xem công thức & SHA" : "Chưa có dữ liệu"}
+            subtitle={hasRoe ? "Chạm xem công thức" : "Chưa có dữ liệu"}
             onPress={
               hasRoe
                 ? () =>
@@ -380,7 +385,7 @@ export function OverviewTab({
           />
         </View>
 
-        {activeRedFlags.length === 0 ? (
+        {dedupedRedFlags.length === 0 ? (
           <Text
             style={{
               color: colors.ink.muted,
@@ -391,7 +396,7 @@ export function OverviewTab({
             Chưa ghi nhận cảnh báo cờ đỏ trong kỳ đang chọn.
           </Text>
         ) : (
-          activeRedFlags.slice(0, 3).map((flag, idx) => (
+          dedupedRedFlags.slice(0, 3).map((flag, idx) => (
             <Pressable
               key={`${flag.flag_code}-${idx}`}
               testID={`s08-red-flag-item-${idx}`}

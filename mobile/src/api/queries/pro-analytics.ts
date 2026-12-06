@@ -7,6 +7,7 @@ import {
   type PeriodType,
   type StatementScope,
 } from "@/context/global-context";
+import { isExcludedCorporateEntity } from "@/screens/company/company-dossier-utils";
 import type { components } from "@/types/api.generated";
 import {
   buildCompanyBenchmarksSummaryQueryKey,
@@ -112,18 +113,18 @@ export const STRESS_PRESETS: readonly StressPresetDef[] = [
       revenuePct: -10,
       grossMarginPp: -2,
       interestRateBps: 150,
-      fxDepreciationPct: 3,
+      fxDepreciationPct: 0,
     },
   },
   {
     id: "rate-fx",
-    label: "Lãi suất & Tỷ giá",
-    scenarioName: "Căng thẳng lãi suất & tỷ giá USD/VND",
+    label: "Lãi suất & Cầu",
+    scenarioName: "Căng thẳng lãi suất & cầu",
     shocks: {
       revenuePct: -15,
       grossMarginPp: -3,
       interestRateBps: 400,
-      fxDepreciationPct: 10,
+      fxDepreciationPct: 0,
     },
   },
   {
@@ -134,7 +135,7 @@ export const STRESS_PRESETS: readonly StressPresetDef[] = [
       revenuePct: -30,
       grossMarginPp: -6,
       interestRateBps: 600,
-      fxDepreciationPct: 15,
+      fxDepreciationPct: 0,
     },
   },
 ];
@@ -345,27 +346,31 @@ export function useCompareCompaniesQueries(tickers: readonly string[]) {
   });
 
   const summaryQueries = useQueries({
-    queries: normalizedTickers.map((ticker) => ({
-      queryKey: buildCompanyBenchmarksSummaryQueryKey(
-        ticker,
-        ctx.scope,
-        ctx.periodType,
-        ctx.periodEndDate,
-        null,
-      ),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        fetchCompanyBenchmarksSummary(
+    queries: normalizedTickers.map((ticker, idx) => {
+      const resolvedProfile = profileQueries[idx]?.data;
+      const isExcluded = isExcludedCorporateEntity(ticker, resolvedProfile);
+      return {
+        queryKey: buildCompanyBenchmarksSummaryQueryKey(
           ticker,
-          {
-            scope: ctx.scope,
-            periodType: ctx.periodType,
-            periodEndDate: ctx.periodEndDate,
-          },
-          signal,
+          ctx.scope,
+          ctx.periodType,
+          ctx.periodEndDate,
+          null,
         ),
-      staleTime: 60_000,
-      enabled: isValidCompanyTicker(ticker),
-    })),
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          fetchCompanyBenchmarksSummary(
+            ticker,
+            {
+              scope: ctx.scope,
+              periodType: ctx.periodType,
+              periodEndDate: ctx.periodEndDate,
+            },
+            signal,
+          ),
+        staleTime: 60_000,
+        enabled: isValidCompanyTicker(ticker) && Boolean(resolvedProfile) && !isExcluded,
+      };
+    }),
   });
 
   const entries = useMemo<readonly CompareCompanyBundle[]>(
@@ -412,9 +417,12 @@ export function useCompareCompaniesQueries(tickers: readonly string[]) {
   };
 }
 
-export function useCompareSuggestedPeers(primaryTicker: string | undefined) {
+export function useCompareSuggestedPeers(
+  primaryTicker: string | undefined,
+  options?: { readonly enabled?: boolean },
+) {
   return useCompanySuggestedPeersQuery(primaryTicker ?? "", {
     limit: 8,
-    enabled: isValidCompanyTicker(primaryTicker),
+    enabled: isValidCompanyTicker(primaryTicker) && (options?.enabled ?? true),
   });
 }

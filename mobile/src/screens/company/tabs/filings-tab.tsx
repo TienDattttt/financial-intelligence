@@ -248,7 +248,11 @@ export function FilingsTab({
               filing.audit_opinion &&
                 ADVERSE_OPINIONS.has(filing.audit_opinion.trim().toUpperCase()),
             );
-            const cleanRevisionReason = sanitizeTextVi(filing.revision_reason, "");
+            const rawRevisionReason = filing.revision_reason?.trim() ?? "";
+            const cleanRevisionReason =
+              rawRevisionReason.toUpperCase() === "ORIGINAL"
+                ? ""
+                : sanitizeTextVi(rawRevisionReason, "");
             const scopeText =
               filing.statement_scope === "CONSOLIDATED" || filing.statement_scope === "SEPARATE"
                 ? STATEMENT_SCOPE_LABELS[filing.statement_scope]

@@ -40,6 +40,19 @@ export class ApiError extends Error {
   }
 }
 
+export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  ) {
+    return false;
+  }
+  return failureCount < 2;
+}
+
 export interface ApiAuthHandlers {
   getAccessToken?: () => Promise<string | null> | string | null;
   shouldRefreshBeforeRequest?: () => Promise<boolean> | boolean;

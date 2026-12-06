@@ -35,6 +35,20 @@ export function isExcludedCorporateEntity(
   );
 }
 
+export function deduplicateRedFlags(
+  flags: readonly RedFlagItem[],
+): RedFlagItem[] {
+  const seen = new Set<string>();
+  const unique: RedFlagItem[] = [];
+  for (const flag of flags) {
+    const key = `${flag.flag_code}::${flag.period_end_date ?? ""}::${flag.explanation_text_vn ?? flag.flag_title_vn ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(flag);
+  }
+  return unique;
+}
+
 export function selectLatestMlScore(
   scores: readonly MLScoreItem[] | undefined,
   periodEndDate: string | null,

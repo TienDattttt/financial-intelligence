@@ -19,6 +19,7 @@ import {
   getPinnedSnapshotId,
   resetApiClientForTests,
   setPinnedSnapshotId,
+  shouldRetryQuery,
   subscribeObservedSnapshotId,
 } from "@/api/client";
 import {
@@ -1123,5 +1124,22 @@ describe("NetworkProvider & useNetworkStatus", () => {
     expect(getByTestId("net-online").props.children).toBe("false");
     expect(getByTestId("net-offline").props.children).toBe("true");
     expect(onlineManager.isOnline()).toBe(false);
+  });
+});
+
+describe("shouldRetryQuery 4xx guard", () => {
+  it("stops retries immediately on non-transient 4xx ApiError and retries transient 408/429/5xx up to 2 times", () => {
+    expect(shouldRetryQuery(0, new ApiError(400, "Bad Request"))).toBe(false);
+    expect(shouldRetryQuery(0, new ApiError(401, "Unauthorized"))).toBe(false);
+    expect(shouldRetryQuery(0, new ApiError(403, "Forbidden"))).toBe(false);
+    expect(shouldRetryQuery(0, new ApiError(404, "Not Found"))).toBe(false);
+    expect(shouldRetryQuery(0, new ApiError(422, "Unprocessable Entity"))).toBe(false);
+
+    expect(shouldRetryQuery(0, new ApiError(408, "Timeout"))).toBe(true);
+    expect(shouldRetryQuery(1, new ApiError(429, "Rate limited"))).toBe(true);
+    expect(shouldRetryQuery(2, new ApiError(429, "Rate limited"))).toBe(false);
+    expect(shouldRetryQuery(0, new ApiError(503, "Service Unavailable"))).toBe(true);
+    expect(shouldRetryQuery(1, new Error("Network failure"))).toBe(true);
+    expect(shouldRetryQuery(2, new Error("Network failure"))).toBe(false);
   });
 });

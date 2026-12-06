@@ -598,7 +598,7 @@ export function TearSheetScreen({
                       </Text>
                       {item.sub ? (
                         <Text
-                          numberOfLines={1}
+                          numberOfLines={2}
                           style={{
                             color: LIGHT_COLORS.ink.subtle,
                             fontFamily: typography.fontFamily.sansPrimary,

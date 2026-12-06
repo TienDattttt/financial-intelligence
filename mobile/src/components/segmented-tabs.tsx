@@ -36,8 +36,12 @@ export function SegmentedTabs<T extends string = string>({
   style,
   testID,
 }: SegmentedTabsProps<T>): React.ReactElement {
-  const { colors, radius, spacing, typography } = useTheme();
+  const { colors, mode, radius, spacing, typography } = useTheme();
   const maxScale = typography.numericRules.dynamicType.chromeMaxScale;
+  const activeBackgroundColor =
+    mode === "dark" ? colors.brand.accentSoft : colors.surface.surface;
+  const activeBorderColor =
+    mode === "dark" ? colors.brand.accentInk : colors.border.default;
 
   return (
     <View
@@ -75,11 +79,11 @@ export function SegmentedTabs<T extends string = string>({
               styles.segmentItem,
               {
                 backgroundColor: isActive
-                  ? colors.surface.surface
+                  ? activeBackgroundColor
                   : pressed
                     ? colors.surface.surfaceHover
                     : "transparent",
-                borderColor: isActive ? colors.border.default : "transparent",
+                borderColor: isActive ? activeBorderColor : "transparent",
                 borderRadius: radius.sm,
                 paddingHorizontal: spacing[2],
                 gap: spacing[1],

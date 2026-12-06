@@ -53,6 +53,7 @@ import {
 } from "@/utils/format-vn";
 import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
 import {
+  deduplicateRedFlags,
   isExcludedCorporateEntity,
   selectLatestMlScore,
   selectLatestRatioRow,
@@ -209,17 +210,22 @@ export function CompanyDossierScreen({
     });
   }, [activeTab, normalizedTicker, periodEndDate, scope, session.status, validTicker]);
 
+  const scrollRef = useRef<ScrollView | null>(null);
+
   const handleSelectTab = useCallback(
     (nextTab: CompanyDossierTab) => {
       setActiveTab(nextTab);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
       onTabParamChange?.(nextTab);
     },
     [onTabParamChange],
   );
 
-  const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
-  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, { enabled: validTicker });
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [activeTab]);
 
+  const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
   const profile = profileQuery.data;
   const isExcludedEntity = useMemo(
     () => (validTicker ? isExcludedCorporateEntity(normalizedTicker, profile) : false),
@@ -227,6 +233,9 @@ export function CompanyDossierScreen({
   );
 
   const canFetchCorporateData = validTicker && Boolean(profile) && !isExcludedEntity;
+  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, {
+    enabled: canFetchCorporateData,
+  });
   const bondSignalsQuery = useCompanyBondSignalsQuery(normalizedTicker, {
     enabled: canFetchCorporateData && activeTab === "overview",
   });
@@ -267,9 +276,9 @@ export function CompanyDossierScreen({
 
   const activeRedFlags = useMemo<readonly RedFlagItem[]>(() => {
     const flags = profile?.red_flags ?? [];
-    if (!periodEndDate) return flags;
+    if (!periodEndDate) return deduplicateRedFlags(flags);
     const filtered = flags.filter((item) => item.period_end_date === periodEndDate);
-    return filtered.length > 0 ? filtered : flags;
+    return deduplicateRedFlags(filtered.length > 0 ? filtered : flags);
   }, [periodEndDate, profile?.red_flags]);
 
   const isTt99Active = useMemo(() => {
@@ -610,6 +619,7 @@ export function CompanyDossierScreen({
               </View>
             ) : (
               <ScrollView
+                ref={scrollRef}
                 style={styles.flexOne}
                 contentInsetAdjustmentBehavior="automatic"
                 refreshControl={

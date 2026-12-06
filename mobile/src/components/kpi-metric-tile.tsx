@@ -70,6 +70,7 @@ export function KpiMetricTile({
           : "";
 
   const deltaColor = resolveDeltaColor();
+  const deltaHasProse = Boolean(deltaText && /[A-Za-zÀ-ỹ]/.test(deltaText));
 
   const body = (
     <>
@@ -132,7 +133,9 @@ export function KpiMetricTile({
             TABULAR_NUMS_STYLE,
             {
               color: deltaColor,
-              fontFamily: typography.fontFamily.monoPrimary,
+              fontFamily: deltaHasProse
+                ? typography.fontFamily.sansPrimary
+                : typography.fontFamily.monoPrimary,
               fontSize: typography.scale.caption.fontSize,
               lineHeight: typography.scale.caption.lineHeight,
               fontWeight: "600",

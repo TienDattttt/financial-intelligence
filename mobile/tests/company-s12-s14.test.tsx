@@ -269,7 +269,10 @@ const RICH_ANOMALIES = {
 const RICH_FILINGS = {
   ...SAMPLE_DGC_FILINGS,
   items: [
-    ...SAMPLE_DGC_FILINGS.items,
+    ...SAMPLE_DGC_FILINGS.items.map((item) => ({
+      ...item,
+      revision_reason: "ORIGINAL",
+    })),
     {
       filing_id: "FILING-DGC-2025Q4-REV",
       statement_type: "BALANCE_SHEET",
@@ -480,6 +483,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(screen.getByTestId("s08-filing-row-0")).toBeTruthy();
     expect(screen.getByTestId("s08-filing-row-1")).toBeTruthy();
     expect(screen.getByText(/Điều chỉnh phân loại phải thu dài hạn/)).toBeTruthy();
+    expect(screen.queryByText(/Lý do điều chỉnh: ORIGINAL/)).toBeNull();
     expect(screen.getByText(/Ý kiến ngoại trừ/)).toBeTruthy();
     expect(screen.getAllByText(/Có điều chỉnh hồi tố/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/31\/03\/2026/)).toBeTruthy();
@@ -946,7 +950,9 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     });
     expect(negPreview.queryByText(/FININTEL ·/)).toBeNull();
     expect(negPreview.getByText("Vùng an toàn")).toBeTruthy();
+    expect(negPreview.getByText("Vùng an toàn").props.numberOfLines).toBe(2);
     expect(negPreview.getByText("Bình thường")).toBeTruthy();
+    expect(negPreview.getByText("Bình thường").props.numberOfLines).toBe(2);
 
     fireEvent.press(negPreview.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {

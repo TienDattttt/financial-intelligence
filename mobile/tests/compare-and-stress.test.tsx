@@ -11,6 +11,7 @@ import type {
   SuggestedPeersResponse,
 } from "@/api/queries/company";
 import {
+  STRESS_PRESETS,
   buildStressScenarioRequest,
   parseCompareTickers,
   type StressTestResponse,
@@ -734,8 +735,10 @@ describe("Plan 3 Task 6: S19 Compare & S20 Stress-Test", () => {
       }),
     };
 
+    const requestedUrls: string[] = [];
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
       const match = /\/api\/v[123]\/companies\/([A-Z0-9]+)\/(profile|benchmarks\/summary|suggested-peers)/.exec(
         url,
       );
@@ -801,8 +804,10 @@ describe("Plan 3 Task 6: S19 Compare & S20 Stress-Test", () => {
   });
 
   it("S19 handles EXCLUDED financial institution issuer gracefully and prompts when < 2 tickers", async () => {
+    const requestedUrls: string[] = [];
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
       if (url.includes("/companies/VCB/profile")) {
         return Promise.resolve(
           new Response(
@@ -849,6 +854,8 @@ describe("Plan 3 Task 6: S19 Compare & S20 Stress-Test", () => {
 
     await findByTestId("s19-excluded-notice");
     await findByTestId("s19-compare-table");
+    expect(requestedUrls.some((u) => u.includes("/companies/VCB/benchmarks/summary"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/companies/DGC/benchmarks/summary"))).toBe(true);
 
     rerender(
       <ThemeProvider initialPreference="light">
@@ -920,5 +927,115 @@ describe("Plan 3 Task 6: S19 Compare & S20 Stress-Test", () => {
       const content = fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+  });
+
+  it("S20 non-FX presets set fxDepreciationPct=0, renders slider thumb & PIT FX undisclosed banner with 1-tap reset", async () => {
+    jest.useFakeTimers();
+
+    expect(STRESS_PRESETS.map((p) => [p.id, p.label, p.shocks.fxDepreciationPct])).toEqual([
+      ["baseline", "Cơ sở (0)", 0],
+      ["mild", "Sốc nhẹ", 0],
+      ["rate-fx", "Lãi suất & Cầu", 0],
+      ["severe", "Suy giảm sâu", 0],
+    ]);
+
+    const sentFx: number[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        sentFx.push(Number(parsed.fx_depreciation_pct ?? 0));
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            makeStressResponse({
+              fx_disclosed_issuers_count: 0,
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    }) as unknown as typeof fetch;
+
+    const { getByTestId, findByTestId, queryByTestId, getByText } = renderWithProviders(
+      <StressTestScreen />,
+    );
+    await findByTestId("s20-stress-summary");
+
+    // Clean revenue helper text & visible slider thumb with hitSlop
+    expect(getByText("Phạm vi hợp lệ: -80% đến +50%.")).toBeTruthy();
+    expect(getByTestId("s20-shock-revenue-thumb").props.pointerEvents).toBe("none");
+    expect(getByTestId("s20-shock-revenue-track").props.hitSlop).toEqual({
+      top: 10,
+      bottom: 10,
+    });
+    expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
+
+    // Increasing FX shock when fx_disclosed_issuers_count === 0 reveals PIT guidance banner
+    fireEvent.press(getByTestId("s20-shock-fx-inc"));
+    await findByTestId("s20-fx-undisclosed-banner");
+
+    await act(async () => {
+      jest.advanceTimersByTime(280);
+    });
+    await waitFor(() => {
+      expect(sentFx).toContain(0.05);
+    });
+
+    // Tapping 1-tap reset button resets FX to 0% and hides the banner
+    fireEvent.press(getByTestId("s20-reset-fx-btn"));
+    await waitFor(() => {
+      expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
+    });
+    expect(sentFx[sentFx.length - 1]).toBe(0);
+  });
+
+  it("S19 gates /suggested-peers when primary ticker profile is EXCLUDED or fails with 404", async () => {
+    const requestedUrls: string[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes("/companies/VCB/profile")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              makeProfile("VCB", {
+                accounting_regime: "BANK",
+                latest_quality_status: "EXCLUDED",
+              }),
+            ),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      if (url.includes("/companies/DGC/profile")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeProfile("DGC")), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      if (url.includes("/companies/DGC/benchmarks/summary")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSummary("DGC")), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({ detail: "Not found" }), { status: 404 }));
+    }) as unknown as typeof fetch;
+
+    const { findByTestId } = renderWithProviders(
+      <CompareScreen initialTickersParam="VCB,DGC" />,
+    );
+    await findByTestId("s19-excluded-notice");
+    await findByTestId("s19-compare-table");
+
+    expect(requestedUrls.some((u) => u.includes("/companies/VCB/benchmarks/summary"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/companies/VCB/suggested-peers"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/companies/DGC/benchmarks/summary"))).toBe(true);
   });
 });

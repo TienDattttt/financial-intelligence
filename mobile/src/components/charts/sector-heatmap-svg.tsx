@@ -169,7 +169,20 @@ export function SectorHeatmapSvg({
 }: SectorHeatmapSvgProps): React.ReactElement {
   const { width: windowWidth } = useWindowDimensions();
   const { colors, radius, spacing, typography } = useTheme();
-  const [metric, setMetric] = useState<SectorHeatmapMetric>("distress_prob");
+  const hasAnyDistressProb = useMemo(
+    () =>
+      sectors.some(
+        (s) =>
+          typeof s.median_distress_prob === "number" &&
+          Number.isFinite(s.median_distress_prob),
+      ),
+    [sectors],
+  );
+  const [userSelectedMetric, setUserSelectedMetric] =
+    useState<SectorHeatmapMetric | null>(null);
+  const metric: SectorHeatmapMetric =
+    userSelectedMetric ??
+    (hasAnyDistressProb ? "distress_prob" : "distress_zone_pct");
   const [showAll, setShowAll] = useState(false);
 
   const fallbackCanvasWidth = Math.max(
@@ -296,7 +309,7 @@ export function SectorHeatmapSvg({
         testID="sector-heatmap-metric-tabs"
         options={METRIC_OPTIONS}
         value={metric}
-        onChange={setMetric}
+        onChange={setUserSelectedMetric}
       />
 
       <View

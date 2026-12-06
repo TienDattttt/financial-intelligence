@@ -30,6 +30,10 @@ import {
   resolvePinnedColumnWidth,
   type PinnedTableColumn,
 } from "@/components/pinned-data-table";
+import {
+  SCATTER_PLOT_HEIGHT,
+  computeScatterPlotData,
+} from "@/components/charts/screener-scatter-shared";
 import { ScreenerScatterSkia } from "@/components/charts/screener-scatter-skia";
 import { ScreenerScatterSkia as ScreenerScatterSkiaWeb } from "@/components/charts/screener-scatter-skia.web";
 import { ScreenerScreen } from "@/screens/screener";
@@ -688,6 +692,93 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     const darkColors = darkCircles.map((c) => c.props.color);
     expect(darkColors).toContain(DARK_COLORS.risk.low);
     expect(darkColors).toContain(DARK_COLORS.risk.high);
+  });
+
+  it("switches ScreenerScatterSkia to Piotroski F-Score Y-axis and altman_zone colors when calibrated_distress_prob is null across snapshot", () => {
+    const calibratedGrid = computeScatterPlotData(
+      NAMED_SAMPLE_ITEMS_PAGE_1,
+      "altman_z_double_prime",
+      327,
+      SCATTER_PLOT_HEIGHT,
+      LIGHT_COLORS,
+    );
+    expect(calibratedGrid.yMode).toBe("distress_prob");
+    expect(calibratedGrid.yTicks.map((t) => t.label)).toEqual(["0%", "50%", "100%"]);
+    expect(calibratedGrid.legendItems.map((l) => l.label)).toEqual([
+      "R1–R2 Thấp",
+      "R3 Trung bình",
+      "R4–R5 Cao",
+    ]);
+
+    const oosItems: ScreenerItem[] = [
+      makeScreenerItem({
+        ticker: "SAFE1",
+        calibrated_distress_prob: null,
+        risk_tier: null,
+        altman_zone: "SAFE_ZONE",
+        altman_z_double_prime: 5.2,
+        piotroski_f_score: 8,
+      }),
+      makeScreenerItem({
+        ticker: "GREY1",
+        calibrated_distress_prob: null,
+        risk_tier: null,
+        altman_zone: "GREY_ZONE",
+        altman_z_double_prime: 1.9,
+        piotroski_f_score: 5,
+      }),
+      makeScreenerItem({
+        ticker: "DIST1",
+        calibrated_distress_prob: null,
+        risk_tier: null,
+        altman_zone: "DISTRESS_ZONE",
+        altman_z_double_prime: -1.1,
+        piotroski_f_score: 2,
+      }),
+    ];
+
+    const fallbackGrid = computeScatterPlotData(
+      oosItems,
+      "altman_z_double_prime",
+      327,
+      SCATTER_PLOT_HEIGHT,
+      LIGHT_COLORS,
+    );
+    expect(fallbackGrid.yMode).toBe("piotroski_f_score");
+    expect(fallbackGrid.points).toHaveLength(3);
+    expect(fallbackGrid.metricMeta.axisTitle).toContain("Trục Y: Piotroski F-Score (0 → 9)");
+    expect(fallbackGrid.yTicks.map((t) => t.label)).toEqual(["0", "5", "9"]);
+    expect(fallbackGrid.points.map((pt) => pt.color)).toEqual([
+      LIGHT_COLORS.risk.low,
+      LIGHT_COLORS.risk.mid,
+      LIGHT_COLORS.risk.high,
+    ]);
+    expect(fallbackGrid.legendItems.map((l) => l.label)).toEqual([
+      "Vùng an toàn",
+      "Vùng xám",
+      "Vùng nguy cơ",
+    ]);
+
+    const fallbackView = renderWithProviders(
+      <ScreenerScatterSkia
+        testID="scatter-fallback-test"
+        items={oosItems}
+        onSelectTicker={jest.fn()}
+      />,
+    );
+    expect(fallbackView.getByText(/Trục Y: Piotroski F-Score \(0 → 9\)/)).toBeTruthy();
+    expect(fallbackView.getByText("Vùng an toàn")).toBeTruthy();
+    expect(fallbackView.getByText("Vùng xám")).toBeTruthy();
+    expect(fallbackView.getByText("Vùng nguy cơ")).toBeTruthy();
+
+    const circles = fallbackView.UNSAFE_getAllByType(View).filter(
+      (node) => node.props.testID === "skia-circle",
+    );
+    expect(circles.length).toBe(3);
+    fireEvent.press(fallbackView.getByTestId("scatter-fallback-test-canvas-press"), {
+      nativeEvent: { locationX: circles[0].props.cx, locationY: circles[0].props.cy },
+    });
+    expect(fallbackView.getByText("F-Score: 8/9")).toBeTruthy();
   });
 
   it("updates sector filter reactively when initialSector route param changes while mounted", async () => {
