@@ -1,11 +1,11 @@
 appId: vn.finintel.mobile
 name: "04 - S26 Hub, RBAC PermissionGate, S24 PDPL Export & 2-Step Account Deletion"
-env:
-  MAESTRO_TEST_EMAIL: ${MAESTRO_TEST_EMAIL}
-  MAESTRO_TEST_PASSWORD: ${MAESTRO_TEST_PASSWORD}
 ---
 - launchApp:
     clearState: true
+
+- evalScript: ${output.disposableEmail = 'maestro-e2e-' + Date.now() + '@finintel.vn'}
+- evalScript: ${output.disposablePass = 'FinIntelE2E!' + Date.now()}
 
 - extendedWaitUntil:
     visible:
@@ -25,18 +25,45 @@ env:
 
 - extendedWaitUntil:
     visible:
-      id: "s02-email-input"
+      id: "s02-register-link"
     timeout: 10000
 
 - tapOn:
-    id: "s02-email-input"
-- inputText: "${MAESTRO_TEST_EMAIL}"
+    id: "s02-register-link"
+
+- extendedWaitUntil:
+    visible:
+      id: "s03-display-name-input"
+    timeout: 10000
+
 - tapOn:
-    id: "s02-password-input"
-- inputText: "${MAESTRO_TEST_PASSWORD}"
+    id: "s03-display-name-input"
+- inputText: "Maestro Disposable User"
+- tapOn:
+    id: "s03-email-input"
+- inputText: "${output.disposableEmail}"
+- tapOn:
+    id: "s03-password-input"
+- inputText: "${output.disposablePass}"
 - hideKeyboard
+
+- scrollUntilVisible:
+    element:
+      id: "s03-consent-account-core"
+    direction: DOWN
+    timeout: 8000
+
 - tapOn:
-    id: "s02-submit-btn"
+    id: "s03-consent-account-core"
+
+- scrollUntilVisible:
+    element:
+      id: "s03-submit-btn"
+    direction: DOWN
+    timeout: 8000
+
+- tapOn:
+    id: "s03-submit-btn"
 
 - extendedWaitUntil:
     visible:
@@ -101,11 +128,34 @@ env:
 - tapOn:
     id: "s24-pdpl-export-btn"
 
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - pressKey: back
+
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          id: "Close"
+          optional: true
+      - tapOn:
+          text: "Close"
+          optional: true
+      - tapOn:
+          text: "Cancel"
+          optional: true
+      - swipe:
+          direction: DOWN
+          duration: 400
+
 - scrollUntilVisible:
     element:
       id: "s24-delete-account-btn"
     direction: DOWN
-    timeout: 8000
+    timeout: 10000
 
 - tapOn:
     id: "s24-delete-account-btn"
@@ -125,7 +175,7 @@ env:
 
 - tapOn:
     id: "s24-delete-dialog-password-input"
-- inputText: "${MAESTRO_TEST_PASSWORD}"
+- inputText: "${output.disposablePass}"
 - hideKeyboard
 
 - tapOn:

@@ -73,16 +73,22 @@ name: "02 - Screener Filters, Company Dossier S08/S09/S10 & S15 Source Drawer"
 
 - scrollUntilVisible:
     element:
-      id: "s08-ratio-row-roe"
+      id: "s08-ratio-row-roe_total"
     direction: DOWN
     timeout: 10000
 
 - tapOn:
-    id: "s08-ratio-row-roe"
+    id: "s08-ratio-row-roe_total"
 
 - extendedWaitUntil:
     visible:
       id: "s15-source-drawer"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "s15-methodology-btn"
+    direction: DOWN
     timeout: 10000
 
 - assertVisible:

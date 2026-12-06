@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Platform } from "react-native";
 import type { Breadcrumb, Event } from "@sentry/react-native";
 
 const mockSentryInit = jest.fn();
@@ -47,9 +48,11 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
 
     expect(
       scrubUrlSensitiveParams(
-        "?access_token=abc&refresh_token=def&secret=ghi&tab=ratios",
+        "?access_token=abc&refresh_token=def&session_token=sess123&secret=ghi&tab=ratios",
       ),
-    ).toBe("?access_token=[REDACTED]&refresh_token=[REDACTED]&secret=[REDACTED]&tab=ratios");
+    ).toBe(
+      "?access_token=[REDACTED]&refresh_token=[REDACTED]&session_token=[REDACTED]&secret=[REDACTED]&tab=ratios",
+    );
 
     expect(scrubUrlSensitiveParams("token=tok_1&email=u@test.vn&page=2")).toBe(
       "token=[REDACTED]&email=[REDACTED]&page=2",
@@ -294,5 +297,77 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
     );
     expect(rootLayoutSrc).toContain("initSentryTelemetry");
     expect(rootLayoutSrc).toContain("@/telemetry/sentry");
+  });
+
+  it("scrubs session_token/auth keys, request.env, request.cookies, malformed JSON request.data, and deep recursion", () => {
+    const storedSession = {
+      session_token: "sess_tok_live",
+      sessionToken: "sess_camel_live",
+      id_token: "id_tok_live",
+      auth_token: "auth_tok_live",
+      csrf_token: "csrf_tok_live",
+      ticker: "VNM",
+    };
+    expect(scrubSentryValue(storedSession)).toEqual({
+      session_token: "[REDACTED]",
+      sessionToken: "[REDACTED]",
+      id_token: "[REDACTED]",
+      auth_token: "[REDACTED]",
+      csrf_token: "[REDACTED]",
+      ticker: "VNM",
+    });
+
+    // Build depth 18 object to trigger MAX_SCRUB_DEPTH truncation at depth 16
+    let deepNode: Record<string, unknown> = { leaf: "ok" };
+    for (let i = 0; i < 18; i += 1) {
+      deepNode = { child: deepNode };
+    }
+    const scrubbedDeep = scrubSentryValue(deepNode) as Record<string, unknown>;
+    let cursor: unknown = scrubbedDeep;
+    for (let i = 0; i < 16; i += 1) {
+      cursor = (cursor as Record<string, unknown>).child;
+    }
+    expect(cursor).toBe("[TRUNCATED]");
+
+    const eventWithEnvAndMalformedBody: Event = {
+      request: {
+        cookies: { finintel_sid: "raw_cookie" },
+        env: {
+          REMOTE_ADDR: "203.113.0.1",
+          SECRET_KEY: "env_secret_value",
+          USER_EMAIL: "owner@finintel.vn",
+        },
+        data: '{"password":"raw", invalid_json Bearer jwt.abc.def user@finintel.vn ?session_token=st1',
+      },
+    };
+
+    const scrubbedEvent = scrubSentryEvent(eventWithEnvAndMalformedBody);
+    expect(scrubbedEvent?.request?.cookies).toBe("[REDACTED]");
+    expect(scrubbedEvent?.request?.env).toEqual({
+      REMOTE_ADDR: "203.113.0.1",
+      SECRET_KEY: "[REDACTED]",
+      USER_EMAIL: "[REDACTED_EMAIL]",
+    });
+    expect(scrubbedEvent?.request?.data).toBe(
+      '{"password":"raw", invalid_json Bearer [REDACTED] [REDACTED_EMAIL] ?session_token=[REDACTED]',
+    );
+  });
+
+  it("initSentryTelemetry disables native bridge on web platform", () => {
+    const originalOs = Platform.OS;
+    Platform.OS = "web";
+    try {
+      process.env.EXPO_PUBLIC_SENTRY_DSN =
+        "https://publickey@o12345.ingest.sentry.io/67890";
+      expect(initSentryTelemetry()).toBe(true);
+      expect(mockSentryInit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enableNative: false,
+          sendDefaultPii: false,
+        }),
+      );
+    } finally {
+      Platform.OS = originalOs;
+    }
   });
 });

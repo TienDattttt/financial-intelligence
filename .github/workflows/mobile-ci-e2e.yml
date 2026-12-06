@@ -84,7 +84,7 @@ jobs:
     needs: [mobile-quality-gate]
     timeout-minutes: 45
     env:
-      EXPO_PUBLIC_API_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://10.0.2.2:8000' }}
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://10.0.2.2:8010' }}
       EXPO_PUBLIC_WEB_DOMAIN: ${{ vars.FININTEL_MOBILE_WEB_DOMAIN || 'app.finintel.vn' }}
       JAVA_OPTS: "-Xmx4096m"
     steps:
@@ -132,11 +132,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build Android Debug APK for Maestro E2E
-        working-directory: mobile/android
-        run: ./gradlew assembleDebug --no-daemon
-
-      - name: Run Android Maestro E2E on API 35 Emulator
+      - name: Run Android Maestro E2E on API 35 Emulator (Bundled Release APK)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -149,20 +145,25 @@ jobs:
           script: |
             curl -Ls "https://get.maestro.mobile.dev" | bash
             export PATH="$PATH:$HOME/.maestro/bin"
-            DEBUG_APK=$(find mobile/android/app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-            adb install -r "$DEBUG_APK"
+            RELEASE_APK=$(find mobile/android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            if [ -z "$RELEASE_APK" ]; then
+              echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
+              exit 1
+            fi
+            adb install -r "$RELEASE_APK"
             if [ -n "${{ secrets.MAESTRO_TEST_EMAIL }}" ] && [ -n "${{ secrets.MAESTRO_TEST_PASSWORD }}" ]; then
               maestro test \
                 -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
                 -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-                -e MAESTRO_UNIVERSAL_LINK="finintel://companies/HPG" \
+                -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
                 mobile/.maestro/
             else
-              echo "Skipping authenticated Maestro flows (01, 04) because E2E credentials are not configured; running public flows (02, 03)."
+              echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
               maestro test \
-                -e MAESTRO_UNIVERSAL_LINK="finintel://companies/HPG" \
+                -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
                 mobile/.maestro/02-screener-dossier-source-drawer.yaml \
-                mobile/.maestro/03-stress-test-universal-links-offline.yaml
+                mobile/.maestro/03-stress-test-universal-links-offline.yaml \
+                mobile/.maestro/04-rbac-pdpl-export-delete.yaml
             fi
 
   ios-maestro-e2e:
@@ -171,7 +172,7 @@ jobs:
     needs: [mobile-quality-gate]
     timeout-minutes: 45
     env:
-      EXPO_PUBLIC_API_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://127.0.0.1:8000' }}
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.FININTEL_MOBILE_E2E_API_URL || 'http://127.0.0.1:8010' }}
       EXPO_PUBLIC_WEB_DOMAIN: ${{ vars.FININTEL_MOBILE_WEB_DOMAIN || 'app.finintel.vn' }}
     steps:
       - name: Check out repository
@@ -223,12 +224,13 @@ jobs:
             maestro test \
               -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
               -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
-              -e MAESTRO_UNIVERSAL_LINK="finintel://companies/HPG" \
+              -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
               mobile/.maestro/
           else
-            echo "Skipping authenticated Maestro flows (01, 04) because E2E credentials are not configured; running public flows (02, 03)."
+            echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
             maestro test \
-              -e MAESTRO_UNIVERSAL_LINK="finintel://companies/HPG" \
+              -e MAESTRO_UNIVERSAL_LINK="https://app.finintel.vn/companies/HPG" \
               mobile/.maestro/02-screener-dossier-source-drawer.yaml \
-              mobile/.maestro/03-stress-test-universal-links-offline.yaml
+              mobile/.maestro/03-stress-test-universal-links-offline.yaml \
+              mobile/.maestro/04-rbac-pdpl-export-delete.yaml
           fi

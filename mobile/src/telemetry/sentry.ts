@@ -31,9 +31,19 @@ const SENSITIVE_KEY_EXACT = new Set([
   "accesstoken",
   "refresh_token",
   "refreshtoken",
+  "session_token",
+  "sessiontoken",
+  "id_token",
+  "idtoken",
+  "auth_token",
+  "authtoken",
+  "csrf_token",
+  "csrftoken",
   "plaintext_key",
   "plaintextkey",
   "secret",
+  "secret_key",
+  "secretkey",
   "secret_hmac",
   "secrethmac",
   "webhook_secret",
@@ -47,7 +57,7 @@ const SENSITIVE_KEY_EXACT = new Set([
 ]);
 
 const SENSITIVE_QUERY_PARAM_RE =
-  /([?&]|^)(authorization|x-confirm-password|x_confirm_password|cookie|set-cookie|email|expo_push_token|password|confirm_password|current_password|new_password|token|access_token|refresh_token|plaintext_key|secret|secret_hmac|webhook_secret|ip_address|api_key|apikey)=([^&#\s'")\]]*)/gi;
+  /([?&]|^)(authorization|x-confirm-password|x_confirm_password|cookie|set-cookie|email|expo_push_token|password|confirm_password|current_password|new_password|token|access_token|refresh_token|session_token|id_token|auth_token|csrf_token|plaintext_key|secret|secret_hmac|webhook_secret|ip_address|api_key|apikey)=([^&#\s'")\]]*)/gi;
 
 const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
 const INLINE_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
@@ -204,6 +214,9 @@ function scrubRequestPayload(
   }
   if (request.cookies !== undefined) {
     nextRequest.cookies = REDACTED as unknown as Record<string, string>;
+  }
+  if (request.env) {
+    nextRequest.env = scrubSentryValue(request.env) as Record<string, string>;
   }
   if (request.data !== undefined) {
     nextRequest.data = scrubRequestData(request.data);
