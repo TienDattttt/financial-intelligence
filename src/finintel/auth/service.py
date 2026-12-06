@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -134,6 +135,8 @@ class AuthService:
         register_rate_limiter: AuthRateLimiter | None = None,
         pwreset_rate_limiter: AuthRateLimiter | None = None,
         email_sender: TransactionalEmailSender | None = None,
+        on_sessions_revoked: Callable[[UUID, Sequence[UUID] | None], object]
+        | None = None,
     ) -> None:
         self._store = store
         self._rate_limiter = rate_limiter or AuthRateLimiter(
@@ -149,6 +152,13 @@ class AuthService:
             key_prefix="finintel:auth:pwreset",
         )
         self._email_sender = email_sender or ResendEmailAdapter()
+        self._on_sessions_revoked = on_sessions_revoked
+
+    def _notify_sessions_revoked(
+        self, user_id: UUID, session_ids: Sequence[UUID] | None
+    ) -> None:
+        if self._on_sessions_revoked is not None:
+            self._on_sessions_revoked(user_id, session_ids)
 
     def _build_consent_views(self, user_id: UUID) -> tuple[ConsentStatusView, ...]:
         records = self._store.list_user_consents(user_id)
@@ -532,6 +542,7 @@ class AuthService:
             self._store.revoke_session(
                 user_id=user.user_id, session_id=user.session_id, revoked_at=now
             )
+            self._notify_sessions_revoked(user.user_id, [user.session_id])
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,
@@ -548,6 +559,7 @@ class AuthService:
         revoked_count = self._store.revoke_all_sessions(
             user_id=user.user_id, revoked_at=now
         )
+        self._notify_sessions_revoked(user.user_id, None)
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,
@@ -667,6 +679,7 @@ class AuthService:
         self._store.update_user_password(user_id=record.user_id, password_hash=new_hash)
         self._store.mark_reset_token_used(record.reset_id, now)
         self._store.revoke_all_sessions(user_id=record.user_id, revoked_at=now)
+        self._notify_sessions_revoked(record.user_id, None)
         user = self._store.get_user_by_id(record.user_id)
         if user is not None:
             self._rate_limiter.reset(
@@ -825,6 +838,7 @@ class AuthService:
         )
         if not revoked:
             raise AuthError(404, "Không tìm thấy phiên đăng nhập cần thu hồi.")
+        self._notify_sessions_revoked(user.user_id, [session_id])
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,

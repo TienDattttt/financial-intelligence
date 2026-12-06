@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from finintel.alerts.detector import AlertEventType, AlertSeverity
+
+_EXPO_PUSH_TOKEN_RE = re.compile(r"^Expo(?:nent)?PushToken\[[^\s\[\]]{1,180}\]$")
 
 
 class AlertNotificationItem(BaseModel):
@@ -59,6 +62,7 @@ class AlertSubscriptionResponse(BaseModel):
     is_active: bool
     has_alert_consent: bool
     updated_at: datetime
+    push_enabled: bool = True
 
 
 class AlertSubscriptionUpdateRequest(BaseModel):
@@ -76,6 +80,42 @@ class AlertSubscriptionUpdateRequest(BaseModel):
     webhook_secret_hmac: str | None = Field(default=None, max_length=256)
     merton_dtd_threshold: float = Field(default=1.5, ge=0.0, le=10.0)
     is_active: bool = True
+    push_enabled: bool | None = None
+
+
+class PushDeviceRegisterRequest(BaseModel):
+    expo_push_token: str = Field(..., min_length=1, max_length=200)
+    platform: Literal["ios", "android"]
+    device_label: str | None = Field(default=None, max_length=64)
+
+    @field_validator("expo_push_token")
+    @classmethod
+    def _validate_expo_push_token(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _EXPO_PUSH_TOKEN_RE.fullmatch(cleaned):
+            raise ValueError(
+                "Mã thiết bị Expo Push không hợp lệ (cần dạng ExponentPushToken[...])."
+            )
+        return cleaned
+
+
+class PushDeviceItem(BaseModel):
+    device_id: UUID
+    expo_push_token: str
+    platform: Literal["ios", "android"]
+    device_label: str | None = None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PushDevicesListResponse(BaseModel):
+    devices: list[PushDeviceItem]
+
+
+class PushDeviceDeleteResponse(BaseModel):
+    status: Literal["OK"]
+    device_id: UUID
 
 
 class WebhookTestRequest(BaseModel):
@@ -97,6 +137,10 @@ __all__ = [
     "MarkAllReadResponse",
     "NotificationReadResponse",
     "NotificationsListResponse",
+    "PushDeviceDeleteResponse",
+    "PushDeviceItem",
+    "PushDeviceRegisterRequest",
+    "PushDevicesListResponse",
     "WebhookTestRequest",
     "WebhookTestResponse",
 ]

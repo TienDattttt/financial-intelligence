@@ -2,7 +2,7 @@
 
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
@@ -517,12 +517,21 @@ def mount_identity_workspace_routers(
         ):
             return cached
         sender = getattr(api.state, "_email_sender", None) or ResendEmailAdapter()
+
+        def _on_sessions_revoked(
+            user_id: UUID, session_ids: Sequence[UUID] | None
+        ) -> None:
+            hook = getattr(api.state, "_on_sessions_revoked", None)
+            if callable(hook):
+                hook(user_id, session_ids)
+
         svc = AuthService(
             store,
             rate_limiter=api.state._rate_limiter,
             register_rate_limiter=api.state._register_rate_limiter,
             pwreset_rate_limiter=api.state._pwreset_rate_limiter,
             email_sender=sender,
+            on_sessions_revoked=_on_sessions_revoked,
         )
         api.state._auth_service = svc
         api.state._auth_service_store = store
