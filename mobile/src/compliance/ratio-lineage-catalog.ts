@@ -610,25 +610,57 @@ const RED_FLAG_EVIDENCE_META_VI: Record<
   string,
   {
     readonly label: string;
-    readonly format: "PERCENT" | "VND_BILLIONS" | "MULTIPLE" | "DAYS" | "BOOLEAN" | "NUMBER";
+    readonly format:
+      | "PERCENT"
+      | "VND_BILLIONS"
+      | "MULTIPLE"
+      | "DAYS"
+      | "AUDIT_OPINION"
+      | "BOOLEAN"
+      | "NUMBER";
   }
 > = {
   net_income_ttm: { label: "LNST TTM", format: "VND_BILLIONS" },
   cfo_ttm: { label: "CFO TTM", format: "VND_BILLIONS" },
+  previous_net_income_ttm: { label: "LNST kỳ trước", format: "VND_BILLIONS" },
+  previous_cfo_ttm: { label: "CFO kỳ trước", format: "VND_BILLIONS" },
   accruals_to_assets: { label: "Dồn tích / Tổng TS", format: "PERCENT" },
   revenue_growth_yoy: { label: "Tăng trưởng doanh thu YoY", format: "PERCENT" },
   trade_receivables_growth_yoy: { label: "Tăng trưởng phải thu KH YoY", format: "PERCENT" },
   dso: { label: "Số ngày thu tiền (DSO)", format: "DAYS" },
   dso_prior: { label: "DSO cùng kỳ trước", format: "DAYS" },
   dso_change_days: { label: "Biến động DSO", format: "DAYS" },
+  net_non_customer_receivables_st: { label: "Phải thu ngoài KH ngắn hạn", format: "VND_BILLIONS" },
+  net_non_customer_receivables_lt: { label: "Phải thu ngoài KH dài hạn", format: "VND_BILLIONS" },
+  other_receivables_to_assets: { label: "Phải thu ngoài KH / Tổng TS", format: "PERCENT" },
+  inventory_to_assets: { label: "Tồn kho / Tổng TS", format: "PERCENT" },
   dio: { label: "Số ngày tồn kho (DIO)", format: "DAYS" },
   dio_prior: { label: "DIO cùng kỳ trước", format: "DAYS" },
+  dio_change_days: { label: "Biến động DIO", format: "DAYS" },
   gross_margin: { label: "Biên lợi nhuận gộp", format: "PERCENT" },
+  gross_margin_prior: { label: "Biên gộp cùng kỳ trước", format: "PERCENT" },
   interest_coverage: { label: "EBIT / Lãi vay", format: "MULTIPLE" },
+  total_debt: { label: "Tổng nợ vay", format: "VND_BILLIONS" },
   current_ratio: { label: "Thanh toán hiện hành", format: "MULTIPLE" },
   debt_to_equity: { label: "Nợ vay / VCSH", format: "MULTIPLE" },
+  parent_equity: { label: "VCSH công ty mẹ", format: "VND_BILLIONS" },
+  audit_opinion: { label: "Ý kiến kiểm toán", format: "AUDIT_OPINION" },
+  ebt_ttm: { label: "Lợi nhuận trước thuế TTM", format: "VND_BILLIONS" },
+  core_operating_profit_ttm: { label: "LN kinh doanh lõi TTM", format: "VND_BILLIONS" },
+  debt_cost_ttm: { label: "Chi phí đi vay TTM", format: "VND_BILLIONS" },
   core_to_ebt_ratio: { label: "LN lõi / EBT", format: "PERCENT" },
   non_core_distortion_to_assets: { label: "Biến dạng phi lõi / TS", format: "PERCENT" },
+  financial_revenue_ttm: { label: "Doanh thu tài chính TTM", format: "VND_BILLIONS" },
+  other_profit_ttm: { label: "Lợi nhuận khác TTM", format: "VND_BILLIONS" },
+  ip_disposal_gain_loss_ttm: { label: "Lãi/lỗ thanh lý BĐSĐT", format: "VND_BILLIONS" },
+  cip_to_assets_t: { label: "XDCB dở dang / Tổng TS", format: "PERCENT" },
+  cip_to_assets_prior: { label: "XDCB dở dang / TS kỳ trước", format: "PERCENT" },
+  cip_growth_yoy: { label: "Tăng trưởng XDCB dở dang", format: "PERCENT" },
+  tangible_fixed_assets_growth_yoy: { label: "Tăng trưởng TSCĐ hữu hình", format: "PERCENT" },
+  ni_unaudited_4q_sum: { label: "Tổng LNST 4 quý tự lập", format: "VND_BILLIONS" },
+  ni_audited_annual: { label: "LNST năm sau kiểm toán", format: "VND_BILLIONS" },
+  audit_earnings_diff_vnd: { label: "Chênh lệch LNST hậu kiểm toán", format: "VND_BILLIONS" },
+  audit_adjustment_pct: { label: "Tỷ lệ điều chỉnh hậu kiểm toán", format: "PERCENT" },
   is_filed_late: { label: "Nộp BCTC trễ hạn", format: "BOOLEAN" },
 };
 
@@ -657,7 +689,12 @@ export function formatRedFlagEvidenceEntriesVi(
           : null);
       if (!label) continue;
 
-      if (typeof rawVal === "boolean") {
+      if (meta?.format === "AUDIT_OPINION" && typeof rawVal === "string") {
+        entries.push({
+          label,
+          value: formatAuditOpinionLabelVi(rawVal) ?? "Ngoại lệ kiểm toán",
+        });
+      } else if (typeof rawVal === "boolean") {
         entries.push({ label, value: rawVal ? "Có" : "Không" });
       } else if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
         const format = meta?.format ?? "VND_BILLIONS";
@@ -698,4 +735,96 @@ export function formatRedFlagEvidenceEntriesVi(
   } catch {
     return [];
   }
+}
+
+export interface PiotroskiCriterionMeta {
+  readonly code: string;
+  readonly groupVi: string;
+  readonly labelVi: string;
+}
+
+export const PIOTROSKI_CRITERIA_META_VI: readonly PiotroskiCriterionMeta[] = [
+  { code: "F1_ROA", groupVi: "Sinh lời", labelVi: "ROA dương" },
+  { code: "F2_CFO", groupVi: "Sinh lời", labelVi: "Dòng tiền HĐKD (CFO) dương" },
+  { code: "F3_DELTA_ROA", groupVi: "Sinh lời", labelVi: "Cải thiện ROA so với năm trước" },
+  { code: "F4_ACCRUAL", groupVi: "Sinh lời", labelVi: "Chất lượng tiền mặt (CFO > LNST)" },
+  { code: "F5_DELTA_LEVERAGE", groupVi: "Đòn bẩy & Thanh khoản", labelVi: "Tỷ lệ nợ dài hạn giảm hoặc ổn định" },
+  { code: "F6_DELTA_LIQUIDITY", groupVi: "Đòn bẩy & Thanh khoản", labelVi: "Thanh toán hiện hành cải thiện" },
+  { code: "F7_NO_DILUTION", groupVi: "Đòn bẩy & Thanh khoản", labelVi: "Không phát hành pha loãng cổ phiếu" },
+  { code: "F8_DELTA_MARGIN", groupVi: "Hiệu quả hoạt động", labelVi: "Biên lợi nhuận gộp cải thiện" },
+  { code: "F9_DELTA_TURNOVER", groupVi: "Hiệu quả hoạt động", labelVi: "Vòng quay tổng tài sản cải thiện" },
+];
+
+const PIOTROSKI_NA_REASON_LABELS_VI: Record<string, string> = {
+  TT200_TT99_TAXONOMY_GUARD: "Không tính do giao chuẩn TT200 → TT99",
+  MISSING_DILUTION_DATA: "Thiếu dữ liệu pha loãng cổ phiếu",
+  MISSING_PRIOR_YEAR_BASE: "Thiếu dữ liệu kỳ gốc năm trước",
+  INSUFFICIENT_COMPONENTS: "Chưa đủ 9 tiêu chí thành phần",
+};
+
+export function formatPiotroskiNaReasonVi(
+  reason: string | null | undefined,
+): string | null {
+  if (!reason) return null;
+  return (
+    PIOTROSKI_NA_REASON_LABELS_VI[reason] ??
+    sanitizeEnumFallbackVi(reason, "Chưa đủ dữ liệu tiêu chí thành phần")
+  );
+}
+
+const BENEISH_FLAG_META_VI: Record<
+  string,
+  { readonly label: string; readonly tone: ComplianceTone; readonly description: string }
+> = {
+  VALID: {
+    label: "Bình thường",
+    tone: "low",
+    description: "M-Score ≤ −1,78: không ghi nhận tín hiệu điều chỉnh lợi nhuận bất thường.",
+  },
+  HIGH_MANIPULATION_RISK_SCREEN: {
+    label: "Nghi vấn điều chỉnh LN",
+    tone: "high",
+    description: "M-Score > −1,78: cần rà soát ghi nhận doanh thu, phải thu và dồn tích.",
+  },
+  MIXED_TAXONOMY: {
+    label: "Chuyển chuẩn mực",
+    tone: "mid",
+    description: "Hai kỳ so sánh khác chuẩn mực kế toán (TT200 → TT99), chưa kết luận.",
+  },
+  MISSING_PRIOR_YEAR_BASE: {
+    label: "Thiếu kỳ gốc năm trước",
+    tone: "neutral",
+    description: "Chưa đủ dữ liệu kỳ gốc cùng kỳ năm trước để tính đủ 8 biến M-Score.",
+  },
+  MISSING_DEPRECIATION_DIRECT_CF: {
+    label: "Thiếu khấu hao",
+    tone: "neutral",
+    description: "LCTT lập theo phương pháp trực tiếp chưa tách khấu hao TSCĐ.",
+  },
+  MISSING_OR_INVALID_INPUT: {
+    label: "Không đủ dữ liệu",
+    tone: "neutral",
+    description: "Thiếu chỉ tiêu đầu vào bắt buộc hoặc mẫu số bằng 0.",
+  },
+};
+
+export function getBeneishFlagMetaVi(flag: string | null | undefined): {
+  readonly label: string;
+  readonly tone: ComplianceTone;
+  readonly description: string;
+} {
+  if (!flag) {
+    return {
+      label: "Chưa có dữ liệu",
+      tone: "neutral",
+      description: "Chưa có kết quả tầm soát Beneish M-8 cho kỳ báo cáo.",
+    };
+  }
+  return (
+    BENEISH_FLAG_META_VI[flag] ?? {
+      label: sanitizeEnumFallbackVi(flag, "Cần kiểm tra bổ sung"),
+      tone: "mid",
+      description: "Chỉ báo sàng lọc chất lượng lợi nhuận theo mô hình Beneish M-8.",
+    }
+  );
 }

@@ -32,6 +32,7 @@ import {
 import { useSession } from "@/auth/session-provider";
 import { isTt99BridgeActive, sanitizeTextVi } from "@/compliance/legal";
 import {
+  RATIO_LINEAGE_CATALOG_KEYS,
   formatRedFlagCodeLabelVi,
   formatRedFlagEvidenceEntriesVi,
 } from "@/compliance/ratio-lineage-catalog";
@@ -56,14 +57,11 @@ import {
   DossierStickyHeader,
   FinancialInstitutionNotice,
 } from "./dossier-header";
-import {
-  FilingsTabPreview,
-  ModelTabPreview,
-  QualityTabPreview,
-  RatiosTabPreview,
-} from "./dossier-tab-panels";
+import { FilingsTabPreview, ModelTabPreview } from "./dossier-tab-panels";
 import { SourceDrawer } from "./source-drawer";
 import { OverviewTab } from "./tabs/overview-tab";
+import { QualityTab } from "./tabs/quality-tab";
+import { RatiosTab } from "./tabs/ratios-tab";
 import { StatementsTab } from "./tabs/statements-tab";
 
 export type CompanyDossierTab =
@@ -201,6 +199,7 @@ export function CompanyDossierScreen({
   }, [parsedInitialTab]);
 
   const [statementType, setStatementType] = useState<StatementType>("INCOME_STATEMENT");
+  const [showAllRatios, setShowAllRatios] = useState(false);
   const [sourceRequest, setSourceRequest] = useState<SourceDrawerRequest | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -281,6 +280,8 @@ export function CompanyDossierScreen({
     enabled: canFetchCorporateData && activeTab === "statements",
   });
   const benchmarksSummaryQuery = useCompanyBenchmarksSummaryQuery(normalizedTicker, {
+    periodEndDate,
+    metrics: showAllRatios ? RATIO_LINEAGE_CATALOG_KEYS : null,
     enabled: canFetchCorporateData && activeTab === "ratios",
   });
   const marketOverlayQuery = useCompanyMarketOverlayQuery(normalizedTicker, {
@@ -711,10 +712,18 @@ export function CompanyDossierScreen({
                     onOpenRedFlagSource={openRedFlagSource}
                   />
                 ) : activeTab === "ratios" ? (
-                  <RatiosTabPreview
+                  <RatiosTab
                     ticker={normalizedTicker}
                     data={benchmarksSummaryQuery.data}
+                    dupontSeries={profile.dupont_series ?? []}
                     latestRatioRow={latestRatioRow}
+                    periodType={periodType}
+                    periodEndDate={periodEndDate}
+                    statusFlag={profile.latest_quality_status}
+                    latestTaxonomyVersion={profile.latest_taxonomy_version}
+                    hideTt99Banner={isTt99Active}
+                    showAllRatios={showAllRatios}
+                    onChangeShowAllRatios={setShowAllRatios}
                     isLoading={benchmarksSummaryQuery.isLoading}
                     isError={benchmarksSummaryQuery.isError}
                     errorMessage={benchmarksSummaryQuery.error?.message}
@@ -724,8 +733,16 @@ export function CompanyDossierScreen({
                     onOpenSource={openSourceDrawer}
                   />
                 ) : activeTab === "quality" ? (
-                  <QualityTabPreview
+                  <QualityTab
+                    ticker={normalizedTicker}
+                    periodType={periodType}
+                    periodEndDate={periodEndDate}
+                    coreEarningsSeries={profile.core_earnings_series ?? []}
+                    latestRatioRow={latestRatioRow}
+                    latestMl={latestMl}
                     activeRedFlags={activeRedFlags}
+                    onOpenSource={openSourceDrawer}
+                    onOpenModelSource={openModelSource}
                     onOpenRedFlagSource={openRedFlagSource}
                   />
                 ) : activeTab === "model" ? (

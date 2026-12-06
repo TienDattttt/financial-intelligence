@@ -6,16 +6,13 @@ import type {
   CompanyFilingItem,
   CompanyMarketOverlayResponse,
   MLScoreItem,
-  RedFlagItem,
   SourceDrawerRequest,
 } from "@/api/queries/company";
-import { sanitizeTextVi } from "@/compliance/legal";
 import {
   STATEMENT_TYPE_LABELS_VI,
   formatAuditOpinionLabelVi,
   formatAuditStatusLabelVi,
   formatModelRoleLabelVi,
-  formatRedFlagCodeLabelVi,
   formatTaxonomyLabelVi,
   sanitizeFilingReference,
 } from "@/compliance/ratio-lineage-catalog";
@@ -35,101 +32,6 @@ import {
   formatPercentVi,
   formatPeriodLabelVi,
 } from "@/utils/format-vn";
-
-export function QualityTabPreview({
-  activeRedFlags,
-  onOpenRedFlagSource,
-}: {
-  readonly activeRedFlags: readonly RedFlagItem[];
-  readonly onOpenRedFlagSource: (flag: RedFlagItem) => void;
-}): React.ReactElement {
-  const { colors, radius, spacing, typography } = useTheme();
-  return (
-    <View testID="s08-quality-panel" style={{ gap: spacing[3] }}>
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing.semantic.cardPadding,
-            gap: spacing[2],
-          },
-        ]}
-      >
-        <Text
-          style={{
-            color: colors.ink.primary,
-            fontFamily: typography.fontFamily.sansPrimary,
-            fontSize: typography.scale.sectionTitle.fontSize,
-            fontWeight: "600",
-          }}
-        >
-          Danh sách cờ đỏ kế toán
-        </Text>
-        {activeRedFlags.length === 0 ? (
-          <Text
-            style={{
-              color: colors.ink.muted,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.bodyCompact.fontSize,
-            }}
-          >
-            Không ghi nhận cờ đỏ kế toán nào trong kỳ đã chọn.
-          </Text>
-        ) : (
-          activeRedFlags.map((flag, idx) => (
-            <Pressable
-              key={`${flag.flag_code}-${idx}`}
-              testID={`s08-quality-flag-${idx}`}
-              onPress={() => onOpenRedFlagSource(flag)}
-              accessibilityRole="button"
-              style={({ pressed }) => [
-                styles.listRow,
-                {
-                  backgroundColor: pressed
-                    ? colors.surface.surfaceHover
-                    : colors.surface.surfaceMuted,
-                  borderColor: colors.border.default,
-                  borderRadius: radius.md,
-                  padding: spacing["2_5"],
-                  gap: spacing[2],
-                },
-              ]}
-            >
-              <View style={styles.flexOne}>
-                <Text
-                  style={{
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.sansPrimary,
-                    fontSize: typography.scale.bodyCompact.fontSize,
-                    fontWeight: "600",
-                  }}
-                >
-                  {sanitizeTextVi(
-                    flag.flag_title_vn,
-                    formatRedFlagCodeLabelVi(flag.flag_code),
-                  )}
-                </Text>
-                <Text
-                  style={{
-                    color: colors.ink.muted,
-                    fontFamily: typography.fontFamily.sansPrimary,
-                    fontSize: typography.scale.caption.fontSize,
-                  }}
-                >
-                  {sanitizeTextVi(flag.explanation_text_vn, "")}
-                </Text>
-              </View>
-              <ChevronRightIcon size={15} color={colors.ink.subtle} />
-            </Pressable>
-          ))
-        )}
-      </View>
-    </View>
-  );
-}
 
 export function ModelTabPreview({
   latestMl,
