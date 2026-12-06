@@ -3,10 +3,11 @@ import { Text, View } from "react-native";
 import { act, render, waitFor } from "@testing-library/react-native";
 import NetInfo from "@react-native-community/netinfo";
 import { openDatabaseAsync } from "expo-sqlite";
-import { QueryClient, onlineManager } from "@tanstack/react-query";
+import { QueryClient, QueryObserver, onlineManager } from "@tanstack/react-query";
 import {
   persistQueryClientRestore,
   persistQueryClientSave,
+  persistQueryClientSubscribe,
 } from "@tanstack/react-query-persist-client";
 
 import { resolveApiBaseUrl, DEFAULT_API_BASE_URL } from "@/api/config";
@@ -503,6 +504,59 @@ describe("HTTP Client, Snapshot Pinning & Single-Flight Refresh", () => {
     expect(refreshCount).toBe(0);
     expect(onAuthFailure).not.toHaveBeenCalled();
   });
+
+  it("never replays failedToken on staggered 401s when getAccessToken lags behind rotation", async () => {
+    let storeToken = "stale-1";
+    let refreshCalls = 0;
+    const rotatedTokens: string[] = [];
+    const seenAuthHeaders: string[] = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("Authorization") ?? "";
+      seenAuthHeaders.push(auth);
+
+      if (url.endsWith("/req-slow") && auth === "Bearer stale-1") {
+        // Return 401 AFTER req-fast has already finished refreshing
+        await new Promise((r) => setTimeout(r, 35));
+        return makeJsonResponse(401, { detail: "Expired" });
+      }
+      if (auth === "Bearer stale-1") {
+        return makeJsonResponse(401, { detail: "Expired" });
+      }
+      if (auth === "Bearer fresh-2") {
+        return makeJsonResponse(200, { ok: url });
+      }
+      return makeJsonResponse(401, { detail: "Unauthorized" });
+    }) as typeof fetch;
+
+    // Deliberately keep getAccessToken returning "stale-1" (lagging store update)
+    configureApiAuthHandlers({
+      getAccessToken: () => storeToken,
+      refreshAccessToken: async () => {
+        refreshCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return "fresh-2";
+      },
+      onTokensRotated: (nextToken) => {
+        rotatedTokens.push(nextToken);
+      },
+    });
+
+    const [fastRes, slowRes] = await Promise.all([
+      apiRequest<{ ok: string }>("/req-fast"),
+      apiRequest<{ ok: string }>("/req-slow"),
+    ]);
+
+    expect(refreshCalls).toBe(1);
+    expect(rotatedTokens).toEqual(["fresh-2"]);
+    expect(fastRes.ok).toContain("/req-fast");
+    expect(slowRes.ok).toContain("/req-slow");
+    expect(seenAuthHeaders.filter((h) => h === "Bearer fresh-2")).toHaveLength(2);
+    expect(seenAuthHeaders.filter((h) => h === "Bearer stale-1")).toHaveLength(2);
+    void storeToken;
+  });
 });
 
 describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
@@ -771,6 +825,68 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
     coldClient.clear();
   });
 
+  it("prevents persistQueryClientSubscribe from re-persisting stale old-snapshot data under nextSnapshotId and resets snapshot state on purge", async () => {
+    let pinnedSnapshot: string | null = "snap-old";
+    const persister = createPublicSqlitePersister(() => pinnedSnapshot);
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity } },
+    });
+
+    // Active observer keeps ["overview", "active"] active while ["screener", "inactive"] is inactive
+    let resolveRefetch!: (val: { snapshot: string }) => void;
+    const refetchPromise = new Promise<{ snapshot: string }>((resolve) => {
+      resolveRefetch = resolve;
+    });
+    const observer = new QueryObserver(qc, {
+      queryKey: ["overview", "active"],
+      queryFn: () => refetchPromise,
+      staleTime: 60_000,
+    });
+    qc.setQueryData(["overview", "active"], { snapshot: "old-active" });
+    qc.setQueryData(["screener", "inactive"], { snapshot: "old-inactive" });
+    const unsubscribeObserver = observer.subscribe(() => undefined);
+
+    await persistQueryClientSave({
+      queryClient: qc,
+      ...persister.persistOptions,
+    });
+    expect(mockSqliteStore.size).toBe(1);
+    expect(persister.getLastRestoredSnapshotId()).toBe("snap-old");
+
+    const unsubscribePersist = persistQueryClientSubscribe({
+      queryClient: qc,
+      ...persister.persistOptions,
+    });
+
+    // Roll forward to snap-new while subscriber is mounted
+    pinnedSnapshot = "snap-new";
+    const rolled = await persister.reconcileObservedSnapshot(qc, "snap-new");
+    expect(rolled).toBe(true);
+
+    // Inactive old query was removed, active query is invalidated, and SQLite MUST NOT re-persist old data under snap-new
+    expect(qc.getQueryData(["screener", "inactive"])).toBeUndefined();
+    expect(qc.getQueryState(["overview", "active"])?.isInvalidated).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(mockSqliteStore.size).toBe(0);
+
+    // Once new snapshot data actually succeeds, it persists cleanly under snap-new
+    resolveRefetch({ snapshot: "new-active" });
+    await new Promise((r) => setTimeout(r, 15));
+    const newRow = Array.from(mockSqliteStore.values())[0];
+    expect(newRow?.buster).toBe("snap-new");
+    expect(newRow?.payload).toContain("new-active");
+    expect(newRow?.payload).not.toContain("old-active");
+
+    // purgeAllClientCaches resets lastRestoredSnapshotId to null
+    await purgeAllClientCaches(qc);
+    expect(persister.getLastRestoredSnapshotId()).toBeNull();
+
+    unsubscribePersist();
+    unsubscribeObserver();
+    qc.clear();
+  });
+
   it("handles real web localStorage read/write/clear and evicts stale localStorage on QuotaExceededError", async () => {
     const backing = new Map<string, string>();
     let throwQuotaOnSet = false;
@@ -854,6 +970,8 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
         delete g.window;
       } else if (prevWindowLocalStorage) {
         Object.defineProperty(prevWindow, "localStorage", prevWindowLocalStorage);
+      } else {
+        delete (prevWindow as { localStorage?: unknown }).localStorage;
       }
       if (prevDocument === undefined) {
         delete g.document;

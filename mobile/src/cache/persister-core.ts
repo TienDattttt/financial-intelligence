@@ -37,6 +37,8 @@ export interface PublicCachePersister extends Persister {
   readonly attachSnapshotRollover: (queryClient: QueryClient) => () => void;
 }
 
+let purgeGeneration = 0;
+
 function sanitizePersistedClient(
   client: PersistedClient,
   effectiveBuster: string,
@@ -63,6 +65,14 @@ export function buildPublicCachePersister(
   const maxAge = options?.maxAge ?? PUBLIC_CACHE_MAX_AGE_MS;
   const storageKey = options?.key ?? PUBLIC_CACHE_STORAGE_KEY;
   let lastRestoredSnapshotId: string | null = null;
+  let localPurgeGen = purgeGeneration;
+
+  const syncPurgeGeneration = (): void => {
+    if (localPurgeGen !== purgeGeneration) {
+      lastRestoredSnapshotId = null;
+      localPurgeGen = purgeGeneration;
+    }
+  };
 
   const resolveBuster = (): string => {
     const raw = getBuster();
@@ -72,10 +82,13 @@ export function buildPublicCachePersister(
   const dehydrateOptions: DehydrateOptions = {
     shouldDehydrateMutation: () => false,
     shouldDehydrateQuery: (query: Query) =>
-      query.state.status === "success" && isPublicPersistableQueryKey(query.queryKey),
+      query.state.status === "success" &&
+      !query.state.isInvalidated &&
+      isPublicPersistableQueryKey(query.queryKey),
   };
 
   const persistClient = async (persistedClient: PersistedClient): Promise<void> => {
+    syncPurgeGeneration();
     const liveBuster = resolveBuster();
     const effectiveBuster =
       liveBuster || lastRestoredSnapshotId || persistedClient.buster || "";
@@ -96,6 +109,7 @@ export function buildPublicCachePersister(
   };
 
   const restoreClient = async (): Promise<PersistedClient | undefined> => {
+    syncPurgeGeneration();
     const raw = await adapter.getItem(storageKey);
     if (!raw) {
       lastRestoredSnapshotId = null;
@@ -144,6 +158,7 @@ export function buildPublicCachePersister(
   };
 
   const removeClient = async (): Promise<void> => {
+    syncPurgeGeneration();
     lastRestoredSnapshotId = null;
     await adapter.removeItem(storageKey);
   };
@@ -152,6 +167,7 @@ export function buildPublicCachePersister(
     queryClient: QueryClient,
     observedSnapshotId: string | null | undefined,
   ): Promise<boolean> => {
+    syncPurgeGeneration();
     const nextSnapshotId =
       typeof observedSnapshotId === "string" ? observedSnapshotId.trim() : "";
     if (!nextSnapshotId) {
@@ -160,7 +176,11 @@ export function buildPublicCachePersister(
     if (lastRestoredSnapshotId && lastRestoredSnapshotId !== nextSnapshotId) {
       lastRestoredSnapshotId = nextSnapshotId;
       await adapter.removeItem(storageKey);
-      await queryClient.invalidateQueries({
+      queryClient.removeQueries({
+        type: "inactive",
+        predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
+      });
+      void queryClient.invalidateQueries({
         predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
       });
       return true;
@@ -199,7 +219,10 @@ export function buildPublicCachePersister(
         dehydrateOptions,
       };
     },
-    getLastRestoredSnapshotId: () => lastRestoredSnapshotId,
+    getLastRestoredSnapshotId: () => {
+      syncPurgeGeneration();
+      return lastRestoredSnapshotId;
+    },
     reconcileObservedSnapshot,
     attachSnapshotRollover,
   };
@@ -209,6 +232,7 @@ export async function purgeAllClientCachesWithAdapter(
   adapter: PublicCacheStorageAdapter,
   queryClient?: QueryClient,
 ): Promise<void> {
+  purgeGeneration += 1;
   if (queryClient) {
     await queryClient.cancelQueries();
     queryClient.getQueryCache().clear();

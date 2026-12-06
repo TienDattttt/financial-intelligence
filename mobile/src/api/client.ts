@@ -44,6 +44,7 @@ export interface ApiAuthHandlers {
   getAccessToken?: () => Promise<string | null> | string | null;
   shouldRefreshBeforeRequest?: () => Promise<boolean> | boolean;
   refreshAccessToken?: () => Promise<string | null>;
+  onTokensRotated?: (newToken: string) => Promise<void> | void;
   onAuthFailure?: () => Promise<void> | void;
 }
 
@@ -72,6 +73,7 @@ let pinnedSnapshotId: string | null = null;
 let authHandlers: ApiAuthHandlers = {};
 let inFlightRefresh: Promise<RefreshOutcome> | null = null;
 let refreshEpoch = 0;
+let lastRefreshedToken: { epoch: number; token: string } | null = null;
 
 export function configureApiAuthHandlers(handlers: ApiAuthHandlers): void {
   authHandlers = { ...handlers };
@@ -119,6 +121,7 @@ export function resetApiClientForTests(): void {
   authHandlers = {};
   inFlightRefresh = null;
   refreshEpoch = 0;
+  lastRefreshedToken = null;
 }
 
 function normalizeRoutePath(path: string): string {
@@ -219,21 +222,33 @@ function runSingleFlightRefreshOutcome(
 
   const flight: Promise<RefreshOutcome> = (async (): Promise<RefreshOutcome> => {
     const latestToken = (await authHandlers.getAccessToken?.()) ?? null;
-    if (
-      epochAtRequestStart !== undefined &&
-      refreshEpoch > epochAtRequestStart &&
-      latestToken
-    ) {
-      return { token: latestToken, authRejected: false, transientError: false };
+    if (epochAtRequestStart !== undefined && refreshEpoch > epochAtRequestStart) {
+      if (latestToken && (!failedToken || latestToken !== failedToken)) {
+        return { token: latestToken, authRejected: false, transientError: false };
+      }
+      if (
+        lastRefreshedToken &&
+        lastRefreshedToken.epoch > epochAtRequestStart &&
+        (!failedToken || lastRefreshedToken.token !== failedToken)
+      ) {
+        return {
+          token: lastRefreshedToken.token,
+          authRejected: false,
+          transientError: false,
+        };
+      }
     }
 
     if (authHandlers.refreshAccessToken) {
       try {
         const nextToken = await authHandlers.refreshAccessToken();
         if (typeof nextToken === "string" && nextToken.trim()) {
+          const trimmedToken = nextToken.trim();
           refreshEpoch += 1;
+          lastRefreshedToken = { epoch: refreshEpoch, token: trimmedToken };
+          await authHandlers.onTokensRotated?.(trimmedToken);
           return {
-            token: nextToken.trim(),
+            token: trimmedToken,
             authRejected: false,
             transientError: false,
           };
@@ -257,6 +272,8 @@ function runSingleFlightRefreshOutcome(
     );
     if (outcome.token) {
       refreshEpoch += 1;
+      lastRefreshedToken = { epoch: refreshEpoch, token: outcome.token };
+      await authHandlers.onTokensRotated?.(outcome.token);
     } else if (outcome.authRejected) {
       await authHandlers.onAuthFailure?.();
     }
