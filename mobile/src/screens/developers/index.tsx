@@ -1,12 +1,22 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useContext, useMemo, useState } from "react";
 import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
 } from "react-native";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
+import { ApiError } from "@/api/client";
+import {
+  ALERT_EVENT_TYPES,
+  ALERT_EVENT_TYPE_META,
+  type AlertEventType,
+} from "@/api/queries/alerts";
 import {
   type B2BWebhookTestResponse,
   useB2bKeysQuery,
@@ -19,6 +29,7 @@ import {
   useRotateB2bKeyMutation,
   useTestB2bWebhookMutation,
 } from "@/api/queries/private-b2b-ops";
+import { sanitizeClientError } from "@/api/sanitizer";
 import {
   Button,
   ContinuityTopBar,
@@ -43,9 +54,22 @@ import {
   WebhookEndpointCard,
 } from "./developers-parts";
 
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+
+function formatErrorVi(err: unknown): string {
+  return err instanceof ApiError
+    ? err.message
+    : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+}
+
 const PREFIX_MODE_OPTIONS: readonly TabOption<"res" | "live">[] = [
   { key: "res", label: "Thử nghiệm (res)", testID: "s23-mode-res" },
   { key: "live", label: "Vận hành (live)", testID: "s23-mode-live" },
+];
+
+const DEFAULT_WEBHOOK_EVENTS: readonly AlertEventType[] = [
+  "RISK_TIER_UPGRADE",
+  "NEW_RED_FLAG_TRIGGERED",
 ];
 
 function DevelopersContent(): React.ReactElement {
@@ -67,16 +91,34 @@ function DevelopersContent(): React.ReactElement {
   const [prefixMode, setPrefixMode] = useState<"res" | "live">("res");
   const [webhookLabel, setWebhookLabel] = useState("");
   const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecret, setWebhookSecret] = useState("");
+  const [webhookEvents, setWebhookEvents] = useState<AlertEventType[]>([
+    ...DEFAULT_WEBHOOK_EVENTS,
+  ]);
 
   const [secretModal, setSecretModal] = useState<{
     readonly title: string;
     readonly value: string;
   } | null>(null);
+  const [pendingRotateKeyId, setPendingRotateKeyId] = useState<string | null>(null);
   const [pendingRevokeKeyId, setPendingRevokeKeyId] = useState<string | null>(null);
   const [pendingDeleteWebhookId, setPendingDeleteWebhookId] = useState<string | null>(null);
   const [webhookTestResults, setWebhookTestResults] = useState<
     Record<string, B2BWebhookTestResponse>
   >({});
+
+  const activeKeyCount = useMemo(() => {
+    const items = keysQuery.data?.items ?? [];
+    const now = Date.now();
+    return items.filter((item) => {
+      if (!item.is_active || item.revoked_at) return false;
+      if (item.expires_at) {
+        const exp = Date.parse(item.expires_at);
+        if (Number.isFinite(exp) && exp <= now) return false;
+      }
+      return true;
+    }).length;
+  }, [keysQuery.data?.items]);
 
   const handleCopy = useCallback(
     async (text: string) => {
@@ -110,24 +152,23 @@ function DevelopersContent(): React.ReactElement {
         value: res.plaintext_key,
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Không thể tạo khóa API.", "error");
+      showToast(formatErrorVi(err), "error");
     }
   }, [createKeyMutation, keyName, prefixMode, showToast]);
 
-  const handleRotateKey = useCallback(
-    async (keyId: string) => {
-      try {
-        const res = await rotateKeyMutation.mutateAsync(keyId);
-        setSecretModal({
-          title: "Khóa API đã được xoay vòng",
-          value: res.plaintext_key,
-        });
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "Không thể xoay vòng khóa.", "error");
-      }
-    },
-    [rotateKeyMutation, showToast],
-  );
+  const handleConfirmRotateKey = useCallback(async () => {
+    if (!pendingRotateKeyId) return;
+    try {
+      const res = await rotateKeyMutation.mutateAsync(pendingRotateKeyId);
+      setPendingRotateKeyId(null);
+      setSecretModal({
+        title: "Khóa API đã được xoay vòng",
+        value: res.plaintext_key,
+      });
+    } catch (err) {
+      showToast(formatErrorVi(err), "error");
+    }
+  }, [pendingRotateKeyId, rotateKeyMutation, showToast]);
 
   const handleConfirmRevokeKey = useCallback(async () => {
     if (!pendingRevokeKeyId) return;
@@ -136,9 +177,15 @@ function DevelopersContent(): React.ReactElement {
       setPendingRevokeKeyId(null);
       showToast("Đã thu hồi khóa API.", "info");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Không thể thu hồi khóa.", "error");
+      showToast(formatErrorVi(err), "error");
     }
   }, [pendingRevokeKeyId, revokeKeyMutation, showToast]);
+
+  const toggleWebhookEvent = useCallback((ev: AlertEventType) => {
+    setWebhookEvents((prev) =>
+      prev.includes(ev) ? prev.filter((item) => item !== ev) : [...prev, ev],
+    );
+  }, []);
 
   const handleCreateWebhook = useCallback(async () => {
     const trimmedUrl = webhookUrl.trim();
@@ -146,22 +193,35 @@ function DevelopersContent(): React.ReactElement {
       showToast("Webhook URL phải sử dụng giao thức HTTPS.", "error");
       return;
     }
+    if (webhookEvents.length === 0) {
+      showToast("Vui lòng chọn ít nhất một loại sự kiện cho Webhook.", "error");
+      return;
+    }
     try {
       const res = await createWebhookMutation.mutateAsync({
         label: webhookLabel.trim() || "Webhook tích hợp",
         url: trimmedUrl,
-        event_types: ["RISK_TIER_UPGRADE", "NEW_RED_FLAG_TRIGGERED"],
+        secret_hmac: webhookSecret.trim() || null,
+        event_types: webhookEvents,
       });
       setWebhookLabel("");
       setWebhookUrl("");
+      setWebhookSecret("");
       setSecretModal({
         title: "Khóa ký HMAC cho Webhook",
         value: res.secret_hmac,
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Không thể đăng ký webhook.", "error");
+      showToast(formatErrorVi(err), "error");
     }
-  }, [createWebhookMutation, showToast, webhookLabel, webhookUrl]);
+  }, [
+    createWebhookMutation,
+    showToast,
+    webhookEvents,
+    webhookLabel,
+    webhookSecret,
+    webhookUrl,
+  ]);
 
   const handleTestWebhook = useCallback(
     async (endpointId: string) => {
@@ -169,7 +229,7 @@ function DevelopersContent(): React.ReactElement {
         const res = await testWebhookMutation.mutateAsync(endpointId);
         setWebhookTestResults((prev) => ({ ...prev, [endpointId]: res }));
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Không thể kiểm thử webhook.", "error");
+        showToast(formatErrorVi(err), "error");
       }
     },
     [showToast, testWebhookMutation],
@@ -182,7 +242,7 @@ function DevelopersContent(): React.ReactElement {
       setPendingDeleteWebhookId(null);
       showToast("Đã xóa endpoint webhook.", "info");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Không thể xóa webhook.", "error");
+      showToast(formatErrorVi(err), "error");
     }
   }, [deleteWebhookMutation, pendingDeleteWebhookId, showToast]);
 
@@ -192,6 +252,8 @@ function DevelopersContent(): React.ReactElement {
         usage={usageQuery.data}
         defaultRateLimitPerMin={keysQuery.data?.default_rate_limit_per_min}
         defaultDailyLimit={keysQuery.data?.default_daily_limit}
+        rawRedistributionEnabled={keysQuery.data?.raw_redistribution_enabled}
+        activeKeyCount={activeKeyCount}
       />
 
       <View
@@ -246,7 +308,7 @@ function DevelopersContent(): React.ReactElement {
           <SkeletonShimmer height={80} />
         ) : keysQuery.isError ? (
           <ErrorRetry
-            message={keysQuery.error.message}
+            message={formatErrorVi(keysQuery.error)}
             onRetry={() => {
               void keysQuery.refetch();
             }}
@@ -266,9 +328,7 @@ function DevelopersContent(): React.ReactElement {
                 rotating={
                   rotateKeyMutation.isPending && rotateKeyMutation.variables === item.key_id
                 }
-                onRotate={() => {
-                  void handleRotateKey(item.key_id);
-                }}
+                onRotate={() => setPendingRotateKeyId(item.key_id)}
                 onRevoke={() => setPendingRevokeKeyId(item.key_id)}
               />
             ))}
@@ -312,10 +372,71 @@ function DevelopersContent(): React.ReactElement {
           label="Địa chỉ HTTPS Endpoint"
           value={webhookUrl}
           onChangeText={setWebhookUrl}
-          placeholder="https://api.example.com/webhooks/finintel"
+          placeholder="https://webhook.doanhnghiep.vn/finintel"
           autoCapitalize="none"
           monospace
         />
+
+        <FormField
+          testID="s23-webhook-secret-input"
+          label="Khóa ký HMAC tùy chọn (bỏ trống để tự sinh)"
+          value={webhookSecret}
+          onChangeText={setWebhookSecret}
+          placeholder="Nhập chuỗi bí mật ký X-FinIntel-Signature"
+          variant="password"
+        />
+
+        <View style={{ gap: spacing["1_5"] }}>
+          <Text
+            style={{
+              color: colors.ink.primary,
+              fontFamily: typography.fontFamily.sansPrimary,
+              fontSize: typography.scale.label.fontSize,
+              fontWeight: "600",
+            }}
+          >
+            Loại sự kiện kích hoạt Webhook
+          </Text>
+          <View style={[styles.chipRow, { gap: spacing["1_5"] }]}>
+            {ALERT_EVENT_TYPES.map((ev) => {
+              const active = webhookEvents.includes(ev);
+              const label = ALERT_EVENT_TYPE_META[ev].labelVi;
+              return (
+                <Pressable
+                  key={ev}
+                  testID={`s23-webhook-event-${ev}`}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Chọn sự kiện ${label}`}
+                  accessibilityState={{ selected: active }}
+                  onPress={() => toggleWebhookEvent(ev)}
+                  style={[
+                    styles.eventChip,
+                    {
+                      backgroundColor: active
+                        ? colors.brand.accentSoft
+                        : colors.surface.surfaceMuted,
+                      borderColor: active ? colors.brand.accentInk : colors.border.default,
+                      borderRadius: radius.pill,
+                      paddingHorizontal: spacing["2_5"],
+                      paddingVertical: spacing[1],
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? colors.brand.accentInk : colors.ink.primary,
+                      fontFamily: typography.fontFamily.sansPrimary,
+                      fontSize: typography.scale.caption.fontSize,
+                      fontWeight: active ? "700" : "500",
+                    }}
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
 
         <Button
           testID="s23-create-webhook-btn"
@@ -372,6 +493,19 @@ function DevelopersContent(): React.ReactElement {
       />
 
       <DestructiveConfirmDialog
+        testID="s23-rotate-key-dialog"
+        visible={pendingRotateKeyId !== null}
+        title="Xoay vòng khóa API?"
+        description="Khóa API hiện tại sẽ ngừng hoạt động ngay lập tức sau khi tạo khóa mới. Các hệ thống đang tích hợp cần cập nhật khóa mới."
+        confirmLabel="Xoay vòng khóa"
+        loading={rotateKeyMutation.isPending}
+        onCancel={() => setPendingRotateKeyId(null)}
+        onConfirm={() => {
+          void handleConfirmRotateKey();
+        }}
+      />
+
+      <DestructiveConfirmDialog
         testID="s23-revoke-key-dialog"
         visible={pendingRevokeKeyId !== null}
         title="Thu hồi khóa API?"
@@ -402,6 +536,7 @@ function DevelopersContent(): React.ReactElement {
 
 export function DevelopersScreen(): React.ReactElement {
   const { width } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, spacing } = useTheme();
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
   const gutter = isCompactPhone
@@ -416,23 +551,34 @@ export function DevelopersScreen(): React.ReactElement {
         subtitle="Quản lý khóa truy cập, hạn mức & Webhook"
       />
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.flexOne}
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{
-          paddingHorizontal: gutter,
-          paddingTop: spacing[3],
-          paddingBottom: spacing[8],
-          gap: spacing[3],
-        }}
+        behavior={
+          Platform.OS === "ios"
+            ? "padding"
+            : Platform.OS === "android"
+              ? "height"
+              : undefined
+        }
       >
-        <PermissionGate allowedRoles={["RESEARCHER", "INTERNAL_OPS"]}>
-          <DevelopersContent />
-        </PermissionGate>
+        <ScrollView
+          style={styles.flexOne}
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{
+            paddingHorizontal: gutter,
+            paddingTop: spacing[3],
+            paddingBottom: spacing[8] + insets.bottom,
+            gap: spacing[3],
+          }}
+        >
+          <PermissionGate allowedRoles={["RESEARCHER", "INTERNAL_OPS"]}>
+            <DevelopersContent />
+          </PermissionGate>
 
-        <LegalFooter showLaws />
-      </ScrollView>
+          <LegalFooter showLaws />
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -443,6 +589,14 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   card: {
+    borderWidth: 1,
+    borderCurve: "continuous",
+  },
+  chipRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+  },
+  eventChip: {
     borderWidth: 1,
     borderCurve: "continuous",
   },

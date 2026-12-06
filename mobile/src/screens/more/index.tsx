@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { useRouter, type Href } from "expo-router";
 
+import { useAlertNotificationsQuery } from "@/api/queries/alerts";
 import { useSession } from "@/auth/session-provider";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
@@ -24,6 +25,7 @@ import {
 import { useTheme } from "@/theme/theme-context";
 import type { ThemePreference } from "@/theme/tokens.generated";
 import type { components } from "@/types/api.generated";
+import { TABULAR_NUMS_STYLE, formatIntegerVi } from "@/utils/format-vn";
 import { triggerPrimaryActionHaptic } from "@/utils/haptics";
 
 type UserRole = components["schemas"]["UserRole"];
@@ -127,6 +129,15 @@ export function MoreScreen(): React.ReactElement {
   const isAuthenticated = session.status === "authenticated" && Boolean(session.user);
   const isInternalOps =
     session.status === "authenticated" && session.user?.role === "INTERNAL_OPS";
+  const unreadAlertsQuery = useAlertNotificationsQuery({
+    unreadOnly: false,
+    limit: 1,
+    offset: 0,
+    enabled: isAuthenticated,
+  });
+  const unreadAlertsCount = isAuthenticated
+    ? (unreadAlertsQuery.data?.unread_count ?? 0)
+    : 0;
 
   const directoryEntries = useMemo<readonly DirectoryEntry[]>(() => {
     if (isInternalOps) {
@@ -156,7 +167,7 @@ export function MoreScreen(): React.ReactElement {
 
   return (
     <View style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
-      <ContinuityTopBar variant="root" />
+      <ContinuityTopBar variant="root" unreadAlertsCount={unreadAlertsCount} />
 
       <ScrollView
         style={styles.flexOne}
@@ -362,7 +373,7 @@ export function MoreScreen(): React.ReactElement {
                     paddingHorizontal: spacing[4],
                     paddingVertical: spacing[3],
                     gap: spacing[2],
-                    borderBottomWidth: isLast ? 0 : 1,
+                    borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
                     borderBottomColor: colors.border.default,
                     backgroundColor: pressed
                       ? colors.surface.surfaceHover
@@ -384,7 +395,35 @@ export function MoreScreen(): React.ReactElement {
                     >
                       {entry.title}
                     </Text>
-                    {entry.badge ? (
+                    {entry.id === "alerts" && unreadAlertsCount > 0 ? (
+                      <View
+                        testID="s26-alerts-unread-badge"
+                        style={[
+                          styles.entryBadge,
+                          {
+                            backgroundColor: colors.risk.highSoft,
+                            borderColor: colors.risk.high,
+                            borderRadius: radius.pill,
+                            paddingHorizontal: spacing[2],
+                            paddingVertical: 2,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            TABULAR_NUMS_STYLE,
+                            {
+                              color: colors.risk.high,
+                              fontFamily: typography.fontFamily.monoPrimary,
+                              fontSize: typography.scale.caption.fontSize,
+                              fontWeight: "700",
+                            },
+                          ]}
+                        >
+                          {`${formatIntegerVi(unreadAlertsCount)} chưa đọc`}
+                        </Text>
+                      </View>
+                    ) : entry.badge ? (
                       <View
                         style={[
                           styles.entryBadge,

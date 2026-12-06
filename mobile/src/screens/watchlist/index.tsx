@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
-  Pressable,
+  KeyboardAvoidingView,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -10,8 +11,13 @@ import {
 } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
+import {
+  type MarketChangeItem,
+  useMarketChangesQuery,
+} from "@/api/queries/overview";
 import { sanitizeClientError } from "@/api/sanitizer";
 import {
   SAVED_SCREENS_QUERY_KEY,
@@ -29,8 +35,6 @@ import { useSession } from "@/auth/session-provider";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
   Button,
-  ChevronRightIcon,
-  CloseIcon,
   ContinuityTopBar,
   DestructiveConfirmDialog,
   EmptyState,
@@ -51,17 +55,25 @@ import {
   triggerErrorHaptic,
   triggerPrimaryActionHaptic,
 } from "@/utils/haptics";
-import { GuestWatchlistSection } from "./guest-watchlist-section";
+import {
+  EnrichedWatchlistTickerRow,
+  GuestWatchlistSection,
+  TickerAutocompleteChips,
+  WatchlistPortfolioRiskStrip,
+} from "./guest-watchlist-section";
 import { NotesAndScreensSection } from "./notes-and-screens-section";
+
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 export function WatchlistScreen(): React.ReactElement {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { width } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const session = useSession();
-  const { lastTicker, setLastTicker } = useGlobalContext();
+  const { scope, periodType, lastTicker, setLastTicker } = useGlobalContext();
 
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
   const gutter = isCompactPhone
@@ -114,6 +126,25 @@ export function WatchlistScreen(): React.ReactElement {
       setSelectedWatchlistId(activeWatchlist.watchlist_id);
     }
   }, [activeWatchlist, selectedWatchlistId]);
+
+  const activeTickers = useMemo(
+    () => activeWatchlist?.items ?? [],
+    [activeWatchlist?.items],
+  );
+  const marketChangesQuery = useMarketChangesQuery({
+    scope,
+    periodType,
+    limit: 50,
+    tickers: activeTickers,
+    enabled: isAuthenticated && activeTickers.length > 0,
+  });
+  const changesMap = useMemo(() => {
+    const map = new Map<string, MarketChangeItem>();
+    for (const item of marketChangesQuery.data?.items ?? []) {
+      map.set(item.ticker.toUpperCase(), item);
+    }
+    return map;
+  }, [marketChangesQuery.data?.items]);
 
   const noteCandidateTickers = useMemo<string[]>(() => {
     const seen = new Set<string>();
@@ -249,40 +280,43 @@ export function WatchlistScreen(): React.ReactElement {
     }
   }, [confirmDeleteWl, deleteWatchlistMutation, selectedWatchlistId, showToast]);
 
-  const handleAddCloudTicker = useCallback(async () => {
-    if (!activeWatchlist || addTickerMutation.isPending) return;
-    const normalized = normalizeWatchlistTicker(tickerDraft);
-    if (!normalized) {
-      void triggerErrorHaptic();
-      setTickerError("Mã chứng khoán chỉ gồm 1–10 ký tự chữ hoặc số (VD: VNM, FPT).");
-      return;
-    }
-    if (activeWatchlist.items.includes(normalized)) {
-      void triggerErrorHaptic();
-      setTickerError(`Mã ${normalized} đã có trong danh sách này.`);
-      return;
-    }
-    setTickerError(null);
-    try {
-      await addTickerMutation.mutateAsync({
-        watchlistId: activeWatchlist.watchlist_id,
-        ticker: normalized,
-      });
-      setTickerDraft("");
-      if (!selectedNoteTicker) {
-        setSelectedNoteTicker(normalized);
+  const handleAddCloudTicker = useCallback(
+    async (explicitSymbol?: string) => {
+      if (!activeWatchlist || addTickerMutation.isPending) return;
+      const normalized = normalizeWatchlistTicker(explicitSymbol ?? tickerDraft);
+      if (!normalized) {
+        void triggerErrorHaptic();
+        setTickerError("Mã chứng khoán chỉ gồm 1–10 ký tự chữ hoặc số (VD: VNM, FPT).");
+        return;
       }
-      void triggerPrimaryActionHaptic();
-      showToast(`Đã thêm ${normalized} vào ${activeWatchlist.name}.`, "success");
-    } catch (err) {
-      void triggerErrorHaptic();
-      const msg =
-        err instanceof ApiError
-          ? err.message
-          : sanitizeClientError(err instanceof Error ? err.message : "", 0);
-      setTickerError(msg);
-    }
-  }, [activeWatchlist, addTickerMutation, selectedNoteTicker, showToast, tickerDraft]);
+      if (activeWatchlist.items.includes(normalized)) {
+        void triggerErrorHaptic();
+        setTickerError(`Mã ${normalized} đã có trong danh sách này.`);
+        return;
+      }
+      setTickerError(null);
+      try {
+        await addTickerMutation.mutateAsync({
+          watchlistId: activeWatchlist.watchlist_id,
+          ticker: normalized,
+        });
+        setTickerDraft("");
+        if (!selectedNoteTicker) {
+          setSelectedNoteTicker(normalized);
+        }
+        void triggerPrimaryActionHaptic();
+        showToast(`Đã thêm ${normalized} vào ${activeWatchlist.name}.`, "success");
+      } catch (err) {
+        void triggerErrorHaptic();
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+        setTickerError(msg);
+      }
+    },
+    [activeWatchlist, addTickerMutation, selectedNoteTicker, showToast, tickerDraft],
+  );
 
   const handleRemoveCloudTicker = useCallback(
     async (ticker: string) => {
@@ -293,6 +327,7 @@ export function WatchlistScreen(): React.ReactElement {
           ticker,
         });
         void triggerDestructiveWarningHaptic();
+        showToast(`Đã xóa ${ticker} khỏi ${activeWatchlist.name}.`, "info");
       } catch (err) {
         void triggerErrorHaptic();
         const msg =
@@ -313,32 +348,48 @@ export function WatchlistScreen(): React.ReactElement {
     [router, setLastTicker],
   );
 
+  const handleCompareActiveWatchlist = useCallback(() => {
+    if (!activeWatchlist || activeWatchlist.items.length < 2) return;
+    const subset = activeWatchlist.items.slice(0, 5).map(encodeURIComponent).join(",");
+    router.push(`/compare?tickers=${subset}` as Href);
+  }, [activeWatchlist, router]);
+
   return (
     <View style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
       <ContinuityTopBar variant="root" />
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.flexOne}
-        keyboardShouldPersistTaps="handled"
-        contentInsetAdjustmentBehavior="automatic"
-        refreshControl={
-          isAuthenticated ? (
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => {
-                void handleRefresh();
-              }}
-              tintColor={colors.brand.accentInk}
-            />
-          ) : undefined
+        behavior={
+          Platform.OS === "ios"
+            ? "padding"
+            : Platform.OS === "android"
+              ? "height"
+              : undefined
         }
-        contentContainerStyle={{
-          paddingHorizontal: gutter,
-          paddingTop: spacing[3],
-          paddingBottom: spacing[8],
-          gap: spacing[3],
-        }}
       >
+        <ScrollView
+          style={styles.flexOne}
+          keyboardShouldPersistTaps="handled"
+          contentInsetAdjustmentBehavior="automatic"
+          refreshControl={
+            isAuthenticated ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  void handleRefresh();
+                }}
+                tintColor={colors.brand.accentInk}
+              />
+            ) : undefined
+          }
+          contentContainerStyle={{
+            paddingHorizontal: gutter,
+            paddingTop: spacing[3],
+            paddingBottom: spacing[8] + insets.bottom,
+            gap: spacing[3],
+          }}
+        >
         <View style={styles.pageTitleRow}>
           <Text
             style={{
@@ -468,7 +519,7 @@ export function WatchlistScreen(): React.ReactElement {
                         setCreateNameDraft(next);
                         if (createNameError) setCreateNameError(null);
                       }}
-                      placeholder="VD: Ngân hàng thương mại"
+                      placeholder="VD: Hóa chất & Vật liệu"
                       maxLength={60}
                       errorText={createNameError}
                     />
@@ -521,29 +572,47 @@ export function WatchlistScreen(): React.ReactElement {
                   />
                 ) : (
                   <>
-                    <View style={[styles.inlineActionsRow, { gap: spacing[2] }]}>
-                      <Button
-                        testID="s16-rename-watchlist-btn"
-                        title="Đổi tên"
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => {
-                          setRenameDraft(activeWatchlist.name);
-                          setRenameError(null);
-                          setShowRenameForm((prev) => !prev);
-                        }}
-                      />
-                      {!activeWatchlist.is_default ? (
+                    <View style={[styles.toolbarRow, { gap: spacing[2] }]}>
+                      <View style={[styles.inlineActionsRow, { gap: spacing[2] }]}>
                         <Button
-                          testID="s16-delete-watchlist-btn"
-                          title="Xóa danh sách"
-                          variant="destructive"
+                          testID="s16-rename-watchlist-btn"
+                          title="Đổi tên"
+                          variant="secondary"
                           size="sm"
                           onPress={() => {
-                            setDeleteWlError(null);
-                            setConfirmDeleteWl(activeWatchlist);
+                            setRenameDraft(activeWatchlist.name);
+                            setRenameError(null);
+                            setShowRenameForm((prev) => !prev);
                           }}
                         />
+                        {!activeWatchlist.is_default ? (
+                          <Button
+                            testID="s16-delete-watchlist-btn"
+                            title="Xóa danh sách"
+                            variant="destructive"
+                            size="sm"
+                            onPress={() => {
+                              setDeleteWlError(null);
+                              setConfirmDeleteWl(activeWatchlist);
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                      {limits ? (
+                        <Text
+                          testID="s16-cloud-item-counter"
+                          style={[
+                            TABULAR_NUMS_STYLE,
+                            {
+                              color: colors.ink.muted,
+                              fontFamily: typography.fontFamily.monoPrimary,
+                              fontSize: typography.scale.caption.fontSize,
+                              fontWeight: "600",
+                            },
+                          ]}
+                        >
+                          {`${activeWatchlist.items.length}/${limits.max_items_per_watchlist} mã`}
+                        </Text>
                       ) : null}
                     </View>
 
@@ -630,6 +699,15 @@ export function WatchlistScreen(): React.ReactElement {
                       </View>
                     </View>
 
+                    <TickerAutocompleteChips
+                      query={tickerDraft}
+                      existingTickers={activeWatchlist.items}
+                      testIDPrefix="s16-cloud-suggest"
+                      onSelect={(symbol) => {
+                        void handleAddCloudTicker(symbol);
+                      }}
+                    />
+
                     {tickerError ? (
                       <Text
                         testID="s16-cloud-ticker-error"
@@ -644,6 +722,14 @@ export function WatchlistScreen(): React.ReactElement {
                       </Text>
                     ) : null}
 
+                    {activeWatchlist.items.length > 0 ? (
+                      <WatchlistPortfolioRiskStrip
+                        tickers={activeWatchlist.items}
+                        changesMap={changesMap}
+                        onCompare={handleCompareActiveWatchlist}
+                      />
+                    ) : null}
+
                     {activeWatchlist.items.length === 0 ? (
                       <EmptyState
                         testID="s16-cloud-empty-tickers"
@@ -651,108 +737,33 @@ export function WatchlistScreen(): React.ReactElement {
                         description="Nhập mã cổ phiếu ở ô phía trên để theo dõi doanh nghiệp."
                       />
                     ) : (
-                      <View style={{ gap: spacing[2] }}>
-                        {activeWatchlist.items.map((ticker) => {
-                          const isNoteTarget = selectedNoteTicker === ticker;
-                          return (
-                            <View
-                              key={ticker}
-                              style={[
-                                styles.tickerRow,
-                                {
-                                  backgroundColor: colors.surface.surfaceMuted,
-                                  borderColor: isNoteTarget
-                                    ? colors.brand.accentInk
-                                    : colors.border.default,
-                                  borderRadius: radius.md,
-                                },
-                              ]}
-                            >
-                              <Pressable
-                                testID={`s16-cloud-ticker-${ticker}`}
-                                onPress={() => handleOpenCompany(ticker)}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Mở hồ sơ doanh nghiệp ${ticker}`}
-                                style={({ pressed }) => [
-                                  styles.tickerMainBtn,
-                                  {
-                                    paddingHorizontal: spacing[3],
-                                    backgroundColor: pressed
-                                      ? colors.surface.surfaceHover
-                                      : "transparent",
-                                  },
-                                ]}
-                              >
-                                <Text
-                                  style={[
-                                    TABULAR_NUMS_STYLE,
-                                    {
-                                      color: colors.ink.primary,
-                                      fontFamily: typography.fontFamily.monoPrimary,
-                                      fontSize: typography.scale.sectionTitle.fontSize,
-                                      fontWeight: "700",
-                                    },
-                                  ]}
-                                >
-                                  {ticker}
-                                </Text>
-                                <ChevronRightIcon size={16} color={colors.ink.subtle} />
-                              </Pressable>
-
-                              <Pressable
-                                testID={`s16-cloud-select-note-${ticker}`}
-                                onPress={() => setSelectedNoteTicker(ticker)}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Xem ghi chú của ${ticker}`}
-                                style={({ pressed }) => [
-                                  styles.noteTargetBtn,
-                                  {
-                                    borderLeftColor: colors.border.default,
-                                    backgroundColor: isNoteTarget
-                                      ? colors.brand.accentSoft
-                                      : pressed
-                                        ? colors.surface.surfaceHover
-                                        : "transparent",
-                                    paddingHorizontal: spacing["2_5"],
-                                  },
-                                ]}
-                              >
-                                <Text
-                                  style={{
-                                    color: isNoteTarget
-                                      ? colors.brand.accentInk
-                                      : colors.ink.muted,
-                                    fontFamily: typography.fontFamily.sansPrimary,
-                                    fontSize: typography.scale.caption.fontSize,
-                                    fontWeight: "600",
-                                  }}
-                                >
-                                  Ghi chú
-                                </Text>
-                              </Pressable>
-
-                              <Pressable
-                                testID={`s16-cloud-remove-${ticker}`}
-                                onPress={() => {
-                                  void handleRemoveCloudTicker(ticker);
-                                }}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Xóa ${ticker} khỏi ${activeWatchlist.name}`}
-                                style={({ pressed }) => [
-                                  styles.removeIconBtn,
-                                  {
-                                    borderLeftColor: colors.border.default,
-                                    backgroundColor: pressed
-                                      ? colors.risk.highSoft
-                                      : "transparent",
-                                  },
-                                ]}
-                              >
-                                <CloseIcon size={18} color={colors.risk.high} />
-                              </Pressable>
-                            </View>
-                          );
-                        })}
+                      <View
+                        style={[
+                          styles.insetGroup,
+                          {
+                            borderColor: colors.border.default,
+                            borderRadius: radius.md,
+                          },
+                        ]}
+                      >
+                        {activeWatchlist.items.map((ticker, idx) => (
+                          <EnrichedWatchlistTickerRow
+                            key={ticker}
+                            ticker={ticker}
+                            change={changesMap.get(ticker.toUpperCase())}
+                            isLast={idx === activeWatchlist.items.length - 1}
+                            isNoteTarget={selectedNoteTicker === ticker}
+                            tickerTestID={`s16-cloud-ticker-${ticker}`}
+                            noteTestID={`s16-cloud-select-note-${ticker}`}
+                            removeTestID={`s16-cloud-remove-${ticker}`}
+                            removeAccessibilityLabel={`Xóa ${ticker} khỏi ${activeWatchlist.name}`}
+                            onOpenCompany={() => handleOpenCompany(ticker)}
+                            onSelectNote={() => setSelectedNoteTicker(ticker)}
+                            onRemove={() => {
+                              void handleRemoveCloudTicker(ticker);
+                            }}
+                          />
+                        ))}
                       </View>
                     )}
                   </>
@@ -770,7 +781,8 @@ export function WatchlistScreen(): React.ReactElement {
         )}
 
         <LegalFooter />
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       <DestructiveConfirmDialog
         testID="s16-delete-watchlist-dialog"
@@ -831,33 +843,9 @@ const styles = StyleSheet.create({
   addBtnWrap: {
     paddingBottom: 1,
   },
-  tickerRow: {
-    flexDirection: "row",
-    alignItems: "center",
+  insetGroup: {
     borderWidth: 1,
     borderCurve: "continuous",
     overflow: "hidden",
-    minHeight: 52,
-  },
-  tickerMainBtn: {
-    flex: 1,
-    minHeight: 52,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  noteTargetBtn: {
-    minHeight: 52,
-    minWidth: 64,
-    borderLeftWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  removeIconBtn: {
-    width: 48,
-    minHeight: 52,
-    borderLeftWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
   },
 });

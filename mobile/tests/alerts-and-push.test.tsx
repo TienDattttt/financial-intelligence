@@ -103,35 +103,14 @@ let mockRequestPermissionResult: "granted" | "denied" = "granted";
 
 jest.mock("expo-notifications", () => ({
   AndroidImportance: { HIGH: 6, DEFAULT: 5 },
-  getPermissionsAsync: jest.fn(async () => ({
-    status: mockPermissionStatus,
-    granted: mockPermissionStatus === "granted",
-    canAskAgain: true,
-    expires: "never",
-  })),
-  requestPermissionsAsync: jest.fn(async () => ({
-    status: mockRequestPermissionResult,
-    granted: mockRequestPermissionResult === "granted",
-    canAskAgain: true,
-    expires: "never",
-  })),
+  getPermissionsAsync: jest.fn(async () => ({ status: mockPermissionStatus, granted: mockPermissionStatus === "granted", canAskAgain: true, expires: "never" })),
+  requestPermissionsAsync: jest.fn(async () => ({ status: mockRequestPermissionResult, granted: mockRequestPermissionResult === "granted", canAskAgain: true, expires: "never" })),
   setNotificationChannelAsync: jest.fn(async () => null),
-  getExpoPushTokenAsync: jest.fn(async () => ({
-    type: "expo",
-    data: "ExponentPushToken[finintel-test-token-01]",
-  })),
-  addNotificationResponseReceivedListener: jest.fn(
-    (listener: NotificationResponseListener) => {
-      mockCapturedResponseListeners.push(listener);
-      return {
-        remove: jest.fn(() => {
-          mockCapturedResponseListeners = mockCapturedResponseListeners.filter(
-            (item) => item !== listener,
-          );
-        }),
-      };
-    },
-  ),
+  getExpoPushTokenAsync: jest.fn(async () => ({ type: "expo", data: "ExponentPushToken[finintel-test-token-01]" })),
+  addNotificationResponseReceivedListener: jest.fn((listener: NotificationResponseListener) => {
+    mockCapturedResponseListeners.push(listener);
+    return { remove: jest.fn(() => { mockCapturedResponseListeners = mockCapturedResponseListeners.filter((item) => item !== listener); }) };
+  }),
   getLastNotificationResponseAsync: jest.fn(async () => mockLastNotificationResponse),
   clearLastNotificationResponseAsync: jest.fn(async () => undefined),
 }));
@@ -146,36 +125,20 @@ jest.mock("expo-haptics", () => ({
 
 jest.mock("@react-native-community/netinfo", () => ({
   __esModule: true,
-  NetInfoStateType: {
-    unknown: "unknown",
-    none: "none",
-    cellular: "cellular",
-    wifi: "wifi",
-    other: "other",
-  },
+  NetInfoStateType: { unknown: "unknown", none: "none", cellular: "cellular", wifi: "wifi", other: "other" },
   default: {
     addEventListener: jest.fn(() => jest.fn()),
-    fetch: jest.fn(async () => ({
-      type: "wifi",
-      isConnected: true,
-      isInternetReachable: true,
-      details: { isConnectionExpensive: false },
-    })),
+    fetch: jest.fn(async () => ({ type: "wifi", isConnected: true, isInternetReachable: true, details: { isConnectionExpensive: false } })),
   },
 }));
 
 const mockSecureStore = new Map<string, string>();
-
 jest.mock("expo-secure-store", () => ({
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 6,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
   getItemAsync: jest.fn(async (key: string) => mockSecureStore.get(key) ?? null),
-  setItemAsync: jest.fn(async (key: string, value: string) => {
-    mockSecureStore.set(key, value);
-  }),
-  deleteItemAsync: jest.fn(async (key: string) => {
-    mockSecureStore.delete(key);
-  }),
+  setItemAsync: jest.fn(async (key: string, value: string) => { mockSecureStore.set(key, value); }),
+  deleteItemAsync: jest.fn(async (key: string) => { mockSecureStore.delete(key); }),
   isAvailableAsync: jest.fn(async () => true),
 }));
 
@@ -190,52 +153,33 @@ jest.mock("expo-local-authentication", () => ({
 }));
 
 type InstallRow = { marker_key: string; marker_value: string; updated_at: number };
-
 const mockInstallRows = new Map<string, InstallRow>();
-
 jest.mock("expo-sqlite", () => ({
   openDatabaseAsync: jest.fn(async () => ({
     execAsync: jest.fn(async () => undefined),
     runAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
       if (sql.includes("INSERT OR REPLACE INTO install_state")) {
         const [markerKey, markerValue, updatedAt] = params as [string, string, number];
-        mockInstallRows.set(markerKey, {
-          marker_key: markerKey,
-          marker_value: markerValue,
-          updated_at: updatedAt,
-        });
+        mockInstallRows.set(markerKey, { marker_key: markerKey, marker_value: markerValue, updated_at: updatedAt });
       }
       return { changes: 1, lastInsertRowId: 1 };
     }),
     getAllAsync: jest.fn(async () => []),
-    getFirstAsync: jest.fn(async (sql: string, params: unknown[] = []) => {
-      if (sql.includes("FROM install_state")) {
-        const [key] = params as [string];
-        return mockInstallRows.get(key) ?? null;
-      }
-      return null;
-    }),
+    getFirstAsync: jest.fn(async (sql: string, params: unknown[] = []) =>
+      sql.includes("FROM install_state") ? mockInstallRows.get((params as [string])[0]) ?? null : null,
+    ),
   })),
 }));
 
 async function seedAuthenticatedSession(profile: Schemas["UserProfileResponse"]): Promise<void> {
-  mockInstallRows.set("install_marker_v1", {
-    marker_key: "install_marker_v1",
-    marker_value: "installed-alerts-test",
-    updated_at: Date.now(),
-  });
+  mockInstallRows.set("install_marker_v1", { marker_key: "install_marker_v1", marker_value: "installed-alerts-test", updated_at: Date.now() });
   await SecureStore.setItemAsync(
     AUTH_SESSION_STORAGE_KEY,
     JSON.stringify({
       sessionToken: "alerts-test-bearer-token",
       expiresAt: new Date(Date.now() + 5 * 86_400_000).toISOString(),
       maxExpiresAt: new Date(Date.now() + 25 * 86_400_000).toISOString(),
-      userSummary: {
-        user_id: profile.user_id,
-        email: profile.email,
-        display_name: profile.display_name,
-        role: profile.role,
-      },
+      userSummary: { user_id: profile.user_id, email: profile.email, display_name: profile.display_name, role: profile.role },
     }),
   );
 }
@@ -246,12 +190,7 @@ async function renderAlertsTree(
   ui: React.ReactElement,
   options?: { readonly authenticated?: boolean; readonly profile?: Schemas["UserProfileResponse"] },
 ) {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } } });
   activeQueryClients.push(queryClient);
 
   let useSessionSpy: jest.SpyInstance | undefined;
@@ -259,13 +198,7 @@ async function renderAlertsTree(
     const profile = options.profile ?? createProfile(true);
     await seedAuthenticatedSession(profile);
     useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue(
-      makeMockSession({
-        status: "authenticated",
-        user: profile,
-        lockedEmail: profile.email,
-        isAuthenticated: true,
-        refreshProfile: jest.fn(async () => profile),
-      }),
+      makeMockSession({ status: "authenticated", user: profile, lockedEmail: profile.email, isAuthenticated: true, refreshProfile: jest.fn(async () => profile) }),
     );
   }
 
@@ -284,7 +217,6 @@ async function renderAlertsTree(
       </GlobalContextProvider>
     </ThemeProvider>,
   );
-
   return { ...rendered, queryClient, useSessionSpy };
 }
 
@@ -520,6 +452,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       expect(screen.getByTestId("s17-notif-card-11111111-1111-4111-8111-111111111111")).toBeTruthy();
     });
 
+    expect(screen.getByText("Chưa đọc (2)")).toBeTruthy();
     expect(
       screen.getByText("HPG: Khoảng cách vỡ nợ Merton DTD giảm dưới ngưỡng 1,50σ"),
     ).toBeTruthy();
@@ -630,30 +563,40 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
         if (url.endsWith("/api/v3/alerts/subscriptions") && method === "GET") {
           return makeJsonResponse(200, currentSub);
         }
+        if (url.endsWith("/api/v3/workspace/watchlists") && method === "GET") {
+          return makeJsonResponse(200, {
+            watchlists: [
+              {
+                watchlist_id: "wl-tech-1",
+                name: "Danh mục Công nghệ",
+                is_default: true,
+                items: ["FPT", "CMG"],
+                created_at: "2026-10-01T00:00:00Z",
+                updated_at: "2026-10-01T00:00:00Z",
+              },
+            ],
+            limits: { max_watchlists: 5, max_items_per_watchlist: 50, max_notes_per_ticker: 20, max_saved_screens: 10 },
+          });
+        }
         if (url.endsWith("/api/v3/alerts/subscriptions") && method === "PUT") {
           callOrder.push("API:PUT /api/v3/alerts/subscriptions");
           currentSub = {
             ...currentSub,
+            watchlist_id:
+              body?.watchlist_id === undefined
+                ? currentSub.watchlist_id
+                : (body.watchlist_id as string | null),
             event_types: (body?.event_types as Schemas["AlertEventType"][]) ?? currentSub.event_types,
             in_app_enabled: Boolean(body?.in_app_enabled ?? currentSub.in_app_enabled),
-            email_digest_enabled: Boolean(
-              body?.email_digest_enabled ?? currentSub.email_digest_enabled,
-            ),
-            email_frequency:
-              (body?.email_frequency as "INSTANT" | "DAILY_DIGEST") ?? currentSub.email_frequency,
+            email_digest_enabled: Boolean(body?.email_digest_enabled ?? currentSub.email_digest_enabled),
+            email_frequency: (body?.email_frequency as "INSTANT" | "DAILY_DIGEST") ?? currentSub.email_frequency,
             telegram_enabled: Boolean(body?.telegram_enabled ?? currentSub.telegram_enabled),
-            telegram_chat_id:
-              (body?.telegram_chat_id as string | null) ?? currentSub.telegram_chat_id,
+            telegram_chat_id: (body?.telegram_chat_id as string | null) ?? currentSub.telegram_chat_id,
             webhook_enabled: Boolean(body?.webhook_enabled ?? currentSub.webhook_enabled),
             webhook_url: (body?.webhook_url as string | null) ?? currentSub.webhook_url,
-            merton_dtd_threshold: Number(
-              body?.merton_dtd_threshold ?? currentSub.merton_dtd_threshold,
-            ),
+            merton_dtd_threshold: Number(body?.merton_dtd_threshold ?? currentSub.merton_dtd_threshold),
             is_active: Boolean(body?.is_active ?? currentSub.is_active),
-            push_enabled:
-              body?.push_enabled === undefined || body?.push_enabled === null
-                ? currentSub.push_enabled
-                : Boolean(body.push_enabled),
+            push_enabled: body?.push_enabled == null ? currentSub.push_enabled : Boolean(body.push_enabled),
           };
           return makeJsonResponse(200, currentSub);
         }
@@ -700,9 +643,17 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
       await waitFor(() => {
         expect(screen.getByTestId("s18-push-switch")).toBeTruthy();
+        expect(screen.getByTestId("s17-pdpl-consent-warning")).toBeTruthy();
       });
 
-      // Verify all 5 AlertEventTypes are rendered
+      // Verify collapsed channels when OFF (Email frequency, Telegram Chat ID, Webhook URL/Test)
+      expect(screen.queryByTestId("s18-email-freq-tabs")).toBeNull();
+      expect(screen.queryByTestId("s18-telegram-chat-id-input")).toBeNull();
+      expect(screen.queryByTestId("s18-webhook-url-input")).toBeNull();
+      expect(screen.queryByTestId("s18-test-webhook-btn")).toBeNull();
+
+      // Verify Watchlist Scope selector & all 5 AlertEventTypes are rendered
+      expect(screen.getByTestId("s18-watchlist-scope-tabs")).toBeTruthy();
       for (const evType of ALERT_EVENT_TYPES) {
         expect(screen.getByTestId(`s18-event-toggle-${evType}`)).toBeTruthy();
       }
@@ -745,7 +696,12 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
         ).toBeTruthy();
       });
 
-      // Adjust Merton DTD threshold & save rules (preserving push_enabled: true)
+      // Select Watchlist Scope, toggle Telegram & Webhook ON, adjust Merton DTD threshold & save rules
+      fireEvent.press(screen.getByTestId("s18-scope-wl-tech-1"));
+      fireEvent(screen.getByTestId("s18-telegram-switch"), "valueChange", true);
+      fireEvent.changeText(screen.getByTestId("s18-telegram-chat-id-input"), "-1001234567");
+      fireEvent(screen.getByTestId("s18-webhook-switch"), "valueChange", true);
+      expect(screen.getByTestId("s18-webhook-url-input")).toBeTruthy();
       fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
       await act(async () => {
         fireEvent.press(screen.getByTestId("s18-save-rules-btn"));
@@ -753,9 +709,14 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       await waitFor(() => {
         expect(currentSub.merton_dtd_threshold).toBeCloseTo(1.6, 2);
         expect(currentSub.push_enabled).toBe(true);
+        expect(currentSub.watchlist_id).toBe("wl-tech-1");
+        expect(currentSub.telegram_enabled).toBe(true);
+        expect(currentSub.telegram_chat_id).toBe("-1001234567");
+        expect(currentSub.webhook_enabled).toBe(true);
+        expect(screen.queryByTestId("s17-pdpl-consent-warning")).toBeNull();
       });
 
-      // Test Webhook
+      // Test Webhook (now revealed since webhook switch is ON)
       await act(async () => {
         fireEvent.press(screen.getByTestId("s18-test-webhook-btn"));
       });
@@ -905,7 +866,9 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       expect(tokenErrResult.ok).toBe(false);
       if (!tokenErrResult.ok) {
         expect(tokenErrResult.reason).toBe("token_unavailable");
-        expect(tokenErrResult.messageVi).toContain("Không thể lấy mã định danh Expo Push");
+        expect(tokenErrResult.messageVi).toContain("Không thể đăng ký thông báo đẩy");
+        expect(tokenErrResult.messageVi).not.toContain("Expo");
+        expect(tokenErrResult.messageVi).not.toContain("EAS");
         expect(tokenErrResult.messageVi).not.toContain("Missing projectId");
       }
 

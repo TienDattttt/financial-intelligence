@@ -266,26 +266,24 @@ function makeQuota(): Schemas["MyQuotaResponse"] {
   };
 }
 
-function makeActivity(): Schemas["AuditLogsPageResponse"] {
+function makeActivity(count = 1): Schemas["AuditLogsPageResponse"] {
   return {
-    total: 1,
+    total: count,
     limit: 15,
     offset: 0,
-    items: [
-      {
-        audit_id: 901,
-        actor_user_id: "11111111-2222-3333-4444-555555555555",
-        actor_subject_hash: "sub-hash-1",
-        actor_role: "RESEARCHER",
-        action: "AUTH_MOBILE_LOGIN",
-        resource_type: "session",
-        resource_id: "aaaaaaaa-1111-2222-3333-444444444444",
-        outcome: "SUCCESS",
-        ip_hash: "ip-hash-1",
-        metadata_json: {},
-        created_at: "2026-12-06T07:30:00Z",
-      },
-    ],
+    items: Array.from({ length: count }, (_, idx) => ({
+      audit_id: 901 + idx,
+      actor_user_id: "11111111-2222-3333-4444-555555555555",
+      actor_subject_hash: "sub-hash-1",
+      actor_role: "RESEARCHER",
+      action: "AUTH_MOBILE_LOGIN",
+      resource_type: "session",
+      resource_id: "aaaaaaaa-1111-2222-3333-444444444444",
+      outcome: "SUCCESS",
+      ip_hash: "ip-hash-1",
+      metadata_json: {},
+      created_at: "2026-12-06T07:30:00Z",
+    })),
   };
 }
 
@@ -508,11 +506,24 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       });
     });
 
-    // Revoke remote iPhone · iOS session
+    // Revoke remote iPhone · iOS session -> gated behind 2-step DestructiveConfirmDialog
     await act(async () => {
       fireEvent.press(
         screen.getByTestId("s24-revoke-session-bbbbbbbb-1111-2222-3333-444444444444"),
       );
+    });
+    expect(screen.getByTestId("s24-revoke-session-dialog")).toBeTruthy();
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "DELETE" &&
+          c.url.endsWith("/api/v3/auth/sessions/bbbbbbbb-1111-2222-3333-444444444444"),
+      ),
+    ).toBe(false);
+
+    fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-step1-btn"));
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(
@@ -779,40 +790,33 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     expect(mockRouter.replace).toHaveBeenCalledWith("/(tabs)");
   });
 
-  it("changes password with client validation and logs out all devices cleanly", async () => {
+  it("changes password, toggles full activity log (>8 items), supports single-device sign-out, and logs out all devices cleanly", async () => {
     const profile = makeProfile(true);
     seedAuthenticatedSessionStorage(profile);
 
     let passwordChangePayload: unknown = null;
     let logoutAllCalled = false;
+    let singleLogoutCalled = false;
 
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = (init?.method ?? "GET").toUpperCase();
 
-      if (url.endsWith("/api/v3/auth/me") && method === "GET") {
-        return Promise.resolve(makeJsonResponse(profile));
-      }
-      if (url.endsWith("/api/v3/quota/me")) {
-        return Promise.resolve(makeJsonResponse(makeQuota()));
-      }
-      if (url.includes("/api/v3/audit/my-activity")) {
-        return Promise.resolve(makeJsonResponse(makeActivity()));
-      }
-      if (url.endsWith("/api/v3/auth/sessions")) {
-        return Promise.resolve(makeJsonResponse(makeSessions()));
-      }
+      if (url.endsWith("/api/v3/auth/me") && method === "GET") return Promise.resolve(makeJsonResponse(profile));
+      if (url.endsWith("/api/v3/quota/me")) return Promise.resolve(makeJsonResponse(makeQuota()));
+      if (url.includes("/api/v3/audit/my-activity")) return Promise.resolve(makeJsonResponse(makeActivity(10)));
+      if (url.endsWith("/api/v3/auth/sessions")) return Promise.resolve(makeJsonResponse(makeSessions()));
       if (url.endsWith("/api/v3/auth/password-change") && method === "POST") {
         passwordChangePayload = JSON.parse(String(init?.body ?? "{}"));
-        return Promise.resolve(
-          makeJsonResponse({ status: "OK", message: "Đổi mật khẩu thành công." }),
-        );
+        return Promise.resolve(makeJsonResponse({ status: "OK", message: "Đổi mật khẩu thành công." }));
+      }
+      if (url.endsWith("/api/v3/auth/mobile/logout") && method === "POST") {
+        singleLogoutCalled = true;
+        return Promise.resolve(makeJsonResponse({ status: "OK", message: "Đã đăng xuất." }));
       }
       if (url.endsWith("/api/v3/auth/logout-all") && method === "POST") {
         logoutAllCalled = true;
-        return Promise.resolve(
-          makeJsonResponse({ status: "OK", message: "Đã thu hồi 2 phiên đăng nhập." }),
-        );
+        return Promise.resolve(makeJsonResponse({ status: "OK", message: "Đã thu hồi 2 phiên đăng nhập." }));
       }
       return Promise.resolve(makeJsonResponse({}, 200));
     }) as unknown as typeof fetch;
@@ -823,34 +827,56 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     await waitFor(() => {
       expect(screen.getByTestId("s24-change-password-btn")).toBeTruthy();
       expect(screen.getByTestId("s24-logout-all-btn")).toBeTruthy();
+      expect(screen.getByTestId("s24-signout-device-btn")).toBeTruthy();
+      expect(screen.getByTestId("s24-activity-toggle-all")).toBeTruthy();
     });
+
+    // Activity log shows first 8 items initially, then reveals items 9-10 on toggle
+    expect(screen.queryByTestId("s24-activity-row-910")).toBeNull();
+    fireEvent.press(screen.getByTestId("s24-activity-toggle-all"));
+    expect(screen.getByTestId("s24-activity-row-910")).toBeTruthy();
 
     fireEvent.changeText(screen.getByTestId("s24-current-password-input"), "OldPass!2026");
     fireEvent.changeText(screen.getByTestId("s24-new-password-input"), "NewStrongPass!2026");
-    fireEvent.changeText(
-      screen.getByTestId("s24-confirm-new-password-input"),
-      "NewStrongPass!2026",
-    );
+    fireEvent.changeText(screen.getByTestId("s24-confirm-new-password-input"), "NewStrongPass!2026");
     await act(async () => {
       fireEvent.press(screen.getByTestId("s24-change-password-btn"));
     });
-
     await waitFor(() => {
-      expect(passwordChangePayload).toEqual({
-        current_password: "OldPass!2026",
-        new_password: "NewStrongPass!2026",
-      });
+      expect(passwordChangePayload).toEqual({ current_password: "OldPass!2026", new_password: "NewStrongPass!2026" });
     });
 
+    // Logout all devices -> gated behind 2-step DestructiveConfirmDialog
     await act(async () => {
       fireEvent.press(screen.getByTestId("s24-logout-all-btn"));
     });
-
+    expect(screen.getByTestId("s24-logout-all-dialog")).toBeTruthy();
+    expect(logoutAllCalled).toBe(false);
+    fireEvent.press(screen.getByTestId("s24-logout-all-dialog-step1-btn"));
+    await act(async () => {
+      fireEvent.press(screen.getByTestId("s24-logout-all-dialog-confirm-btn"));
+    });
     await waitFor(() => {
       expect(logoutAllCalled).toBe(true);
       expect(screen.getByTestId("session-status-probe").props.children).toBe("guest");
     });
     expect(mockRouter.replace).toHaveBeenCalledWith("/(tabs)");
+
+    // Single-device sign out ("Đăng xuất thiết bị này") in Identity card
+    screen.unmount();
+    seedAuthenticatedSessionStorage(profile);
+    const singleScreen = renderProfileWithRealSession();
+    await unlockIfSeeded(singleScreen);
+    await waitFor(() => {
+      expect(singleScreen.getByTestId("s24-signout-device-btn")).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(singleScreen.getByTestId("s24-signout-device-btn"));
+    });
+    await waitFor(() => {
+      expect(singleLogoutCalled).toBe(true);
+      expect(singleScreen.getByTestId("session-status-probe").props.children).toBe("guest");
+    });
   });
 
   it("keeps S24 profile modules free of hardcoded hex colors, suppressions, and over-limit LOC", () => {

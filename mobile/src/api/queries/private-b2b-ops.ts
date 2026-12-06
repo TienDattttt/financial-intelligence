@@ -54,27 +54,36 @@ export type AuditQuarantinePageResponse = Schemas["AuditQuarantinePageResponse"]
 export type AuditQuarantineItem = Schemas["AuditQuarantineItem"];
 export type OpsQaQueueResponse = Schemas["OpsQaQueueResponse"];
 export type OpsQuarantineTicketItem = Schemas["OpsQuarantineTicketItem"];
+export type OpsRevisionItem = Schemas["OpsRevisionItem"];
 export type OpsQaSyncResponse = Schemas["OpsQaSyncResponse"];
 export type OpsAssignTicketRequest = Schemas["OpsAssignTicketRequest"];
 export type OpsSubmitRevisionRequest = Schemas["OpsSubmitRevisionRequest"];
 export type OpsDecisionRequest = Schemas["OpsDecisionRequest"];
 export type OpsTicketMutationResponse = Schemas["OpsTicketMutationResponse"];
+export type OpsIssuerLifecycleResponse = Schemas["OpsIssuerLifecycleResponse"];
+export type IssuerLifecycleItem = Schemas["IssuerLifecycleItem"];
+export type IssuerLifecycleEventItem = Schemas["IssuerLifecycleEventItem"];
+export type OpsIssuerSyncRequest = Schemas["OpsIssuerSyncRequest"];
+export type OpsIssuerSyncResponse = Schemas["OpsIssuerSyncResponse"];
 export type AuditLogsPageResponse = Schemas["AuditLogsPageResponse"];
 export type AuditLogItemResponse = Schemas["AuditLogItemResponse"];
 export type HitlSummaryResponse = Schemas["HitlSummaryResponse"];
 export type HitlSummaryCell = Schemas["HitlSummaryCell"];
 export type HitlFeedbackRequest = Schemas["HitlFeedbackRequest"];
+export type HitlReasonCategory = HitlFeedbackRequest["reason_category"];
 export type HitlFeedbackItem = Schemas["HitlFeedbackItem"];
 
 export const PRIVATE_CREDIT_DOSSIERS_KEY = ["private-credit", "dossiers"] as const;
 export const META_DICTIONARY_KEY = ["meta", "dictionary"] as const;
 export const META_MODEL_CARD_KEY = ["meta", "model-card"] as const;
 export const QUALITY_SUMMARY_KEY = ["methodology", "quality-summary"] as const;
+export const PUBLIC_QUALITY_QUARANTINE_KEY = ["methodology", "quality-quarantine"] as const;
 export const B2B_KEYS_QUERY_KEY = ["b2b", "keys"] as const;
 export const B2B_USAGE_QUERY_KEY = ["b2b", "usage"] as const;
 export const B2B_WEBHOOKS_QUERY_KEY = ["b2b", "webhooks"] as const;
 export const OPS_QUARANTINE_QUERY_KEY = ["ops", "quarantine"] as const;
 export const OPS_QA_QUEUE_QUERY_KEY = ["ops", "qa-queue"] as const;
+export const OPS_ISSUER_LIFECYCLE_QUERY_KEY = ["ops", "issuer-lifecycle"] as const;
 export const OPS_AUDIT_LOGS_QUERY_KEY = ["ops", "audit-logs"] as const;
 export const HITL_SUMMARY_QUERY_KEY = ["hitl", "summary"] as const;
 
@@ -303,6 +312,19 @@ export function useQualitySummaryQuery(
   return useQuery<QualitySummaryPageResponse>({
     queryKey: [...QUALITY_SUMMARY_KEY, limit, offset],
     queryFn: ({ signal }) => fetchQualitySummary(limit, offset, signal),
+    staleTime: 5 * 60_000,
+    enabled: options?.enabled ?? true,
+  });
+}
+
+export function usePublicQualityQuarantineQuery(
+  limit = 15,
+  offset = 0,
+  options?: { readonly enabled?: boolean },
+): UseQueryResult<AuditQuarantinePageResponse> {
+  return useQuery<AuditQuarantinePageResponse>({
+    queryKey: [...PUBLIC_QUALITY_QUARANTINE_KEY, limit, offset],
+    queryFn: ({ signal }) => fetchOpsQuarantine(limit, offset, signal),
     staleTime: 5 * 60_000,
     enabled: options?.enabled ?? true,
   });
@@ -779,6 +801,74 @@ export function useSubmitHitlFeedbackMutation(): UseMutationResult<
     mutationFn: submitHitlFeedback,
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: HITL_SUMMARY_QUERY_KEY });
+    },
+  });
+}
+
+export interface OpsIssuerLifecycleQueryParams {
+  readonly exchange?: string | null;
+  readonly q?: string | null;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export async function fetchOpsIssuerLifecycle(
+  params?: OpsIssuerLifecycleQueryParams,
+  signal?: AbortSignal,
+): Promise<OpsIssuerLifecycleResponse> {
+  const qs = new URLSearchParams();
+  if (params?.exchange?.trim()) qs.set("exchange", params.exchange.trim());
+  if (params?.q?.trim()) qs.set("q", params.q.trim());
+  qs.set("limit", String(params?.limit ?? 30));
+  qs.set("offset", String(params?.offset ?? 0));
+  return apiRequest<OpsIssuerLifecycleResponse>(
+    `/api/v3/ops/issuers/lifecycle?${qs.toString()}`,
+    { method: "GET", signal },
+    { skipSnapshotPin: true },
+  );
+}
+
+export async function createOpsIssuerSyncRequest(
+  payload: OpsIssuerSyncRequest,
+): Promise<OpsIssuerSyncResponse> {
+  return apiRequest<OpsIssuerSyncResponse>(
+    "/api/v3/ops/issuers/sync-request",
+    { method: "POST", body: JSON.stringify(payload) },
+    { skipSnapshotPin: true },
+  );
+}
+
+export function useOpsIssuerLifecycleQuery(
+  params?: OpsIssuerLifecycleQueryParams,
+  options?: { readonly enabled?: boolean },
+): UseQueryResult<OpsIssuerLifecycleResponse> {
+  const session = useSession();
+  const isOps = hasAllowedRole(session.status, session.user?.role, ["INTERNAL_OPS"]);
+  return useQuery<OpsIssuerLifecycleResponse>({
+    queryKey: [
+      ...OPS_ISSUER_LIFECYCLE_QUERY_KEY,
+      params?.exchange ?? "ALL",
+      params?.q?.trim() ?? "",
+      params?.limit ?? 30,
+      params?.offset ?? 0,
+    ],
+    queryFn: ({ signal }) => fetchOpsIssuerLifecycle(params, signal),
+    staleTime: 15_000,
+    enabled: isOps && (options?.enabled ?? true),
+  });
+}
+
+export function useCreateIssuerSyncRequestMutation(): UseMutationResult<
+  OpsIssuerSyncResponse,
+  Error,
+  OpsIssuerSyncRequest
+> {
+  const queryClient = useQueryClient();
+  return useMutation<OpsIssuerSyncResponse, Error, OpsIssuerSyncRequest>({
+    mutationFn: createOpsIssuerSyncRequest,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: OPS_ISSUER_LIFECYCLE_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: OPS_AUDIT_LOGS_QUERY_KEY });
     },
   });
 }

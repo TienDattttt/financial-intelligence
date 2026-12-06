@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { resolveApiBaseUrl } from "@/api/config";
 import type {
@@ -15,6 +15,7 @@ import {
   SegmentedTabs,
   type TabOption,
 } from "@/components";
+import { B2bDailyUsageBarSvg } from "@/components/charts/usage-and-ops-charts-svg";
 import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatDateVi, formatIntegerVi } from "@/utils/format-vn";
 
@@ -22,8 +23,23 @@ type SnippetLang = "curl" | "python";
 
 const SNIPPET_TABS: readonly TabOption<SnippetLang>[] = [
   { key: "curl", label: "cURL", testID: "s23-snippet-tab-curl" },
-  { key: "python", label: "Python", testID: "s23-snippet-tab-python" },
+  { key: "python", label: "Python SDK", testID: "s23-snippet-tab-python" },
 ];
+
+const PUBLIC_API_SNIPPET_FALLBACK = "https://api.finintel.vn";
+
+function resolvePublicSnippetBaseUrl(): string {
+  const raw = resolveApiBaseUrl();
+  if (
+    /^https?:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|10\.0\.2\.2)(?::\d+)?(?:\/|$)/i.test(
+      raw,
+    ) ||
+    /example\.com/i.test(raw)
+  ) {
+    return PUBLIC_API_SNIPPET_FALLBACK;
+  }
+  return raw;
+}
 
 export function OneTimeSecretModal({
   visible,
@@ -44,6 +60,8 @@ export function OneTimeSecretModal({
   return (
     <Modal
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       visible={visible}
       animationType={reducedMotion ? "none" : "fade"}
       onRequestClose={onClose}
@@ -60,86 +78,93 @@ export function OneTimeSecretModal({
           },
         ]}
       >
-        <View
-          style={[
-            styles.modalCard,
-            {
-              backgroundColor: colors.surface.surface,
-              borderColor: colors.border.strong,
-              borderRadius: radius.xl,
-              padding: spacing[4],
-              gap: spacing[3],
-            },
-          ]}
+        <ScrollView
+          style={styles.modalScroll}
+          contentContainerStyle={styles.modalScrollContent}
+          bounces={false}
+          showsVerticalScrollIndicator={false}
         >
-          <Text
-            style={{
-              color: colors.ink.primary,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.sectionTitle.fontSize,
-              fontWeight: "700",
-            }}
-          >
-            {title}
-          </Text>
-
-          <Text
-            style={{
-              color: colors.risk.mid,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.bodyCompact.fontSize,
-              lineHeight: typography.scale.bodyCompact.lineHeight,
-            }}
-          >
-            Giá trị bí mật này chỉ hiển thị một lần duy nhất. Vui lòng sao chép và lưu giữ an toàn trước khi đóng hộp thoại.
-          </Text>
-
           <View
             style={[
-              styles.secretBox,
+              styles.modalCard,
               {
-                backgroundColor: colors.surface.surfaceMuted,
-                borderColor: colors.border.default,
-                borderRadius: radius.md,
-                padding: spacing[3],
+                backgroundColor: colors.surface.surface,
+                borderColor: colors.border.strong,
+                borderRadius: radius.xl,
+                padding: spacing[4],
+                gap: spacing[3],
               },
             ]}
           >
             <Text
-              testID="s23-plaintext-secret-value"
-              selectable
+              style={{
+                color: colors.ink.primary,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.sectionTitle.fontSize,
+                fontWeight: "700",
+              }}
+            >
+              {title}
+            </Text>
+
+            <Text
+              style={{
+                color: colors.risk.mid,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.bodyCompact.fontSize,
+                lineHeight: typography.scale.bodyCompact.lineHeight,
+              }}
+            >
+              Giá trị bí mật này chỉ hiển thị một lần duy nhất. Vui lòng sao chép và lưu giữ an toàn trước khi đóng hộp thoại.
+            </Text>
+
+            <View
               style={[
-                TABULAR_NUMS_STYLE,
+                styles.secretBox,
                 {
-                  color: colors.ink.primary,
-                  fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: typography.scale.monoCell.fontSize,
+                  backgroundColor: colors.surface.surfaceMuted,
+                  borderColor: colors.border.default,
+                  borderRadius: radius.md,
+                  padding: spacing[3],
                 },
               ]}
             >
-              {secretValue ?? ""}
-            </Text>
-          </View>
+              <Text
+                testID="s23-plaintext-secret-value"
+                selectable
+                style={[
+                  TABULAR_NUMS_STYLE,
+                  {
+                    color: colors.ink.primary,
+                    fontFamily: typography.fontFamily.monoPrimary,
+                    fontSize: typography.scale.monoCell.fontSize,
+                  },
+                ]}
+              >
+                {secretValue ?? ""}
+              </Text>
+            </View>
 
-          <View style={[styles.rowGap, { gap: spacing[2] }]}>
-            <Button
-              testID="s23-copy-secret-btn"
-              title="Sao chép khóa"
-              variant="primary"
-              onPress={() => {
-                if (secretValue) onCopy(secretValue);
-              }}
-              style={styles.flexOne}
-            />
-            <Button
-              testID="s23-close-secret-btn"
-              title="Đã lưu, đóng"
-              variant="secondary"
-              onPress={onClose}
-              style={styles.flexOne}
-            />
+            <View style={[styles.rowGap, { gap: spacing[2] }]}>
+              <Button
+                testID="s23-copy-secret-btn"
+                title="Sao chép khóa"
+                variant="primary"
+                onPress={() => {
+                  if (secretValue) onCopy(secretValue);
+                }}
+                style={styles.flexOne}
+              />
+              <Button
+                testID="s23-close-secret-btn"
+                title="Đã lưu, đóng"
+                variant="secondary"
+                onPress={onClose}
+                style={styles.flexOne}
+              />
+            </View>
           </View>
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -149,10 +174,14 @@ export function B2bUsageMeterCard({
   usage,
   defaultRateLimitPerMin,
   defaultDailyLimit,
+  rawRedistributionEnabled,
+  activeKeyCount,
 }: {
   readonly usage: ApiUsageSummaryResponse | undefined;
   readonly defaultRateLimitPerMin: number | undefined;
   readonly defaultDailyLimit: number | undefined;
+  readonly rawRedistributionEnabled?: boolean;
+  readonly activeKeyCount?: number;
 }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
 
@@ -170,16 +199,48 @@ export function B2bUsageMeterCard({
         },
       ]}
     >
-      <Text
-        style={{
-          color: colors.ink.primary,
-          fontFamily: typography.fontFamily.sansPrimary,
-          fontSize: typography.scale.sectionTitle.fontSize,
-          fontWeight: "700",
-        }}
-      >
-        Lưu lượng & Hạn mức kỹ thuật
-      </Text>
+      <View style={styles.rowBetween}>
+        <Text
+          style={{
+            color: colors.ink.primary,
+            fontFamily: typography.fontFamily.sansPrimary,
+            fontSize: typography.scale.sectionTitle.fontSize,
+            fontWeight: "700",
+            flex: 1,
+          }}
+        >
+          Lưu lượng &amp; Hạn mức kỹ thuật
+        </Text>
+        {rawRedistributionEnabled !== undefined ? (
+          <View
+            testID="s23-redistribution-badge"
+            style={[
+              styles.scopeBadge,
+              {
+                backgroundColor: rawRedistributionEnabled
+                  ? colors.risk.lowSoft
+                  : colors.brand.accentSoft,
+                borderRadius: radius.pill,
+                paddingHorizontal: spacing[2],
+                paddingVertical: 3,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: rawRedistributionEnabled
+                  ? colors.risk.low
+                  : colors.brand.accentInk,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.caption.fontSize,
+                fontWeight: "700",
+              }}
+            >
+              {rawRedistributionEnabled ? "Dữ liệu BCTC gốc" : "Chỉ dữ liệu phái sinh"}
+            </Text>
+          </View>
+        ) : null}
+      </View>
 
       <View style={[styles.kpiGrid, { gap: spacing[2] }]}>
         <KpiMetricTile
@@ -188,44 +249,49 @@ export function B2bUsageMeterCard({
           style={styles.kpiHalf}
         />
         <KpiMetricTile
-          label="Cache hits"
+          label="Phản hồi bộ nhớ đệm"
           value={formatIntegerVi(usage?.total_cache_hits)}
           style={styles.kpiHalf}
         />
         <KpiMetricTile
-          label="Hạn mức mỗi phút"
-          value={defaultRateLimitPerMin !== undefined ? `${formatIntegerVi(defaultRateLimitPerMin)} req` : "—"}
+          testID="s23-active-keys-kpi"
+          label="Khóa đang hoạt động"
+          value={activeKeyCount !== undefined ? formatIntegerVi(activeKeyCount) : "—"}
           style={styles.kpiHalf}
         />
         <KpiMetricTile
-          label="Hạn mức mỗi ngày"
-          value={defaultDailyLimit !== undefined ? `${formatIntegerVi(defaultDailyLimit)} req` : "—"}
+          label="Hạn mức mỗi phút / ngày"
+          value={
+            defaultRateLimitPerMin !== undefined
+              ? `${formatIntegerVi(defaultRateLimitPerMin)}/p · ${formatIntegerVi(defaultDailyLimit)}/n`
+              : "—"
+          }
           style={styles.kpiHalf}
         />
       </View>
 
-      {usage && usage.daily.length > 0 ? (
-        <View style={{ gap: 4 }}>
-          {usage.daily.slice(0, 5).map((pt, idx) => (
-            <Text
-              key={`${pt.usage_date}-${pt.endpoint}-${idx}`}
-              selectable
-              style={[
-                TABULAR_NUMS_STYLE,
-                {
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                },
-              ]}
-            >
-              {`${formatDateVi(pt.usage_date)} · ${pt.key_prefix} · ${pt.endpoint} (${pt.request_count})`}
-            </Text>
-          ))}
-        </View>
-      ) : null}
+      <B2bDailyUsageBarSvg daily={usage?.daily ?? []} />
     </View>
   );
+}
+
+function resolveKeyStatus(
+  item: ApiKeyMetadataItem,
+  colors: ReturnType<typeof useTheme>["colors"],
+): { readonly label: string; readonly color: string; readonly canOperate: boolean } {
+  if (item.revoked_at) {
+    return { label: "Đã thu hồi", color: colors.risk.high, canOperate: false };
+  }
+  if (item.expires_at) {
+    const expMs = Date.parse(item.expires_at);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      return { label: "Đã hết hạn", color: colors.risk.mid, canOperate: false };
+    }
+  }
+  if (!item.is_active) {
+    return { label: "Ngừng hoạt động", color: colors.risk.high, canOperate: false };
+  }
+  return { label: "Đang hoạt động", color: colors.risk.low, canOperate: true };
 }
 
 export function ApiKeyCard({
@@ -240,6 +306,7 @@ export function ApiKeyCard({
   readonly onRevoke: () => void;
 }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const statusMeta = resolveKeyStatus(item, colors);
 
   return (
     <View
@@ -283,14 +350,15 @@ export function ApiKeyCard({
         </View>
 
         <Text
+          testID={`s23-key-status-${item.key_id}`}
           style={{
-            color: item.is_active ? colors.risk.low : colors.risk.high,
+            color: statusMeta.color,
             fontFamily: typography.fontFamily.sansPrimary,
             fontSize: typography.scale.caption.fontSize,
             fontWeight: "700",
           }}
         >
-          {item.is_active ? "Đang hoạt động" : "Đã thu hồi"}
+          {statusMeta.label}
         </Text>
       </View>
 
@@ -301,10 +369,12 @@ export function ApiKeyCard({
           fontSize: typography.scale.caption.fontSize,
         }}
       >
-        {`Tạo ngày ${formatDateVi(item.created_at)} · Giới hạn ${formatIntegerVi(item.daily_limit)}/ngày`}
+        {`Tạo ${formatDateVi(item.created_at)} · ${formatIntegerVi(item.rate_limit_per_min)}/phút · ${formatIntegerVi(item.daily_limit)}/ngày${
+          item.expires_at ? ` · Hết hạn ${formatDateVi(item.expires_at)}` : ""
+        }${item.revoked_at ? ` · Thu hồi ${formatDateVi(item.revoked_at)}` : ""}`}
       </Text>
 
-      {item.is_active ? (
+      {statusMeta.canOperate ? (
         <View style={[styles.rowGap, { gap: spacing[2] }]}>
           <Button
             testID={`s23-rotate-key-${item.key_id}`}
@@ -422,12 +492,12 @@ export function CodeSnippetsCard({
 }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const [lang, setLang] = useState<SnippetLang>("curl");
-  const baseUrl = resolveApiBaseUrl();
+  const baseUrl = resolvePublicSnippetBaseUrl();
 
   const snippet =
     lang === "curl"
-      ? `curl -s "${baseUrl}/api/v3/open/companies/DGC/risk" \\\n  -H "X-API-Key: <API_KEY>"`
-      : `import urllib.request\nreq = urllib.request.Request(\n  "${baseUrl}/api/v3/open/companies/DGC/risk",\n  headers={"X-API-Key": "<API_KEY>"},\n)\nprint(urllib.request.urlopen(req).read().decode())`;
+      ? `curl -i "${baseUrl}/api/v3/open/companies/DGC/risk" \\\n  -H "X-API-Key: <API_KEY>" \\\n  -H 'If-None-Match: "<ETAG_TU_LAN_GOI_TRUOC>"'`
+      : `from finintel_sdk import FinIntelClient\n\nclient = FinIntelClient(\n  api_key="<API_KEY>",\n  base_url="${baseUrl}",\n)\nrisk = client.get_company_risk("DGC")\nprint(risk["risk_tier"], risk["calibrated_distress_prob"])`;
 
   return (
     <View
@@ -511,6 +581,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderCurve: "continuous",
   },
+  scopeBadge: {
+    borderCurve: "continuous",
+  },
   rowBetween: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -532,6 +605,15 @@ const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  modalScroll: {
+    maxHeight: "88%",
+    width: "100%",
+    maxWidth: 420,
+  },
+  modalScrollContent: {
+    flexGrow: 1,
     justifyContent: "center",
   },
   modalCard: {

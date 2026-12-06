@@ -70,36 +70,20 @@ jest.mock("expo-haptics", () => ({
 
 jest.mock("@react-native-community/netinfo", () => ({
   __esModule: true,
-  NetInfoStateType: {
-    unknown: "unknown",
-    none: "none",
-    cellular: "cellular",
-    wifi: "wifi",
-    other: "other",
-  },
+  NetInfoStateType: { unknown: "unknown", none: "none", cellular: "cellular", wifi: "wifi", other: "other" },
   default: {
     addEventListener: jest.fn(() => jest.fn()),
-    fetch: jest.fn(async () => ({
-      type: "wifi",
-      isConnected: true,
-      isInternetReachable: true,
-      details: { isConnectionExpensive: false },
-    })),
+    fetch: jest.fn(async () => ({ type: "wifi", isConnected: true, isInternetReachable: true, details: { isConnectionExpensive: false } })),
   },
 }));
 
 const mockSecureStore = new Map<string, string>();
-
 jest.mock("expo-secure-store", () => ({
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 6,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
   getItemAsync: jest.fn(async (key: string) => mockSecureStore.get(key) ?? null),
-  setItemAsync: jest.fn(async (key: string, value: string) => {
-    mockSecureStore.set(key, value);
-  }),
-  deleteItemAsync: jest.fn(async (key: string) => {
-    mockSecureStore.delete(key);
-  }),
+  setItemAsync: jest.fn(async (key: string, value: string) => { mockSecureStore.set(key, value); }),
+  deleteItemAsync: jest.fn(async (key: string) => { mockSecureStore.delete(key); }),
   isAvailableAsync: jest.fn(async () => true),
 }));
 
@@ -427,6 +411,16 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
       if (url.endsWith("/api/v3/auth/me")) {
         return makeJsonResponse(makeUserProfile("USER"));
       }
+      if (url.includes("/api/v2/market/changes") && method === "GET") {
+        return makeJsonResponse({
+          snapshot_id: "snap-wl-1",
+          total: 2,
+          items: [
+            { ticker: "VNM", company_name_vn: "CTCP Sữa Việt Nam", icb_name_level2: "Thực phẩm & Đồ uống", risk_tier_prev: "R1", risk_tier_curr: "R2", distressed_prob_1y_curr: 0.025, delta_prob_1y: 0.008, deteriorated: true, active_red_flag_count: 1, new_red_flag_codes: ["RF_01"] },
+            { ticker: "FPT", company_name_vn: "CTCP FPT", icb_name_level2: "Công nghệ thông tin", risk_tier_prev: "R1", risk_tier_curr: "R1", distressed_prob_1y_curr: 0.009, delta_prob_1y: -0.002, deteriorated: false, active_red_flag_count: 0, new_red_flag_codes: [] },
+          ],
+        });
+      }
       if (url.endsWith("/api/v3/workspace/watchlists") && method === "GET") {
         return makeJsonResponse({
           watchlists: watchlistsState,
@@ -589,6 +583,16 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
           user: makeUserProfile("USER"),
         } satisfies Schemas["MobileLoginResponse"]);
       }
+      if (url.includes("/api/v2/market/changes") && method === "GET") {
+        return makeJsonResponse({
+          snapshot_id: "snap-wl-1",
+          total: 2,
+          items: [
+            { ticker: "VNM", company_name_vn: "CTCP Sữa Việt Nam", icb_name_level2: "Thực phẩm & Đồ uống", risk_tier_prev: "R1", risk_tier_curr: "R2", distressed_prob_1y_curr: 0.025, delta_prob_1y: 0.008, deteriorated: true, active_red_flag_count: 1, new_red_flag_codes: ["RF_01"] },
+            { ticker: "FPT", company_name_vn: "CTCP FPT", icb_name_level2: "Công nghệ thông tin", risk_tier_prev: "R1", risk_tier_curr: "R1", distressed_prob_1y_curr: 0.009, delta_prob_1y: -0.002, deteriorated: false, active_red_flag_count: 0, new_red_flag_codes: [] },
+          ],
+        });
+      }
       if (url.endsWith("/api/v3/workspace/watchlists") && method === "GET") {
         return makeJsonResponse({
           watchlists: watchlistsState,
@@ -687,9 +691,16 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     await waitFor(() => {
       expect(authScreen.getByTestId("s16-cloud-watchlist-panel")).toBeTruthy();
       expect(authScreen.getByTestId("s16-cloud-ticker-VNM")).toBeTruthy();
+      expect(authScreen.getByTestId("s16-cloud-item-counter")).toBeTruthy();
+      expect(authScreen.getByTestId("s16-portfolio-risk-bar")).toBeTruthy();
+      expect(authScreen.getByText(/CTCP Sữa Việt Nam/)).toBeTruthy();
       expect(authScreen.getByText("Biên lợi nhuận Q1")).toBeTruthy();
       expect(authScreen.getByText("Bất động sản HOSE R4+")).toBeTruthy();
     });
+
+    // 1-tap Compare Watchlist CTA launches /compare?tickers=...
+    fireEvent.press(authScreen.getByTestId("s16-compare-watchlist-btn"));
+    expect(mockRouter.push).toHaveBeenCalledWith(expect.stringContaining("/compare?tickers="));
 
     // Add ticker via PUT /items/DGC
     fireEvent.changeText(authScreen.getByTestId("s16-cloud-ticker-input"), "DGC");
@@ -700,17 +711,25 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
       expect(authScreen.getByTestId("s16-cloud-ticker-DGC")).toBeTruthy();
     });
 
-    // Create Analyst Note on VNM
+    // Remove ticker via DELETE /items/DGC shows confirmation toast
+    await act(async () => {
+      fireEvent.press(authScreen.getByTestId("s16-cloud-remove-DGC"));
+    });
+    await waitFor(() => {
+      expect(authScreen.queryByTestId("s16-cloud-ticker-DGC")).toBeNull();
+      expect(authScreen.getByText(/Đã xóa DGC khỏi/)).toBeTruthy();
+    });
+
+    // Create Analyst Note on VNM with period_end_date (Mốc kỳ BCTC)
     fireEvent.changeText(authScreen.getByTestId("s16-note-title-input"), "Dòng tiền CFO");
-    fireEvent.changeText(
-      authScreen.getByTestId("s16-note-content-input"),
-      "CFO tăng trưởng tích cực so với cùng kỳ.",
-    );
+    fireEvent.changeText(authScreen.getByTestId("s16-note-period-input"), "2025-12-31");
+    fireEvent.changeText(authScreen.getByTestId("s16-note-content-input"), "CFO tăng trưởng tích cực so với cùng kỳ.");
     await act(async () => {
       fireEvent.press(authScreen.getByTestId("s16-note-create-btn"));
     });
     await waitFor(() => {
       expect(authScreen.getByText("Dòng tiền CFO")).toBeTruthy();
+      expect(authScreen.getByTestId("s16-note-period-badge-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2")).toBeTruthy();
     });
 
     // Edit existing Analyst Note
@@ -801,6 +820,9 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
           user: makeUserProfile(role),
         } satisfies Schemas["MobileLoginResponse"]);
       }
+      if (url.includes("/api/v3/alerts/notifications") && method === "GET") {
+        return makeJsonResponse({ items: [], total: 3, unread_count: 3, limit: 1, offset: 0 });
+      }
       if (url.endsWith("/api/v3/auth/mobile/logout") && method === "POST") {
         return makeJsonResponse({ message: "Đã đăng xuất." });
       }
@@ -827,6 +849,8 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     const userScreen = renderWithAppProviders(<MoreRoleHarness />);
     await waitFor(() => {
       expect(userScreen.getByTestId("s26-signout-btn")).toBeTruthy();
+      expect(userScreen.getByTestId("s26-alerts-unread-badge")).toBeTruthy();
+      expect(userScreen.getByText("3 chưa đọc")).toBeTruthy();
     });
     expect(userScreen.queryByTestId("s26-link-ops-qa")).toBeNull();
     expect(userScreen.getByTestId("s26-link-alerts")).toBeTruthy();

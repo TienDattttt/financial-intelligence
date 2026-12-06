@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 
@@ -31,11 +31,6 @@ import { triggerErrorHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics"
 
 type InboxFilter = "all" | "unread";
 
-const INBOX_FILTER_OPTIONS: readonly TabOption<InboxFilter>[] = [
-  { key: "all", label: "Tất cả", testID: "s17-filter-all" },
-  { key: "unread", label: "Chưa đọc", testID: "s17-filter-unread" },
-];
-
 export interface AlertsInboxTabProps {
   readonly enabled: boolean;
 }
@@ -57,6 +52,14 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
 
   const items = notificationsQuery.data?.items ?? [];
   const unreadCount = notificationsQuery.data?.unread_count ?? 0;
+
+  const filterOptions = useMemo<readonly TabOption<InboxFilter>[]>(
+    () => [
+      { key: "all", label: "Tất cả", testID: "s17-filter-all" },
+      { key: "unread", label: `Chưa đọc (${unreadCount})`, testID: "s17-filter-unread" },
+    ],
+    [unreadCount],
+  );
 
   const handleMarkSingleRead = useCallback(
     async (notificationId: string) => {
@@ -167,7 +170,7 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
 
         <SegmentedTabs
           testID="s17-inbox-filter"
-          options={INBOX_FILTER_OPTIONS}
+          options={filterOptions}
           value={filter}
           onChange={setFilter}
         />

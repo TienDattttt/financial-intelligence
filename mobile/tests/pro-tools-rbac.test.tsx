@@ -11,7 +11,7 @@ import { isPublicPersistableQueryKey } from "@/cache/public-cache-policy";
 import { ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
 import { DevelopersScreen } from "@/screens/developers";
-import { MethodologyScreen } from "@/screens/methodology";
+import { MethodologyScreen, parseMethodologyTab } from "@/screens/methodology";
 import { OpsQaScreen } from "@/screens/ops/qa-screen";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { PrivateScoringScreen } from "@/screens/private-scoring";
@@ -139,14 +139,17 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     const s21 = renderWithProviders(<PrivateScoringScreen />);
     expect(s21.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s21.getByTestId("legal-footer")).toBeTruthy();
+    s21.unmount();
 
     const s23 = renderWithProviders(<DevelopersScreen />);
     expect(s23.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s23.getByTestId("legal-footer")).toBeTruthy();
+    s23.unmount();
 
     const s25 = renderWithProviders(<OpsQaScreen />);
     expect(s25.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s25.getByTestId("legal-footer")).toBeTruthy();
+    s25.unmount();
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -184,13 +187,16 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     const s21 = renderWithProviders(<PrivateScoringScreen />);
     await s21.findByTestId("s21-dossier-dos-001");
     expect(s21.queryByTestId("permission-gate-denied")).toBeNull();
+    s21.unmount();
 
     const s23 = renderWithProviders(<DevelopersScreen />);
     await s23.findByTestId("s23-key-key-1");
     expect(s23.queryByTestId("permission-gate-denied")).toBeNull();
+    s23.unmount();
 
     const s25 = renderWithProviders(<OpsQaScreen />);
     expect(s25.getByTestId("permission-gate-denied")).toBeTruthy();
+    s25.unmount();
 
     expect(
       requestedUrls.some(
@@ -235,6 +241,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
         },
       });
 
+    const scoreBodies: Array<Record<string, unknown>> = [];
     const parseCalls: Array<{ headers: Headers; bodyIsFormData: boolean; pinHeader: string | null }> = [];
     global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -255,6 +262,9 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
         );
       }
       if (url.includes("/api/v3/private-credit/dossiers/dos-001/score")) {
+        if (typeof init?.body === "string") {
+          scoreBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+        }
         return Promise.resolve(
           new Response(JSON.stringify(SAMPLE_PRIVATE_SCORE), { status: 200 }),
         );
@@ -275,7 +285,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText } = renderWithProviders(<PrivateScoringScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<PrivateScoringScreen />);
     await findByTestId("s21-download-template-btn");
 
     fireEvent.press(getByTestId("s21-download-template-btn"));
@@ -305,51 +315,156 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(parseCalls[0]?.headers.get("Content-Type")).toBeNull();
     expect(parseCalls[0]?.pinHeader).toBeNull();
 
-    // Select passing dossier dos-001 and run isolated scoring
+    // Verify collapsible VAS & Industry config exposes AUTO taxonomy, 1000 unit, ICB & period type
+    expect(getByTestId("s21-unit-1000")).toBeTruthy();
+    fireEvent.press(getByTestId("s21-vas-config-toggle"));
+    expect(getByTestId("s21-upload-taxonomy-tabs")).toBeTruthy();
+    expect(getByTestId("s21-period-type-tabs")).toBeTruthy();
+    expect(getByTestId("s21-icb-input")).toBeTruthy();
+
+    // Select passing dossier dos-001, adjust shock controls, and run isolated scoring
     fireEvent.press(getByTestId("s21-dossier-dos-001"));
     await waitFor(() => {
       expect(getByTestId("s21-score-btn").props.accessibilityState?.disabled).toBeFalsy();
     });
+    fireEvent.press(getByTestId("s21-shock-rate-inc"));
+    fireEvent.press(getByTestId("s21-shock-rate-inc"));
+    fireEvent.press(getByTestId("s21-shock-rev-dec"));
+    fireEvent.press(getByTestId("s21-shock-advanced-toggle"));
+    expect(getByTestId("s21-shock-gm")).toBeTruthy();
     fireEvent.press(getByTestId("s21-score-btn"));
     await findByTestId("s21-score-result-card");
-    expect(getByText(/ACCOUNTING_ONLY_MODE/)).toBeTruthy();
+    expect(scoreBodies[0]).toMatchObject({ interest_rate_shock_bps: 250, revenue_shock_pct: -0.2 });
+    expect(getByTestId("s21-private-stress-svg")).toBeTruthy();
+    expect(getByTestId("s21-risk-tier-bar")).toBeTruthy();
+    expect(getByTestId("s21-beneish-kpi")).toBeTruthy();
+    expect(getByTestId("s21-layer4a-ratios")).toBeTruthy();
+    expect(getByTestId("s21-missing-market-features")).toBeTruthy();
+    expect(getByText(/Chỉ tiêu kế toán/)).toBeTruthy();
+    expect(getByTestId("s21-upload-limits-note")).toBeTruthy();
+    unmount();
   });
 
-  it("S22 renders cleanly in Guest mode across Dictionary, Model Card, and TT99/MRM tabs with LegalFooter", async () => {
+  it("S22 renders cleanly in Guest mode across Dictionary, Model Card (4 SVG charts + XGBoost fix), and TT99/MRM tabs with Snapshot Quality & paginated Quarantine", async () => {
     jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
+    expect(parseMethodologyTab("models")).toBe("model");
+    expect(parseMethodologyTab("quality")).toBe("tt99");
+    expect(parseMethodologyTab("dictionary")).toBe("dictionary");
+
+    const richModelCard = {
+      ...SAMPLE_MODEL_CARD,
+      walk_forward: {
+        ...SAMPLE_MODEL_CARD.walk_forward,
+        per_year: [
+          { year: 2024, models: { Baseline_1_AltmanZ: { roc_auc: 0.71 }, XGBoost: { roc_auc: 0.88 } } },
+          { year: 2025, models: { Baseline_1_AltmanZ: { roc_auc: 0.72 }, XGBoost: { roc_auc: 0.90 } } },
+        ],
+        summary_all_oos: [
+          { ...SAMPLE_MODEL_CARD.walk_forward.summary_all_oos[0]!, model: "Baseline_1_AltmanZ", yearly_roc_auc_mean: 0.715 },
+          { ...SAMPLE_MODEL_CARD.walk_forward.summary_all_oos[0]!, model: "XGBoost", yearly_roc_auc_mean: 0.891, yearly_pr_auc_mean: 0.445 },
+        ],
+      },
+      taxonomy_drift_psi: {
+        ...SAMPLE_MODEL_CARD.taxonomy_drift_psi,
+        feature_drift: Array.from({ length: 12 }, (_, idx) => ({
+          feature: idx === 0 ? "altman_z_double_prime" : `ratio_feat_${idx}`,
+          psi: 0.28 - idx * 0.02,
+          ref_missing_rate: 0.02,
+          tgt_missing_rate: 0.05,
+          missing_rate_delta: 0.03,
+        })),
+      },
+      case_studies: [
+        {
+          ...SAMPLE_MODEL_CARD.case_studies[0]!,
+          top_3_shap_drivers: [
+            { feature: "interest_coverage", display_name_vn: "Khả năng trả lãi vay", shap_delta: 0.42 },
+          ],
+        },
+      ],
+    };
 
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/v2/meta/dictionary")) {
-        return Promise.resolve(
-          new Response(JSON.stringify(SAMPLE_DICTIONARY), { status: 200 }),
-        );
+        return Promise.resolve(new Response(JSON.stringify(SAMPLE_DICTIONARY), { status: 200 }));
       }
       if (url.includes("/api/v2/meta/model-card")) {
-        return Promise.resolve(
-          new Response(JSON.stringify(SAMPLE_MODEL_CARD), { status: 200 }),
-        );
+        return Promise.resolve(new Response(JSON.stringify(richModelCard), { status: 200 }));
       }
       if (url.includes("/api/v1/quality/summary")) {
+        return Promise.resolve(new Response(JSON.stringify(SAMPLE_QUALITY_SUMMARY), { status: 200 }));
+      }
+      if (url.includes("/api/v1/snapshot/overview")) {
         return Promise.resolve(
-          new Response(JSON.stringify(SAMPLE_QUALITY_SUMMARY), { status: 200 }),
+          new Response(
+            JSON.stringify({
+              snapshot_id: "snap-mc-1",
+              pass_periods: 900,
+              warning_periods: 80,
+              quarantined_rows: 20,
+              total_issuers: 1000,
+              high_risk_count: 100,
+              risk_distribution: {},
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/api/v1/quality/quarantine")) {
+        const isPage2 = url.includes("offset=10");
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...SAMPLE_OPS_QUARANTINE,
+              total: 2,
+              items: [
+                {
+                  ...SAMPLE_OPS_QUARANTINE.items[0]!,
+                  filing_id: isPage2 ? "FIL-PAGE2-2025" : "FIL-PAGE1-2025",
+                  issuer_id: isPage2 ? "P2_ID" : "P1_ID",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
         );
       }
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText } = renderWithProviders(<MethodologyScreen />);
+    const { getByTestId, findByTestId, getByText, getAllByText, unmount } = renderWithProviders(<MethodologyScreen />);
     await findByTestId("s22-dictionary-tab");
     expect(getByText(/Tỷ suất sinh lời trên vốn chủ sở hữu/)).toBeTruthy();
+    fireEvent.press(getByTestId("s22-formula-altman"));
+    expect(getByText(/Z″ = 3,25/)).toBeTruthy();
     expect(getByTestId("legal-footer")).toBeTruthy();
 
     fireEvent.press(getByTestId("s22-tab-model"));
     await findByTestId("s22-model-card-tab");
     expect(getByText("v2.4.0")).toBeTruthy();
+    // Explicitly matched XGBoost (0,891) instead of summary_all_oos[0] (0,715)
+    expect(getByText("0,891")).toBeTruthy();
+    expect(getByTestId("s22-walkforward-bar-chart")).toBeTruthy();
+    expect(getByTestId("s22-walkforward-yearly-line")).toBeTruthy();
+    expect(getByTestId("s22-tier-reliability-chart")).toBeTruthy();
+    fireEvent.press(getByTestId("s22-case-shap-FLC"));
+    expect(getByText("Khả năng trả lãi vay")).toBeTruthy();
+    fireEvent.press(getByTestId("s22-case-FLC"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/companies/FLC");
 
     fireEvent.press(getByTestId("s22-tab-tt99"));
     await findByTestId("s22-tt99-tab");
-    expect(getByText("SHADOW_MONITORING")).toBeTruthy();
+    await findByTestId("s22-snapshot-quality-bar");
+    expect(getByText("Giám sát song song")).toBeTruthy();
+    expect(getAllByText(/Đạt chuẩn/).length).toBeGreaterThanOrEqual(1);
+    expect(getByText(/DGC · Q4\/2025/)).toBeTruthy();
+    expect(getByTestId("s22-psi-drift-chart")).toBeTruthy();
+    expect(getByTestId("s22-psi-toggle-all")).toBeTruthy();
+    await findByTestId("s22-quarantine-load-more");
+    fireEvent.press(getByTestId("s22-quarantine-load-more"));
+    await findByTestId("s22-quarantine-row-1");
+    unmount();
   });
 
   it("S23 creates API key with one-time plaintext secret modal and renders cURL/Python snippets", async () => {
@@ -414,9 +529,17 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText } = renderWithProviders(<DevelopersScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<DevelopersScreen />);
     await findByTestId("s23-key-key-1");
+    expect(getByTestId("s23-usage-14d-chart")).toBeTruthy();
+    expect(getByTestId("s23-redistribution-badge")).toBeTruthy();
+    expect(getByTestId("s23-active-keys-kpi")).toBeTruthy();
+    expect(getByTestId("s23-webhook-secret-input")).toBeTruthy();
+    expect(getByTestId("s23-webhook-event-MERTON_DTD_BREACH")).toBeTruthy();
     expect(getByTestId("s23-snippets-card")).toBeTruthy();
+    expect(getByText(/If-None-Match/)).toBeTruthy();
+    fireEvent.press(getByTestId("s23-snippet-tab-python"));
+    expect(getByText(/FinIntelClient/)).toBeTruthy();
 
     fireEvent.changeText(getByTestId("s23-new-key-name"), "Mobile Sync Key");
     fireEvent.press(getByTestId("s23-create-key-btn"));
@@ -425,8 +548,11 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByText("fi_res_secret_once_999")).toBeTruthy();
     fireEvent.press(getByTestId("s23-close-secret-btn"));
 
-    // Rotate existing key and verify one-time plaintext reveal
+    // Rotate existing key -> gated behind 2-step DestructiveConfirmDialog, then reveals one-time plaintext
     fireEvent.press(getByTestId("s23-rotate-key-key-1"));
+    await findByTestId("s23-rotate-key-dialog");
+    fireEvent.press(getByTestId("s23-rotate-key-dialog-step1-btn"));
+    fireEvent.press(getByTestId("s23-rotate-key-dialog-confirm-btn"));
     await findByTestId("s23-plaintext-secret-modal");
     expect(getByText("fi_res_rotated_777")).toBeTruthy();
     fireEvent.press(getByTestId("s23-close-secret-btn"));
@@ -436,6 +562,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     await waitFor(() => {
       expect(getByText(/HTTP 200/)).toBeTruthy();
     });
+    unmount();
   });
 
   it("S25 allows INTERNAL_OPS to inspect QA queue, sync, assign/decide, quarantine, HITL summary/feedback, and audit logs", async () => {
@@ -473,7 +600,67 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       }
       if (url.includes("/api/v3/ops/qa-queue")) {
         return Promise.resolve(
-          new Response(JSON.stringify(SAMPLE_OPS_QA_QUEUE), { status: 200 }),
+          new Response(
+            JSON.stringify({
+              ...SAMPLE_OPS_QA_QUEUE,
+              items: [
+                {
+                  ...SAMPLE_OPS_QA_QUEUE.items[0]!,
+                  latest_revision_no: 1,
+                  revisions: [
+                    {
+                      submission_id: "rev-1",
+                      revision_no: 1,
+                      reason: "Bổ sung phụ lục thuyết minh",
+                      reingest_status: "PENDING",
+                      raw_file_sha256: "a".repeat(64),
+                      submitted_at: "2026-12-06T00:00:00Z",
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/api/v3/ops/issuers/sync-request") && init?.method === "POST") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              event_id: "ev-sync-1",
+              issuer_id: "FPT_ID",
+              ticker: "FPT",
+              event_type: "EXCHANGE_TRANSFER",
+              effective_date: "2026-12-06",
+              status: "QUEUED",
+              created_at: "2026-12-06T00:00:00Z",
+            }),
+            { status: 201 },
+          ),
+        );
+      }
+      if (url.includes("/api/v3/ops/issuers/lifecycle")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              total: 1,
+              limit: 25,
+              offset: 0,
+              items: [
+                {
+                  issuer_id: "FPT_ID",
+                  ticker: "FPT",
+                  company_name_vn: "CTCP FPT",
+                  exchange: "HOSE",
+                  listing_status: "LISTED",
+                  fiscal_year_end_month: 12,
+                  events: [],
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
         );
       }
       if (url.includes("/api/v1/quality/quarantine")) {
@@ -514,8 +701,10 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText } = renderWithProviders(<OpsQaScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<OpsQaScreen />);
     await findByTestId("s25-ticket-tkt-001");
+    expect(getByTestId("s25-revisions-tkt-001")).toBeTruthy();
+    expect(getByText(/BALANCE_MISMATCH/)).toBeTruthy();
 
     fireEvent.press(getByTestId("s25-sync-queue-btn"));
     await waitFor(() => {
@@ -529,7 +718,12 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
 
     fireEvent.press(getByTestId("s25-toggle-actions-tkt-001"));
     await findByTestId("s25-approve-tkt-001");
+    expect(getByTestId("s25-revision-sha256-tkt-001")).toBeTruthy();
     fireEvent.press(getByTestId("s25-approve-tkt-001"));
+    await findByTestId("s25-decision-dialog");
+    expect(decisionCalled).toBe(false);
+    fireEvent.press(getByTestId("s25-decision-dialog-step1-btn"));
+    fireEvent.press(getByTestId("s25-decision-dialog-confirm-btn"));
     await waitFor(() => {
       expect(decisionCalled).toBe(true);
     });
@@ -540,7 +734,11 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
 
     fireEvent.press(getByTestId("s25-tab-hitl"));
     await findByTestId("s25-hitl-panel");
+    expect(getByTestId("s25-hitl-fp-chart")).toBeTruthy();
+    expect(getByTestId("s25-hitl-reason-CONSTRUCTION_PROGRESS_BILLING")).toBeTruthy();
+    expect(getByTestId("s25-hitl-reason-OTHER")).toBeTruthy();
     fireEvent.changeText(getByTestId("s25-hitl-ticker"), "DGC");
+    fireEvent.changeText(getByTestId("s25-hitl-citation-page"), "24");
     fireEvent.changeText(getByTestId("s25-hitl-note"), "Đã kiểm tra dòng tiền");
     fireEvent.press(getByTestId("s25-hitl-submit-btn"));
     await waitFor(() => {
@@ -549,7 +747,20 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
 
     fireEvent.press(getByTestId("s25-tab-audit"));
     await findByTestId("s25-audit-list");
-    expect(getByText("OPS_QA_SYNC")).toBeTruthy();
+    expect(getByText("Đồng bộ hàng đợi QA")).toBeTruthy();
+    expect(getByText("Thành công")).toBeTruthy();
+
+    // 5th tab: Issuer Lifecycle ("Vòng đời")
+    fireEvent.press(getByTestId("s25-tab-lifecycle"));
+    await findByTestId("s25-lifecycle-panel");
+    await findByTestId("s25-lifecycle-item-FPT");
+    fireEvent.changeText(getByTestId("s25-lifecycle-ticker"), "FPT");
+    fireEvent.press(getByTestId("s25-lifecycle-event-EXCHANGE_TRANSFER"));
+    fireEvent.press(getByTestId("s25-lifecycle-submit-btn"));
+    await waitFor(() => {
+      expect(getByTestId("s25-lifecycle-ticker").props.value).toBe("");
+    });
+    unmount();
   });
 
   it("enforces Apple 3.1.1 clean copy, zero hardcoded hex colors, zero internal table leaks, and private non-persistence", () => {
@@ -571,6 +782,8 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       path.join(mobileSrc, "screens", "methodology", "methodology-parts.tsx"),
       path.join(mobileSrc, "screens", "ops", "qa-screen.tsx"),
       path.join(mobileSrc, "screens", "ops", "qa-parts.tsx"),
+      path.join(mobileSrc, "components", "charts", "methodology-charts-svg.tsx"),
+      path.join(mobileSrc, "components", "charts", "usage-and-ops-charts-svg.tsx"),
     ];
 
     for (const file of newUiFiles) {

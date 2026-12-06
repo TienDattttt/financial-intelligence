@@ -8,7 +8,7 @@ import {
   useUpdateAccountProfileMutation,
 } from "@/api/queries/account";
 import { sanitizeClientError } from "@/api/sanitizer";
-import type { UserProfileResponse } from "@/auth/session-provider";
+import { useSession, type UserProfileResponse } from "@/auth/session-provider";
 import { PDPL_PURPOSES_VI, sanitizeTextVi } from "@/compliance/legal";
 import {
   Button,
@@ -85,11 +85,31 @@ export function ProfileIdentityCard({
 }: ProfileIdentityCardProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
+  const session = useSession();
   const updateProfileMutation = useUpdateAccountProfileMutation();
 
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState(profile.display_name);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+
+  const handleSignOutDevice = useCallback(async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await session.signOut();
+      void triggerPrimaryActionHaptic();
+      showToast("Đã đăng xuất an toàn khỏi thiết bị này.", "info");
+    } catch (err) {
+      void triggerErrorHaptic();
+      showToast(
+        err instanceof ApiError ? err.message : sanitizeClientError("", 500),
+        "error",
+      );
+    } finally {
+      setSigningOut(false);
+    }
+  }, [session, showToast, signingOut]);
 
   useEffect(() => {
     if (!isEditingName) {
@@ -195,12 +215,20 @@ export function ProfileIdentityCard({
             backgroundColor: colors.surface.surfaceMuted,
             borderColor: colors.border.default,
             borderRadius: radius.md,
-            padding: spacing[3],
-            gap: spacing[2],
+            paddingHorizontal: spacing[3],
           },
         ]}
       >
-        <View style={styles.metaRow}>
+        <View
+          style={[
+            styles.metaRow,
+            {
+              paddingVertical: spacing["2_5"],
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: colors.border.default,
+            },
+          ]}
+        >
           <Text
             style={{
               color: colors.ink.muted,
@@ -225,7 +253,7 @@ export function ProfileIdentityCard({
             {formatDateVi(profile.created_at)}
           </Text>
         </View>
-        <View style={styles.metaRow}>
+        <View style={[styles.metaRow, { paddingVertical: spacing["2_5"] }]}>
           <Text
             style={{
               color: colors.ink.muted,
@@ -291,13 +319,23 @@ export function ProfileIdentityCard({
           </View>
         </View>
       ) : (
-        <View style={styles.inlineActions}>
+        <View style={[styles.inlineActions, { gap: spacing[2] }]}>
           <Button
             testID="s24-edit-name-btn"
             title="Chỉnh sửa tên hiển thị"
             variant="secondary"
             size="sm"
             onPress={() => setIsEditingName(true)}
+          />
+          <Button
+            testID="s24-signout-device-btn"
+            title="Đăng xuất thiết bị này"
+            variant="ghost"
+            size="sm"
+            loading={signingOut}
+            onPress={() => {
+              void handleSignOutDevice();
+            }}
           />
         </View>
       )}

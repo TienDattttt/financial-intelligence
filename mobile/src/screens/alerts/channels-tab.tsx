@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Platform, StyleSheet, Switch, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
@@ -18,6 +18,7 @@ import {
   type AlertSubscriptionUpdateRequest,
   type WebhookTestResponse,
 } from "@/api/queries/alerts";
+import { useWatchlistsQuery } from "@/api/queries/workspace";
 import { sanitizeClientError } from "@/api/sanitizer";
 import { useSession } from "@/auth/session-provider";
 import { sanitizeTextVi } from "@/compliance/legal";
@@ -27,6 +28,7 @@ import {
   FormField,
   NumericDirectInput,
   PdplCheckbox,
+  ScrollablePillTabs,
   SegmentedTabs,
   SkeletonShimmer,
   useToast,
@@ -44,6 +46,7 @@ import {
 import { PdplAlertConsentModal } from "./pdpl-consent-modal";
 
 type EmailFrequency = "INSTANT" | "DAILY_DIGEST";
+const ALL_WATCHLISTS_KEY = "__ALL__";
 
 const EMAIL_FREQ_OPTIONS: readonly TabOption<EmailFrequency>[] = [
   { key: "DAILY_DIGEST", label: "Tổng hợp ngày", testID: "s18-freq-daily" },
@@ -51,6 +54,7 @@ const EMAIL_FREQ_OPTIONS: readonly TabOption<EmailFrequency>[] = [
 ];
 
 interface SubscriptionDraft {
+  readonly watchlistId: string | null;
   readonly eventTypes: AlertEventType[];
   readonly pushEnabled: boolean;
   readonly inAppEnabled: boolean;
@@ -70,12 +74,13 @@ function createDraftFromSubscription(
   hasAlertConsent: boolean,
 ): SubscriptionDraft {
   return {
+    watchlistId: sub?.watchlist_id ?? null,
     eventTypes: sub?.event_types ? [...sub.event_types] : [...ALERT_EVENT_TYPES],
     pushEnabled: Boolean(sub?.push_enabled) && hasAlertConsent,
     inAppEnabled: sub?.in_app_enabled ?? true,
     emailDigestEnabled: sub?.email_digest_enabled ?? false,
     emailFrequency: sub?.email_frequency ?? "DAILY_DIGEST",
-    telegramEnabled: sub?.telegram_enabled ?? false,
+    telegramEnabled: Boolean(sub?.telegram_enabled && (sub.telegram_chat_id ?? "").trim().length > 0),
     telegramChatId: sub?.telegram_chat_id ?? "",
     webhookEnabled: sub?.webhook_enabled ?? false,
     webhookUrl: sub?.webhook_url ?? "",
@@ -88,17 +93,17 @@ function createDraftFromSubscription(
 
 function toSubscriptionRequest(
   draft: SubscriptionDraft,
-  sub: AlertSubscriptionResponse | undefined,
   overrides?: Partial<{ readonly pushEnabled: boolean }>,
 ): AlertSubscriptionUpdateRequest {
+  const cleanTelegramChatId = draft.telegramChatId.trim() || null;
   return {
-    watchlist_id: sub?.watchlist_id ?? null,
+    watchlist_id: draft.watchlistId,
     event_types: draft.eventTypes,
     in_app_enabled: draft.inAppEnabled,
     email_digest_enabled: draft.emailDigestEnabled,
     email_frequency: draft.emailFrequency,
-    telegram_enabled: draft.telegramEnabled,
-    telegram_chat_id: draft.telegramChatId.trim() || null,
+    telegram_enabled: Boolean(draft.telegramEnabled && cleanTelegramChatId),
+    telegram_chat_id: cleanTelegramChatId,
     webhook_enabled: draft.webhookEnabled,
     webhook_url: draft.webhookUrl.trim() || null,
     webhook_secret_hmac: draft.webhookSecretDraft.trim() || null,
@@ -110,8 +115,7 @@ function toSubscriptionRequest(
 
 function maskExpoToken(token: string): string {
   const cleaned = token.trim();
-  if (cleaned.length <= 22) return cleaned;
-  return `${cleaned.slice(0, 18)}…${cleaned.slice(-6)}`;
+  return cleaned.length <= 22 ? cleaned : `${cleaned.slice(0, 18)}…${cleaned.slice(-6)}`;
 }
 
 export interface AlertsChannelsTabProps {
@@ -130,6 +134,7 @@ export function AlertsChannelsTab({
   const authMeQuery = useAuthMeQuery({ enabled });
   const subscriptionQuery = useAlertSubscriptionQuery({ enabled });
   const devicesQuery = usePushDevicesQuery({ enabled });
+  const watchlistsQuery = useWatchlistsQuery({ enabled });
 
   const updateSubscriptionMutation = useUpdateAlertSubscriptionMutation();
   const updateConsentMutation = useUpdateAlertConsentMutation();
@@ -139,6 +144,10 @@ export function AlertsChannelsTab({
   const activeProfile = authMeQuery.data ?? session.user;
   const hasAlertConsent = hasActiveAlertConsent(activeProfile, subscriptionQuery.data);
   const devices = devicesQuery.data?.devices ?? [];
+  const watchlists = useMemo(
+    () => watchlistsQuery.data?.watchlists ?? [],
+    [watchlistsQuery.data?.watchlists],
+  );
 
   const [draft, setDraft] = useState<SubscriptionDraft>(() =>
     createDraftFromSubscription(subscriptionQuery.data, hasAlertConsent),
@@ -153,6 +162,19 @@ export function AlertsChannelsTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [webhookResult, setWebhookResult] = useState<WebhookTestResponse | null>(null);
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+
+  const scopeOptions = useMemo<readonly TabOption<string>[]>(
+    () => [
+      { key: ALL_WATCHLISTS_KEY, label: "Tất cả danh mục", testID: "s18-scope-all" },
+      ...watchlists.map((wl) => ({
+        key: wl.watchlist_id,
+        label: sanitizeTextVi(wl.name, "Danh mục"),
+        badge: wl.items.length,
+        testID: `s18-scope-${wl.watchlist_id}`,
+      })),
+    ],
+    [watchlists],
+  );
 
   const updateDraft = useCallback(
     (updater: (prev: SubscriptionDraft) => SubscriptionDraft) => {
@@ -202,22 +224,16 @@ export function AlertsChannelsTab({
           setPdplModalVisible(false);
           modalStillOpen = false;
         }
-
         const regResult = await registerMobilePushDevice({ hasAlertConsent: true });
         if (!regResult.ok) {
           setPushStatusNotice(regResult.messageVi);
           showToast(regResult.messageVi, "info");
           return;
         }
-
         await updateSubscriptionMutation.mutateAsync(
-          toSubscriptionRequest(draft, subscriptionQuery.data, { pushEnabled: true }),
+          toSubscriptionRequest(draft, { pushEnabled: true }),
         );
-        setDraft((prev) => ({
-          ...prev,
-          pushEnabled: true,
-          webhookSecretDraft: "",
-        }));
+        setDraft((prev) => ({ ...prev, pushEnabled: true, webhookSecretDraft: "" }));
         setIsDirty(false);
         void devicesQuery.refetch();
         void triggerPrimaryActionHaptic();
@@ -238,20 +254,12 @@ export function AlertsChannelsTab({
         setPushBusy(false);
       }
     },
-    [
-      devicesQuery,
-      draft,
-      showToast,
-      subscriptionQuery.data,
-      updateConsentMutation,
-      updateSubscriptionMutation,
-    ],
+    [devicesQuery, draft, showToast, updateConsentMutation, updateSubscriptionMutation],
   );
 
   const handleTogglePushSwitch = useCallback(
     async (nextEnabled: boolean) => {
       if (pushBusy || updateSubscriptionMutation.isPending) return;
-
       if (nextEnabled) {
         if (!hasAlertConsent) {
           setPdplModalError(null);
@@ -261,12 +269,11 @@ export function AlertsChannelsTab({
         await executeEnablePushFlow(true);
         return;
       }
-
       setPushBusy(true);
       setPushStatusNotice(null);
       try {
         await updateSubscriptionMutation.mutateAsync(
-          toSubscriptionRequest(draft, subscriptionQuery.data, { pushEnabled: false }),
+          toSubscriptionRequest(draft, { pushEnabled: false }),
         );
         setDraft((prev) => ({ ...prev, pushEnabled: false }));
         void triggerFilterToggleHaptic();
@@ -282,50 +289,38 @@ export function AlertsChannelsTab({
         setPushBusy(false);
       }
     },
-    [
-      draft,
-      executeEnablePushFlow,
-      hasAlertConsent,
-      pushBusy,
-      showToast,
-      subscriptionQuery.data,
-      updateSubscriptionMutation,
-    ],
+    [draft, executeEnablePushFlow, hasAlertConsent, pushBusy, showToast, updateSubscriptionMutation],
   );
 
   const handleToggleEventType = useCallback(
     (eventType: AlertEventType) => {
       void triggerFilterToggleHaptic();
-      updateDraft((prev) => {
-        const exists = prev.eventTypes.includes(eventType);
-        const nextTypes = exists
+      updateDraft((prev) => ({
+        ...prev,
+        eventTypes: prev.eventTypes.includes(eventType)
           ? prev.eventTypes.filter((t) => t !== eventType)
-          : [...prev.eventTypes, eventType];
-        return { ...prev, eventTypes: nextTypes };
-      });
+          : [...prev.eventTypes, eventType],
+      }));
     },
     [updateDraft],
   );
 
   const handleSaveSettings = useCallback(async () => {
     if (updateSubscriptionMutation.isPending) return;
-    if (draft.webhookEnabled && !draft.webhookUrl.trim()) {
-      void triggerErrorHaptic();
-      setFormError("Vui lòng nhập URL HTTPS hợp lệ khi bật Webhook.");
-      return;
-    }
     if (draft.telegramEnabled && !draft.telegramChatId.trim()) {
       void triggerErrorHaptic();
       setFormError("Vui lòng nhập Telegram Chat ID khi bật kênh Telegram.");
       return;
     }
-
+    if (draft.webhookEnabled && !draft.webhookUrl.trim()) {
+      void triggerErrorHaptic();
+      setFormError("Vui lòng nhập URL HTTPS hợp lệ khi bật Webhook.");
+      return;
+    }
     setFormError(null);
     try {
       const updated = await updateSubscriptionMutation.mutateAsync(
-        toSubscriptionRequest(draft, subscriptionQuery.data, {
-          pushEnabled: draft.pushEnabled && hasAlertConsent,
-        }),
+        toSubscriptionRequest(draft, { pushEnabled: draft.pushEnabled && hasAlertConsent }),
       );
       setDraft(createDraftFromSubscription(updated, hasAlertConsent));
       setIsDirty(false);
@@ -339,13 +334,7 @@ export function AlertsChannelsTab({
           : sanitizeClientError(err instanceof Error ? err.message : "", 0);
       setFormError(msg);
     }
-  }, [
-    draft,
-    hasAlertConsent,
-    showToast,
-    subscriptionQuery.data,
-    updateSubscriptionMutation,
-  ]);
+  }, [draft, hasAlertConsent, showToast, updateSubscriptionMutation]);
 
   const handleTestWebhook = useCallback(async () => {
     if (testWebhookMutation.isPending) return;
@@ -411,34 +400,34 @@ export function AlertsChannelsTab({
     );
   }
 
+  const cardTheme = {
+    backgroundColor: colors.surface.surface,
+    borderColor: colors.border.default,
+    borderRadius: radius.lg,
+    padding: spacing[4],
+  };
+  const sectionTitleStyle = {
+    color: colors.ink.primary,
+    fontFamily: typography.fontFamily.sansPrimary,
+    fontSize: typography.scale.sectionTitle.fontSize,
+    lineHeight: typography.scale.sectionTitle.lineHeight,
+    fontWeight: "700" as const,
+  };
+  const bodyBoldStyle = {
+    color: colors.ink.primary,
+    fontFamily: typography.fontFamily.sansPrimary,
+    fontSize: typography.scale.body.fontSize,
+    fontWeight: "600" as const,
+  };
+  const switchTrack = { false: colors.border.strong, true: colors.brand.accentInk };
+
   return (
     <View testID="s18-channels-panel" style={{ gap: spacing[3] }}>
       {/* Push Notification Opt-In Card */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing[4],
-            gap: spacing["2_5"],
-          },
-        ]}
-      >
+      <View style={[styles.card, cardTheme, { gap: spacing["2_5"] }]}>
         <View style={styles.switchHeaderRow}>
           <View style={styles.flexOne}>
-            <Text
-              style={{
-                color: colors.ink.primary,
-                fontFamily: typography.fontFamily.sansPrimary,
-                fontSize: typography.scale.sectionTitle.fontSize,
-                lineHeight: typography.scale.sectionTitle.lineHeight,
-                fontWeight: "700",
-              }}
-            >
-              Thông báo đẩy (Mobile Push)
-            </Text>
+            <Text style={sectionTitleStyle}>Thông báo đẩy (Mobile Push)</Text>
             <Text
               style={{
                 color: colors.ink.muted,
@@ -449,19 +438,15 @@ export function AlertsChannelsTab({
             >
               {hasAlertConsent
                 ? "Đã cấp đồng thuận PDPL (Luật 91/2025/QH15)."
-                : "Chưa cấp đồng thuận PDPL — chỉ hỏi quyền OS khi bạn bật."}
+                : "Chưa cấp đồng thuận PDPL — chỉ hỏi quyền thông báo của thiết bị khi bạn bật."}
             </Text>
           </View>
-
           <Switch
             testID="s18-push-switch"
             value={draft.pushEnabled}
             disabled={pushBusy || updateSubscriptionMutation.isPending}
             accessibilityLabel="Bật hoặc tắt thông báo đẩy trên thiết bị"
-            trackColor={{
-              false: colors.border.strong,
-              true: colors.brand.accentInk,
-            }}
+            trackColor={switchTrack}
             thumbColor={colors.surface.surface}
             onValueChange={(nextValue) => {
               void handleTogglePushSwitch(nextValue);
@@ -497,40 +482,42 @@ export function AlertsChannelsTab({
         ) : null}
       </View>
 
-      {/* 5 Live Alert Event Types + Merton DTD Threshold */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing[4],
-            gap: spacing[3],
-          },
-        ]}
-      >
+      {/* Watchlist Scope Selector */}
+      <View style={[styles.card, cardTheme, { gap: spacing[2] }]}>
+        <Text style={sectionTitleStyle}>Phạm vi danh mục theo dõi</Text>
         <Text
           style={{
-            color: colors.ink.primary,
+            color: colors.ink.muted,
             fontFamily: typography.fontFamily.sansPrimary,
-            fontSize: typography.scale.sectionTitle.fontSize,
-            lineHeight: typography.scale.sectionTitle.lineHeight,
-            fontWeight: "700",
+            fontSize: typography.scale.caption.fontSize,
           }}
         >
-          Quy tắc sự kiện kích hoạt
+          Chọn theo dõi toàn bộ danh mục hoặc giới hạn cảnh báo cho một danh sách cụ thể.
         </Text>
+        <ScrollablePillTabs
+          testID="s18-watchlist-scope-tabs"
+          options={scopeOptions}
+          value={draft.watchlistId ?? ALL_WATCHLISTS_KEY}
+          onChange={(nextKey) =>
+            updateDraft((prev) => ({
+              ...prev,
+              watchlistId: nextKey === ALL_WATCHLISTS_KEY ? null : nextKey,
+            }))
+          }
+        />
+      </View>
 
+      {/* 5 Live Alert Event Types + Merton DTD Threshold */}
+      <View style={[styles.card, cardTheme, { gap: spacing[3] }]}>
+        <Text style={sectionTitleStyle}>Quy tắc sự kiện kích hoạt</Text>
         <View style={{ gap: spacing[2] }}>
           {ALERT_EVENT_TYPES.map((eventType) => {
             const meta = ALERT_EVENT_TYPE_META[eventType];
-            const checked = draft.eventTypes.includes(eventType);
             return (
               <PdplCheckbox
                 key={eventType}
                 testID={`s18-event-toggle-${eventType}`}
-                checked={checked}
+                checked={draft.eventTypes.includes(eventType)}
                 title={meta.labelVi}
                 description={meta.descriptionVi}
                 onToggle={() => handleToggleEventType(eventType)}
@@ -538,7 +525,6 @@ export function AlertsChannelsTab({
             );
           })}
         </View>
-
         <NumericDirectInput
           testID="s18-merton-dtd-input"
           label="Ngưỡng Merton DTD cảnh báo"
@@ -555,73 +541,35 @@ export function AlertsChannelsTab({
         />
       </View>
 
-      {/* Channels & Webhook Test */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing[4],
-            gap: spacing[3],
-          },
-        ]}
-      >
-        <Text
-          style={{
-            color: colors.ink.primary,
-            fontFamily: typography.fontFamily.sansPrimary,
-            fontSize: typography.scale.sectionTitle.fontSize,
-            lineHeight: typography.scale.sectionTitle.lineHeight,
-            fontWeight: "700",
-          }}
-        >
-          Kênh phân phối & Webhook
-        </Text>
+      {/* Channels: In-App, Email (collapsible freq), Telegram (collapsible chat ID), Webhook (collapsible fields) */}
+      <View style={[styles.card, cardTheme, { gap: spacing[3] }]}>
+        <Text style={sectionTitleStyle}>Kênh phân phối &amp; Webhook</Text>
 
         <View style={styles.switchHeaderRow}>
-          <Text
-            style={{
-              color: colors.ink.primary,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.body.fontSize,
-              fontWeight: "600",
-            }}
-          >
-            Hộp thư trong ứng dụng
-          </Text>
+          <Text style={bodyBoldStyle}>Hộp thư trong ứng dụng</Text>
           <Switch
             testID="s18-inapp-switch"
             value={draft.inAppEnabled}
-            trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
+            accessibilityLabel="Bật hoặc tắt hộp thư cảnh báo trong ứng dụng"
+            trackColor={switchTrack}
             thumbColor={colors.surface.surface}
             onValueChange={(next) => updateDraft((prev) => ({ ...prev, inAppEnabled: next }))}
           />
         </View>
 
         <View style={styles.switchHeaderRow}>
-          <Text
-            style={{
-              color: colors.ink.primary,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.body.fontSize,
-              fontWeight: "600",
-            }}
-          >
-            Tóm tắt qua Email
-          </Text>
+          <Text style={bodyBoldStyle}>Tóm tắt qua Email</Text>
           <Switch
             testID="s18-email-switch"
             value={draft.emailDigestEnabled}
-            trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
+            accessibilityLabel="Bật hoặc tắt cảnh báo qua Email"
+            trackColor={switchTrack}
             thumbColor={colors.surface.surface}
             onValueChange={(next) =>
               updateDraft((prev) => ({ ...prev, emailDigestEnabled: next }))
             }
           />
         </View>
-
         {draft.emailDigestEnabled ? (
           <SegmentedTabs
             testID="s18-email-freq-tabs"
@@ -634,54 +582,140 @@ export function AlertsChannelsTab({
         ) : null}
 
         <View style={styles.switchHeaderRow}>
-          <Text
-            style={{
-              color: colors.ink.primary,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.body.fontSize,
-              fontWeight: "600",
+          <Text style={bodyBoldStyle}>Telegram Bot</Text>
+          <Switch
+            testID="s18-telegram-switch"
+            value={draft.telegramEnabled}
+            accessibilityLabel="Bật hoặc tắt cảnh báo qua Telegram Bot"
+            trackColor={switchTrack}
+            thumbColor={colors.surface.surface}
+            onValueChange={(next) => {
+              updateDraft((prev) => ({ ...prev, telegramEnabled: next }));
+              if (formError) setFormError(null);
             }}
-          >
-            Webhook HTTPS (HMAC-SHA256)
-          </Text>
+          />
+        </View>
+        {draft.telegramEnabled ? (
+          <FormField
+            testID="s18-telegram-chat-id-input"
+            label="Telegram Chat ID"
+            value={draft.telegramChatId}
+            onChangeText={(next) => {
+              updateDraft((prev) => ({ ...prev, telegramChatId: next }));
+              if (formError) setFormError(null);
+            }}
+            placeholder="VD: -1001928374650 hoặc 612345678"
+            autoCapitalize="none"
+            autoCorrect={false}
+            monospace
+          />
+        ) : null}
+
+        <View style={styles.switchHeaderRow}>
+          <Text style={bodyBoldStyle}>Webhook HTTPS (HMAC-SHA256)</Text>
           <Switch
             testID="s18-webhook-switch"
             value={draft.webhookEnabled}
-            trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
+            accessibilityLabel="Bật hoặc tắt Webhook HTTPS"
+            trackColor={switchTrack}
             thumbColor={colors.surface.surface}
-            onValueChange={(next) => updateDraft((prev) => ({ ...prev, webhookEnabled: next }))}
+            onValueChange={(next) => {
+              updateDraft((prev) => ({ ...prev, webhookEnabled: next }));
+              if (formError) setFormError(null);
+            }}
           />
         </View>
 
-        <FormField
-          testID="s18-webhook-url-input"
-          label="Webhook URL"
-          value={draft.webhookUrl}
-          onChangeText={(next) => {
-            updateDraft((prev) => ({ ...prev, webhookUrl: next }));
-            if (formError) setFormError(null);
-          }}
-          placeholder="https://example.com/finintel-webhook"
-          autoCapitalize="none"
-          autoCorrect={false}
-          keyboardType="url"
-          monospace
-        />
-
-        <FormField
-          testID="s18-webhook-secret-input"
-          label="Khóa bí mật HMAC (tùy chọn)"
-          value={draft.webhookSecretDraft}
-          onChangeText={(next) =>
-            updateDraft((prev) => ({ ...prev, webhookSecretDraft: next }))
-          }
-          placeholder={
-            subscriptionQuery.data?.webhook_secret_configured
-              ? "Đã cấu hình (nhập mới để thay thế)"
-              : "Nhập khóa bí mật ký chữ ký X-FinIntel-Signature"
-          }
-          variant="password"
-        />
+        {draft.webhookEnabled ? (
+          <View style={{ gap: spacing["2_5"] }}>
+            <FormField
+              testID="s18-webhook-url-input"
+              label="Webhook URL"
+              value={draft.webhookUrl}
+              onChangeText={(next) => {
+                updateDraft((prev) => ({ ...prev, webhookUrl: next }));
+                if (formError) setFormError(null);
+              }}
+              placeholder="https://webhook.doanhnghiep.vn/finintel"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              monospace
+            />
+            <FormField
+              testID="s18-webhook-secret-input"
+              label="Khóa bí mật HMAC (tùy chọn)"
+              value={draft.webhookSecretDraft}
+              onChangeText={(next) =>
+                updateDraft((prev) => ({ ...prev, webhookSecretDraft: next }))
+              }
+              placeholder={
+                subscriptionQuery.data?.webhook_secret_configured
+                  ? "Đã cấu hình (nhập mới để thay thế)"
+                  : "Nhập khóa bí mật ký chữ ký X-FinIntel-Signature"
+              }
+              variant="password"
+            />
+            <Button
+              testID="s18-test-webhook-btn"
+              title="Kiểm tra Webhook"
+              variant="secondary"
+              size="sm"
+              loading={testWebhookMutation.isPending}
+              onPress={() => {
+                void handleTestWebhook();
+              }}
+            />
+            {webhookResult ? (
+              <View
+                testID="s18-webhook-result"
+                style={[
+                  styles.resultBox,
+                  {
+                    backgroundColor: webhookResult.delivered
+                      ? colors.risk.lowSoft
+                      : colors.risk.highSoft,
+                    borderColor: colors.border.default,
+                    borderRadius: radius.md,
+                    padding: spacing["2_5"],
+                    gap: 4,
+                  },
+                ]}
+              >
+                <Text
+                  selectable
+                  style={{
+                    color: webhookResult.delivered ? colors.risk.low : colors.risk.high,
+                    fontFamily: typography.fontFamily.sansPrimary,
+                    fontSize: typography.scale.label.fontSize,
+                    fontWeight: "700",
+                  }}
+                >
+                  {sanitizeTextVi(webhookResult.detail)}
+                </Text>
+                {webhookResult.http_status !== null &&
+                webhookResult.http_status !== undefined ? (
+                  <Text
+                    style={[
+                      TABULAR_NUMS_STYLE,
+                      {
+                        color: colors.ink.muted,
+                        fontFamily: typography.fontFamily.monoPrimary,
+                        fontSize: typography.scale.caption.fontSize,
+                      },
+                    ]}
+                  >
+                    {`HTTP ${webhookResult.http_status}${
+                      webhookResult.signature_header_prefix
+                        ? ` · ${webhookResult.signature_header_prefix}`
+                        : ""
+                    }`}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         {formError ? (
           <Text
@@ -698,106 +732,22 @@ export function AlertsChannelsTab({
           </Text>
         ) : null}
 
-        <View style={[styles.actionsRow, { gap: spacing[2] }]}>
-          <Button
-            testID="s18-test-webhook-btn"
-            title="Kiểm tra Webhook"
-            variant="secondary"
-            size="sm"
-            loading={testWebhookMutation.isPending}
-            onPress={() => {
-              void handleTestWebhook();
-            }}
-            style={styles.flexOne}
-          />
-          <Button
-            testID="s18-save-rules-btn"
-            title="Lưu cấu hình"
-            variant="primary"
-            size="sm"
-            loading={updateSubscriptionMutation.isPending}
-            onPress={() => {
-              void handleSaveSettings();
-            }}
-            style={styles.flexOne}
-          />
-        </View>
-
-        {webhookResult ? (
-          <View
-            testID="s18-webhook-result"
-            style={[
-              styles.resultBox,
-              {
-                backgroundColor: webhookResult.delivered
-                  ? colors.risk.lowSoft
-                  : colors.risk.highSoft,
-                borderColor: colors.border.default,
-                borderRadius: radius.md,
-                padding: spacing["2_5"],
-                gap: 4,
-              },
-            ]}
-          >
-            <Text
-              selectable
-              style={{
-                color: webhookResult.delivered ? colors.risk.low : colors.risk.high,
-                fontFamily: typography.fontFamily.sansPrimary,
-                fontSize: typography.scale.label.fontSize,
-                fontWeight: "700",
-              }}
-            >
-              {sanitizeTextVi(webhookResult.detail)}
-            </Text>
-            {webhookResult.http_status !== null &&
-            webhookResult.http_status !== undefined ? (
-              <Text
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.muted,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.caption.fontSize,
-                  },
-                ]}
-              >
-                {`HTTP ${webhookResult.http_status}${
-                  webhookResult.signature_header_prefix
-                    ? ` · ${webhookResult.signature_header_prefix}`
-                    : ""
-                }`}
-              </Text>
-            ) : null}
-          </View>
-        ) : null}
+        <Button
+          testID="s18-save-rules-btn"
+          title="Lưu cấu hình"
+          variant="primary"
+          size="sm"
+          loading={updateSubscriptionMutation.isPending}
+          onPress={() => {
+            void handleSaveSettings();
+          }}
+        />
       </View>
 
       {/* Registered Push Devices List */}
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing[4],
-            gap: spacing[2],
-          },
-        ]}
-      >
+      <View style={[styles.card, cardTheme, { gap: spacing[2] }]}>
         <View style={styles.switchHeaderRow}>
-          <Text
-            style={{
-              color: colors.ink.primary,
-              fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.sectionTitle.fontSize,
-              lineHeight: typography.scale.sectionTitle.lineHeight,
-              fontWeight: "700",
-            }}
-          >
-            Thiết bị nhận Push đã đăng ký
-          </Text>
+          <Text style={sectionTitleStyle}>Thiết bị nhận Push đã đăng ký</Text>
           <Text
             style={[
               TABULAR_NUMS_STYLE,
@@ -943,10 +893,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 12,
-  },
-  actionsRow: {
-    flexDirection: "row",
-    alignItems: "center",
   },
   resultBox: {
     borderWidth: 1,

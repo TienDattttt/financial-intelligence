@@ -78,11 +78,13 @@ export function NotesAndScreensSection({
   const deleteSavedScreenMutation = useDeleteSavedScreenMutation();
 
   const [newTitle, setNewTitle] = useState("");
+  const [newPeriodDate, setNewPeriodDate] = useState("");
   const [newContent, setNewContent] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editTitleDraft, setEditTitleDraft] = useState("");
+  const [editPeriodDraft, setEditPeriodDraft] = useState("");
   const [editContentDraft, setEditContentDraft] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -98,6 +100,12 @@ export function NotesAndScreensSection({
       setCreateError("Vui lòng nhập nội dung ghi chú phân tích.");
       return;
     }
+    const trimmedPeriod = newPeriodDate.trim();
+    if (trimmedPeriod && !/^\d{4}-\d{2}-\d{2}$/.test(trimmedPeriod)) {
+      void triggerErrorHaptic();
+      setCreateError("Mốc kỳ BCTC cần theo định dạng YYYY-MM-DD (VD: 2026-03-31).");
+      return;
+    }
 
     setCreateError(null);
     try {
@@ -106,10 +114,11 @@ export function NotesAndScreensSection({
         payload: {
           title: newTitle.trim(),
           content: trimmedContent,
-          period_end_date: null,
+          period_end_date: trimmedPeriod || null,
         },
       });
       setNewTitle("");
+      setNewPeriodDate("");
       setNewContent("");
       void triggerPrimaryActionHaptic();
       showToast(`Đã lưu ghi chú cho ${activeTicker}.`, "success");
@@ -121,11 +130,12 @@ export function NotesAndScreensSection({
           : sanitizeClientError(err instanceof Error ? err.message : "", 0);
       setCreateError(msg);
     }
-  }, [activeTicker, createNoteMutation, newContent, newTitle, showToast]);
+  }, [activeTicker, createNoteMutation, newContent, newPeriodDate, newTitle, showToast]);
 
   const handleStartEditNote = useCallback((note: AnalystNoteItem) => {
     setEditingNoteId(note.note_id);
     setEditTitleDraft(note.title);
+    setEditPeriodDraft(note.period_end_date ?? "");
     setEditContentDraft(note.content);
     setEditError(null);
   }, []);
@@ -139,6 +149,12 @@ export function NotesAndScreensSection({
         setEditError("Nội dung ghi chú không được để trống.");
         return;
       }
+      const trimmedPeriod = editPeriodDraft.trim();
+      if (trimmedPeriod && !/^\d{4}-\d{2}-\d{2}$/.test(trimmedPeriod)) {
+        void triggerErrorHaptic();
+        setEditError("Mốc kỳ BCTC cần theo định dạng YYYY-MM-DD.");
+        return;
+      }
       setEditError(null);
       try {
         await updateNoteMutation.mutateAsync({
@@ -147,7 +163,8 @@ export function NotesAndScreensSection({
           payload: {
             title: editTitleDraft.trim(),
             content: trimmedContent,
-            clear_period_end_date: false,
+            period_end_date: trimmedPeriod || null,
+            clear_period_end_date: !trimmedPeriod && Boolean(note.period_end_date),
           },
         });
         setEditingNoteId(null);
@@ -162,7 +179,7 @@ export function NotesAndScreensSection({
         setEditError(msg);
       }
     },
-    [editContentDraft, editTitleDraft, showToast, updateNoteMutation],
+    [editContentDraft, editPeriodDraft, editTitleDraft, showToast, updateNoteMutation],
   );
 
   const handleConfirmDeleteNote = useCallback(async () => {
@@ -286,6 +303,19 @@ export function NotesAndScreensSection({
                 onChangeText={setNewTitle}
                 placeholder="VD: Đánh giá dòng tiền Q1/2026"
                 maxLength={120}
+              />
+
+              <FormField
+                testID="s16-note-period-input"
+                label="Mốc kỳ BCTC (tùy chọn)"
+                value={newPeriodDate}
+                onChangeText={(next) => {
+                  setNewPeriodDate(next);
+                  if (createError) setCreateError(null);
+                }}
+                placeholder="YYYY-MM-DD (VD: 2026-03-31)"
+                monospace
+                maxLength={10}
               />
 
               <View style={{ gap: spacing["1_5"] }}>
@@ -413,6 +443,30 @@ export function NotesAndScreensSection({
                             ]}
                           />
                           <TextInput
+                            testID={`s16-note-edit-period-${note.note_id}`}
+                            value={editPeriodDraft}
+                            onChangeText={(next) => {
+                              setEditPeriodDraft(next);
+                              if (editError) setEditError(null);
+                            }}
+                            placeholder="Mốc kỳ BCTC (YYYY-MM-DD, tùy chọn)"
+                            placeholderTextColor={colors.ink.subtle}
+                            maxLength={10}
+                            style={[
+                              styles.singleLineEditInput,
+                              TABULAR_NUMS_STYLE,
+                              {
+                                backgroundColor: colors.surface.surface,
+                                borderColor: colors.border.strong,
+                                borderRadius: radius.md,
+                                color: colors.ink.primary,
+                                fontFamily: typography.fontFamily.monoPrimary,
+                                fontSize: typography.scale.caption.fontSize,
+                                paddingHorizontal: spacing["2_5"],
+                              },
+                            ]}
+                          />
+                          <TextInput
                             testID={`s16-note-edit-content-${note.note_id}`}
                             value={editContentDraft}
                             onChangeText={(next) => {
@@ -497,6 +551,22 @@ export function NotesAndScreensSection({
                               {formatDateVi(note.updated_at)}
                             </Text>
                           </View>
+                          {note.period_end_date ? (
+                            <Text
+                              testID={`s16-note-period-badge-${note.note_id}`}
+                              style={[
+                                TABULAR_NUMS_STYLE,
+                                {
+                                  color: colors.brand.accentInk,
+                                  fontFamily: typography.fontFamily.monoPrimary,
+                                  fontSize: typography.scale.caption.fontSize,
+                                  fontWeight: "600",
+                                },
+                              ]}
+                            >
+                              {`Mốc kỳ BCTC: ${formatDateVi(note.period_end_date)}`}
+                            </Text>
+                          ) : null}
                           <Text
                             selectable
                             style={{

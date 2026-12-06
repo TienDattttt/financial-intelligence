@@ -1,5 +1,7 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useContext, useState } from "react";
 import {
+  KeyboardAvoidingView,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -9,6 +11,7 @@ import {
 } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
 import {
@@ -46,10 +49,13 @@ import {
   PdplExportAndDeletionCard,
 } from "./security-and-pdpl-section";
 
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+
 export function ProfileScreen(): React.ReactElement {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { width } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, radius, spacing, typography } = useTheme();
   const session = useSession();
 
@@ -89,28 +95,38 @@ export function ProfileScreen(): React.ReactElement {
     <View style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
       <ContinuityTopBar variant="push" title="Tài khoản & Dữ liệu PDPL" />
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.flexOne}
-        contentInsetAdjustmentBehavior="automatic"
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
-          isAuthenticated ? (
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => {
-                void handleRefresh();
-              }}
-              tintColor={colors.brand.accentInk}
-            />
-          ) : undefined
+        behavior={
+          Platform.OS === "ios"
+            ? "padding"
+            : Platform.OS === "android"
+              ? "height"
+              : undefined
         }
-        contentContainerStyle={{
-          paddingHorizontal: gutter,
-          paddingTop: spacing[3],
-          paddingBottom: spacing[8],
-          gap: spacing[3],
-        }}
       >
+        <ScrollView
+          style={styles.flexOne}
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            isAuthenticated ? (
+              <RefreshControl
+                refreshing={refreshing}
+                onRefresh={() => {
+                  void handleRefresh();
+                }}
+                tintColor={colors.brand.accentInk}
+              />
+            ) : undefined
+          }
+          contentContainerStyle={{
+            paddingHorizontal: gutter,
+            paddingTop: spacing[3],
+            paddingBottom: spacing[8] + insets.bottom,
+            gap: spacing[3],
+          }}
+        >
         {session.status === "loading" ? (
           <View style={{ gap: spacing[3] }}>
             <SkeletonShimmer height={148} />
@@ -251,7 +267,8 @@ export function ProfileScreen(): React.ReactElement {
             <LegalFooter showLaws />
           </View>
         )}
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
