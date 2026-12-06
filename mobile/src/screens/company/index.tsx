@@ -91,6 +91,7 @@ export function parseCompanyDossierTab(raw: string | null | undefined): CompanyD
   if (!raw) return "overview";
   const cleaned = raw.trim().toLowerCase();
   if (cleaned === "lineage") return "filings";
+  if (cleaned === "risk") return "model";
   if (
     cleaned === "overview" ||
     cleaned === "statements" ||

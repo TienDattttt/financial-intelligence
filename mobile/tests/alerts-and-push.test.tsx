@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { Platform } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Notifications from "expo-notifications";
@@ -35,16 +35,25 @@ import {
   isSafeInternalPushRoute,
   resolveNotificationTargetHref,
 } from "@/notifications/push-route";
+import { registerMobilePushDevice } from "@/notifications/push-manager";
 import {
   attachNotificationResponseListener as attachWebNotificationListener,
   registerMobilePushDevice as registerWebPushDevice,
 } from "@/notifications/push-manager.web";
 import { AlertsScreen } from "@/screens/alerts";
+import { parseCompanyDossierTab } from "@/screens/company";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { ThemeProvider } from "@/theme/theme-context";
 import type { components } from "@/types/api.generated";
 import RootLayout from "../app/_layout";
 import AlertsRoute from "../app/alerts/index";
+import {
+  createProfile,
+  makeJsonResponse,
+  makeMockSession,
+  makeNotificationsPayload,
+  makeSubscriptionPayload,
+} from "./fixtures/alerts-fixtures";
 
 type Schemas = components["schemas"];
 
@@ -73,44 +82,17 @@ jest.mock("expo-router", () => {
   };
 });
 
-jest.mock("expo-font", () => ({
-  useFonts: jest.fn(() => [true, null]),
-  isLoaded: jest.fn(() => true),
-}));
-
+jest.mock("expo-font", () => ({ useFonts: jest.fn(() => [true, null]), isLoaded: jest.fn(() => true) }));
 jest.mock("@expo-google-fonts/ibm-plex-sans", () => ({
-  IBMPlexSans_400Regular: 1,
-  IBMPlexSans_500Medium: 2,
-  IBMPlexSans_600SemiBold: 3,
-  IBMPlexSans_700Bold: 4,
+  IBMPlexSans_400Regular: 1, IBMPlexSans_500Medium: 2, IBMPlexSans_600SemiBold: 3, IBMPlexSans_700Bold: 4,
 }));
-
 jest.mock("@expo-google-fonts/ibm-plex-mono", () => ({
-  IBMPlexMono_400Regular: 5,
-  IBMPlexMono_500Medium: 6,
-  IBMPlexMono_600SemiBold: 7,
-  IBMPlexMono_700Bold: 8,
+  IBMPlexMono_400Regular: 5, IBMPlexMono_500Medium: 6, IBMPlexMono_600SemiBold: 7, IBMPlexMono_700Bold: 8,
 }));
-
-jest.mock("expo-splash-screen", () => ({
-  preventAutoHideAsync: jest.fn(async () => true),
-  hideAsync: jest.fn(async () => true),
-}));
-
+jest.mock("expo-splash-screen", () => ({ preventAutoHideAsync: jest.fn(async () => true), hideAsync: jest.fn(async () => true) }));
 jest.mock("expo-constants", () => ({
   __esModule: true,
-  default: {
-    expoConfig: {
-      extra: {
-        eas: {
-          projectId: "11111111-2222-3333-4444-555555555555",
-        },
-      },
-    },
-    easConfig: {
-      projectId: "11111111-2222-3333-4444-555555555555",
-    },
-  },
+  default: { expoConfig: { extra: { eas: { projectId: "11111111-2222-3333-4444-555555555555" } } } },
 }));
 
 type NotificationResponseListener = (response: unknown) => void;
@@ -236,114 +218,6 @@ jest.mock("expo-sqlite", () => ({
   })),
 }));
 
-function makeJsonResponse(status: number, body: unknown): Response {
-  const text = JSON.stringify(body);
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    headers: {
-      get: (name: string) =>
-        name.toLowerCase() === "content-type" ? "application/json" : null,
-    },
-    json: async () => body,
-    text: async () => text,
-  } as unknown as Response;
-}
-
-function createProfile(alertConsent: boolean): Schemas["UserProfileResponse"] {
-  return {
-    user_id: "00000000-0000-4000-8000-000000000001",
-    email: "analyst@finintel.vn",
-    display_name: "Chuyên viên Phân tích",
-    role: "USER",
-    consents: [
-      {
-        purpose: "ACCOUNT_CORE",
-        policy_version: "2026.01",
-        granted: true,
-        active: true,
-        recorded_at: "2026-10-01T00:00:00Z",
-        withdrawn_at: null,
-      },
-      {
-        purpose: "ALERT_NOTIFICATIONS",
-        policy_version: "2026.01",
-        granted: alertConsent,
-        active: alertConsent,
-        recorded_at: "2026-10-01T00:00:00Z",
-        withdrawn_at: alertConsent ? null : "2026-10-02T00:00:00Z",
-      },
-    ],
-    active_sessions_count: 1,
-    created_at: "2026-10-01T00:00:00Z",
-  };
-}
-
-function makeNotificationsPayload(): Schemas["NotificationsListResponse"] {
-  return {
-    items: [
-      {
-        notification_id: "11111111-1111-4111-8111-111111111111",
-        ticker: "HPG",
-        event_type: "MERTON_DTD_BREACH",
-        severity: "CRITICAL",
-        title_vi: "HPG: Khoảng cách vỡ nợ Merton DTD giảm dưới ngưỡng 1,50σ",
-        company_url: "/companies/HPG?tab=model",
-        evidence: { dtd: 1.32, threshold: 1.5 },
-        is_read: false,
-        read_at: null,
-        created_at: "2026-10-28T08:30:00Z",
-      },
-      {
-        notification_id: "22222222-2222-4222-8222-222222222222",
-        ticker: "VNM",
-        event_type: "NEW_FILING_PUBLISHED",
-        severity: "INFO",
-        title_vi: "VNM: Đã công bố BCTC Quý 3/2026 (Đã soát xét)",
-        company_url: "/companies/VNM?tab=filings",
-        evidence: { period_end_date: "2026-09-30" },
-        is_read: false,
-        read_at: null,
-        created_at: "2026-10-27T09:15:00Z",
-      },
-    ],
-    total: 2,
-    unread_count: 2,
-    limit: 50,
-    offset: 0,
-  };
-}
-
-function makeSubscriptionPayload(
-  overrides: Partial<Schemas["AlertSubscriptionResponse"]> = {},
-): Schemas["AlertSubscriptionResponse"] {
-  return {
-    subscription_id: "33333333-3333-4333-8333-333333333333",
-    watchlist_id: null,
-    event_types: [
-      "NEW_FILING_PUBLISHED",
-      "RISK_TIER_UPGRADE",
-      "NEW_RED_FLAG_TRIGGERED",
-      "REGULATORY_EVENT_ISSUED",
-      "MERTON_DTD_BREACH",
-    ],
-    in_app_enabled: true,
-    email_digest_enabled: false,
-    email_frequency: "DAILY_DIGEST",
-    telegram_enabled: false,
-    telegram_chat_id: null,
-    webhook_enabled: false,
-    webhook_url: "https://hooks.finintel.vn/risk",
-    webhook_secret_configured: false,
-    merton_dtd_threshold: 1.5,
-    is_active: true,
-    has_alert_consent: false,
-    updated_at: "2026-10-28T08:00:00Z",
-    push_enabled: false,
-    ...overrides,
-  };
-}
-
 async function seedAuthenticatedSession(profile: Schemas["UserProfileResponse"]): Promise<void> {
   mockInstallRows.set("install_marker_v1", {
     marker_key: "install_marker_v1",
@@ -384,21 +258,15 @@ async function renderAlertsTree(
   if (options?.authenticated) {
     const profile = options.profile ?? createProfile(true);
     await seedAuthenticatedSession(profile);
-    useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue({
-      status: "authenticated",
-      user: profile,
-      lockedEmail: profile.email,
-      isPrivacyShieldVisible: false,
-      isLoading: false,
-      isAuthenticated: true,
-      login: jest.fn(),
-      register: jest.fn(),
-      signOut: jest.fn(),
-      unlockWithBiometrics: jest.fn(),
-      refreshProfile: jest.fn(async () => profile),
-      requestPasswordReset: jest.fn(),
-      confirmPasswordReset: jest.fn(),
-    });
+    useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue(
+      makeMockSession({
+        status: "authenticated",
+        user: profile,
+        lockedEmail: profile.email,
+        isAuthenticated: true,
+        refreshProfile: jest.fn(async () => profile),
+      }),
+    );
   }
 
   const rendered = render(
@@ -431,6 +299,12 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     mockLastNotificationResponse = null;
     mockPermissionStatus = "undetermined";
     mockRequestPermissionResult = "granted";
+    (Notifications.requestPermissionsAsync as jest.Mock).mockImplementation(async () => ({
+      status: mockRequestPermissionResult,
+      granted: mockRequestPermissionResult === "granted",
+      canAskAgain: true,
+      expires: "never",
+    }));
     setPinnedSnapshotId("snap-live-2026-10");
   });
 
@@ -459,10 +333,14 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
   it("validates internal push route allowlist and blocks external/javascript URLs", () => {
     expect(isSafeInternalPushRoute("/companies/HPG", "model")).toBe(true);
+    expect(isSafeInternalPushRoute("/companies/HPG?tab=model")).toBe(true);
+    expect(isSafeInternalPushRoute("/companies/HPG?tab=risk")).toBe(true);
     expect(isSafeInternalPushRoute("/alerts")).toBe(true);
     expect(isSafeInternalPushRoute("/(tabs)/watchlist")).toBe(true);
     expect(isSafeInternalPushRoute("/compare")).toBe(true);
     expect(isSafeInternalPushRoute("/stress-test")).toBe(true);
+    expect(parseCompanyDossierTab("risk")).toBe("model");
+    expect(parseCompanyDossierTab("lineage")).toBe("filings");
 
     expect(
       resolveNotificationTargetHref({ route: "/companies/HPG", tab: "model" }),
@@ -477,6 +355,8 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     expect(isSafeInternalPushRoute("//evil.example/companies/HPG")).toBe(false);
     expect(isSafeInternalPushRoute("/companies/HPG/../admin")).toBe(false);
     expect(isSafeInternalPushRoute("/companies/HPG", "javascript:bad")).toBe(false);
+    expect(isSafeInternalPushRoute("/companies/HPG?tab=bad<script>")).toBe(false);
+    expect(isSafeInternalPushRoute("/companies/HPG?tab=")).toBe(false);
 
     expect(
       resolveNotificationTargetHref({ route: "https://evil.example/steal" }),
@@ -500,21 +380,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
   });
 
   it("RootLayout NEVER requests push permissions on mount and routes tapped push notifications safely", async () => {
-    const useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue({
-      status: "guest",
-      user: null,
-      lockedEmail: null,
-      isPrivacyShieldVisible: false,
-      isLoading: false,
-      isAuthenticated: false,
-      login: jest.fn(),
-      register: jest.fn(),
-      signOut: jest.fn(),
-      unlockWithBiometrics: jest.fn(),
-      refreshProfile: jest.fn(async () => null),
-      requestPasswordReset: jest.fn(),
-      confirmPasswordReset: jest.fn(),
-    });
+    const useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue(makeMockSession());
 
     const root = render(<RootLayout />);
 
@@ -666,11 +532,20 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       }
     }
 
+    // Verify >= 44pt touch target on S17 mark-read action button
+    const markReadBtn = screen.getByTestId(
+      "s17-mark-read-11111111-1111-4111-8111-111111111111",
+    );
+    const markReadStyle = StyleSheet.flatten(
+      typeof markReadBtn.props.style === "function"
+        ? markReadBtn.props.style({ pressed: false })
+        : markReadBtn.props.style,
+    );
+    expect(Number(markReadStyle.minHeight)).toBeGreaterThanOrEqual(44);
+
     // Mark single unread notification read
     await act(async () => {
-      fireEvent.press(
-        screen.getByTestId("s17-mark-read-11111111-1111-4111-8111-111111111111"),
-      );
+      fireEvent.press(markReadBtn);
     });
     await waitFor(() => {
       expect(
@@ -713,15 +588,15 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     let currentSub = makeSubscriptionPayload({ has_alert_consent: false, push_enabled: false });
     let devices: Schemas["PushDeviceItem"][] = [];
 
-    (Notifications.requestPermissionsAsync as jest.Mock).mockImplementation(async () => {
+    (Notifications.requestPermissionsAsync as jest.Mock).mockImplementationOnce(async () => {
       callOrder.push("OS:requestPermissionsAsync");
       return { status: "granted", granted: true, canAskAgain: true, expires: "never" };
     });
-    (Notifications.setNotificationChannelAsync as jest.Mock).mockImplementation(async (id: string) => {
+    (Notifications.setNotificationChannelAsync as jest.Mock).mockImplementationOnce(async (id: string) => {
       callOrder.push(`OS:setNotificationChannelAsync:${id}`);
       return null;
     });
-    (Notifications.getExpoPushTokenAsync as jest.Mock).mockImplementation(async () => {
+    (Notifications.getExpoPushTokenAsync as jest.Mock).mockImplementationOnce(async () => {
       callOrder.push("OS:getExpoPushTokenAsync");
       return { type: "expo", data: "ExponentPushToken[finintel-test-token-01]" };
     });
@@ -908,6 +783,169 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     }
   });
 
+  it("handles backend default push_enabled=true with consent=false, protects dirty draft across updated_at refetch on permission_denied, toggles push OFF, and supports one-tap device registration", async () => {
+    const originalPlatformOs = Platform.OS;
+    Object.defineProperty(Platform, "OS", { value: "ios", configurable: true });
+
+    try {
+      let currentProfile = createProfile(false);
+      let getSubCount = 0;
+      let lastPutPayload: Record<string, unknown> | null = null;
+      const devices: Schemas["PushDeviceItem"][] = [];
+
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        const body =
+          typeof init?.body === "string" && init.body.length > 0
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : undefined;
+
+        if (url.endsWith("/api/v3/auth/me") && method === "GET") {
+          return makeJsonResponse(200, currentProfile);
+        }
+        if (url.endsWith("/api/v3/auth/me") && method === "PATCH") {
+          currentProfile = createProfile(true);
+          return makeJsonResponse(200, currentProfile);
+        }
+        if (url.includes("/api/v3/alerts/notifications") && method === "GET") {
+          return makeJsonResponse(200, makeNotificationsPayload());
+        }
+        if (url.endsWith("/api/v3/alerts/subscriptions") && method === "GET") {
+          getSubCount += 1;
+          // Mimic backend default_subscription_for_user: push_enabled=true and fresh updated_at on every GET
+          return makeJsonResponse(
+            200,
+            makeSubscriptionPayload({
+              push_enabled: true,
+              has_alert_consent: currentProfile.consents.some(
+                (c) => c.purpose === "ALERT_NOTIFICATIONS" && c.active,
+              ),
+              updated_at: `2026-10-28T08:00:0${getSubCount}Z`,
+            }),
+          );
+        }
+        if (url.endsWith("/api/v3/alerts/subscriptions") && method === "PUT") {
+          lastPutPayload = body ?? null;
+          return makeJsonResponse(
+            200,
+            makeSubscriptionPayload({
+              push_enabled: Boolean(body?.push_enabled),
+              merton_dtd_threshold: Number(body?.merton_dtd_threshold ?? 1.5),
+              has_alert_consent: true,
+              updated_at: "2026-10-28T09:00:00Z",
+            }),
+          );
+        }
+        if (url.endsWith("/api/v3/alerts/devices") && method === "GET") {
+          return makeJsonResponse(200, { devices });
+        }
+        if (url.endsWith("/api/v3/alerts/devices") && method === "POST") {
+          const item: Schemas["PushDeviceItem"] = {
+            device_id: "55555555-5555-4555-8555-555555555555",
+            expo_push_token: String(body?.expo_push_token ?? ""),
+            platform: "ios",
+            device_label: (body?.device_label as string | null) ?? null,
+            is_active: true,
+            created_at: "2026-10-28T09:05:00Z",
+            updated_at: "2026-10-28T09:05:00Z",
+          };
+          devices.push(item);
+          return makeJsonResponse(200, item);
+        }
+        return makeJsonResponse(404, { detail: "Not found" });
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      // Case A: consent=false despite backend push_enabled=true -> switch MUST render OFF
+      const screen = await renderAlertsTree(<AlertsScreen initialTab="channels" />, {
+        authenticated: true,
+        profile: currentProfile,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId("s18-push-switch")).toBeTruthy();
+      });
+      expect(screen.getByTestId("s18-push-switch").props.value).toBe(false);
+
+      // Edit threshold locally before tapping push switch
+      fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
+      expect(screen.getByTestId("s18-merton-dtd-input-input").props.value).toBe("1.6");
+
+      // Deny OS permission on first opt-in attempt
+      mockRequestPermissionResult = "denied";
+      await act(async () => {
+        fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
+      });
+      expect(screen.getByTestId("s18-pdpl-consent-modal")).toBeTruthy();
+
+      await act(async () => {
+        fireEvent.press(screen.getByTestId("s18-pdpl-consent-accept-btn"));
+      });
+
+      // Modal closes immediately after PATCH /auth/me; switch stays OFF; dirty threshold 1.6 is preserved
+      await waitFor(() => {
+        expect(screen.queryByTestId("s18-pdpl-consent-modal")).toBeNull();
+        expect(screen.getByTestId("s18-push-status-notice").props.children).toMatch(
+          /Quyền thông báo trên thiết bị chưa được cấp/,
+        );
+      });
+      expect(screen.getByTestId("s18-push-switch").props.value).toBe(false);
+      expect(screen.getByTestId("s18-merton-dtd-input-input").props.value).toBe("1.6");
+
+      screen.useSessionSpy?.mockRestore();
+      screen.unmount();
+
+      // Case B: getExpoPushTokenAsync throwing raw English error returns clean Vietnamese messageVi
+      mockRequestPermissionResult = "granted";
+      (Notifications.getExpoPushTokenAsync as jest.Mock).mockRejectedValueOnce(
+        new Error("Missing projectId in app config"),
+      );
+      const tokenErrResult = await registerMobilePushDevice({ hasAlertConsent: true });
+      expect(tokenErrResult.ok).toBe(false);
+      if (!tokenErrResult.ok) {
+        expect(tokenErrResult.reason).toBe("token_unavailable");
+        expect(tokenErrResult.messageVi).toContain("Không thể lấy mã định danh Expo Push");
+        expect(tokenErrResult.messageVi).not.toContain("Missing projectId");
+      }
+
+      // Case C: user consented during Sign-Up (has_alert_consent=true, push_enabled=true) -> one-tap "Đăng ký thiết bị này" & toggle OFF
+      currentProfile = createProfile(true);
+      const consentedScreen = await renderAlertsTree(<AlertsScreen initialTab="channels" />, {
+        authenticated: true,
+        profile: currentProfile,
+      });
+
+      await waitFor(() => {
+        expect(consentedScreen.getByTestId("s18-register-device-btn")).toBeTruthy();
+      });
+      expect(consentedScreen.getByTestId("s18-push-switch").props.value).toBe(true);
+
+      await act(async () => {
+        fireEvent.press(consentedScreen.getByTestId("s18-register-device-btn"));
+      });
+      await waitFor(() => {
+        expect(
+          consentedScreen.getByTestId("s18-device-row-55555555-5555-4555-8555-555555555555"),
+        ).toBeTruthy();
+      });
+
+      // Toggle push OFF
+      await act(async () => {
+        fireEvent(consentedScreen.getByTestId("s18-push-switch"), "valueChange", false);
+      });
+      await waitFor(() => {
+        expect(lastPutPayload?.push_enabled).toBe(false);
+        expect(consentedScreen.getByTestId("s18-push-switch").props.value).toBe(false);
+      });
+
+      consentedScreen.useSessionSpy?.mockRestore();
+      consentedScreen.unmount();
+    } finally {
+      Object.defineProperty(Platform, "OS", { value: originalPlatformOs, configurable: true });
+    }
+  });
+
   it("passes static craft, zero-hex, zero-suppression, and <= 1000 LOC checks on all Task 5 files", () => {
     const task5Files = [
       "mobile/src/api/queries/alerts.ts",
@@ -920,6 +958,8 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       "mobile/src/screens/alerts/index.tsx",
       "mobile/app/alerts/index.tsx",
       "mobile/app/_layout.tsx",
+      "mobile/src/screens/company/index.tsx",
+      "mobile/tests/alerts-and-push.test.tsx",
     ];
     const hexRegex = /#[0-9a-fA-F]{3,8}\b/;
     for (const relPath of task5Files) {

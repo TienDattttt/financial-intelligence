@@ -55,6 +55,7 @@ export function AlertsScreen({ initialTab }: AlertsScreenProps): React.ReactElem
   const parsedInitialTab = useMemo(() => parseAlertsScreenTab(initialTab), [initialTab]);
   const [activeTab, setActiveTab] = useState<AlertsScreenTab>(parsedInitialTab);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshEpoch, setRefreshEpoch] = useState(0);
 
   useEffect(() => {
     setActiveTab(parsedInitialTab);
@@ -104,6 +105,7 @@ export function AlertsScreen({ initialTab }: AlertsScreenProps): React.ReactElem
         queryClient.invalidateQueries({ queryKey: ALERTS_DEVICES_QUERY_KEY }),
         queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY }),
       ]);
+      setRefreshEpoch((prev) => prev + 1);
     } finally {
       setRefreshing(false);
     }
@@ -184,7 +186,7 @@ export function AlertsScreen({ initialTab }: AlertsScreenProps): React.ReactElem
             {activeTab === "inbox" ? (
               <AlertsInboxTab enabled={isAuthenticated} />
             ) : (
-              <AlertsChannelsTab enabled={isAuthenticated} />
+              <AlertsChannelsTab enabled={isAuthenticated} refreshEpoch={refreshEpoch} />
             )}
           </View>
         )}

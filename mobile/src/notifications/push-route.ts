@@ -62,8 +62,17 @@ export function isSafeInternalPushRoute(route: unknown, tab?: unknown): boolean 
     return false;
   }
 
-  if (search && (/:\/\//i.test(search) || /javascript:/i.test(search) || /data:/i.test(search))) {
-    return false;
+  if (search) {
+    if (/:\/\//i.test(search) || /javascript:/i.test(search) || /data:/i.test(search)) {
+      return false;
+    }
+    const searchParams = new URLSearchParams(search);
+    if (searchParams.has("tab")) {
+      const inlineTab = (searchParams.get("tab") ?? "").trim();
+      if (!inlineTab || !SAFE_TAB_RE.test(inlineTab)) {
+        return false;
+      }
+    }
   }
 
   if (tab !== undefined && tab !== null) {

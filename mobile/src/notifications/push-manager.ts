@@ -197,16 +197,21 @@ export async function registerMobilePushDevice(
     }
 
     const projectId = resolveEasProjectId();
-    const tokenRes = await Notifications.getExpoPushTokenAsync(
-      projectId ? { projectId } : undefined,
-    );
-    const expoPushToken = typeof tokenRes?.data === "string" ? tokenRes.data.trim() : "";
+    let expoPushToken = "";
+    try {
+      const tokenRes = await Notifications.getExpoPushTokenAsync(
+        projectId ? { projectId } : undefined,
+      );
+      expoPushToken = typeof tokenRes?.data === "string" ? tokenRes.data.trim() : "";
+    } catch {
+      expoPushToken = "";
+    }
     if (!expoPushToken) {
       return {
         ok: false,
         reason: "token_unavailable",
         messageVi:
-          "Không thể lấy mã định danh Expo Push trên thiết bị này. Vui lòng thử lại trên bản dựng thiết bị thật.",
+          "Không thể lấy mã định danh Expo Push trên thiết bị này. Vui lòng thử trên thiết bị thật hoặc kiểm tra cấu hình EAS.",
       };
     }
 
@@ -232,10 +237,8 @@ export async function registerMobilePushDevice(
     return {
       ok: false,
       reason: "token_unavailable",
-      messageVi: sanitizeClientError(
-        err instanceof Error ? err.message : "",
-        0,
-      ),
+      messageVi:
+        "Không thể lấy mã định danh Expo Push trên thiết bị này. Vui lòng thử trên thiết bị thật hoặc kiểm tra cấu hình EAS.",
     };
   }
 }

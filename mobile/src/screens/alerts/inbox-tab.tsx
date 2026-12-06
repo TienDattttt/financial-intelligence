@@ -453,7 +453,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   markReadBtn: {
-    minHeight: 36,
+    minHeight: 44,
     justifyContent: "center",
   },
 });

@@ -67,10 +67,11 @@ interface SubscriptionDraft {
 
 function createDraftFromSubscription(
   sub: AlertSubscriptionResponse | undefined,
+  hasAlertConsent: boolean,
 ): SubscriptionDraft {
   return {
     eventTypes: sub?.event_types ? [...sub.event_types] : [...ALERT_EVENT_TYPES],
-    pushEnabled: Boolean(sub?.push_enabled),
+    pushEnabled: Boolean(sub?.push_enabled) && hasAlertConsent,
     inAppEnabled: sub?.in_app_enabled ?? true,
     emailDigestEnabled: sub?.email_digest_enabled ?? false,
     emailFrequency: sub?.email_frequency ?? "DAILY_DIGEST",
@@ -115,9 +116,13 @@ function maskExpoToken(token: string): string {
 
 export interface AlertsChannelsTabProps {
   readonly enabled: boolean;
+  readonly refreshEpoch?: number;
 }
 
-export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.ReactElement {
+export function AlertsChannelsTab({
+  enabled,
+  refreshEpoch = 0,
+}: AlertsChannelsTabProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const session = useSession();
@@ -131,10 +136,16 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
   const deleteDeviceMutation = useDeletePushDeviceMutation();
   const testWebhookMutation = useTestWebhookMutation();
 
+  const activeProfile = authMeQuery.data ?? session.user;
+  const hasAlertConsent = hasActiveAlertConsent(activeProfile, subscriptionQuery.data);
+  const devices = devicesQuery.data?.devices ?? [];
+
   const [draft, setDraft] = useState<SubscriptionDraft>(() =>
-    createDraftFromSubscription(subscriptionQuery.data),
+    createDraftFromSubscription(subscriptionQuery.data, hasAlertConsent),
   );
-  const [syncedUpdatedAt, setSyncedUpdatedAt] = useState<string | null>(null);
+  const [hasHydratedServer, setHasHydratedServer] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [lastRefreshEpoch, setLastRefreshEpoch] = useState(refreshEpoch);
   const [pdplModalVisible, setPdplModalVisible] = useState(false);
   const [pdplModalError, setPdplModalError] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -143,32 +154,58 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
   const [webhookResult, setWebhookResult] = useState<WebhookTestResponse | null>(null);
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
 
+  const updateDraft = useCallback(
+    (updater: (prev: SubscriptionDraft) => SubscriptionDraft) => {
+      setIsDirty(true);
+      setDraft(updater);
+    },
+    [],
+  );
+
   useEffect(() => {
     const serverSub = subscriptionQuery.data;
-    if (serverSub && serverSub.updated_at !== syncedUpdatedAt) {
-      setDraft(createDraftFromSubscription(serverSub));
-      setSyncedUpdatedAt(serverSub.updated_at);
-    }
-  }, [subscriptionQuery.data, syncedUpdatedAt]);
+    if (!serverSub) return;
 
-  const activeProfile = authMeQuery.data ?? session.user;
-  const hasAlertConsent = hasActiveAlertConsent(activeProfile, subscriptionQuery.data);
-  const devices = devicesQuery.data?.devices ?? [];
+    if (!hasHydratedServer) {
+      setDraft(createDraftFromSubscription(serverSub, hasAlertConsent));
+      setHasHydratedServer(true);
+      setIsDirty(false);
+      setLastRefreshEpoch(refreshEpoch);
+      return;
+    }
+
+    if (refreshEpoch !== lastRefreshEpoch) {
+      setLastRefreshEpoch(refreshEpoch);
+      if (!isDirty && !pushBusy) {
+        setDraft(createDraftFromSubscription(serverSub, hasAlertConsent));
+      }
+    }
+  }, [
+    hasAlertConsent,
+    hasHydratedServer,
+    isDirty,
+    lastRefreshEpoch,
+    pushBusy,
+    refreshEpoch,
+    subscriptionQuery.data,
+  ]);
 
   const executeEnablePushFlow = useCallback(
     async (consentAlreadyGranted: boolean) => {
       setPushBusy(true);
       setPushStatusNotice(null);
       setPdplModalError(null);
+      let modalStillOpen = !consentAlreadyGranted;
       try {
         if (!consentAlreadyGranted) {
           await updateConsentMutation.mutateAsync(true);
+          setPdplModalVisible(false);
+          modalStillOpen = false;
         }
 
         const regResult = await registerMobilePushDevice({ hasAlertConsent: true });
         if (!regResult.ok) {
           setPushStatusNotice(regResult.messageVi);
-          setPdplModalVisible(false);
           showToast(regResult.messageVi, "info");
           return;
         }
@@ -177,7 +214,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           toSubscriptionRequest(draft, subscriptionQuery.data, { pushEnabled: true }),
         );
         setDraft((prev) => ({ ...prev, pushEnabled: true }));
-        setPdplModalVisible(false);
+        setIsDirty(false);
         void devicesQuery.refetch();
         void triggerPrimaryActionHaptic();
         showToast("Đã bật thông báo đẩy và đăng ký thiết bị này.", "success");
@@ -187,7 +224,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           err instanceof ApiError
             ? err.message
             : sanitizeClientError(err instanceof Error ? err.message : "", 0);
-        if (pdplModalVisible) {
+        if (modalStillOpen) {
           setPdplModalError(msg);
         } else {
           setPushStatusNotice(msg);
@@ -200,7 +237,6 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
     [
       devicesQuery,
       draft,
-      pdplModalVisible,
       showToast,
       subscriptionQuery.data,
       updateConsentMutation,
@@ -253,16 +289,19 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
     ],
   );
 
-  const handleToggleEventType = useCallback((eventType: AlertEventType) => {
-    void triggerFilterToggleHaptic();
-    setDraft((prev) => {
-      const exists = prev.eventTypes.includes(eventType);
-      const nextTypes = exists
-        ? prev.eventTypes.filter((t) => t !== eventType)
-        : [...prev.eventTypes, eventType];
-      return { ...prev, eventTypes: nextTypes };
-    });
-  }, []);
+  const handleToggleEventType = useCallback(
+    (eventType: AlertEventType) => {
+      void triggerFilterToggleHaptic();
+      updateDraft((prev) => {
+        const exists = prev.eventTypes.includes(eventType);
+        const nextTypes = exists
+          ? prev.eventTypes.filter((t) => t !== eventType)
+          : [...prev.eventTypes, eventType];
+        return { ...prev, eventTypes: nextTypes };
+      });
+    },
+    [updateDraft],
+  );
 
   const handleSaveSettings = useCallback(async () => {
     if (updateSubscriptionMutation.isPending) return;
@@ -280,10 +319,12 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
     setFormError(null);
     try {
       const updated = await updateSubscriptionMutation.mutateAsync(
-        toSubscriptionRequest(draft, subscriptionQuery.data),
+        toSubscriptionRequest(draft, subscriptionQuery.data, {
+          pushEnabled: draft.pushEnabled && hasAlertConsent,
+        }),
       );
-      setDraft(createDraftFromSubscription(updated));
-      setSyncedUpdatedAt(updated.updated_at);
+      setDraft(createDraftFromSubscription(updated, hasAlertConsent));
+      setIsDirty(false);
       void triggerPrimaryActionHaptic();
       showToast("Đã lưu quy tắc và cấu hình kênh cảnh báo.", "success");
     } catch (err) {
@@ -294,7 +335,13 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           : sanitizeClientError(err instanceof Error ? err.message : "", 0);
       setFormError(msg);
     }
-  }, [draft, showToast, subscriptionQuery.data, updateSubscriptionMutation]);
+  }, [
+    draft,
+    hasAlertConsent,
+    showToast,
+    subscriptionQuery.data,
+    updateSubscriptionMutation,
+  ]);
 
   const handleTestWebhook = useCallback(async () => {
     if (testWebhookMutation.isPending) return;
@@ -432,6 +479,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
 
         {pushStatusNotice ? (
           <Text
+            testID="s18-push-status-notice"
             selectable
             accessibilityLiveRegion="polite"
             style={{
@@ -498,7 +546,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           unit="σ"
           helperText="Cảnh báo kích hoạt khi khoảng cách vỡ nợ Merton DTD giảm xuống dưới ngưỡng này (mặc định 1,5σ)."
           onChangeValue={(nextVal) =>
-            setDraft((prev) => ({ ...prev, mertonDtdThreshold: nextVal }))
+            updateDraft((prev) => ({ ...prev, mertonDtdThreshold: nextVal }))
           }
         />
       </View>
@@ -544,7 +592,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
             value={draft.inAppEnabled}
             trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
             thumbColor={colors.surface.surface}
-            onValueChange={(next) => setDraft((prev) => ({ ...prev, inAppEnabled: next }))}
+            onValueChange={(next) => updateDraft((prev) => ({ ...prev, inAppEnabled: next }))}
           />
         </View>
 
@@ -565,7 +613,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
             trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
             thumbColor={colors.surface.surface}
             onValueChange={(next) =>
-              setDraft((prev) => ({ ...prev, emailDigestEnabled: next }))
+              updateDraft((prev) => ({ ...prev, emailDigestEnabled: next }))
             }
           />
         </View>
@@ -576,7 +624,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
             options={EMAIL_FREQ_OPTIONS}
             value={draft.emailFrequency}
             onChange={(nextFreq) =>
-              setDraft((prev) => ({ ...prev, emailFrequency: nextFreq }))
+              updateDraft((prev) => ({ ...prev, emailFrequency: nextFreq }))
             }
           />
         ) : null}
@@ -597,7 +645,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
             value={draft.webhookEnabled}
             trackColor={{ false: colors.border.strong, true: colors.brand.accentInk }}
             thumbColor={colors.surface.surface}
-            onValueChange={(next) => setDraft((prev) => ({ ...prev, webhookEnabled: next }))}
+            onValueChange={(next) => updateDraft((prev) => ({ ...prev, webhookEnabled: next }))}
           />
         </View>
 
@@ -606,7 +654,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           label="Webhook URL"
           value={draft.webhookUrl}
           onChangeText={(next) => {
-            setDraft((prev) => ({ ...prev, webhookUrl: next }));
+            updateDraft((prev) => ({ ...prev, webhookUrl: next }));
             if (formError) setFormError(null);
           }}
           placeholder="https://example.com/finintel-webhook"
@@ -621,7 +669,7 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
           label="Khóa bí mật HMAC (tùy chọn)"
           value={draft.webhookSecretDraft}
           onChangeText={(next) =>
-            setDraft((prev) => ({ ...prev, webhookSecretDraft: next }))
+            updateDraft((prev) => ({ ...prev, webhookSecretDraft: next }))
           }
           placeholder={
             subscriptionQuery.data?.webhook_secret_configured
@@ -846,6 +894,19 @@ export function AlertsChannelsTab({ enabled }: AlertsChannelsTabProps): React.Re
             ))}
           </View>
         )}
+
+        {Platform.OS !== "web" && draft.pushEnabled && hasAlertConsent ? (
+          <Button
+            testID="s18-register-device-btn"
+            title="Đăng ký thiết bị này"
+            variant="secondary"
+            size="sm"
+            loading={pushBusy}
+            onPress={() => {
+              void executeEnablePushFlow(true);
+            }}
+          />
+        ) : null}
       </View>
 
       <PdplAlertConsentModal
