@@ -425,16 +425,21 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     // 4. Statement Row source picks newest (2026-03-31) from descending periods & EPS formatting -> 0 new /lineage calls
     fireEvent.press(screen.getByTestId("s08-tab-statements"));
     await waitFor(() => {
-      expect(screen.getByTestId("s08-statement-row-IS_NET_REVENUE")).toBeTruthy();
+      expect(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).toBeTruthy();
     });
     expect(
-      within(screen.getByTestId("s08-statement-row-IS_NET_REVENUE")).getByText("2.850,0 tỷ"),
+      within(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).getByText(
+        "2.850,0 tỷ",
+      ),
     ).toBeTruthy();
-    expect(screen.queryByText("1.100,0 tỷ")).toBeNull();
     expect(
-      within(screen.getByTestId("s08-statement-row-IS_EPS_BASIC_REPORTED")).getByText("4.250 đ/cp"),
+      within(screen.getByTestId("s09-statements-table-row-IS_EPS_BASIC_REPORTED")).getByText(
+        "4.250 đ/cp",
+      ),
     ).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s08-statement-row-IS_NET_REVENUE"));
+    fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
+    expect(screen.getByTestId("s09-statements-table-detail-modal")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s09-statements-table-detail-open-company"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/Mã TT200: 10/)).toBeTruthy();

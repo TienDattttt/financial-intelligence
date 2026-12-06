@@ -59,12 +59,12 @@ import {
 import {
   FilingsTabPreview,
   ModelTabPreview,
-  OverviewTabPreview,
   QualityTabPreview,
   RatiosTabPreview,
-  StatementsTabPreview,
 } from "./dossier-tab-panels";
 import { SourceDrawer } from "./source-drawer";
+import { OverviewTab } from "./tabs/overview-tab";
+import { StatementsTab } from "./tabs/statements-tab";
 
 export type CompanyDossierTab =
   | "overview"
@@ -482,6 +482,13 @@ export function CompanyDossierScreen({
     ],
   );
 
+  const handleOpenTearSheet = useCallback(() => {
+    const targetTicker = profile?.ticker ?? normalizedTicker;
+    if (!targetTicker) return;
+    void triggerPrimaryActionHaptic();
+    router.push(`/companies/${encodeURIComponent(targetTicker)}/tear-sheet` as Href);
+  }, [normalizedTicker, profile?.ticker, router]);
+
   const sourceDrawerContextValue = useMemo<SourceDrawerContextValue>(
     () => ({
       openSourceDrawer,
@@ -599,71 +606,36 @@ export function CompanyDossierScreen({
               tabs={COMPANY_DOSSIER_TABS}
               activeTab={activeTab}
               onSelectTab={handleSelectTab}
-              onPressTearSheet={() => {
-                void triggerPrimaryActionHaptic();
-                router.push(
-                  `/companies/${encodeURIComponent(profile.ticker)}/tear-sheet` as Href,
-                );
-              }}
+              onPressTearSheet={handleOpenTearSheet}
             />
 
-            <ScrollView
-              style={styles.flexOne}
-              contentInsetAdjustmentBehavior="automatic"
-              refreshControl={
-                <RefreshControl
-                  refreshing={isRefreshing}
-                  onRefresh={() => {
-                    void handlePullRefresh();
-                  }}
-                  tintColor={colors.brand.accentInk}
-                />
-              }
-              contentContainerStyle={{
-                paddingHorizontal: gutter,
-                paddingTop: spacing[3],
-                paddingBottom: spacing[6],
-                gap: spacing[3],
-              }}
-            >
-              {profileQuery.isError ? (
-                <ErrorRetry
-                  title="Không thể làm mới hồ sơ"
-                  message={profileQuery.error?.message ?? "Đang hiển thị dữ liệu đã lưu."}
-                  onRetry={() => {
-                    void profileQuery.refetch();
-                  }}
-                />
-              ) : null}
-
-              <TT99WarningBanner visible={isTt99Active} />
-
-              {isExcludedEntity ? (
-                <FinancialInstitutionNotice
-                  ticker={profile.ticker}
-                  onGoScreener={() => router.push("/(tabs)/screener" as Href)}
-                  onGoOverview={() => router.replace("/" as Href)}
-                />
-              ) : activeTab === "overview" ? (
-                <OverviewTabPreview
-                  ticker={normalizedTicker}
-                  periodLabel={periodLabel}
-                  latestMl={latestMl}
-                  latestRatioRow={latestRatioRow}
-                  activeRedFlags={activeRedFlags}
-                  bondSignals={bondSignalsQuery.data}
-                  onSelectQualityTab={() => handleSelectTab("quality")}
-                  onOpenSource={openSourceDrawer}
-                  onOpenModelSource={openModelSource}
-                  onOpenRedFlagSource={openRedFlagSource}
-                />
-              ) : activeTab === "statements" ? (
-                <StatementsTabPreview
+            {!isExcludedEntity && activeTab === "statements" ? (
+              <View
+                style={[
+                  styles.flexOne,
+                  {
+                    paddingHorizontal: gutter,
+                    paddingTop: spacing[3],
+                    gap: spacing[2],
+                  },
+                ]}
+              >
+                {profileQuery.isError ? (
+                  <ErrorRetry
+                    title="Không thể làm mới hồ sơ"
+                    message={profileQuery.error?.message ?? "Đang hiển thị dữ liệu đã lưu."}
+                    onRetry={() => {
+                      void profileQuery.refetch();
+                    }}
+                  />
+                ) : null}
+                <StatementsTab
                   statementType={statementType}
                   onChangeStatementType={setStatementType}
                   scopeLabel={scopeLabel}
                   periodLabel={periodLabel}
                   preferredPeriodEndDate={periodEndDate}
+                  statusFlag={profile.latest_quality_status}
                   data={statementsQuery.data}
                   isLoading={statementsQuery.isLoading}
                   isError={statementsQuery.isError}
@@ -672,49 +644,115 @@ export function CompanyDossierScreen({
                     void statementsQuery.refetch();
                   }}
                   onOpenRowSource={openStatementRowSource}
+                  footerComponent={
+                    <View style={{ paddingTop: spacing[3], paddingBottom: spacing[6] }}>
+                      <LegalFooter showLaws />
+                    </View>
+                  }
                 />
-              ) : activeTab === "ratios" ? (
-                <RatiosTabPreview
-                  ticker={normalizedTicker}
-                  data={benchmarksSummaryQuery.data}
-                  latestRatioRow={latestRatioRow}
-                  isLoading={benchmarksSummaryQuery.isLoading}
-                  isError={benchmarksSummaryQuery.isError}
-                  errorMessage={benchmarksSummaryQuery.error?.message}
-                  onRetry={() => {
-                    void benchmarksSummaryQuery.refetch();
-                  }}
-                  onOpenSource={openSourceDrawer}
-                />
-              ) : activeTab === "quality" ? (
-                <QualityTabPreview
-                  activeRedFlags={activeRedFlags}
-                  onOpenRedFlagSource={openRedFlagSource}
-                />
-              ) : activeTab === "model" ? (
-                <ModelTabPreview
-                  latestMl={latestMl}
-                  anomalyDrivers={anomalyDriversQuery.data}
-                  marketOverlay={marketOverlayQuery.data}
-                  onOpenModelSource={openModelSource}
-                />
-              ) : (
-                <FilingsTabPreview
-                  ticker={normalizedTicker}
-                  periodType={periodType}
-                  filings={filings}
-                  isLoading={filingsQuery.isLoading}
-                  isError={filingsQuery.isError}
-                  errorMessage={filingsQuery.error?.message}
-                  onRetry={() => {
-                    void filingsQuery.refetch();
-                  }}
-                  onOpenSource={openSourceDrawer}
-                />
-              )}
+              </View>
+            ) : (
+              <ScrollView
+                style={styles.flexOne}
+                contentInsetAdjustmentBehavior="automatic"
+                refreshControl={
+                  <RefreshControl
+                    refreshing={isRefreshing}
+                    onRefresh={() => {
+                      void handlePullRefresh();
+                    }}
+                    tintColor={colors.brand.accentInk}
+                  />
+                }
+                contentContainerStyle={{
+                  paddingHorizontal: gutter,
+                  paddingTop: spacing[3],
+                  paddingBottom: spacing[6],
+                  gap: spacing[3],
+                }}
+              >
+                {profileQuery.isError ? (
+                  <ErrorRetry
+                    title="Không thể làm mới hồ sơ"
+                    message={profileQuery.error?.message ?? "Đang hiển thị dữ liệu đã lưu."}
+                    onRetry={() => {
+                      void profileQuery.refetch();
+                    }}
+                  />
+                ) : null}
 
-              <LegalFooter showLaws />
-            </ScrollView>
+                <TT99WarningBanner visible={isTt99Active} />
+
+                {isExcludedEntity ? (
+                  <FinancialInstitutionNotice
+                    ticker={profile.ticker}
+                    onGoScreener={() => router.push("/(tabs)/screener" as Href)}
+                    onGoOverview={() => router.replace("/" as Href)}
+                  />
+                ) : activeTab === "overview" ? (
+                  <OverviewTab
+                    ticker={normalizedTicker}
+                    periodLabel={periodLabel}
+                    mlScores={profile.ml_scores ?? []}
+                    latestMl={latestMl}
+                    latestRatioRow={latestRatioRow}
+                    activeRedFlags={activeRedFlags}
+                    bondSignals={bondSignalsQuery.data}
+                    bondSignalsLoading={bondSignalsQuery.isLoading}
+                    bondSignalsError={bondSignalsQuery.isError}
+                    bondSignalsErrorMessage={bondSignalsQuery.error?.message}
+                    onRetryBondSignals={() => {
+                      void bondSignalsQuery.refetch();
+                    }}
+                    onSelectQualityTab={() => handleSelectTab("quality")}
+                    onOpenTearSheet={handleOpenTearSheet}
+                    onOpenSource={openSourceDrawer}
+                    onOpenModelSource={openModelSource}
+                    onOpenRedFlagSource={openRedFlagSource}
+                  />
+                ) : activeTab === "ratios" ? (
+                  <RatiosTabPreview
+                    ticker={normalizedTicker}
+                    data={benchmarksSummaryQuery.data}
+                    latestRatioRow={latestRatioRow}
+                    isLoading={benchmarksSummaryQuery.isLoading}
+                    isError={benchmarksSummaryQuery.isError}
+                    errorMessage={benchmarksSummaryQuery.error?.message}
+                    onRetry={() => {
+                      void benchmarksSummaryQuery.refetch();
+                    }}
+                    onOpenSource={openSourceDrawer}
+                  />
+                ) : activeTab === "quality" ? (
+                  <QualityTabPreview
+                    activeRedFlags={activeRedFlags}
+                    onOpenRedFlagSource={openRedFlagSource}
+                  />
+                ) : activeTab === "model" ? (
+                  <ModelTabPreview
+                    latestMl={latestMl}
+                    anomalyDrivers={anomalyDriversQuery.data}
+                    marketOverlay={marketOverlayQuery.data}
+                    onOpenModelSource={openModelSource}
+                  />
+                ) : (
+                  <FilingsTabPreview
+                    ticker={normalizedTicker}
+                    periodType={periodType}
+                    filings={filings}
+                    isLoading={filingsQuery.isLoading}
+                    isError={filingsQuery.isError}
+                    errorMessage={filingsQuery.error?.message}
+                    onRetry={() => {
+                      void filingsQuery.refetch();
+                    }}
+                    onOpenSource={openSourceDrawer}
+                  />
+                )}
+
+                <LegalFooter showLaws />
+              </ScrollView>
+            )}
           </>
         )}
 
