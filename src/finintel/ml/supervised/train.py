@@ -47,6 +47,7 @@ from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
 from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
 from finintel.exceptions import ContractViolationError
+from finintel.ml import mrm_drift_monitor as _mrm
 from finintel.ml.mrm_tt99 import (
     evaluate_tt99_gate_from_psi_report,
     enforce_tt99_public_gate,
@@ -4664,7 +4665,7 @@ def compute_taxonomy_drift_psi(
     result: TrainingResult | None = None,
 ) -> dict[str, Any]:
     """Measure feature PSI, average *_missing rate, and score drift across TT200 -> TT99 (M-05)."""
-    feature_drift: dict[str, dict[str, float | None]] = {}
+    feature_drift: dict[str, dict[str, Any]] = {}
     ref_missing_rates: list[float] = []
     tgt_missing_rates: list[float] = []
     psi_values: list[float] = []
@@ -4708,6 +4709,7 @@ def compute_taxonomy_drift_psi(
             "ref_missing_rate": r_miss,
             "tgt_missing_rate": t_miss,
             "missing_rate_delta": t_miss - r_miss,
+            "domain": _mrm.classify_mrm_feature_domain(feat),
         }
 
     score_drift: dict[str, Any] = {}
@@ -4766,6 +4768,9 @@ def compute_taxonomy_drift_psi(
         else None,
         "feature_drift": feature_drift,
         "score_drift": score_drift,
+        **_mrm.compute_model_weighted_psi(
+            feature_drift, result=result, reference_frame=reference_frame
+        ),
     }
     report["tt99_mrm_gate"] = evaluate_tt99_gate_from_psi_report(report)
     return report

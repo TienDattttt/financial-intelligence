@@ -9,7 +9,7 @@ Verified Sources:
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -17,6 +17,11 @@ from typing import Any
 import polars as pl
 
 from finintel.exceptions import ContractViolationError
+from finintel.ml.mrm_drift_monitor import (
+    MRMFeatureDomain,
+    classify_mrm_feature_domain,
+    finite_float_or_none as _finite_float,
+)
 
 DEFAULT_MIN_SHADOW_SAMPLES = 30
 DEFAULT_MIN_GA_SAMPLES = 150
@@ -105,6 +110,15 @@ class TT99MrmGateReport:
     breached_missing_features: tuple[str, ...]
     non_finite_features: tuple[str, ...]
     summary_vi: str
+    gate_scope: str = "ACCOUNTING_AND_MODEL_OUTPUT"
+    accounting_max_psi: float | None = None
+    accounting_max_missing_jump: float | None = None
+    score_psi: float | None = None
+    shap_weighted_psi: float | None = None
+    gain_weighted_psi: float | None = None
+    market_regime_advisory: bool = False
+    market_advisory_features: tuple[str, ...] = ()
+    active_missing_psi_features: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,22 +130,46 @@ class TT99MrmGateReport:
             "min_ga_samples": self.min_ga_samples,
             "psi_breach_threshold": self.psi_breach_threshold,
             "missing_jump_threshold": self.missing_jump_threshold,
-            "max_feature_psi": self.max_feature_psi,
-            "max_missing_jump": self.max_missing_jump,
+            "max_feature_psi": _finite_float(self.max_feature_psi),
+            "max_missing_jump": _finite_float(self.max_missing_jump),
             "breached_psi_features": list(self.breached_psi_features),
             "breached_missing_features": list(self.breached_missing_features),
             "non_finite_features": list(self.non_finite_features),
             "summary_vi": self.summary_vi,
+            "gate_scope": self.gate_scope,
+            "accounting_max_psi": _finite_float(self.accounting_max_psi),
+            "accounting_max_missing_jump": _finite_float(
+                self.accounting_max_missing_jump
+            ),
+            "score_psi": _finite_float(self.score_psi),
+            "shap_weighted_psi": _finite_float(self.shap_weighted_psi),
+            "gain_weighted_psi": _finite_float(self.gain_weighted_psi),
+            "market_regime_advisory": self.market_regime_advisory,
+            "market_advisory_features": list(self.market_advisory_features),
+            "active_missing_psi_features": list(self.active_missing_psi_features),
         }
 
 
-def _finite_float(raw: object) -> float | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        val = float(raw)
-        return val if math.isfinite(val) else None
-    return None
+def _resolve_feature_domain(
+    feature: str, feature_domains: Mapping[str, str] | None
+) -> MRMFeatureDomain:
+    if feature_domains is not None and feature in feature_domains:
+        raw_domain = feature_domains[feature]
+        if raw_domain == "MARKET":
+            return "MARKET"
+        if raw_domain == "DISCLOSURE":
+            return "DISCLOSURE"
+        return "VAS_ACCOUNTING"
+    return classify_mrm_feature_domain(feature)
+
+
+def _parse_optional_finite_metric(raw: object) -> tuple[float | None, bool]:
+    if raw is None:
+        return None, False
+    val = _finite_float(raw)
+    if val is None:
+        return None, True
+    return val, False
 
 
 def evaluate_tt99_mrm_gate(
@@ -143,8 +181,13 @@ def evaluate_tt99_mrm_gate(
     psi_breach_threshold: float = DEFAULT_PSI_BREACH_THRESHOLD,
     missing_jump_threshold: float = DEFAULT_MISSING_JUMP_THRESHOLD,
     min_shadow_samples: int = DEFAULT_MIN_SHADOW_SAMPLES,
+    score_psi: float | None = None,
+    shap_weighted_psi: float | None = None,
+    gain_weighted_psi: float | None = None,
+    active_missing_psi_features: Sequence[str] = (),
+    feature_domains: Mapping[str, str] | None = None,
 ) -> TT99MrmGateReport:
-    """Evaluate TT200 -> TT99 drift gate with NaN/inf protection and honest sample gates."""
+    """Evaluate two-tier domain-scoped TT200 -> TT99 MRM drift gate fail-closed."""
     if isinstance(tt99_sample_count, bool) or tt99_sample_count < 0:
         raise ContractViolationError(
             "tt99_sample_count must be a non-negative integer."
@@ -162,36 +205,81 @@ def evaluate_tt99_mrm_gate(
             "missing_jump_threshold must be a finite positive float."
         )
 
+    psi_by_feat = {str(k): v for k, v in feature_psi.items()}
+    delta_by_feat = {str(k): v for k, v in missing_rate_delta.items()}
+    domain_by_feat = {
+        fname: _resolve_feature_domain(fname, feature_domains)
+        for fname in (set(psi_by_feat) | set(delta_by_feat))
+    }
+    accounting_features = [
+        fname for fname in psi_by_feat if domain_by_feat[fname] == "VAS_ACCOUNTING"
+    ]
+
     finite_psis: dict[str, float] = {}
     finite_deltas: dict[str, float] = {}
     non_finite: set[str] = set()
 
-    for feat, raw_psi in feature_psi.items():
+    for feat, raw_psi in psi_by_feat.items():
         if raw_psi is None:
             continue
         val = _finite_float(raw_psi)
         if val is None:
-            non_finite.add(str(feat))
+            non_finite.add(feat)
         else:
-            finite_psis[str(feat)] = val
+            finite_psis[feat] = val
 
-    for feat, raw_delta in missing_rate_delta.items():
+    for feat, raw_delta in delta_by_feat.items():
         if raw_delta is None:
             continue
         val = _finite_float(raw_delta)
         if val is None:
-            non_finite.add(str(feat))
+            non_finite.add(feat)
         else:
-            finite_deltas[str(feat)] = val
+            finite_deltas[feat] = val
 
     max_psi = max(finite_psis.values()) if finite_psis else None
     max_missing_jump = max(finite_deltas.values()) if finite_deltas else None
+    accounting_psis = [
+        v for k, v in finite_psis.items() if domain_by_feat[k] == "VAS_ACCOUNTING"
+    ]
+    accounting_max_psi = max(accounting_psis) if accounting_psis else None
+    accounting_deltas = [
+        v for k, v in finite_deltas.items() if domain_by_feat[k] == "VAS_ACCOUNTING"
+    ]
+    accounting_max_missing_jump = max(accounting_deltas) if accounting_deltas else None
+
     breached_psi = tuple(
-        sorted(k for k, v in finite_psis.items() if v >= psi_breach_threshold)
+        sorted(
+            k
+            for k, v in finite_psis.items()
+            if domain_by_feat[k] == "VAS_ACCOUNTING" and v >= psi_breach_threshold
+        )
     )
+    market_advisory_features = tuple(
+        sorted(
+            k
+            for k, v in finite_psis.items()
+            if domain_by_feat[k] != "VAS_ACCOUNTING" and v >= psi_breach_threshold
+        )
+    )
+    market_regime_advisory = bool(market_advisory_features)
     breached_missing = tuple(
         sorted(k for k, v in finite_deltas.items() if v >= missing_jump_threshold)
     )
+    active_missing_psi_tuple = tuple(
+        sorted(
+            {
+                entry.strip()
+                for entry in active_missing_psi_features
+                if isinstance(entry, str) and entry.strip()
+            }
+        )
+    )
+
+    score_psi_fin, score_non_finite = _parse_optional_finite_metric(score_psi)
+    shap_psi_fin, shap_non_finite = _parse_optional_finite_metric(shap_weighted_psi)
+    gain_psi_fin, gain_non_finite = _parse_optional_finite_metric(gain_weighted_psi)
+    non_finite_output_metric = score_non_finite or shap_non_finite or gain_non_finite
 
     if tt99_sample_count < min_shadow_samples:
         verdict = TT99GateVerdict.INSUFFICIENT_TT99_SAMPLES
@@ -200,18 +288,34 @@ def evaluate_tt99_mrm_gate(
             "giữ chế độ giám sát song song (Shadow), không tự động nâng cấp lên GA."
         )
     elif (
-        breached_psi
-        or breached_missing
+        not psi_by_feat
+        or set(psi_by_feat) != set(delta_by_feat)
+        or (
+            not accounting_features
+            and score_psi_fin is None
+            and shap_psi_fin is None
+            and gain_psi_fin is None
+        )
         or non_finite
-        or not feature_psi
-        or set(feature_psi) != set(missing_rate_delta)
-        or any(value is None for value in feature_psi.values())
-        or any(value is None for value in missing_rate_delta.values())
+        or non_finite_output_metric
+        or breached_missing
+        or any(value is None for value in delta_by_feat.values())
+        or breached_psi
+        or any(psi_by_feat[f] is None for f in accounting_features)
+        or bool(active_missing_psi_tuple)
+        or (score_psi_fin is not None and score_psi_fin >= psi_breach_threshold)
+        or (shap_psi_fin is not None and shap_psi_fin >= psi_breach_threshold)
+        or (
+            shap_psi_fin is None
+            and gain_psi_fin is not None
+            and gain_psi_fin >= psi_breach_threshold
+        )
     ):
         verdict = TT99GateVerdict.DRIFT_BREACH
         summary_vi = (
             f"Phát hiện dịch chuyển phân bố TT200→TT99 vượt ngưỡng MRM "
-            f"(max PSI={max_psi if max_psi is not None else 'N/A'}, "
+            f"(PSI kế toán max={accounting_max_psi if accounting_max_psi is not None else 'N/A'}, "
+            f"PSI điểm số={score_psi_fin if score_psi_fin is not None else 'N/A'}, "
             f"max thiếu hụt={max_missing_jump if max_missing_jump is not None else 'N/A'}): "
             "chặn tự động nâng cấp GA."
         )
@@ -219,15 +323,25 @@ def evaluate_tt99_mrm_gate(
         verdict = TT99GateVerdict.SHADOW_MONITORING
         summary_vi = (
             f"Đang theo dõi Shadow TT99/2025 ({tt99_sample_count}/{min_ga_samples} mẫu đạt chuẩn GA): "
-            "biến động PSI và tỷ lệ thiếu dữ liệu hiện trong ngưỡng kiểm soát."
+            "biến động PSI kế toán và phân bố điểm số hiện trong ngưỡng kiểm soát."
         )
     else:
         verdict = TT99GateVerdict.READY_FOR_GA
-        summary_vi = (
-            f"Đạt chuẩn kiểm định MRM TT99/2025 ({tt99_sample_count} mẫu, "
-            f"max PSI < {psi_breach_threshold}, mức tăng thiếu hụt < {missing_jump_threshold}): "
-            "đủ điều kiện vận hành chính thức."
-        )
+        if market_regime_advisory:
+            advisory_list = ", ".join(market_advisory_features)
+            summary_vi = (
+                f"Đạt chuẩn kiểm định MRM TT99/2025 ({tt99_sample_count} mẫu): "
+                f"chỉ tiêu kế toán TT99 và đầu ra mô hình ổn định dưới ngưỡng "
+                f"PSI < {psi_breach_threshold}, đủ điều kiện vận hành chính thức; "
+                f"ghi nhận cảnh báo MARKET_REGIME_ADVISORY (không chặn GA) trên biến thị trường/công bố: "
+                f"{advisory_list}."
+            )
+        else:
+            summary_vi = (
+                f"Đạt chuẩn kiểm định MRM TT99/2025 ({tt99_sample_count} mẫu, "
+                f"max PSI < {psi_breach_threshold}, mức tăng thiếu hụt < {missing_jump_threshold}): "
+                "đủ điều kiện vận hành chính thức."
+            )
 
     return TT99MrmGateReport(
         verdict=verdict,
@@ -244,6 +358,15 @@ def evaluate_tt99_mrm_gate(
         breached_missing_features=breached_missing,
         non_finite_features=tuple(sorted(non_finite)),
         summary_vi=summary_vi,
+        gate_scope="ACCOUNTING_AND_MODEL_OUTPUT",
+        accounting_max_psi=accounting_max_psi,
+        accounting_max_missing_jump=accounting_max_missing_jump,
+        score_psi=score_psi_fin,
+        shap_weighted_psi=shap_psi_fin,
+        gain_weighted_psi=gain_psi_fin,
+        market_regime_advisory=market_regime_advisory,
+        market_advisory_features=market_advisory_features,
+        active_missing_psi_features=active_missing_psi_tuple,
     )
 
 
@@ -252,30 +375,57 @@ def evaluate_tt99_gate_from_psi_report(psi_report: Mapping[str, Any]) -> dict[st
     raw_target = psi_report.get("target_rows")
     tt99_count = (
         int(raw_target)
-        if isinstance(raw_target, (int, float)) and raw_target >= 0
+        if isinstance(raw_target, (int, float))
+        and not isinstance(raw_target, bool)
+        and math.isfinite(float(raw_target))
+        and raw_target >= 0
         else 0
     )
     feature_psi: dict[str, float | None] = {}
     missing_delta: dict[str, float | None] = {}
+    feature_domains: dict[str, str] = {}
 
     raw_drift = psi_report.get("feature_drift")
     if isinstance(raw_drift, Mapping):
         for fname, fdata in raw_drift.items():
             if isinstance(fdata, Mapping):
-                feature_psi[str(fname)] = fdata.get("psi")
-                missing_delta[str(fname)] = fdata.get("missing_rate_delta")
+                key = str(fname)
+                feature_psi[key] = fdata.get("psi")
+                missing_delta[key] = fdata.get("missing_rate_delta")
+                if "domain" in fdata and fdata.get("domain") is not None:
+                    feature_domains[key] = str(fdata["domain"])
     elif isinstance(raw_drift, list):
         for entry in raw_drift:
             if isinstance(entry, Mapping) and entry.get("feature"):
-                fname = str(entry["feature"])
-                feature_psi[fname] = entry.get("psi")
-                missing_delta[fname] = entry.get("missing_rate_delta")
+                key = str(entry["feature"])
+                feature_psi[key] = entry.get("psi")
+                missing_delta[key] = entry.get("missing_rate_delta")
+                if "domain" in entry and entry.get("domain") is not None:
+                    feature_domains[key] = str(entry["domain"])
 
     if not feature_psi and psi_report.get("max_feature_psi") is not None:
         feature_psi["__summary__"] = _finite_float(psi_report.get("max_feature_psi"))
+
+    raw_score_drift = psi_report.get("score_drift")
+    score_psi = (
+        raw_score_drift.get("score_psi")
+        if isinstance(raw_score_drift, Mapping)
+        else None
+    )
+    raw_active_missing = psi_report.get("active_missing_psi_features")
+    active_missing: Sequence[str] = (
+        [str(item) for item in raw_active_missing]
+        if isinstance(raw_active_missing, (list, tuple, set, frozenset))
+        else ()
+    )
 
     return evaluate_tt99_mrm_gate(
         tt99_sample_count=tt99_count,
         feature_psi=feature_psi,
         missing_rate_delta=missing_delta,
+        score_psi=score_psi,
+        shap_weighted_psi=psi_report.get("shap_weighted_psi"),
+        gain_weighted_psi=psi_report.get("gain_weighted_psi"),
+        active_missing_psi_features=active_missing,
+        feature_domains=feature_domains or None,
     ).to_dict()
