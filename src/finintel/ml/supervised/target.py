@@ -23,6 +23,7 @@ Verified Sources:
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import date
 
 import polars as pl
@@ -60,6 +61,20 @@ _ALLOWED_REGULATORY_EVENT_TYPES = frozenset(
 # Single source of truth lives in finintel.storage.schemas (DRY): the allowed
 # stages for Mode B validation must stay in sync with the Port 1 schema.
 _ALLOWED_REGULATORY_EVENT_STAGES = REGULATORY_EVENT_STAGES
+
+
+def effective_feature_available_at_expr(columns: Collection[str]) -> pl.Expr:
+    """Return bitemporal effective feature origin ``max(_period_available_at, merton_effective_trade_date)``."""
+    base_avail = pl.col("_period_available_at").cast(pl.Date)
+    if "merton_effective_trade_date" in columns:
+        return pl.coalesce(
+            pl.max_horizontal(
+                base_avail,
+                pl.col("merton_effective_trade_date").cast(pl.Date),
+            ),
+            base_avail,
+        )
+    return base_avail
 
 
 def resolve_target_mode(
@@ -420,30 +435,36 @@ def build_distress_targets(
     if resolved_mode == "REGULATORY_DISTRESS":
         assert reg_df is not None
         result = base.with_columns(
+            effective_feature_available_at_expr(base.columns).alias(
+                "_effective_origin"
+            ),
             (
                 pl.col("fiscal_year").cast(pl.Int32) * 4
                 + pl.col("fiscal_quarter").cast(pl.Int32)
-            ).alias("_quarter_index")
-        ).sort(["issuer_id", "statement_scope", "_quarter_index"])
+            ).alias("_quarter_index"),
+        )
+        if as_of is not None:
+            result = result.filter(pl.col("_effective_origin") <= as_of)
+        result = result.sort(["issuer_id", "statement_scope", "_quarter_index"])
 
         reg_agg = (
             result.select(
                 "issuer_id",
                 "statement_scope",
                 "_quarter_index",
-                "_period_available_at",
+                "_effective_origin",
             )
             .join(reg_df, on="issuer_id", how="inner")
             .with_columns(
                 (
                     (pl.col("event_stage") == "FIRST_ENTRY")
-                    & (pl.col("event_date") > pl.col("_period_available_at"))
+                    & (pl.col("event_date") > pl.col("_effective_origin"))
                     & (
                         pl.col("event_date")
-                        <= (pl.col("_period_available_at") + pl.duration(days=365))
+                        <= (pl.col("_effective_origin") + pl.duration(days=365))
                     )
                 ).alias("_is_future_first_entry"),
-                _active_regulatory_state_expr("_period_available_at").alias(
+                _active_regulatory_state_expr("_effective_origin").alias(
                     "_is_active_reg_state"
                 ),
             )
@@ -467,7 +488,7 @@ def build_distress_targets(
         )
 
         reg_positive = pl.col("_earliest_future_first_entry_date").is_not_null()
-        horizon_end = pl.col("_period_available_at") + pl.duration(days=365)
+        horizon_end = pl.col("_effective_origin") + pl.duration(days=365)
         horizon_complete = horizon_end <= as_of
         # B-01 Symmetric Horizon Completeness: BOTH y=1 and y=0 require a_t + 365d <= cutoff.
         positive_verified = reg_positive & horizon_complete
@@ -501,6 +522,7 @@ def build_distress_targets(
         return (
             result.with_columns(*output_exprs)
             .drop(
+                "_effective_origin",
                 "_quarter_index",
                 "_earliest_future_first_entry_date",
                 "_active_reg_distress",

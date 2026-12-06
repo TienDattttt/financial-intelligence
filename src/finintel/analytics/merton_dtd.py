@@ -37,7 +37,8 @@ MAX_TRAILING_SESSIONS, MAX_RETURN_GAP_DAYS = 252, 14
 STALE_DEBT_TOLERANCE_DAYS = 180
 
 _SQRT_252, _SQRT_2 = math.sqrt(252.0), math.sqrt(2.0)
-_DTD_ATTACH_COLS = ("merton_dtd", "equity_volatility_1y", "naive_edf", "dtd_flag")
+_DTD_DAILY_COLS = ("merton_dtd", "equity_volatility_1y", "naive_edf", "dtd_flag")
+_DTD_ATTACH_COLS = (*_DTD_DAILY_COLS, "merton_effective_trade_date")
 _BS_KEYS = "ASSETS LIABILITIES ST_DEBT LT_DEBT BONDS SHARES TREASURY_SHARES".split()
 _BS_METRICS: tuple[str, ...] = tuple(getattr(_im, k) for k in _BS_KEYS)
 _FLOAT_COLS = (
@@ -60,8 +61,9 @@ _EMPTY_DEBT_SCHEMA = {
 
 def _with_null_dtd_cols(df: pl.DataFrame) -> pl.DataFrame:
     return df.with_columns(
-        *(pl.lit(None, dtype=pl.Float64).alias(c) for c in _DTD_ATTACH_COLS[:3]),
+        *(pl.lit(None, dtype=pl.Float64).alias(c) for c in _DTD_DAILY_COLS[:3]),
         pl.lit(None, dtype=pl.String).alias("dtd_flag"),
+        pl.lit(None, dtype=pl.Date).alias("merton_effective_trade_date"),
     )
 
 
@@ -470,7 +472,12 @@ def attach_merton_dtd_to_periods(
     available_date_col: str = "_period_available_at",
     tolerance: str = "14d",
 ) -> pl.DataFrame:
-    """Forward-align PIT daily Merton DTD onto ML periods and advance availability to max(a_t, trade_date)."""
+    """Forward-align PIT daily Merton DTD onto ML periods without mutating ``available_date_col``.
+
+    Emits ``merton_effective_trade_date`` (``max(available_date_col, trade_date)`` when
+    matched, else ``None``) so downstream target/split purging uses the orthogonal market
+    observation date while ``available_date_col`` remains strictly immutable.
+    """
     if "distress_target" in periods.columns:
         raise ContractViolationError(
             "attach_merton_dtd_to_periods must precede build_distress_targets."
@@ -497,22 +504,24 @@ def attach_merton_dtd_to_periods(
         valid_ev, prices_cut, event_date_col=available_date_col, tolerance=tolerance
     ).select("_row_idx", "issuer_id", "trade_date")
     enriched = aligned_px.join(
-        dtd_daily.select("issuer_id", "trade_date", *_DTD_ATTACH_COLS),
+        dtd_daily.select("issuer_id", "trade_date", *_DTD_DAILY_COLS),
         on=["issuer_id", "trade_date"],
         how="left",
-    ).select("_row_idx", pl.col("trade_date").alias("_dtd_td"), *_DTD_ATTACH_COLS)
-    adv_e = pl.coalesce(
-        pl.when(pl.col("_dtd_td").is_not_null()).then(
+    ).select("_row_idx", pl.col("trade_date").alias("_dtd_td"), *_DTD_DAILY_COLS)
+    eff_td_e = (
+        pl.when(pl.col("_dtd_td").is_not_null())
+        .then(
             pl.max_horizontal(
                 pl.col(available_date_col).cast(pl.Date), pl.col("_dtd_td")
             )
-        ),
-        pl.col(available_date_col),
-    ).alias(available_date_col)
+        )
+        .otherwise(pl.lit(None, dtype=pl.Date))
+        .alias("merton_effective_trade_date")
+    )
     return (
         base.with_row_index("_row_idx")
         .join(enriched, on="_row_idx", how="left")
-        .with_columns(adv_e)
+        .with_columns(eff_td_e)
         .drop("_row_idx", "_dtd_td")
     )
 

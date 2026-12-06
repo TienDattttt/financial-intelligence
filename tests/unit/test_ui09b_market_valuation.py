@@ -968,7 +968,7 @@ def test_task08_merton_dtd_convertible_bonds_boundary_flags_and_2step_weekend_pi
 
 
 def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() -> None:
-    """TASK-08: Walk-forward ML ablation aligns _period_available_at forward (14d), enforces monotonicity, and labels SHAP in VN."""
+    """TASK-08: Walk-forward ML ablation aligns Merton forward (14d) via merton_effective_trade_date without mutating _period_available_at."""
     import numpy as np
 
     from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
@@ -996,7 +996,7 @@ def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() 
     assert "Biến động" in vn_names["equity_volatility_1y"]
     assert "EDF" in vn_names["naive_edf"]
 
-    # 2. Verify Saturday _period_available_at aligns strictly FORWARD onto Monday (never Friday!)
+    # 2. Verify Saturday filing aligns strictly FORWARD onto Monday (never Friday!) via merton_effective_trade_date, keeping _period_available_at immutable.
     sessions: list[tuple[date, float, float, float | None]] = []
     cur = date(2024, 4, 1)
     while cur <= date(2025, 5, 5):
@@ -1033,7 +1033,7 @@ def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() 
     q1_sun = attached_sun.filter(pl.col("fiscal_year") == 2025).row(0, named=True)
     assert q1_sun["merton_dtd"] is None
 
-    # Once as_of = Monday 2025-04-28, Q1 aligns forward to Monday's post-crash DTD AND advances _period_available_at to Monday (P1-3)!
+    # Once as_of = Monday 2025-04-28, Q1 aligns forward to Monday's post-crash DTD and emits merton_effective_trade_date == Monday while preserving _period_available_at!
     from finintel.exceptions import ContractViolationError
 
     attached_mon = attach_merton_dtd_to_periods(
@@ -1042,7 +1042,8 @@ def test_task08_merton_dtd_walk_forward_ablation_pit_monotonicity_and_shap_vn() 
     q1_mon = attached_mon.filter(pl.col("fiscal_year") == 2025).row(0, named=True)
     assert q1_mon["merton_dtd"] is not None
     assert q1_mon["dtd_flag"] == "VALID"
-    assert q1_mon["_period_available_at"] == date(2025, 4, 28)
+    assert q1_mon["_period_available_at"] == date(2025, 4, 26)
+    assert q1_mon["merton_effective_trade_date"] == date(2025, 4, 28)
 
     with pytest.raises(ContractViolationError):
         attach_merton_dtd_to_periods(
