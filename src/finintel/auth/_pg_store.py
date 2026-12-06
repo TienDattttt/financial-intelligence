@@ -13,9 +13,11 @@ from finintel.auth._store import (
     AuditLogRecord,
     ConsentDbRecord,
     DuplicateResourceError,
+    HandoffSourceDevice,
     ResetTokenRecord,
     SessionRecord,
     UserRecord,
+    WorkspaceHandoffRecord,
 )
 from finintel.auth.dependencies import UserRole
 from finintel.auth.passwords import sha256_hex
@@ -83,6 +85,25 @@ class PostgresAppStore(PostgresWorkspaceMixin):
             ip_hash=str(row[8]),
             metadata_json=dict(row[9]) if isinstance(row[9], dict) else {},
             created_at=row[10],
+        )
+
+    @staticmethod
+    def _row_to_handoff(row: tuple[Any, ...]) -> WorkspaceHandoffRecord:
+        raw_device = str(row[6])
+        if raw_device not in ("web", "mobile"):
+            raise ValueError(
+                f"Unexpected workspace handoff source_device: {raw_device!r}"
+            )
+        source_device: HandoffSourceDevice = "web" if raw_device == "web" else "mobile"
+        return WorkspaceHandoffRecord(
+            user_id=UUID(str(row[0])),
+            route=str(row[1]),
+            ticker=str(row[2]) if row[2] is not None else None,
+            tab=str(row[3]) if row[3] is not None else None,
+            period=str(row[4]) if row[4] is not None else None,
+            scope=str(row[5]) if row[5] is not None else None,
+            source_device=source_device,
+            updated_at=row[7],
         )
 
     def create_user(
@@ -708,6 +729,60 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
                 rows = cur.fetchall()
         return [self._row_to_audit(r) for r in rows], total
+
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    FROM workspace_handoff_state
+                    WHERE user_id = %(user_id)s
+                    """,
+                    {"user_id": user_id},
+                )
+                row = cur.fetchone()
+        return self._row_to_handoff(row) if row is not None else None
+
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO workspace_handoff_state (
+                        user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    )
+                    VALUES (
+                        %(user_id)s, %(route)s, %(ticker)s, %(tab)s, %(period)s,
+                        %(scope)s, %(source_device)s, %(updated_at)s
+                    )
+                    ON CONFLICT (user_id) DO UPDATE
+                    SET route = EXCLUDED.route,
+                        ticker = EXCLUDED.ticker,
+                        tab = EXCLUDED.tab,
+                        period = EXCLUDED.period,
+                        scope = EXCLUDED.scope,
+                        source_device = EXCLUDED.source_device,
+                        updated_at = EXCLUDED.updated_at
+                    RETURNING user_id, route, ticker, tab, period, scope, source_device, updated_at
+                    """,
+                    {
+                        "user_id": record.user_id,
+                        "route": record.route,
+                        "ticker": record.ticker,
+                        "tab": record.tab,
+                        "period": record.period,
+                        "scope": record.scope,
+                        "source_device": record.source_device,
+                        "updated_at": record.updated_at,
+                    },
+                )
+                row = cur.fetchone()
+            conn.commit()
+        assert row is not None
+        return self._row_to_handoff(row)
 
 
 __all__ = ["PostgresAppStore", "resolve_app_pg_dsn"]

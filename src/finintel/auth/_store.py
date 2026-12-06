@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 from finintel.auth.dependencies import UserRole
@@ -102,6 +102,21 @@ class SavedScreenRecord:
     name: str
     filters_json: dict[str, object]
     created_at: datetime
+    updated_at: datetime
+
+
+HandoffSourceDevice = Literal["web", "mobile"]
+
+
+@dataclass(frozen=True)
+class WorkspaceHandoffRecord:
+    user_id: UUID
+    route: str
+    ticker: str | None
+    tab: str | None
+    period: str | None
+    scope: str | None
+    source_device: HandoffSourceDevice
     updated_at: datetime
 
 
@@ -229,6 +244,11 @@ class AppStoreProtocol(Protocol):
     ) -> SavedScreenRecord: ...
     def delete_saved_screen(self, *, user_id: UUID, screen_id: UUID) -> bool: ...
 
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None: ...
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord: ...
+
     def append_audit_log(
         self,
         *,
@@ -268,6 +288,7 @@ class InMemoryAppStore:
         self._watchlist_items: dict[UUID, list[str]] = {}
         self._notes: dict[UUID, AnalystNoteRecord] = {}
         self._saved_screens: dict[UUID, SavedScreenRecord] = {}
+        self._handoffs: dict[UUID, WorkspaceHandoffRecord] = {}
         self._audit_logs: list[AuditLogRecord] = []
         self._next_audit_id = 1
 
@@ -537,6 +558,7 @@ class InMemoryAppStore:
                 k for k, v in self._saved_screens.items() if v.user_id == user_id
             ]:
                 self._saved_screens.pop(scid, None)
+            self._handoffs.pop(user_id, None)
             for idx, entry in enumerate(self._audit_logs):
                 if entry.actor_user_id == user_id:
                     self._audit_logs[idx] = AuditLogRecord(
@@ -785,6 +807,17 @@ class InMemoryAppStore:
             self._saved_screens.pop(screen_id, None)
             return True
 
+    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None:
+        with self._lock:
+            return self._handoffs.get(user_id)
+
+    def upsert_handoff_state(
+        self, record: WorkspaceHandoffRecord
+    ) -> WorkspaceHandoffRecord:
+        with self._lock:
+            self._handoffs[record.user_id] = record
+            return record
+
     def append_audit_log(
         self,
         *,
@@ -846,10 +879,12 @@ __all__ = [
     "AuditLogRecord",
     "ConsentDbRecord",
     "DuplicateResourceError",
+    "HandoffSourceDevice",
     "InMemoryAppStore",
     "ResetTokenRecord",
     "SavedScreenRecord",
     "SessionRecord",
     "UserRecord",
     "WatchlistRecord",
+    "WorkspaceHandoffRecord",
 ]
