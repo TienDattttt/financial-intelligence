@@ -426,6 +426,7 @@ class ScreenerItem(ScreenerV3ItemFields):
     period_end_date: date
     taxonomy_version: str | None = None
     roe_total: float | None = None
+    roe_total_flag: str | None = None
     roa: float | None = None
     ebit_margin: float | None = None
     debt_to_equity: float | None = None
