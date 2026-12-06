@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hướng dẫn Xóa Tài khoản &amp; Dữ liệu Cá nhân — FinIntel</title>
+  <meta
+    name="description"
+    content="Trang công khai hướng dẫn quy trình xóa tài khoản FinIntel (S24 Mobile &amp; Web), thời hạn SLA 15 ngày theo Luật PDPL 91/2025/QH15 và dữ liệu được ẩn danh hóa."
+  />
+  <style>
+    :root {
+      color-scheme: light;
+      --canvas: #f8fafc;
+      --surface: #ffffff;
+      --surface-muted: #f1f5f9;
+      --ink: #0f172a;
+      --ink-muted: #475569;
+      --border: #e2e8f0;
+      --accent: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --danger-bg: #fef2f2;
+      --danger-border: #fecaca;
+      --danger-ink: #991b1b;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --warn-ink: #92400e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--canvas);
+      color: var(--ink);
+      line-height: 1.65;
+      font-size: 15px;
+    }
+    code {
+      font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+      background: var(--surface-muted);
+      padding: 0.12rem 0.36rem;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 1.25rem;
+    }
+    .nav-wrap, main, footer {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+    .nav-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+      color: var(--ink);
+      text-decoration: none;
+    }
+    .nav-links {
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+      font-size: 0.92rem;
+    }
+    .nav-links a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    .nav-links a:hover { text-decoration: underline; }
+    main {
+      padding: 1.75rem 1.25rem 2.5rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    .badge {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      margin: 0.25rem 0 0.5rem;
+      font-size: 1.6rem;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1.15rem;
+      color: var(--ink);
+    }
+    p { margin: 0.5rem 0 0.75rem; color: var(--ink); }
+    .muted { color: var(--ink-muted); font-size: 0.92rem; }
+    ol, ul { margin: 0.4rem 0 0.75rem 1.25rem; padding: 0; }
+    li { margin-bottom: 0.5rem; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.75rem 0;
+      font-size: 0.92rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.65rem 0.75rem;
+      border: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-muted);
+      font-weight: 600;
+    }
+    .callout-danger {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: var(--danger-ink);
+      border-radius: 8px;
+      padding: 0.9rem 1.1rem;
+      font-size: 0.92rem;
+      margin: 0.75rem 0;
+    }
+    .disclaimer {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-ink);
+      border-radius: 8px;
+      padding: 1rem 1.25rem;
+      font-size: 0.92rem;
+    }
+    footer {
+      padding: 0 1.25rem 2.25rem;
+      color: var(--ink-muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <a class="brand" href="/">FinIntel · Phân tích Rủi ro Tài chính</a>
+      <nav class="nav-links" aria-label="Pháp lý và Quyền riêng tư">
+        <a href="/privacy">Chính sách Quyền riêng tư (Privacy Policy)</a>
+        <a href="/account-deletion" aria-current="page">Xóa tài khoản (Account Deletion)</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <span class="badge">Apple 5.1.1(v) · Google Play Account Deletion · PDPL Luật 91/2025/QH15</span>
+      <h1>Hướng dẫn Xóa Tài khoản &amp; Dữ liệu Cá nhân / Account Deletion</h1>
+      <p class="muted">
+        Trang hướng dẫn công khai dành cho người dùng FinIntel Web và FinIntel Mobile (<code>vn.finintel.mobile</code>).
+        Trang này không yêu cầu đăng nhập và luôn mở trực tiếp trên trình duyệt web.
+      </p>
+      <p class="muted">
+        <em>English summary:</em> Users can permanently delete their FinIntel account and associated personal data
+        directly in the mobile app (Screen <code>S24</code>) or on the web portal (<code>/profile</code>), or request
+        assistance without reinstalling the app.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>1. Quy trình Xóa tài khoản 2 bước trong ứng dụng (In-App 2-Step Deletion — Màn hình S24)</h2>
+      <p>
+        Bạn có thể tự xóa hoàn toàn tài khoản ngay lập tức từ ứng dụng <strong>FinIntel Mobile</strong> (màn hình
+        <code>S24</code> — Hồ sơ / Profile) hoặc từ trình duyệt web tại <code>/profile</code>:
+      </p>
+      <ol>
+        <li>
+          <strong>Bước 1 — Khởi tạo yêu cầu tại <code>S24</code> (Hồ sơ &rarr; Xóa tài khoản):</strong>
+          Mở tab <strong>Hồ sơ</strong> (<code>S24</code>), chọn mục <strong>Xóa tài khoản</strong>. Hệ thống hiển thị
+          bảng tóm tắt tác động (xóa vĩnh viễn hồ sơ, phiên đăng nhập, danh sách theo dõi, bộ lọc đã lưu, ghi chú phân
+          tích, đăng ký cảnh báo và mã thông báo đẩy) và gợi ý xuất bản sao JSON PDPL trước khi xóa nếu cần.
+        </li>
+        <li>
+          <strong>Bước 2 — Xác thực lại bằng mật khẩu hiện tại (Re-authentication):</strong>
+          Nhập mật khẩu hiện tại của bạn để xác nhận quyền sở hữu tài khoản (gửi qua tiêu đề
+          <code>X-Confirm-Password</code> hoặc trường <code>current_password</code> tới API
+          <code>DELETE /api/v3/auth/me</code>) và nhấn xác nhận <strong>Xóa tài khoản vĩnh viễn</strong>.
+        </li>
+      </ol>
+      <div class="callout-danger">
+        <strong>Lưu ý quan trọng:</strong> Thao tác xóa tài khoản không thể hoàn tác. Ngay sau khi xác thực mật khẩu
+        thành công, toàn bộ phiên đăng nhập trên mọi thiết bị bị thu hồi tức thì.
+      </div>
+      <p class="muted">
+        <strong>Nếu bạn đã gỡ cài đặt ứng dụng (Web / Email alternative):</strong> Bạn có thể đăng nhập trên trang web
+        FinIntel tại <a href="/profile">/profile</a> để thực hiện quy trình <strong>Xóa tài khoản</strong> 2 bước tương
+        tự, hoặc gửi email từ địa chỉ đã đăng ký tới <code>privacy@finintel.vn</code> với tiêu đề
+        <code>[PDPL Account Deletion]</code> để được hỗ trợ xóa thủ công trong thời hạn SLA quy định.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>2. Thời hạn xử lý (SLA theo Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15)</h2>
+      <ul>
+        <li>
+          <strong>Xóa trực tiếp trong ứng dụng / web (<code>DELETE /api/v3/auth/me</code>):</strong> Thực thi đồng bộ
+          ngay lập tức khi xác nhận mật khẩu; trả về biên nhận xóa dữ liệu (<code>DataDeletionReceiptResponse</code>) với
+          trạng thái <code>COMPLETED</code>.
+        </li>
+        <li>
+          <strong>Cam kết SLA tối đa (<code>sla_days</code>):</strong> Mọi yêu cầu xóa hợp lệ (bao gồm yêu cầu qua
+          kênh hỗ trợ email) được hoàn tất trong tối đa <strong>15 ngày</strong> kể từ ngày tiếp nhận theo quy định của
+          Luật Bảo vệ dữ liệu cá nhân <code>91/2025/QH15</code>.
+        </li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>3. Dữ liệu bị xóa vĩnh viễn vs. Dữ liệu lưu giữ dạng ẩn danh (Deleted vs. Anonymized Retention)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Nhóm dữ liệu</th>
+            <th>Trạng thái sau khi xóa tài khoản</th>
+            <th>Thời hạn lưu giữ &amp; Lý do pháp lý / kỹ thuật</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <strong>Thông tin định danh &amp; không gian làm việc cá nhân</strong><br />
+              <code>email</code>, <code>display_name</code>, <code>password_hash</code>, phiên đăng nhập
+              (<code>device_label</code>, token hash), đồng ý PDPL, <code>watchlists</code>, <code>saved_screens</code>,
+              <code>analyst_notes</code>, <code>alert_subscriptions</code>, <code>alert_push_devices</code> (Expo Push
+              token), hồ sơ riêng tư, API key &amp; webhook.
+            </td>
+            <td><strong>Xóa vĩnh viễn ngay lập tức (Permanently Deleted)</strong></td>
+            <td>0 ngày (xóa khỏi cơ sở dữ liệu ứng dụng ngay khi hoàn tất yêu cầu xóa).</td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Nhật ký kiểm toán bảo mật (<code>user_audit_logs</code>)</strong>
+            </td>
+            <td><strong>Ẩn danh hóa chủ thể (Anonymized — không còn PII)</strong></td>
+            <td>
+              Lưu giữ <strong>365 ngày</strong> dưới mã định danh băm một chiều ẩn danh (<code>erased_user</code> /
+              vai trò <code>ERASED</code>, xóa sạch email/tên) nhằm đảm bảo an toàn hệ thống, chống gian lận và đối
+              soát kiểm toán tuân thủ theo Luật <code>91/2025/QH15</code>, sau đó tự động thanh lọc.
+            </td>
+          </tr>
+          <tr>
+            <td>
+              <strong>Phản hồi chuyên gia về cờ cảnh báo (<code>hitl_flag_feedback</code>)</strong>
+            </td>
+            <td><strong>Ẩn danh hóa (Anonymized — tách rời <code>user_id</code>)</strong></td>
+            <td>
+              Gỡ bỏ liên kết định danh cá nhân (<code>user_id</code>) để không thể truy ngược tới người dùng, chỉ giữ lại
+              nhận định kỹ thuật phi cá nhân phục vụ kiểm soát chất lượng mô hình định lượng.
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted">
+        <em>English:</em> Account PII, sessions, push tokens, watchlists, notes, private dossiers, and API keys are
+        permanently erased immediately upon password-confirmed deletion (and within the statutory <strong>15-day</strong>
+        SLA for off-app requests). Only strictly anonymized <code>user_audit_logs</code> (retained for
+        <strong>365 days</strong> for security/audit integrity) and anonymized <code>hitl_flag_feedback</code>
+        (disassociated from user identity) are retained.
+      </p>
+    </section>
+
+    <section class="disclaimer" aria-label="Tuyên bố miễn trừ trách nhiệm pháp lý">
+      <strong>Tuyên bố tuân thủ pháp lý (Nghị định 88/2014/NĐ-CP &amp; Luật Chứng khoán 56/2024/QH15):</strong><br />
+      Thông tin chỉ mang tính tham khảo phân tích định lượng từ dữ liệu lịch sử, không phải khuyến nghị đầu tư hay
+      đánh giá tín dụng chính thức theo Nghị định 88/2014/NĐ-CP và Luật Chứng khoán 2019 (sửa đổi bởi Luật
+      56/2024/QH15).
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      FinIntel · <code>vn.finintel.mobile</code> · Hỗ trợ quyền riêng tư: <code>privacy@finintel.vn</code> ·
+      <a href="/privacy">Chính sách Quyền riêng tư</a> ·
+      <a href="/account-deletion">Xóa tài khoản</a>
+    </p>
+  </footer>
+</body>
+</html>
