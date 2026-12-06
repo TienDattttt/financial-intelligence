@@ -2,6 +2,8 @@ import type { components } from "@/types/api.generated";
 
 export type ConsentPurpose = components["schemas"]["ConsentPurpose"];
 
+export const CURRENT_CONSENT_POLICY_VERSION = "2026.01";
+
 export const COMPLIANCE_DISCLAIMER_VI =
   "Thông tin chỉ mang tính tham khảo phân tích định lượng từ dữ liệu lịch sử, " +
   "không phải khuyến nghị đầu tư hay đánh giá tín dụng chính thức theo " +
