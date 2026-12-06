@@ -19,11 +19,13 @@ import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import polars as pl
-from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
 
 from finintel.exceptions import ContractViolationError
 from finintel.ingestion.regulatory_events_collector import (
@@ -576,6 +578,8 @@ def _build_warning_state_by_issuer(
     if warn.is_empty():
         return {}
 
+    import numpy as np
+
     per_day = (
         warn.with_columns(
             pl.col("event_date").to_physical().cast(pl.Int64).alias("__ev_day"),
@@ -617,6 +621,8 @@ def _build_event_days_by_signal(
     out: dict[str, dict[str, NDArray[np.int64]]] = {sig: {} for sig in count_types}
     if sub.is_empty():
         return out
+    import numpy as np
+
     grouped = sub.group_by(["signal_type", "issuer_id"], maintain_order=False).agg(
         pl.col("__ev_day").sort_by("__ev_day")
     )
@@ -699,6 +705,8 @@ def attach_pit_disclosure_signals(
             .alias(avail_day_col),
         )
     )
+
+    import numpy as np
 
     n_rows = base.height
     feature_arrays: dict[str, NDArray[np.float64]] = {

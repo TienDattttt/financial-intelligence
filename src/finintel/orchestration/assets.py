@@ -74,11 +74,6 @@ from finintel.pipeline.runner import (
     TriggerMode,
 )
 from finintel.pipeline.state_store import StateStore
-from finintel.analytics.disclosure_signals import (
-    DISCLOSURE_SIGNAL_FEATURES,
-    validate_leading_disclosure_events,
-)
-from finintel.ml.supervised.train import resolve_feature_set
 from finintel.ports.market_prices import validate_market_prices
 from finintel.ports.regulatory import validate_regulatory_events
 from finintel.quality.io import write_quarantine_forensics
@@ -479,6 +474,10 @@ def _load_optional_leading_disclosure_events_from_data_root(
     ):
         candidate = reg_dir / filename
         if candidate.is_file():
+            from finintel.analytics.disclosure_signals import (
+                validate_leading_disclosure_events,
+            )
+
             try:
                 raw_lde = pl.read_parquet(candidate)
             except (OSError, pl.exceptions.PolarsError) as exc:
@@ -561,14 +560,23 @@ def _resolve_ml_config(
         regulatory_events_df = validate_regulatory_events(raw_reg)
 
     leading_disclosure_events_df: pl.DataFrame | None = None
-    needs_optional_lde_autoload = effective_mode == "incremental_score" or (
-        effective_mode == "retrain"
-        and bool(
+    if effective_mode == "incremental_score":
+        needs_optional_lde_autoload = True
+    elif effective_mode == "retrain":
+        from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+        from finintel.ml.supervised.train import resolve_feature_set
+
+        needs_optional_lde_autoload = bool(
             set(resolve_feature_set(effective_feature_set))
             & set(DISCLOSURE_SIGNAL_FEATURES)
         )
-    )
+    else:
+        needs_optional_lde_autoload = False
     if config.leading_disclosure_events_path is not None:
+        from finintel.analytics.disclosure_signals import (
+            validate_leading_disclosure_events,
+        )
+
         lde_path = _resolve_confined_regulatory_events_path(
             config.leading_disclosure_events_path, paths
         )
