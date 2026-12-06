@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import {
   selectActiveStatementPeriod,
@@ -188,28 +188,37 @@ export function StatementsTab({
       <TT99WarningBanner testID="s09-tt99-warning-banner" visible={tt99BridgeActive} />
 
       {isLoading && !data ? (
-        <>
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={{ gap: spacing[3], paddingBottom: spacing[4] }}
+        >
           <SkeletonShimmer height={260} testID="s09-statements-skeleton" />
           {footerComponent}
-        </>
+        </ScrollView>
       ) : isError && !data ? (
-        <>
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={{ gap: spacing[3], paddingBottom: spacing[4] }}
+        >
           <ErrorRetry
             testID="s09-statements-error"
             message={errorMessage ?? "Không thể tải BCTC."}
             onRetry={onRetry}
           />
           {footerComponent}
-        </>
+        </ScrollView>
       ) : sortedRows.length === 0 || columns.length === 0 ? (
-        <>
+        <ScrollView
+          style={styles.flexOne}
+          contentContainerStyle={{ gap: spacing[3], paddingBottom: spacing[4] }}
+        >
           <EmptyState
             testID="s09-statements-empty"
             title="Chưa có dữ liệu BCTC"
             description={`Chưa ghi nhận ${STATEMENT_TYPE_LABELS_VI[statementType] ?? "báo cáo"} cho lát cắt ${scopeLabel}.`}
           />
           {footerComponent}
-        </>
+        </ScrollView>
       ) : (
         <PinnedDataTable
           testID="s09-statements-table"
@@ -266,7 +275,7 @@ export function StatementsTab({
                         fontWeight: "600",
                       }}
                     >
-                      Không so sánh TT99
+                      Lệch TT99
                     </Text>
                   </View>
                 ) : null}

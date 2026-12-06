@@ -39,9 +39,13 @@ const FALLBACK_WIDTH = 310;
 interface BondBarItem {
   readonly key: string;
   readonly label: string;
-  readonly value: number;
+  readonly value: number | null;
   readonly formatted: string;
   readonly color: string;
+}
+
+function toFiniteNonNegOrNull(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : null;
 }
 
 export function BondWallSvg({
@@ -76,11 +80,18 @@ export function BondWallSvg({
     }
   }, [colors, pressureMeta.tone]);
 
-  const outstanding = Math.max(0, bondSignals?.outstanding_bond_vnd ?? 0);
-  const maturity12m = Math.max(0, bondSignals?.bond_maturity_12m_vnd ?? 0);
-  const beyond12m = Math.max(0, outstanding - maturity12m);
-  const cashAndSt = Math.max(0, bondSignals?.total_cash_and_st_investments_vnd ?? 0);
-  const hasDebt = Boolean(bondSignals?.has_outstanding_bonds && outstanding > 0);
+  const rawOutstanding = toFiniteNonNegOrNull(bondSignals?.outstanding_bond_vnd);
+  const rawMaturity12m = toFiniteNonNegOrNull(bondSignals?.bond_maturity_12m_vnd);
+  const rawBeyond12m =
+    rawOutstanding !== null && rawMaturity12m !== null
+      ? Math.max(0, rawOutstanding - rawMaturity12m)
+      : null;
+  const rawCashAndSt = toFiniteNonNegOrNull(
+    bondSignals?.total_cash_and_st_investments_vnd,
+  );
+  const hasDebt = Boolean(
+    bondSignals?.has_outstanding_bonds && rawOutstanding !== null && rawOutstanding > 0,
+  );
 
   const bars = useMemo<readonly BondBarItem[]>(() => {
     if (!hasDebt) return [];
@@ -95,35 +106,33 @@ export function BondWallSvg({
       {
         key: "maturity_12m",
         label: "Đáo hạn 12T",
-        value: maturity12m,
-        formatted: formatVndBillionsVi(maturity12m, { zeroAsZero: true, withUnit: true }),
+        value: rawMaturity12m,
+        formatted: formatVndBillionsVi(rawMaturity12m, { zeroAsZero: true, withUnit: true }),
         color: maturityColor,
       },
       {
         key: "beyond_12m",
         label: "Sau 12T",
-        value: beyond12m,
-        formatted: formatVndBillionsVi(beyond12m, { zeroAsZero: true, withUnit: true }),
+        value: rawBeyond12m,
+        formatted: formatVndBillionsVi(rawBeyond12m, { zeroAsZero: true, withUnit: true }),
         color: colors.brand.primary,
       },
       {
         key: "total_bonds",
         label: "Tổng dư nợ TP",
-        value: outstanding,
-        formatted: formatVndBillionsVi(outstanding, { zeroAsZero: true, withUnit: true }),
+        value: rawOutstanding,
+        formatted: formatVndBillionsVi(rawOutstanding, { zeroAsZero: true, withUnit: true }),
         color: colors.quintile.q3,
       },
       {
         key: "cash_buffer",
         label: "Tiền & ĐT NH",
-        value: cashAndSt,
-        formatted: formatVndBillionsVi(cashAndSt, { zeroAsZero: true, withUnit: true }),
+        value: rawCashAndSt,
+        formatted: formatVndBillionsVi(rawCashAndSt, { zeroAsZero: true, withUnit: true }),
         color: colors.risk.low,
       },
     ];
   }, [
-    beyond12m,
-    cashAndSt,
     colors.brand.accentInk,
     colors.brand.primary,
     colors.quintile.q3,
@@ -131,36 +140,55 @@ export function BondWallSvg({
     colors.risk.low,
     colors.risk.mid,
     hasDebt,
-    maturity12m,
-    outstanding,
     pressureMeta.tone,
+    rawBeyond12m,
+    rawCashAndSt,
+    rawMaturity12m,
+    rawOutstanding,
   ]);
 
   const maxBarValue = useMemo(() => {
-    const rawMax = bars.reduce((acc, item) => Math.max(acc, item.value), 0);
-    return rawMax > 0 ? rawMax : 1;
+    const rawMax = bars.reduce((acc, item) => {
+      if (item.value !== null && Number.isFinite(item.value)) {
+        return Math.max(acc, item.value);
+      }
+      return acc;
+    }, 0);
+    return Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 1;
   }, [bars]);
 
+  const safeCanvasWidth = Number.isFinite(canvasWidth) && canvasWidth > 0 ? canvasWidth : FALLBACK_WIDTH;
   const usableHeight = CHART_HEIGHT - CHART_TOP_PAD - CHART_BOTTOM_PAD;
-  const barSlotWidth = bars.length > 0 ? canvasWidth / bars.length : canvasWidth;
+  const barSlotWidth = bars.length > 0 ? safeCanvasWidth / bars.length : safeCanvasWidth;
   const barWidth = Math.max(20, Math.min(44, Math.floor(barSlotWidth * 0.54)));
 
   const cashLineY = useMemo(() => {
-    if (!hasDebt || cashAndSt <= 0 || maxBarValue <= 0) return null;
-    const ratio = Math.min(1, Math.max(0, cashAndSt / maxBarValue));
-    return Number((CHART_TOP_PAD + usableHeight * (1 - ratio)).toFixed(2));
-  }, [cashAndSt, hasDebt, maxBarValue, usableHeight]);
+    if (
+      !hasDebt ||
+      rawCashAndSt === null ||
+      !Number.isFinite(rawCashAndSt) ||
+      rawCashAndSt <= 0 ||
+      !Number.isFinite(maxBarValue) ||
+      maxBarValue <= 0
+    ) {
+      return null;
+    }
+    const ratio = Math.min(1, Math.max(0, rawCashAndSt / maxBarValue));
+    const y = CHART_TOP_PAD + usableHeight * (1 - ratio);
+    return Number.isFinite(y) ? Number(y.toFixed(2)) : null;
+  }, [hasDebt, maxBarValue, rawCashAndSt, usableHeight]);
 
+  const cashA11yText =
+    rawCashAndSt !== null
+      ? formatVndBillionsVi(rawCashAndSt, { zeroAsZero: true, withUnit: true })
+      : "chưa có dữ liệu";
   const a11ySummary = hasDebt
-    ? `Biểu đồ tường đáo hạn trái phiếu doanh nghiệp: Tổng dư nợ ${formatVndBillionsVi(outstanding, { withUnit: true })}, đáo hạn 12 tháng ${formatVndBillionsVi(maturity12m, { zeroAsZero: true, withUnit: true })}, tiền và đầu tư ngắn hạn ${formatVndBillionsVi(cashAndSt, { zeroAsZero: true, withUnit: true })}. Trạng thái: ${pressureMeta.label}.`
+    ? `Biểu đồ tường đáo hạn trái phiếu doanh nghiệp: Tổng dư nợ ${formatVndBillionsVi(rawOutstanding, { zeroAsZero: true, withUnit: true })}, đáo hạn 12 tháng ${formatVndBillionsVi(rawMaturity12m, { zeroAsZero: true, withUnit: true })}, tiền và đầu tư ngắn hạn ${cashA11yText}. Trạng thái: ${pressureMeta.label}.`
     : "Không ghi nhận dư nợ trái phiếu doanh nghiệp lưu hành.";
 
   return (
     <View
       testID={testID}
-      accessible
-      accessibilityRole="summary"
-      accessibilityLabel={a11ySummary}
       style={[
         styles.card,
         {
@@ -261,7 +289,7 @@ export function BondWallSvg({
               ? "Không ghi nhận dư nợ trái phiếu doanh nghiệp lưu hành."
               : "Chưa có dữ liệu trái phiếu doanh nghiệp cho kỳ báo cáo."}
           </Text>
-          {cashAndSt > 0 ? (
+          {rawCashAndSt !== null && rawCashAndSt > 0 ? (
             <Text
               style={{
                 color: colors.ink.muted,
@@ -269,18 +297,25 @@ export function BondWallSvg({
                 fontSize: typography.scale.caption.fontSize,
               }}
             >
-              {`Tiền & đầu tư ngắn hạn hiện có: ${formatVndBillionsVi(cashAndSt, { withUnit: true })}`}
+              {`Tiền & đầu tư ngắn hạn hiện có: ${formatVndBillionsVi(rawCashAndSt, { withUnit: true })}`}
             </Text>
           ) : null}
         </View>
       ) : (
         <>
-          <View onLayout={handleLayout} style={styles.chartArea}>
+          <View
+            testID={`${testID}-chart`}
+            accessible
+            accessibilityRole="image"
+            accessibilityLabel={a11ySummary}
+            onLayout={handleLayout}
+            style={styles.chartArea}
+          >
             <Svg
               testID={`${testID}-svg`}
-              width={canvasWidth}
+              width={safeCanvasWidth}
               height={CHART_HEIGHT}
-              viewBox={`0 0 ${canvasWidth} ${CHART_HEIGHT}`}
+              viewBox={`0 0 ${safeCanvasWidth} ${CHART_HEIGHT}`}
             >
               {[0.25, 0.5, 0.75, 1].map((step) => {
                 const y = Number((CHART_TOP_PAD + usableHeight * (1 - step)).toFixed(2));
@@ -289,7 +324,7 @@ export function BondWallSvg({
                     key={step}
                     x1={0}
                     y1={y}
-                    x2={canvasWidth}
+                    x2={safeCanvasWidth}
                     y2={y}
                     stroke={colors.border.chartSplitLine}
                     strokeWidth={1}
@@ -301,7 +336,7 @@ export function BondWallSvg({
               <Line
                 x1={0}
                 y1={CHART_HEIGHT - CHART_BOTTOM_PAD}
-                x2={canvasWidth}
+                x2={safeCanvasWidth}
                 y2={CHART_HEIGHT - CHART_BOTTOM_PAD}
                 stroke={colors.border.strong}
                 strokeWidth={1}
@@ -311,7 +346,7 @@ export function BondWallSvg({
                 <Line
                   x1={0}
                   y1={cashLineY}
-                  x2={canvasWidth}
+                  x2={safeCanvasWidth}
                   y2={cashLineY}
                   stroke={colors.risk.low}
                   strokeWidth={1.25}
@@ -320,10 +355,17 @@ export function BondWallSvg({
               ) : null}
 
               {bars.map((bar, idx) => {
-                const ratio = Math.min(1, Math.max(0, bar.value / maxBarValue));
+                const isValidPositive =
+                  bar.value !== null && Number.isFinite(bar.value) && bar.value > 0;
+                const ratio =
+                  isValidPositive && maxBarValue > 0
+                    ? Math.min(1, Math.max(0, bar.value / maxBarValue))
+                    : 0;
                 const rawBarHeight = ratio * usableHeight;
                 const barHeight =
-                  bar.value > 0 ? Math.max(4, Number(rawBarHeight.toFixed(2))) : 0;
+                  isValidPositive && Number.isFinite(rawBarHeight)
+                    ? Math.max(4, Number(rawBarHeight.toFixed(2)))
+                    : 0;
                 const x = Number(
                   (idx * barSlotWidth + (barSlotWidth - barWidth) / 2).toFixed(2),
                 );
@@ -334,8 +376,8 @@ export function BondWallSvg({
                   <Rect
                     key={bar.key}
                     testID={`${testID}-bar-${bar.key}`}
-                    x={x}
-                    y={y}
+                    x={Number.isFinite(x) ? x : 0}
+                    y={Number.isFinite(y) ? y : CHART_HEIGHT - CHART_BOTTOM_PAD}
                     width={barWidth}
                     height={barHeight}
                     rx={radius.sm}
@@ -388,8 +430,8 @@ export function BondWallSvg({
           </View>
 
           <View style={[styles.footerRow, { gap: spacing[2] }]}>
-            {bondSignals?.bond_maturity_to_cash_ratio !== null &&
-            bondSignals?.bond_maturity_to_cash_ratio !== undefined ? (
+            {typeof bondSignals?.bond_maturity_to_cash_ratio === "number" &&
+            Number.isFinite(bondSignals.bond_maturity_to_cash_ratio) ? (
               <Text
                 style={[
                   TABULAR_NUMS_STYLE,

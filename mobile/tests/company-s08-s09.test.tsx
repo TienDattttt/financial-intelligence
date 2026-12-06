@@ -291,7 +291,9 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(withDebt.getByText(/450,0 tỷ/)).toBeTruthy();
     expect(withDebt.getByText(/1\.200,0 tỷ/)).toBeTruthy();
     expect(withDebt.getByText(/600,0 tỷ/)).toBeTruthy();
-    expect(withDebt.getByTestId("bond-wall").props.accessibilityLabel).toContain("trái phiếu");
+    expect(withDebt.getByTestId("bond-wall-chart").props.accessibilityLabel).toContain(
+      "trái phiếu",
+    );
 
     const noDebt = renderWithProviders(
       <BondWallSvg testID="bond-wall-none" bondSignals={SAMPLE_DGC_BOND} />,
@@ -312,6 +314,38 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     );
     expect(delayedDebt.getByTestId("bond-wall-delay-delay-alert")).toBeTruthy();
     expect(delayedDebt.getByText("Ghi nhận chậm thanh toán")).toBeTruthy();
+    expect(delayedDebt.getByTestId("bond-wall-delay").props.accessible).toBeUndefined();
+
+    const missingCashDebt = renderWithProviders(
+      <BondWallSvg
+        testID="bond-wall-missing-cash"
+        bondSignals={{
+          ...BOND_WITH_DEBT,
+          total_cash_and_st_investments_vnd: null,
+          bond_maturity_to_cash_ratio: null,
+          liquidity_pressure_status: "MISSING_CASH_DATA",
+        }}
+      />,
+    );
+    expect(missingCashDebt.getByText("Thiếu dữ liệu tiền mặt đối chiếu")).toBeTruthy();
+    expect(missingCashDebt.getByText("—")).toBeTruthy();
+    expect(missingCashDebt.queryByText("0 tỷ")).toBeNull();
+    expect(JSON.stringify(missingCashDebt.toJSON())).not.toContain("NaN");
+
+    const nanInfDebt = renderWithProviders(
+      <BondWallSvg
+        testID="bond-wall-nan"
+        bondSignals={{
+          ...BOND_WITH_DEBT,
+          bond_maturity_12m_vnd: Number.NaN,
+          total_cash_and_st_investments_vnd: Number.POSITIVE_INFINITY,
+          bond_maturity_to_cash_ratio: Number.POSITIVE_INFINITY,
+        }}
+      />,
+    );
+    const nanInfJson = JSON.stringify(nanInfDebt.toJSON());
+    expect(nanInfJson).not.toContain("NaN");
+    expect(nanInfJson).not.toContain("Infinity");
   });
 });
 
@@ -525,5 +559,91 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       const content = fs.readFileSync(filePath, "utf8");
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+  });
+
+  it("renders Beneish alert flags, 0-point sparkline fallback, ascending period normalization, and 375px 200% Dynamic Type layout", () => {
+    jest.spyOn(Dimensions, "get").mockReturnValue({
+      width: 375,
+      height: 667,
+      scale: 2,
+      fontScale: 2,
+    });
+
+    const highRiskOverview = renderWithProviders(
+      <OverviewTab
+        ticker="DGC"
+        periodLabel="Q1/2026"
+        mlScores={[]}
+        latestMl={{
+          ...SAMPLE_DGC_PROFILE.ml_scores[0],
+          beneish_m8_score: -1.42,
+          beneish_flag: "HIGH_MANIPULATION_RISK_SCREEN",
+        }}
+        latestRatioRow={null}
+        activeRedFlags={[]}
+        bondSignals={SAMPLE_DGC_BOND}
+        onSelectQualityTab={jest.fn()}
+        onOpenTearSheet={jest.fn()}
+        onOpenSource={jest.fn()}
+        onOpenModelSource={jest.fn()}
+        onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+    expect(
+      within(highRiskOverview.getByTestId("s08-kpi-beneish")).getByText(
+        "Cảnh báo M-Score (> -1,78)",
+      ),
+    ).toBeTruthy();
+    expect(highRiskOverview.getByText("Chưa đủ dữ liệu kỳ")).toBeTruthy();
+
+    const missingInputOverview = renderWithProviders(
+      <OverviewTab
+        ticker="DGC"
+        periodLabel="Q1/2026"
+        mlScores={[]}
+        latestMl={{
+          ...SAMPLE_DGC_PROFILE.ml_scores[0],
+          beneish_m8_score: null,
+          beneish_flag: "MISSING_OR_INVALID_INPUT",
+        }}
+        latestRatioRow={null}
+        activeRedFlags={[]}
+        bondSignals={SAMPLE_DGC_BOND}
+        onSelectQualityTab={jest.fn()}
+        onOpenTearSheet={jest.fn()}
+        onOpenSource={jest.fn()}
+        onOpenModelSource={jest.fn()}
+        onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+    expect(
+      within(missingInputOverview.getByTestId("s08-kpi-beneish")).getByText(
+        "Thiếu dữ liệu đầu vào",
+      ),
+    ).toBeTruthy();
+
+    const ascendingMixedStatements: CompanyStatementsResponse = {
+      ...STATEMENTS_MIXED_TT99,
+      periods: [...STATEMENTS_MIXED_TT99.periods].reverse(),
+    };
+    const compactStatements = renderWithProviders(
+      <StatementsTab
+        statementType="INCOME_STATEMENT"
+        onChangeStatementType={jest.fn()}
+        scopeLabel="Hợp nhất"
+        periodLabel="Q1/2026"
+        data={ascendingMixedStatements}
+        isLoading={false}
+        isError={false}
+        onRetry={jest.fn()}
+        onOpenRowSource={jest.fn()}
+      />,
+    );
+    expect(compactStatements.getByText("Lệch TT99")).toBeTruthy();
+    const headerRow = compactStatements.getByTestId("s09-statements-table-header");
+    const headerTexts = within(headerRow)
+      .getAllByText(/Q[14]\/202[56]/)
+      .map((node) => node.props.children);
+    expect(headerTexts).toEqual(["Q1/2026", "Q4/2025"]);
   });
 });

@@ -192,7 +192,7 @@ export function OverviewTab({
         </View>
 
         <View style={[styles.heroMetricRow, { gap: spacing[3] }]}>
-          <View style={{ gap: spacing[1] }}>
+          <View style={styles.heroLeftCol}>
             <Text
               selectable={!latestMl}
               style={[
@@ -235,7 +235,7 @@ export function OverviewTab({
               height={46}
               tone={sparklineTone}
               accessibilityLabel={`Xu hướng xác suất kiệt quệ 1 năm của ${ticker}: hiện tại ${pdFormatted}`}
-              emptyLabel="1 kỳ công bố"
+              emptyLabel="Chưa đủ dữ liệu kỳ"
             />
           </View>
         </View>
@@ -467,6 +467,11 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+  },
+  heroLeftCol: {
+    flexShrink: 1,
+    minWidth: 0,
+    gap: 4,
   },
   heroBadgesRow: {
     flexDirection: "row",

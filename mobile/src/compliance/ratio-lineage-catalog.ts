@@ -434,6 +434,11 @@ const RATIO_STATUS_FLAG_META_VI: Record<
   NUMERIC_OVERFLOW: { label: "Vượt ngưỡng tính toán", tone: "high" },
   NO_INTEREST_EXPENSE: { label: "Không phát sinh lãi vay", tone: "neutral" },
   MISSING_INPUT: { label: "Thiếu chỉ tiêu đầu vào", tone: "neutral" },
+  MISSING_OR_INVALID_INPUT: { label: "Thiếu dữ liệu đầu vào", tone: "neutral" },
+  HIGH_MANIPULATION_RISK_SCREEN: {
+    label: "Cảnh báo M-Score (> -1,78)",
+    tone: "high",
+  },
   MISSING_PRIOR_YEAR_BASE: { label: "Thiếu dữ liệu cùng kỳ năm trước", tone: "neutral" },
   NOT_APPLICABLE_FOR_REGIME: { label: "Không áp dụng theo chuẩn ngành", tone: "neutral" },
 };
