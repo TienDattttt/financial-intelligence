@@ -154,6 +154,39 @@ class WalkForwardModelSummaryItem(BaseModel):
     n_clusters: int
 
 
+class StratifiedAggregateItem(BaseModel):
+    """Within-year stratified bootstrap delta summary (macro or positive-weighted)."""
+
+    delta_point: dict[str, float | None] = Field(default_factory=dict)
+    delta_ci95: dict[str, list[float] | None] = Field(default_factory=dict)
+    p_value_two_sided: dict[str, float | None] = Field(default_factory=dict)
+
+
+class StratifiedPairComparisonItem(BaseModel):
+    """Stratified within-year paired cluster bootstrap comparison between two models."""
+
+    equal_year_macro: StratifiedAggregateItem
+    positive_weighted: StratifiedAggregateItem
+    per_year_deltas: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    per_year_win_count: dict[str, list[int]] = Field(default_factory=dict)
+    evaluated_years: list[int] = Field(default_factory=list)
+    n_bootstrap_valid: int = 0
+    n_clusters: int = 0
+
+
+class TierOccupancyAuditItem(BaseModel):
+    """Per-year R1..R5 occupancy and pooled monotonicity audit for GATE-ML-5."""
+
+    pooled_is_monotone_non_decreasing: bool = False
+    all_years_r1_non_empty: bool | None = None
+    empty_r1_years: list[str] = Field(default_factory=list)
+    min_r1_share_across_years: float | None = None
+    per_year_r1_counts: dict[str, int] = Field(default_factory=dict)
+    per_year_r1_shares: dict[str, float] = Field(default_factory=dict)
+    empty_tier_years: dict[str, list[str]] = Field(default_factory=dict)
+    evaluated_year_count: int = 0
+
+
 class WalkForwardReportItem(BaseModel):
     """Complete 2-Way Purged Expanding Walk-Forward report (2021-2025)."""
 
@@ -165,6 +198,8 @@ class WalkForwardReportItem(BaseModel):
     summary_all_oos: list[WalkForwardModelSummaryItem]
     summary_true_unseen: list[WalkForwardModelSummaryItem]
     pooled_oos_risk_tier_reliability: RiskTierReliabilityReportItem | None = None
+    stratified_oos_comparisons: dict[str, StratifiedPairComparisonItem] | None = None
+    tier_occupancy_audit: TierOccupancyAuditItem | None = None
 
     @field_validator("skipped_year_reasons", mode="before")
     @classmethod
@@ -191,6 +226,7 @@ class FeatureDriftItem(BaseModel):
     ref_missing_rate: float | None = None
     tgt_missing_rate: float | None = None
     missing_rate_delta: float | None = None
+    domain: str | None = None
 
 
 class TaxonomyDriftPSIItem(BaseModel):
@@ -207,6 +243,10 @@ class TaxonomyDriftPSIItem(BaseModel):
     mean_tgt_missing_rate: float | None = None
     score_drift: TaxonomyScoreDriftItem | None = None
     feature_drift: list[FeatureDriftItem]
+    shap_weighted_psi: float | None = None
+    gain_weighted_psi: float | None = None
+    active_feature_max_psi: float | None = None
+    active_missing_psi_features: list[str] = Field(default_factory=list)
 
 
 class HistoricalCaseStudyItem(BaseModel):
@@ -253,6 +293,52 @@ class TT99MrmGateItem(BaseModel):
     breached_missing_features: list[str] = Field(default_factory=list)
     non_finite_features: list[str] = Field(default_factory=list)
     summary_vi: str
+    gate_scope: str | None = None
+    accounting_max_psi: float | None = None
+    accounting_max_missing_jump: float | None = None
+    score_psi: float | None = None
+    shap_weighted_psi: float | None = None
+    gain_weighted_psi: float | None = None
+    market_regime_advisory: bool = False
+    market_advisory_features: list[str] = Field(default_factory=list)
+    active_missing_psi_features: list[str] = Field(default_factory=list)
+
+
+class SurvivorshipScenarioItem(BaseModel):
+    """Single Manski (1990) & EBA/GL/2017/16 MoC survivorship exposure scenario."""
+
+    avg_positive_quarters: float
+    avg_total_quarters: float
+    adjusted_base_rate: float
+    moc_odds_multiplier: float | None = None
+
+
+class SurvivorshipSensitivityItem(BaseModel):
+    """Manski base-rate bounds, EBA MoC multipliers & V3 onset verification summary."""
+
+    full_window_start_year: int | None = None
+    full_window_end_year: int | None = None
+    full_window_total_forced: int = 0
+    full_window_covered: int = 0
+    full_window_missing: int = 0
+    full_window_omission_rate: float | None = None
+    corporate_only_forced_total: int = 0
+    corporate_only_missing_count: int = 0
+    corporate_only_omission_rate: float | None = None
+    evaluated_years: list[int] = Field(default_factory=list)
+    window_total_forced: int = 0
+    window_covered: int = 0
+    window_missing_total: int = 0
+    window_missing_corporate_count: int = 0
+    observed_rows: int = 0
+    observed_positives: int = 0
+    observed_base_rate: float = 0.0
+    scenarios: dict[str, SurvivorshipScenarioItem] = Field(default_factory=dict)
+    external_forced_in_catalog_absent_from_v3_tickers: list[str] = Field(
+        default_factory=list
+    )
+    v3_onset_verified_tickers: list[str] = Field(default_factory=list)
+    v3_onset_verified_count: int | None = None
 
 
 class GlobalFeatureImportanceEntryItem(BaseModel):
@@ -310,7 +396,9 @@ class ModelSelectionDecisionItem(BaseModel):
             or not isinstance(lo_raw, numbers.Real)
             or not isinstance(hi_raw, numbers.Real)
         ):
-            raise ValueError("delta_pr_auc_ci95 bounds must be finite non-bool numbers.")
+            raise ValueError(
+                "delta_pr_auc_ci95 bounds must be finite non-bool numbers."
+            )
         lo, hi = float(lo_raw), float(hi_raw)
         if not (math.isfinite(lo) and math.isfinite(hi)):
             raise ValueError("delta_pr_auc_ci95 bounds must be finite.")
@@ -352,6 +440,7 @@ class ModelCardResponse(BaseModel):
     tt99_mrm_gate: TT99MrmGateItem | None = None
     case_studies: list[HistoricalCaseStudyItem]
     limitations: list[str]
+    survivorship_sensitivity: SurvivorshipSensitivityItem | None = None
 
 
 class ShapExplanationItem(BaseModel):
