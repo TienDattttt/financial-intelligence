@@ -17,7 +17,7 @@ services:
     image: postgres:16-alpine
     container_name: finintel-postgres
     restart: unless-stopped
-    mem_limit: ${FININTEL_PG_MEM_LIMIT:-1536m}
+    mem_limit: ${FININTEL_PG_MEM_LIMIT:-1408m}
     environment:
       POSTGRES_USER: ${FININTEL_PG_USER:-finintel}
       POSTGRES_PASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
@@ -80,7 +80,7 @@ services:
       dockerfile: Dockerfile
     container_name: finintel-api
     restart: unless-stopped
-    mem_limit: ${FININTEL_API_MEM_LIMIT:-2048m}
+    mem_limit: ${FININTEL_API_MEM_LIMIT:-1792m}
     depends_on:
       app-migrate:
         condition: service_completed_successfully
@@ -141,6 +141,51 @@ services:
       interval: 15s
       timeout: 5s
       retries: 6
+
+  alert-dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: finintel-alert-dispatcher
+    restart: unless-stopped
+    mem_limit: ${FININTEL_DISPATCHER_MEM_LIMIT:-384m}
+    depends_on:
+      app-migrate:
+        condition: service_completed_successfully
+    environment:
+      FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_STORAGE_BACKEND: ${FININTEL_STORAGE_BACKEND:-ducklake}
+      FININTEL_DUCKLAKE_CATALOG_DRIVER: ${FININTEL_DUCKLAKE_CATALOG_DRIVER:-postgres}
+      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_APP_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/finintel_app
+      FININTEL_DUCKLAKE_OVERRIDE_DATA_PATH: ${FININTEL_DUCKLAKE_OVERRIDE_DATA_PATH:-0}
+      FININTEL_DUCKDB_THREADS: "1"
+      FININTEL_DUCKDB_MEMORY_LIMIT: 200MB
+      FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-1}
+      FININTEL_ALERT_DISPATCHER_MODE: vps
+      FININTEL_ALERT_POLL_INTERVAL_SECONDS: ${FININTEL_ALERT_POLL_INTERVAL_SECONDS:-600}
+      FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
+      FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:?FININTEL_APP_PUBLIC_URL (Vercel URL) is required}
+      FININTEL_TELEGRAM_BOT_TOKEN: ${FININTEL_TELEGRAM_BOT_TOKEN:-}
+      FININTEL_EXPO_ACCESS_TOKEN: ${FININTEL_EXPO_ACCESS_TOKEN:-}
+    volumes:
+      - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data:ro
+    networks:
+      - internal_net
+      - egress_net
+    command:
+      - uv
+      - run
+      - --no-sync
+      - python
+      - -m
+      - finintel.alerts.vps_runner
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h postgres -U ${FININTEL_PG_USER:-finintel} -d finintel_app && test -d /proc/1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   caddy:
     image: caddy:2-alpine
