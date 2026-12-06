@@ -51,6 +51,9 @@ from finintel.ml.mrm_tt99 import (
     evaluate_tt99_gate_from_psi_report,
     enforce_tt99_public_gate,
 )
+from finintel.ml.supervised import rating_scale as _rating_scale
+from finintel.ml.supervised.rating_scale import RISK_TIER_LABELS as RISK_TIER_LABELS
+from finintel.ml.supervised.target import effective_feature_available_at_expr
 from finintel.ml.supervised.temporal_split import (
     PIT_PEER_CLUSTER_COL,
     SECTOR_RAW_TO_Z,
@@ -328,7 +331,6 @@ XGB_EQUILIBRIUM_BASE_SCORE: float = XGB_TARGET_EFFECTIVE_ODDS / (
     1.0 + XGB_TARGET_EFFECTIVE_ODDS
 )
 XGB_MAX_SCALE_POS_WEIGHT = 20.0
-RISK_TIER_LABELS: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R5")
 RISK_TIER_QUANTILES: tuple[float, float, float, float] = (0.50, 0.75, 0.90, 0.95)
 DEFAULT_RISK_TIER_CUTOFFS: tuple[float, float, float, float] = (
     0.010,
@@ -842,32 +844,9 @@ def compute_ttc_risk_tier_cutoffs(
     *,
     base_rate: float,
 ) -> tuple[float, float, float, float]:
-    """Freeze 4 strictly increasing Through-the-Cycle PD cutoffs (R1..R5) from OOF probabilities (H-07)."""
-    arr = np.asarray(oof_probs, dtype=np.float64).reshape(-1)
-    fin = arr[np.isfinite(arr)]
-    safe_base = float(
-        np.clip(
-            base_rate if np.isfinite(base_rate) and base_rate > 0 else 0.02, 1e-4, 0.5
-        )
-    )
-    fallback = (
-        float(np.clip(0.5 * safe_base, 1e-4, 0.95)),
-        float(np.clip(1.0 * safe_base, 2e-4, 0.96)),
-        float(np.clip(2.5 * safe_base, 3e-4, 0.97)),
-        float(np.clip(5.0 * safe_base, 4e-4, 0.98)),
-    )
-    if fin.size < 5:
-        return fallback
-    raw_q = [float(np.quantile(fin, q)) for q in RISK_TIER_QUANTILES]
-    resolved: list[float] = []
-    for idx, val in enumerate(raw_q):
-        c = float(np.clip(val, 1e-6, 1.0 - 1e-6))
-        if idx > 0 and c <= resolved[-1]:
-            # Break flat quantile ties deterministically while staying inside (prev, 1.0)
-            alt = max(fallback[idx], resolved[-1] * 1.25 + 1e-4)
-            c = float(np.clip(alt, resolved[-1] + 1e-6, 1.0 - 1e-6 * (4 - idx)))
-        resolved.append(c)
-    return (resolved[0], resolved[1], resolved[2], resolved[3])
+    """Freeze 4 strictly increasing Through-the-Cycle PD cutoffs (R1..R5) via Bayes LR Master Scale."""
+    del oof_probs
+    return _rating_scale.compute_bayes_lr_master_scale_cutoffs(base_rate=base_rate)
 
 
 def assign_risk_tiers(
@@ -2080,10 +2059,11 @@ def train_distress_model(
                 reference_prevalence=train_prevalence,
             ),
         }
-        tier_base_rate = (
-            prior_shift_target_prior
-            if prior_shift_applied and prior_shift_target_prior is not None
-            else train_prevalence
+        tier_base_rate = _rating_scale.resolve_master_scale_anchor_prior(
+            prior_shift_applied=prior_shift_applied,
+            prior_shift_target_prior=prior_shift_target_prior,
+            calibration_prevalence=cal_prevalence,
+            train_prevalence=train_prevalence,
         )
         tier_cutoffs = compute_ttc_risk_tier_cutoffs(
             oof_xgb_prob, base_rate=tier_base_rate
@@ -2497,14 +2477,16 @@ def evaluate_per_event_type_recall(
     first_entries = regulatory_events.filter(
         pl.col("event_stage") == "FIRST_ENTRY"
     ).select("issuer_id", "event_date", "event_type")
+    effective_origin = effective_feature_available_at_expr(indexed.columns)
     attributed = (
         indexed.filter(pl.col("distress_target") == 1)
+        .with_columns(effective_origin.alias("_t15_effective_origin"))
         .join(first_entries, on="issuer_id", how="left")
         .filter(
-            (pl.col("event_date") > pl.col("_period_available_at"))
+            (pl.col("event_date") > pl.col("_t15_effective_origin"))
             & (
                 pl.col("event_date")
-                <= pl.col("_period_available_at") + pl.duration(days=365)
+                <= pl.col("_t15_effective_origin") + pl.duration(days=365)
             )
         )
         .sort(["_t15_row_idx", "event_date", "event_type"])
@@ -4316,6 +4298,9 @@ def run_expanding_walk_forward_evaluation(
         "pooled_prior_shift_calibration_diagnostics": pooled_prior_shift_diagnostics,
         "pooled_true_unseen_cluster_bootstrap": unseen_bootstrap,
         "pooled_oos_risk_tier_reliability": pooled_reliability,
+        "tier_occupancy_audit": _rating_scale.evaluate_tier_occupancy_and_monotonicity(
+            per_year, pooled_reliability
+        ),
         "pooled_reference_train_prevalence": pooled_ref_prev,
         "pooled_oos_row_keys": pooled_keys_out,
         "pooled_oos_y": pooled_y_out,
@@ -4357,9 +4342,18 @@ def export_calibrator_spec(result: TrainingResult) -> dict[str, Any]:
 def export_risk_tier_cutoffs_spec(result: TrainingResult) -> dict[str, Any]:
     """Export JSON-serializable Through-the-Cycle R1..R5 PD cutoffs."""
     c1, c2, c3, c4 = result.risk_tier_cutoffs
+    raw_train_prev = getattr(result, "train_prevalence", None)
+    anchor_prior = _rating_scale.resolve_master_scale_anchor_prior(
+        prior_shift_applied=bool(getattr(result, "prior_shift_applied", False)),
+        prior_shift_target_prior=getattr(result, "prior_shift_target_prior", None),
+        calibration_prevalence=getattr(result, "calibration_prevalence", None),
+        train_prevalence=float(raw_train_prev) if raw_train_prev is not None else 0.02,
+    )
     return {
+        "method": _rating_scale.MASTER_SCALE_METHOD,
+        "lr_multipliers": list(_rating_scale.DEFAULT_BAYES_LR_MULTIPLIERS),
+        "anchor_prior": float(anchor_prior),
         "tier_labels": list(RISK_TIER_LABELS),
-        "quantiles": list(RISK_TIER_QUANTILES),
         "R2_min_pd": float(c1),
         "R3_min_pd": float(c2),
         "R4_min_pd": float(c3),
