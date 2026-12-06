@@ -80,6 +80,9 @@ def create_auth_router(
         DataDeletionReceiptResponse,
         DeleteAccountRequest,
         LoginRequest,
+        MobileLoginRequest,
+        MobileLoginResponse,
+        MobileRefreshResponse,
         PasswordChangeBody,
         PasswordResetConfirmBody,
         PasswordResetRequestBody,
@@ -153,6 +156,61 @@ def create_auth_router(
             path="/",
         )
         return _to_profile_response(result.profile)
+
+    @router.post("/mobile/login", response_model=MobileLoginResponse)
+    def mobile_login_route(
+        request: Request,
+        body: MobileLoginRequest,
+    ) -> MobileLoginResponse:
+        svc = _require_service()
+        try:
+            result = svc.mobile_login(
+                email=body.email,
+                password=body.password,
+                device_label=body.device_label,
+                client_ip=extract_client_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return MobileLoginResponse(
+            session_token=result.session_token,
+            expires_at=result.expires_at,
+            max_expires_at=result.max_expires_at,
+            device_label=result.device_label,
+            user=_to_profile_response(result.profile),
+        )
+
+    @router.post("/mobile/refresh", response_model=MobileRefreshResponse)
+    def mobile_refresh_route(request: Request) -> MobileRefreshResponse:
+        svc = _require_service()
+        auth_header = request.headers.get("authorization", "").strip()
+        raw_token = auth_header[7:].strip() if auth_header.startswith("Bearer ") else ""
+        if not raw_token:
+            raise HTTPException(
+                status_code=401,
+                detail="Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.",
+            )
+        try:
+            result = svc.refresh_mobile_session(
+                raw_token=raw_token,
+                client_ip=extract_client_ip(request),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return MobileRefreshResponse(
+            session_token=result.session_token,
+            expires_at=result.expires_at,
+        )
+
+    @router.post("/mobile/logout", response_model=AuthActionMessageResponse)
+    def mobile_logout_route(
+        request: Request,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> AuthActionMessageResponse:
+        svc = _require_service()
+        svc.logout(user=user, client_ip=extract_client_ip(request))
+        return AuthActionMessageResponse(status="OK", message="Đã đăng xuất.")
 
     @router.get("/session", response_model=SessionStatusResponse)
     def session_status(
@@ -338,6 +396,7 @@ def create_auth_router(
                     last_seen_at=s.last_seen_at,
                     expires_at=s.expires_at,
                     is_current=s.is_current,
+                    device_label=s.device_label,
                 )
                 for s in sessions
             ]
@@ -417,7 +476,18 @@ def mount_identity_workspace_routers(
     lock = threading.Lock()
     api.state._app_store = app_store
     api.state._email_sender = email_sender
-    api.state._rate_limiter = AuthRateLimiter(valkey_url=valkey_url)
+    api.state._rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:fail",
+    )
+    api.state._register_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:register",
+    )
+    api.state._pwreset_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        key_prefix="finintel:auth:pwreset",
+    )
 
     def _resolve_store() -> AppStoreProtocol | None:
         existing = getattr(api.state, "_app_store", None)
@@ -450,6 +520,8 @@ def mount_identity_workspace_routers(
         svc = AuthService(
             store,
             rate_limiter=api.state._rate_limiter,
+            register_rate_limiter=api.state._register_rate_limiter,
+            pwreset_rate_limiter=api.state._pwreset_rate_limiter,
             email_sender=sender,
         )
         api.state._auth_service = svc

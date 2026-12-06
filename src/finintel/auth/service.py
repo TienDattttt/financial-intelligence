@@ -7,6 +7,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from finintel.auth._mobile_sessions import (
+    MobileLoginResult,
+    MobileRefreshResult,
+    mobile_login as _mobile_login_impl,
+    refresh_mobile_session as _refresh_mobile_session_impl,
+    resolve_session_with_grace,
+)
 from finintel.auth._store import (
     AppStoreProtocol,
     ConsentDbRecord,
@@ -96,6 +103,7 @@ class SessionSummaryView:
     last_seen_at: datetime
     expires_at: datetime
     is_current: bool
+    device_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -123,10 +131,23 @@ class AuthService:
         store: AppStoreProtocol,
         *,
         rate_limiter: AuthRateLimiter | None = None,
+        register_rate_limiter: AuthRateLimiter | None = None,
+        pwreset_rate_limiter: AuthRateLimiter | None = None,
         email_sender: TransactionalEmailSender | None = None,
     ) -> None:
         self._store = store
-        self._rate_limiter = rate_limiter or AuthRateLimiter()
+        self._rate_limiter = rate_limiter or AuthRateLimiter(
+            key_prefix="finintel:auth:fail"
+        )
+        valkey_url = getattr(self._rate_limiter, "_valkey_url", None)
+        self._register_rate_limiter = register_rate_limiter or AuthRateLimiter(
+            valkey_url=valkey_url,
+            key_prefix="finintel:auth:register",
+        )
+        self._pwreset_rate_limiter = pwreset_rate_limiter or AuthRateLimiter(
+            valkey_url=valkey_url,
+            key_prefix="finintel:auth:pwreset",
+        )
         self._email_sender = email_sender or ResendEmailAdapter()
 
     def _build_consent_views(self, user_id: UUID) -> tuple[ConsentStatusView, ...]:
@@ -185,6 +206,28 @@ class AuthService:
         accept_alert_notifications: bool = False,
         client_ip: str = "",
     ) -> UserProfileView:
+        ip_hash = sha256_hex(client_ip or "unknown")
+        reg_scope_hash = sha256_hex("register")
+        allowed, retry_after = self._register_rate_limiter.check_allowed(
+            ip_hash, reg_scope_hash
+        )
+        if not allowed:
+            record_audit_event(
+                self._store,
+                actor_user_id=None,
+                actor_role="ANONYMOUS",
+                action="AUTH_REGISTER_RATE_LIMITED",
+                resource_type="user",
+                outcome="DENIED",
+                client_ip=client_ip,
+            )
+            raise AuthError(
+                429,
+                "Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 15 phút.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        self._register_rate_limiter.record_failure(ip_hash, reg_scope_hash)
+
         clean_email = normalize_email(email)
         if not accept_account_core:
             raise AuthError(
@@ -266,14 +309,13 @@ class AuthService:
         )
         return self._build_profile_view(user)
 
-    def login(
+    def _verify_login_credentials(
         self,
         *,
         email: str,
         password: str,
         client_ip: str = "",
-        user_agent: str = "",
-    ) -> LoginResult:
+    ) -> UserRecord:
         clean_email = normalize_email(email)
         ip_hash = sha256_hex(client_ip or "unknown")
         email_hash = sha256_hex(clean_email)
@@ -382,7 +424,23 @@ class AuthService:
 
         self._store.clear_failed_logins(user_id=user.user_id)
         self._rate_limiter.reset(ip_hash, email_hash)
+        return user
 
+    def login(
+        self,
+        *,
+        email: str,
+        password: str,
+        client_ip: str = "",
+        user_agent: str = "",
+    ) -> LoginResult:
+        user = self._verify_login_credentials(
+            email=email,
+            password=password,
+            client_ip=client_ip,
+        )
+        now = datetime.now(UTC)
+        ip_hash = sha256_hex(client_ip or "unknown")
         raw_token = generate_opaque_token(32)
         expires_at = now + timedelta(days=SESSION_TTL_DAYS)
         session = SessionRecord(
@@ -413,12 +471,41 @@ class AuthService:
             profile=self._build_profile_view(user),
         )
 
+    def mobile_login(
+        self,
+        *,
+        email: str,
+        password: str,
+        device_label: str | None = None,
+        client_ip: str = "",
+        user_agent: str = "",
+    ) -> MobileLoginResult:
+        return _mobile_login_impl(
+            self._store,
+            self,
+            email=email,
+            password=password,
+            device_label=device_label,
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
+
+    def refresh_mobile_session(
+        self,
+        *,
+        raw_token: str,
+        client_ip: str = "",
+    ) -> MobileRefreshResult:
+        return _refresh_mobile_session_impl(
+            self._store,
+            raw_token=raw_token,
+            client_ip=client_ip,
+        )
+
     def authenticate_session_token(self, raw_token: str) -> AuthenticatedUser | None:
-        if not raw_token or len(raw_token) > 256:
-            return None
-        sess = self._store.get_session_by_token_hash(sha256_hex(raw_token))
         now = datetime.now(UTC)
-        if sess is None or sess.revoked_at is not None or sess.expires_at <= now:
+        sess = resolve_session_with_grace(self._store, raw_token, now=now)
+        if sess is None:
             return None
         user = self._store.get_user_by_id(sess.user_id)
         if user is None or not user.is_active:
@@ -475,6 +562,29 @@ class AuthService:
 
     def request_password_reset(self, *, email: str, client_ip: str = "") -> None:
         clean_email = normalize_email(email)
+        ip_hash = sha256_hex(client_ip or "unknown")
+        pwreset_scope_hash = sha256_hex("pwreset")
+        allowed, retry_after = self._pwreset_rate_limiter.check_allowed(
+            ip_hash, pwreset_scope_hash
+        )
+        if not allowed:
+            record_audit_event(
+                self._store,
+                actor_user_id=None,
+                actor_role="ANONYMOUS",
+                action="AUTH_PASSWORD_RESET_RATE_LIMITED",
+                resource_type="password_reset",
+                outcome="DENIED",
+                client_ip=client_ip,
+                subject_identifier=clean_email,
+            )
+            raise AuthError(
+                429,
+                "Quá nhiều yêu cầu đặt lại mật khẩu. Vui lòng thử lại sau 15 phút.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        self._pwreset_rate_limiter.record_failure(ip_hash, pwreset_scope_hash)
+
         user = self._store.get_user_by_email(clean_email)
         now = datetime.now(UTC)
         raw_token = generate_opaque_token(32)
@@ -701,6 +811,7 @@ class AuthService:
                 last_seen_at=s.last_seen_at,
                 expires_at=s.expires_at,
                 is_current=user.session_id == s.session_id,
+                device_label=s.device_label,
             )
             for s in sessions
         ]

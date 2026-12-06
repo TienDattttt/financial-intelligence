@@ -21,10 +21,12 @@ class AuthRateLimiter:
         valkey_url: str | None = None,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         window_seconds: int = DEFAULT_WINDOW_SECONDS,
+        key_prefix: str = "finintel:auth:fail",
     ) -> None:
         self._valkey_url = (valkey_url or "").strip() or None
         self._max_attempts = max(1, max_attempts)
         self._window_seconds = max(1, window_seconds)
+        self._key_prefix = (key_prefix or "finintel:auth:fail").strip().rstrip(":")
         self._lock = threading.Lock()
         self._buckets: dict[str, deque[float]] = {}
         self._redis_client: Any | None = None
@@ -47,7 +49,7 @@ class AuthRateLimiter:
             return None
 
     def _key(self, ip_hash: str, email_hash: str) -> str:
-        return f"finintel:auth:fail:{ip_hash}:{email_hash}"
+        return f"{self._key_prefix}:{ip_hash}:{email_hash}"
 
     def check_allowed(self, ip_hash: str, email_hash: str) -> tuple[bool, int]:
         """Return ``(allowed, retry_after_seconds)`` without consuming a failure slot."""

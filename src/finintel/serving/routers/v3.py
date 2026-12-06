@@ -47,8 +47,10 @@ def configure_app_middlewares(
             allow_credentials=allow_cors_credentials,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=[
+                "Authorization",
                 "If-None-Match",
                 "Content-Type",
+                "X-Confirm-Password",
                 "X-Request-ID",
                 "X-Requested-With",
                 "X-Pin-Snapshot-ID",

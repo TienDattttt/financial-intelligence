@@ -307,6 +307,24 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
             conn.commit()
 
+    @staticmethod
+    def _row_to_session(r: tuple[Any, ...]) -> SessionRecord:
+        return SessionRecord(
+            session_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])),
+            token_sha256=str(r[2]),
+            user_agent_hash=str(r[3]) if r[3] is not None else None,
+            ip_hash=str(r[4]) if r[4] is not None else None,
+            created_at=r[5],
+            last_seen_at=r[6],
+            expires_at=r[7],
+            revoked_at=r[8],
+            device_label=str(r[9]) if r[9] is not None else None,
+            max_expires_at=r[10],
+            previous_token_sha256=str(r[11]) if r[11] is not None else None,
+            rotated_at=r[12],
+        )
+
     def create_session(self, session: SessionRecord) -> None:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -314,11 +332,13 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                     """
                     INSERT INTO user_sessions (
                         session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                        created_at, last_seen_at, expires_at, revoked_at
+                        created_at, last_seen_at, expires_at, revoked_at,
+                        device_label, max_expires_at, previous_token_sha256, rotated_at
                     )
                     VALUES (
                         %(session_id)s, %(user_id)s, %(token_sha256)s, %(user_agent_hash)s,
-                        %(ip_hash)s, %(created_at)s, %(last_seen_at)s, %(expires_at)s, %(revoked_at)s
+                        %(ip_hash)s, %(created_at)s, %(last_seen_at)s, %(expires_at)s, %(revoked_at)s,
+                        %(device_label)s, %(max_expires_at)s, %(previous_token_sha256)s, %(rotated_at)s
                     )
                     """,
                     {
@@ -331,6 +351,10 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                         "last_seen_at": session.last_seen_at,
                         "expires_at": session.expires_at,
                         "revoked_at": session.revoked_at,
+                        "device_label": session.device_label,
+                        "max_expires_at": session.max_expires_at,
+                        "previous_token_sha256": session.previous_token_sha256,
+                        "rotated_at": session.rotated_at,
                     },
                 )
             conn.commit()
@@ -341,26 +365,74 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 cur.execute(
                     """
                     SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                           created_at, last_seen_at, expires_at, revoked_at
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
                     FROM user_sessions
                     WHERE token_sha256 = %(token_sha256)s
                     """,
                     {"token_sha256": token_sha256},
                 )
                 r = cur.fetchone()
-        if r is None:
-            return None
-        return SessionRecord(
-            session_id=UUID(str(r[0])),
-            user_id=UUID(str(r[1])),
-            token_sha256=str(r[2]),
-            user_agent_hash=str(r[3]) if r[3] is not None else None,
-            ip_hash=str(r[4]) if r[4] is not None else None,
-            created_at=r[5],
-            last_seen_at=r[6],
-            expires_at=r[7],
-            revoked_at=r[8],
-        )
+        return self._row_to_session(r) if r is not None else None
+
+    def get_session_by_any_token_hash(self, token_sha256: str) -> SessionRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
+                    FROM user_sessions
+                    WHERE token_sha256 = %(token_sha256)s
+                       OR previous_token_sha256 = %(token_sha256)s
+                    ORDER BY (token_sha256 = %(token_sha256)s) DESC
+                    LIMIT 1
+                    """,
+                    {"token_sha256": token_sha256},
+                )
+                r = cur.fetchone()
+        return self._row_to_session(r) if r is not None else None
+
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE user_sessions
+                    SET previous_token_sha256 = token_sha256,
+                        token_sha256 = %(new_token_sha256)s,
+                        rotated_at = %(rotated_at)s,
+                        expires_at = %(new_expires_at)s,
+                        last_seen_at = %(rotated_at)s
+                    WHERE session_id = %(session_id)s
+                      AND token_sha256 = %(expected_token_sha256)s
+                      AND revoked_at IS NULL
+                      AND max_expires_at IS NOT NULL
+                      AND max_expires_at > %(rotated_at)s
+                    RETURNING session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                              created_at, last_seen_at, expires_at, revoked_at,
+                              device_label, max_expires_at, previous_token_sha256, rotated_at
+                    """,
+                    {
+                        "session_id": session_id,
+                        "expected_token_sha256": expected_token_sha256,
+                        "new_token_sha256": new_token_sha256,
+                        "rotated_at": rotated_at,
+                        "new_expires_at": new_expires_at,
+                    },
+                )
+                r = cur.fetchone()
+            conn.commit()
+        return self._row_to_session(r) if r is not None else None
 
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None:
         with self._connect() as conn:
@@ -377,30 +449,19 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 cur.execute(
                     """
                     SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
-                           created_at, last_seen_at, expires_at, revoked_at
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
                     FROM user_sessions
                     WHERE user_id = %(user_id)s
                       AND revoked_at IS NULL
                       AND expires_at > %(now)s
+                      AND (max_expires_at IS NULL OR max_expires_at > %(now)s)
                     ORDER BY created_at DESC
                     """,
                     {"user_id": user_id, "now": now},
                 )
                 rows = cur.fetchall()
-        return [
-            SessionRecord(
-                session_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])),
-                token_sha256=str(r[2]),
-                user_agent_hash=str(r[3]) if r[3] is not None else None,
-                ip_hash=str(r[4]) if r[4] is not None else None,
-                created_at=r[5],
-                last_seen_at=r[6],
-                expires_at=r[7],
-                revoked_at=r[8],
-            )
-            for r in rows
-        ]
+        return [self._row_to_session(r) for r in rows]
 
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime

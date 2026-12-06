@@ -56,6 +56,10 @@ class SessionRecord:
     last_seen_at: datetime
     expires_at: datetime
     revoked_at: datetime | None
+    device_label: str | None = None
+    max_expires_at: datetime | None = None
+    previous_token_sha256: str | None = None
+    rotated_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +149,18 @@ class AppStoreProtocol(Protocol):
     def upsert_consent(self, record: ConsentDbRecord) -> None: ...
     def create_session(self, session: SessionRecord) -> None: ...
     def get_session_by_token_hash(self, token_sha256: str) -> SessionRecord | None: ...
+    def get_session_by_any_token_hash(
+        self, token_sha256: str
+    ) -> SessionRecord | None: ...
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None: ...
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None: ...
     def list_active_sessions(
         self, user_id: UUID, now: datetime
@@ -381,6 +397,48 @@ class InMemoryAppStore:
                     return sess
             return None
 
+    def get_session_by_any_token_hash(self, token_sha256: str) -> SessionRecord | None:
+        with self._lock:
+            for sess in self._sessions.values():
+                if sess.token_sha256 == token_sha256:
+                    return sess
+            for sess in self._sessions.values():
+                if sess.previous_token_sha256 == token_sha256:
+                    return sess
+            return None
+
+    def rotate_session_token(
+        self,
+        *,
+        session_id: UUID,
+        expected_token_sha256: str,
+        new_token_sha256: str,
+        rotated_at: datetime,
+        new_expires_at: datetime,
+    ) -> SessionRecord | None:
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if (
+                sess is None
+                or sess.revoked_at is not None
+                or sess.token_sha256 != expected_token_sha256
+                or sess.max_expires_at is None
+                or rotated_at >= sess.max_expires_at
+            ):
+                return None
+            updated = SessionRecord(
+                **{
+                    **sess.__dict__,
+                    "previous_token_sha256": sess.token_sha256,
+                    "token_sha256": new_token_sha256,
+                    "rotated_at": rotated_at,
+                    "expires_at": new_expires_at,
+                    "last_seen_at": rotated_at,
+                }
+            )
+            self._sessions[session_id] = updated
+            return updated
+
     def touch_session(self, session_id: UUID, seen_at: datetime) -> None:
         with self._lock:
             sess = self._sessions.get(session_id)
@@ -398,6 +456,7 @@ class InMemoryAppStore:
                     if s.user_id == user_id
                     and s.revoked_at is None
                     and s.expires_at > now
+                    and (s.max_expires_at is None or s.max_expires_at > now)
                 ],
                 key=lambda s: s.created_at,
                 reverse=True,

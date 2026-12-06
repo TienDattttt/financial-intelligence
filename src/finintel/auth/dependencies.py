@@ -23,6 +23,7 @@ else:
 
 SESSION_COOKIE_NAME = "finintel_sid"
 CSRF_HEADER_NAME = "X-Requested-With"
+MOBILE_CSRF_HEADER_VALUE = "FinIntel-Mobile"
 
 
 class UserRole(StrEnum):
@@ -125,6 +126,21 @@ def verify_csrf_request(request: Request) -> None:
     if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
         return
 
+    auth_header = request.headers.get("authorization", "").strip()
+    if (
+        SESSION_COOKIE_NAME not in request.cookies
+        and auth_header.startswith("Bearer ")
+        and get_optional_user(request) is not None
+        and getattr(request.state, "_auth_transport", None) == "bearer"
+    ):
+        req_with = request.headers.get(CSRF_HEADER_NAME, "").strip()
+        if req_with != MOBILE_CSRF_HEADER_VALUE:
+            raise HTTPException(
+                status_code=403,
+                detail="Thiếu tiêu đề bảo vệ CSRF cho yêu cầu thay đổi dữ liệu.",
+            )
+        return
+
     req_with = request.headers.get(CSRF_HEADER_NAME, "").strip()
     if not req_with:
         raise HTTPException(
@@ -160,14 +176,23 @@ def verify_csrf_request(request: Request) -> None:
 
 
 def get_optional_user(request: Request) -> AuthenticatedUser | None:
-    """Return ``AuthenticatedUser`` if a valid session cookie is present, else ``None``."""
+    """Return ``AuthenticatedUser`` if a valid session cookie or Bearer token is present."""
     cached = getattr(request.state, "_cached_auth_user", None)
     if isinstance(cached, AuthenticatedUser):
         return cached
     if getattr(request.state, "_cached_auth_checked", False):
         return None
 
-    token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    token = ""
+    transport = "cookie"
+    if SESSION_COOKIE_NAME in request.cookies:
+        token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
+    else:
+        auth_header = request.headers.get("authorization", "").strip()
+        if auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+            transport = "bearer"
+
     if not token:
         request.state._cached_auth_checked = True
         return None
@@ -180,6 +205,8 @@ def get_optional_user(request: Request) -> AuthenticatedUser | None:
     user: AuthenticatedUser | None = auth_service.authenticate_session_token(token)
     request.state._cached_auth_checked = True
     request.state._cached_auth_user = user
+    if user is not None:
+        request.state._auth_transport = transport
     return user
 
 
