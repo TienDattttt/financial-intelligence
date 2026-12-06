@@ -323,5 +323,18 @@ class PostgresApiGatewayStore:
                 cur.execute(sql, (http_status, error, delivered_at, str(endpoint_id)))
             conn.commit()
 
+    def erase_for_user(self, user_id: UUID) -> None:
+        uid = str(user_id)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM b2b_webhook_endpoints WHERE user_id = %s", (uid,)
+                )
+                cur.execute(
+                    "DELETE FROM api_key_usage_daily WHERE user_id = %s", (uid,)
+                )
+                cur.execute("DELETE FROM api_keys WHERE user_id = %s", (uid,))
+            conn.commit()
+
 
 __all__ = ["PostgresApiGatewayStore"]

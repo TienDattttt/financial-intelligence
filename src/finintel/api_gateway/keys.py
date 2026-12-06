@@ -219,6 +219,8 @@ class ApiGatewayStoreProtocol(Protocol):
         delivered_at: datetime | None,
     ) -> None: ...
 
+    def erase_for_user(self, user_id: UUID) -> None: ...
+
 
 def rotate_api_key_record(
     store: ApiGatewayStoreProtocol,

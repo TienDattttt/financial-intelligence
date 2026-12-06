@@ -258,5 +258,22 @@ class InMemoryApiGatewayStore:
                 updated_at=datetime.now(UTC),
             )
 
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._lock:
+            removed_key_ids: set[UUID] = set()
+            for kid in [k for k, v in self._keys.items() if v.user_id == user_id]:
+                rec = self._keys.pop(kid, None)
+                if rec is not None:
+                    removed_key_ids.add(kid)
+                    self._hash_index.pop(rec.key_hash, None)
+            for bkey in [
+                k
+                for k, v in self._usage.items()
+                if v.user_id == user_id or v.key_id in removed_key_ids
+            ]:
+                self._usage.pop(bkey, None)
+            for wid in [k for k, v in self._webhooks.items() if v.user_id == user_id]:
+                self._webhooks.pop(wid, None)
+
 
 __all__ = ["InMemoryApiGatewayStore"]

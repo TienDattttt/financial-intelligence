@@ -435,8 +435,16 @@ def mount_alerts_router(
         if store is not None:
             store.deactivate_push_devices_for_sessions(user_id, session_ids)
 
+    def _erase_alerts_for_user(user_id: UUID) -> None:
+        store = _resolve_alert_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_alert_store = _resolve_alert_store
     api.state._on_sessions_revoked = _deactivate_push_devices_for_sessions
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_alerts_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(
         create_alerts_router(
             get_alert_store=_resolve_alert_store,

@@ -17,6 +17,12 @@ from finintel.auth.dependencies import (
     verify_csrf_request,
 )
 from finintel.auth.email import ResendEmailAdapter, TransactionalEmailSender
+from finintel.auth.passwords import sha256_hex
+from finintel.auth.pdpl_export import (
+    EXPORT_CONTENT_DISPOSITION,
+    collect_pdpl_export_for_app_state,
+    invoke_user_erased_callbacks,
+)
 from finintel.auth.rate_limit import AuthRateLimiter
 from finintel.auth.service import (
     SESSION_TTL_DAYS,
@@ -24,6 +30,7 @@ from finintel.auth.service import (
     AuthService,
     UserProfileView,
 )
+from finintel.workspace.audit import record_audit_event
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
@@ -74,6 +81,7 @@ def create_auth_router(
         Request,
         Response,
     )
+    from fastapi.responses import JSONResponse
 
     from finintel.auth.schemas import (
         AuthActionMessageResponse,
@@ -364,6 +372,67 @@ def create_auth_router(
             raise _raise_auth_http(exc) from None
         return _to_profile_response(profile)
 
+    @router.get("/me/export")
+    def export_me(
+        request: Request,
+        user: AuthenticatedUser = Depends(require_authenticated_user),
+    ) -> JSONResponse:
+        resolver = getattr(request.app.state, "_resolve_app_store", None)
+        app_store = (
+            resolver()
+            if callable(resolver)
+            else getattr(request.app.state, "_app_store", None)
+        )
+        if app_store is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Dịch vụ định danh hiện chưa được cấu hình trên máy chủ.",
+            )
+        limiter = getattr(request.app.state, "_export_rate_limiter", None)
+        if limiter is None:
+            limiter = AuthRateLimiter(
+                max_attempts=5,
+                window_seconds=3600,
+                key_prefix="finintel:auth:export",
+            )
+            request.app.state._export_rate_limiter = limiter
+        subject_hash = sha256_hex(str(user.user_id))
+        allowed, retry_after = limiter.check_allowed("user", subject_hash)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    "Bạn đã vượt quá giới hạn xuất dữ liệu cá nhân (tối đa 5 lần/giờ). "
+                    f"Vui lòng thử lại sau {retry_after} giây."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        if app_store.get_user_by_id(user.user_id) is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ người dùng.")
+        limiter.record_failure("user", subject_hash)
+        record_audit_event(
+            app_store,
+            actor_user_id=user.user_id,
+            actor_role=user.role.value,
+            action="PDPL_DATA_EXPORT",
+            resource_type="user",
+            resource_id=str(user.user_id),
+            outcome="SUCCESS",
+            client_ip=extract_client_ip(request),
+        )
+        payload = collect_pdpl_export_for_app_state(
+            request.app.state,
+            user_id=user.user_id,
+            app_store=app_store,
+        )
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": EXPORT_CONTENT_DISPOSITION,
+                "Cache-Control": "no-store",
+            },
+        )
+
     @router.patch("/me", response_model=UserProfileResponse)
     def patch_me(
         request: Request,
@@ -446,6 +515,7 @@ def create_auth_router(
             )
         except AuthError as exc:
             raise _raise_auth_http(exc) from None
+        invoke_user_erased_callbacks(request.app.state, user.user_id)
         response.delete_cookie(
             key=SESSION_COOKIE_NAME,
             path="/",
@@ -487,6 +557,12 @@ def mount_identity_workspace_routers(
     api.state._pwreset_rate_limiter = AuthRateLimiter(
         valkey_url=valkey_url,
         key_prefix="finintel:auth:pwreset",
+    )
+    api.state._export_rate_limiter = AuthRateLimiter(
+        valkey_url=valkey_url,
+        max_attempts=5,
+        window_seconds=3600,
+        key_prefix="finintel:auth:export",
     )
 
     def _resolve_store() -> AppStoreProtocol | None:

@@ -49,6 +49,10 @@ class HitlStoreProtocol(Protocol):
         icb_code_level2: str | None = None,
     ) -> list[HitlFeedbackRecord]: ...
 
+    def list_feedback_for_user(self, user_id: UUID) -> list[HitlFeedbackRecord]: ...
+
+    def erase_for_user(self, user_id: UUID) -> None: ...
+
 
 class InMemoryHitlStore:
     """Thread-safe offline HITL triage store."""
@@ -102,6 +106,33 @@ class InMemoryHitlStore:
         items.reverse()
         items.sort(key=lambda r: r.created_at, reverse=True)
         return items
+
+    def list_feedback_for_user(self, user_id: UUID) -> list[HitlFeedbackRecord]:
+        with self._lock:
+            items = [r for r in self._records if r.user_id == user_id]
+        items.sort(key=lambda r: r.created_at, reverse=True)
+        return items
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._lock:
+            self._records = [
+                HitlFeedbackRecord(
+                    feedback_id=r.feedback_id,
+                    user_id=None,
+                    ticker=r.ticker,
+                    icb_code_level2=r.icb_code_level2,
+                    period_end_date=r.period_end_date,
+                    signal_code=r.signal_code,
+                    verdict=r.verdict,
+                    reason_category=r.reason_category,
+                    note=r.note,
+                    citation_page=r.citation_page,
+                    created_at=r.created_at,
+                )
+                if r.user_id == user_id
+                else r
+                for r in self._records
+            ]
 
 
 class PostgresHitlStore:
@@ -201,18 +232,46 @@ class PostgresHitlStore:
                 cur.execute(query, params)
                 rows = cur.fetchall()
         return [
-            HitlFeedbackRecord(
-                feedback_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])) if r[1] is not None else None,
-                ticker=str(r[2]),
-                icb_code_level2=str(r[3]),
-                period_end_date=r[4],
-                signal_code=str(r[5]),
-                verdict=r[6],
-                reason_category=r[7],
-                note=str(r[8]),
-                citation_page=int(r[9]) if r[9] is not None else None,
-                created_at=r[10],
-            )
+            self._row_to_feedback(r)
             for r in rows
         ]
+
+    @staticmethod
+    def _row_to_feedback(r: tuple[Any, ...]) -> HitlFeedbackRecord:
+        return HitlFeedbackRecord(
+            feedback_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])) if r[1] is not None else None,
+            ticker=str(r[2]),
+            icb_code_level2=str(r[3]),
+            period_end_date=r[4],
+            signal_code=str(r[5]),
+            verdict=r[6],
+            reason_category=r[7],
+            note=str(r[8]),
+            citation_page=int(r[9]) if r[9] is not None else None,
+            created_at=r[10],
+        )
+
+    def list_feedback_for_user(self, user_id: UUID) -> list[HitlFeedbackRecord]:
+        query = """
+            SELECT feedback_id, user_id, ticker, COALESCE(icb_code_level2, 'UNCLASSIFIED'),
+                   period_end_date, signal_code, verdict, reason_category, note,
+                   citation_page, created_at
+            FROM hitl_flag_feedback
+            WHERE user_id = %(user_id)s
+            ORDER BY created_at DESC
+        """
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, {"user_id": user_id})
+                rows = cur.fetchall()
+        return [self._row_to_feedback(r) for r in rows]
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE hitl_flag_feedback SET user_id = NULL WHERE user_id = %(user_id)s",
+                    {"user_id": user_id},
+                )
+            conn.commit()

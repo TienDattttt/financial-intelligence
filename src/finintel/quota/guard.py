@@ -9,6 +9,7 @@ import threading
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Protocol
+from uuid import UUID
 
 from finintel.auth.dependencies import AuthenticatedUser, UserRole
 from finintel.quota.policies import (
@@ -134,6 +135,10 @@ class QuotaStoreProtocol(Protocol):
         now: datetime | None = None,
     ) -> int: ...
 
+    def list_usage_for_user(self, user_id: UUID) -> list[dict[str, object]]: ...
+
+    def erase_for_user(self, user_id: UUID) -> None: ...
+
 
 class InMemoryQuotaStore:
     """Thread-safe atomic in-memory quota store."""
@@ -206,6 +211,27 @@ class InMemoryQuotaStore:
         now: datetime | None = None,
     ) -> UserQuotaSnapshot:
         return build_user_quota_snapshot(store=self, user=user, now=now)
+
+    def list_usage_for_user(self, user_id: UUID) -> list[dict[str, object]]:
+        subject_key = f"user:{user_id}"
+        with self._lock:
+            rows: list[dict[str, object]] = [
+                {
+                    "quota_date": qdate.isoformat(),
+                    "meter": str(meter),
+                    "used_count": used,
+                }
+                for (qdate, skey, meter), used in self._usage.items()
+                if skey == subject_key
+            ]
+        rows.sort(key=lambda r: (str(r["quota_date"]), str(r["meter"])), reverse=True)
+        return rows
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        subject_key = f"user:{user_id}"
+        with self._lock:
+            for k in [key for key in self._usage if key[1] == subject_key]:
+                del self._usage[k]
 
 
 _VALKEY_CONSUME_LUA = """
@@ -527,6 +553,85 @@ class ValkeyBackedQuotaStore:
     ) -> UserQuotaSnapshot:
         return build_user_quota_snapshot(store=self, user=user, now=now)
 
+    def list_usage_for_user(self, user_id: UUID) -> list[dict[str, object]]:
+        merged: dict[tuple[str, str], dict[str, object]] = {}
+        if self._resolve_pg_dsn():
+            try:
+                with self._connect_pg() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT quota_date, meter, used_count, daily_limit, reset_at, updated_at
+                            FROM usage_quota_daily
+                            WHERE user_id = %s
+                            ORDER BY quota_date DESC, meter ASC
+                            """,
+                            (user_id,),
+                        )
+                        for row in cur.fetchall():
+                            qdate_str = row[0].isoformat()
+                            meter_str = str(row[1])
+                            merged[(qdate_str, meter_str)] = {
+                                "quota_date": qdate_str,
+                                "meter": meter_str,
+                                "used_count": int(row[2]),
+                                "daily_limit": int(row[3]),
+                                "reset_at": row[4].isoformat() if row[4] is not None else None,
+                                "updated_at": row[5].isoformat() if row[5] is not None else None,
+                            }
+            except Exception:
+                pass
+        client = self._get_redis()
+        if client is not None:
+            try:
+                prefix = f":user:{user_id}:"
+                for rkey in client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*"):
+                    key_str = str(rkey)
+                    if prefix not in key_str:
+                        continue
+                    qdate_part = key_str.removeprefix("finintel:quota:").split(":", 1)[0]
+                    meter_part = key_str.rsplit(":", 1)[-1]
+                    raw_val = client.get(rkey)
+                    if raw_val is None:
+                        continue
+                    used_val = max(0, int(raw_val))
+                    pair = (qdate_part, meter_part)
+                    if pair in merged:
+                        prev_used = int(str(merged[pair].get("used_count", 0)))
+                        merged[pair]["used_count"] = max(prev_used, used_val)
+                    else:
+                        merged[pair] = {
+                            "quota_date": qdate_part,
+                            "meter": meter_part,
+                            "used_count": used_val,
+                        }
+            except Exception:
+                pass
+        rows = list(merged.values())
+        rows.sort(key=lambda r: (str(r["quota_date"]), str(r["meter"])), reverse=True)
+        return rows
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        client = self._get_redis()
+        if client is not None:
+            try:
+                keys = list(client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*"))
+                if keys:
+                    client.delete(*keys)
+            except Exception:
+                pass
+        if self._resolve_pg_dsn():
+            try:
+                with self._connect_pg() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "DELETE FROM usage_quota_daily WHERE user_id = %s",
+                            (user_id,),
+                        )
+                    conn.commit()
+            except Exception:
+                pass
+
 
 def build_user_quota_snapshot(
     *,
@@ -638,6 +743,12 @@ class QuotaGuard:
         now: datetime | None = None,
     ) -> UserQuotaSnapshot:
         return build_user_quota_snapshot(store=self.store, user=user, now=now)
+
+    def list_usage_for_user(self, user_id: UUID) -> list[dict[str, object]]:
+        return self.store.list_usage_for_user(user_id)
+
+    def erase_for_user(self, user_id: UUID) -> None:
+        self.store.erase_for_user(user_id)
 
 
 def enforce_and_consume_quota(

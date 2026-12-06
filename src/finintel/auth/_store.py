@@ -161,6 +161,7 @@ class AppStoreProtocol(Protocol):
     ) -> None: ...
     def clear_failed_logins(self, *, user_id: UUID) -> None: ...
     def list_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]: ...
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]: ...
     def upsert_consent(self, record: ConsentDbRecord) -> None: ...
     def create_session(self, session: SessionRecord) -> None: ...
     def get_session_by_token_hash(self, token_sha256: str) -> SessionRecord | None: ...
@@ -180,6 +181,7 @@ class AppStoreProtocol(Protocol):
     def list_active_sessions(
         self, user_id: UUID, now: datetime
     ) -> list[SessionRecord]: ...
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]: ...
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
     ) -> bool: ...
@@ -215,6 +217,7 @@ class AppStoreProtocol(Protocol):
     def list_notes(
         self, *, user_id: UUID, ticker: str, limit: int, offset: int
     ) -> list[AnalystNoteRecord]: ...
+    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]: ...
     def count_notes(self, *, user_id: UUID) -> int: ...
     def create_note(
         self,
@@ -265,6 +268,7 @@ class AppStoreProtocol(Protocol):
     def list_audit_logs_for_user(
         self, *, user_id: UUID, limit: int, offset: int
     ) -> tuple[list[AuditLogRecord], int]: ...
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]: ...
     def list_audit_logs_ops(
         self,
         *,
@@ -403,6 +407,12 @@ class InMemoryAppStore:
                 latest[rec.purpose] = rec
             return list(latest.values())
 
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
+        with self._lock:
+            rows = list(self._consents.get(user_id, []))
+            rows.sort(key=lambda c: (c.recorded_at, str(c.consent_id)))
+            return rows
+
     def upsert_consent(self, record: ConsentDbRecord) -> None:
         with self._lock:
             self._consents.setdefault(record.user_id, []).append(record)
@@ -482,6 +492,12 @@ class InMemoryAppStore:
                 key=lambda s: s.created_at,
                 reverse=True,
             )
+
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]:
+        with self._lock:
+            rows = [s for s in self._sessions.values() if s.user_id == user_id]
+            rows.sort(key=lambda s: s.created_at, reverse=True)
+            return rows
 
     def revoke_session(
         self, *, user_id: UUID, session_id: UUID, revoked_at: datetime
@@ -689,6 +705,12 @@ class InMemoryAppStore:
             rows.sort(key=lambda n: n.updated_at, reverse=True)
             return rows[offset : offset + limit]
 
+    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]:
+        with self._lock:
+            rows = [n for n in self._notes.values() if n.user_id == user_id]
+            rows.sort(key=lambda n: n.updated_at, reverse=True)
+            return rows
+
     def count_notes(self, *, user_id: UUID) -> int:
         with self._lock:
             return sum(1 for n in self._notes.values() if n.user_id == user_id)
@@ -855,6 +877,10 @@ class InMemoryAppStore:
         with self._lock:
             rows = [r for r in reversed(self._audit_logs) if r.actor_user_id == user_id]
             return rows[offset : offset + limit], len(rows)
+
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]:
+        with self._lock:
+            return [r for r in reversed(self._audit_logs) if r.actor_user_id == user_id]
 
     def list_audit_logs_ops(
         self,

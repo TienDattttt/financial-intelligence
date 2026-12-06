@@ -272,6 +272,19 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
             conn.commit()
 
+    @staticmethod
+    def _row_to_consent(r: tuple[Any, ...]) -> ConsentDbRecord:
+        return ConsentDbRecord(
+            consent_id=UUID(str(r[0])),
+            user_id=UUID(str(r[1])),
+            purpose=ConsentPurpose(str(r[2])),
+            policy_version=str(r[3]),
+            granted=bool(r[4]),
+            source_channel=str(r[5]),
+            recorded_at=r[6],
+            withdrawn_at=r[7],
+        )
+
     def list_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -287,19 +300,23 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                     {"user_id": user_id},
                 )
                 rows = cur.fetchall()
-        return [
-            ConsentDbRecord(
-                consent_id=UUID(str(r[0])),
-                user_id=UUID(str(r[1])),
-                purpose=ConsentPurpose(str(r[2])),
-                policy_version=str(r[3]),
-                granted=bool(r[4]),
-                source_channel=str(r[5]),
-                recorded_at=r[6],
-                withdrawn_at=r[7],
-            )
-            for r in rows
-        ]
+        return [self._row_to_consent(r) for r in rows]
+
+    def list_all_user_consents(self, user_id: UUID) -> list[ConsentDbRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT consent_id, user_id, purpose, policy_version, granted,
+                           source_channel, recorded_at, withdrawn_at
+                    FROM user_consents
+                    WHERE user_id = %(user_id)s
+                    ORDER BY recorded_at ASC, consent_id ASC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_consent(r) for r in rows]
 
     def upsert_consent(self, record: ConsentDbRecord) -> None:
         with self._connect() as conn:
@@ -480,6 +497,23 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                     ORDER BY created_at DESC
                     """,
                     {"user_id": user_id, "now": now},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_session(r) for r in rows]
+
+    def list_all_sessions_for_user(self, user_id: UUID) -> list[SessionRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT session_id, user_id, token_sha256, user_agent_hash, ip_hash,
+                           created_at, last_seen_at, expires_at, revoked_at,
+                           device_label, max_expires_at, previous_token_sha256, rotated_at
+                    FROM user_sessions
+                    WHERE user_id = %(user_id)s
+                    ORDER BY created_at DESC
+                    """,
+                    {"user_id": user_id},
                 )
                 rows = cur.fetchall()
         return [self._row_to_session(r) for r in rows]
@@ -690,6 +724,22 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
                 rows = cur.fetchall()
         return [self._row_to_audit(r) for r in rows], total
+
+    def list_user_audit_logs_all(self, user_id: UUID) -> list[AuditLogRecord]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT audit_id, actor_user_id, actor_subject_hash, actor_role, action,
+                           resource_type, resource_id, outcome, ip_hash, metadata_json, created_at
+                    FROM user_audit_logs
+                    WHERE actor_user_id = %(user_id)s
+                    ORDER BY created_at DESC, audit_id DESC
+                    """,
+                    {"user_id": user_id},
+                )
+                rows = cur.fetchall()
+        return [self._row_to_audit(r) for r in rows]
 
     def list_audit_logs_ops(
         self,
