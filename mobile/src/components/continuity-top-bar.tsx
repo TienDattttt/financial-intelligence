@@ -9,6 +9,7 @@ import {
 import { useRouter, type Href } from "expo-router";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
+import { useOptionalOverlays } from "@/screens/overlays/overlay-provider";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE } from "@/utils/format-vn";
 import { ContextPill } from "./context-pill";
@@ -51,6 +52,9 @@ export function ContinuityTopBar({
   const { width } = useWindowDimensions();
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, radius, spacing, typography, zIndex } = useTheme();
+  const overlays = useOptionalOverlays();
+  const handleContextPress = onPressContext ?? overlays?.openContextSheet;
+  const handleSearchPress = onPressSearch ?? overlays?.openCommandSearch;
 
   const maxScale = typography.numericRules.dynamicType.chromeMaxScale;
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
@@ -196,13 +200,13 @@ export function ContinuityTopBar({
 
         <View style={[styles.rightCluster, { gap: spacing[1] }]}>
           {showContextPill ? (
-            <ContextPill onPress={onPressContext} testID="top-bar-context-pill" />
+            <ContextPill onPress={handleContextPress} testID="top-bar-context-pill" />
           ) : null}
 
           {showSearch ? (
             <Pressable
               testID="top-bar-search-btn"
-              onPress={onPressSearch}
+              onPress={handleSearchPress}
               hitSlop={!isCompactPhone ? { top: 4, bottom: 4, left: 0, right: 0 } : undefined}
               accessibilityRole="button"
               accessibilityLabel="Tìm kiếm doanh nghiệp hoặc mở bảng lệnh"

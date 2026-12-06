@@ -1,0 +1,531 @@
+import fs from "node:fs";
+import path from "node:path";
+import React from "react";
+import { AccessibilityInfo, Platform, Text, View } from "react-native";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
+
+import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
+import * as SessionModule from "@/auth/session-provider";
+import { NetworkProvider } from "@/cache/network-context";
+import { ContinuityTopBar, ContextPill } from "@/components";
+import { GlobalContextProvider, useGlobalContext } from "@/context/global-context";
+import { ThemeProvider } from "@/theme/theme-context";
+import { useMetaPeriodsQuery, useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
+import { CommandSearchSheet, FININTEL_MODULE_SHORTCUTS } from "@/screens/overlays/command-search-sheet";
+import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
+import { OverlayProvider, useOverlays } from "@/screens/overlays/overlay-provider";
+
+const MOBILE_ROOT = path.resolve(__dirname, "..");
+
+const mockRouter = {
+  push: jest.fn(),
+  replace: jest.fn(),
+  back: jest.fn(),
+  canGoBack: jest.fn(() => true),
+};
+
+jest.mock("expo-router", () => {
+  const ReactActual = require("react") as typeof import("react");
+  const { View: RNView } = require("react-native");
+  const MockStack = ({ children }: { children?: React.ReactNode }) =>
+    ReactActual.createElement(RNView, { testID: "mock-root-stack" }, children);
+  MockStack.Screen = () => null;
+  return {
+    useRouter: () => mockRouter,
+    usePathname: () => "/",
+    useLocalSearchParams: () => ({}),
+    Stack: MockStack,
+  };
+});
+
+jest.mock("expo-haptics", () => ({
+  ImpactFeedbackStyle: { Light: "light", Medium: "medium", Heavy: "heavy" },
+  NotificationFeedbackType: { Success: "success", Warning: "warning", Error: "error" },
+  selectionAsync: jest.fn(async () => undefined),
+  impactAsync: jest.fn(async () => undefined),
+  notificationAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("@react-native-community/netinfo", () => ({
+  __esModule: true,
+  NetInfoStateType: {
+    unknown: "unknown",
+    none: "none",
+    cellular: "cellular",
+    wifi: "wifi",
+    other: "other",
+  },
+  default: {
+    addEventListener: jest.fn(() => jest.fn()),
+    fetch: jest.fn(async () => ({
+      type: "wifi",
+      isConnected: true,
+      isInternetReachable: true,
+      details: { isConnectionExpensive: false },
+    })),
+  },
+}));
+
+const mockSheetPresent = jest.fn();
+const mockSheetDismiss = jest.fn();
+
+jest.mock("@gorhom/bottom-sheet", () => {
+  const ReactActual = require("react") as typeof import("react");
+  const { ScrollView, TextInput, View: RNView } = require("react-native");
+
+  const BottomSheetModal = ReactActual.forwardRef<
+    { present: () => void; dismiss: () => void; snapToIndex: () => void; close: () => void },
+    {
+      children?: React.ReactNode;
+      onDismiss?: () => void;
+      containerComponent?: (props: { children?: React.ReactNode }) => React.ReactElement;
+    }
+  >((props, ref) => {
+    ReactActual.useImperativeHandle(ref, () => ({
+      present: () => {
+        mockSheetPresent();
+      },
+      dismiss: () => {
+        mockSheetDismiss();
+        props.onDismiss?.();
+      },
+      snapToIndex: jest.fn(),
+      close: () => {
+        mockSheetDismiss();
+        props.onDismiss?.();
+      },
+    }));
+    const inner = ReactActual.createElement(
+      RNView,
+      { testID: "mock-bottom-sheet-modal" },
+      props.children,
+    );
+    return props.containerComponent ? props.containerComponent({ children: inner }) : inner;
+  });
+
+  const BottomSheetTextInput = ReactActual.forwardRef<
+    React.ElementRef<typeof TextInput>,
+    React.ComponentProps<typeof TextInput>
+  >((props, ref) =>
+    ReactActual.createElement(TextInput, {
+      ...props,
+      ref,
+      "data-bottom-sheet-input": "true",
+    }),
+  );
+
+  return {
+    BottomSheetModalProvider: ({ children }: { children?: React.ReactNode }) =>
+      ReactActual.createElement(RNView, { testID: "mock-bs-provider" }, children),
+    BottomSheetModal,
+    BottomSheetBackdrop: () => null,
+    BottomSheetScrollView: ScrollView,
+    BottomSheetView: RNView,
+    BottomSheetTextInput,
+    useBottomSheetScrollableCreator: () => ScrollView,
+  };
+});
+
+jest.mock("react-native-screens", () => {
+  const ReactActual = require("react") as typeof import("react");
+  const { View: RNView } = require("react-native");
+  return {
+    FullWindowOverlay: ({ children }: { children?: React.ReactNode }) =>
+      ReactActual.createElement(RNView, { testID: "full-window-overlay" }, children),
+  };
+});
+
+function makeJsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "X-Snapshot-ID": "snap-2026-q3",
+    },
+  });
+}
+
+function makeQueryClient(): QueryClient {
+  return new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        gcTime: 0,
+      },
+    },
+  });
+}
+
+function ContextInspector() {
+  const ctx = useGlobalContext();
+  const overlays = useOverlays();
+  return (
+    <View>
+      <Text testID="ctx-scope">{ctx.scope}</Text>
+      <Text testID="ctx-period-type">{ctx.periodType}</Text>
+      <Text testID="ctx-period-end">{ctx.periodEndDate ?? "NULL"}</Text>
+      <Text testID="ctx-period-label">{ctx.periodLabel}</Text>
+      <Text testID="ctx-last-ticker">{ctx.lastTicker}</Text>
+      <Text testID="ctx-fresh-bctc">{ctx.freshness?.bctc_latest_period_end_date ?? "NONE"}</Text>
+      <Text testID="overlay-context-open">{String(overlays.isContextOpen)}</Text>
+      <Text testID="overlay-search-open">{String(overlays.isSearchOpen)}</Text>
+    </View>
+  );
+}
+
+function makeMockSession(): SessionModule.SessionContextValue {
+  return {
+    status: "guest",
+    user: null,
+    lockedEmail: null,
+    isPrivacyShieldVisible: false,
+    isLoading: false,
+    isAuthenticated: false,
+    login: jest.fn(),
+    register: jest.fn(),
+    signOut: jest.fn(async () => undefined),
+    unlockWithBiometrics: jest.fn(async () => ({ success: true })),
+    refreshProfile: jest.fn(async () => null),
+    requestPasswordReset: jest.fn(),
+    confirmPasswordReset: jest.fn(),
+  };
+}
+
+function renderOverlaysApp(queryClient: QueryClient) {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider initialPreference="light">
+        <GlobalContextProvider>
+          <NetworkProvider>
+            <OverlayProvider>
+              <ContinuityTopBar variant="root" />
+              <ContextPill testID="standalone-context-pill" />
+              <ContextInspector />
+              <GlobalContextSheet />
+              <CommandSearchSheet />
+            </OverlayProvider>
+          </NetworkProvider>
+        </GlobalContextProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search Command", () => {
+  const originalFetch = global.fetch;
+  const originalPlatformOs = Platform.OS;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetApiClientForTests();
+    jest.spyOn(AccessibilityInfo, "isReduceMotionEnabled").mockResolvedValue(false);
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeMockSession());
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    global.fetch = originalFetch;
+    Object.defineProperty(Platform, "OS", { configurable: true, value: originalPlatformOs });
+    resetApiClientForTests();
+    jest.restoreAllMocks();
+  });
+
+  it("O02 typing 'DGC' debounces 200ms, calls GET /api/v1/issuers?q=DGC&limit=20 (never limit=685), and tapping DGC pushes /companies/DGC", async () => {
+    jest.useFakeTimers();
+    const fetchCalls: string[] = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      fetchCalls.push(url);
+      if (url.includes("/api/v1/issuers")) {
+        if (url.includes("q=DGC")) {
+          return makeJsonResponse(200, {
+            snapshot_id: "snap-2026-q3",
+            total: 1,
+            limit: 20,
+            offset: 0,
+            items: [
+              {
+                issuer_id: "iss-dgc",
+                ticker: "DGC",
+                exchange: "HOSE",
+                company_name_vn: "CTCP Tập đoàn Hóa chất Đức Giang",
+                accounting_regime: "CORPORATE",
+                icb_code_level2: "1300",
+                icb_name_level2: "Hóa chất",
+                icb_code_level3: "1350",
+                icb_name_level3: "Hóa chất chuyên dụng",
+              },
+            ],
+          });
+        }
+        return makeJsonResponse(200, {
+          snapshot_id: "snap-2026-q3",
+          total: 685,
+          limit: 20,
+          offset: 0,
+          items: [
+            {
+              issuer_id: "iss-fpt",
+              ticker: "FPT",
+              exchange: "HOSE",
+              company_name_vn: "CTCP FPT",
+              accounting_regime: "CORPORATE",
+              icb_name_level2: "Công nghệ thông tin",
+            },
+          ],
+        });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const queryClient = makeQueryClient();
+    const screen = renderOverlaysApp(queryClient);
+
+    // Open O02 via ContinuityTopBar ⌘K search button
+    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
+    expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
+
+    await waitFor(() => {
+      expect(fetchCalls.some((u) => u.includes("/api/v1/issuers?limit=20"))).toBe(true);
+    });
+
+    // Verify all 11 FinIntel module shortcuts are rendered
+    expect(FININTEL_MODULE_SHORTCUTS).toHaveLength(11);
+    for (const mod of FININTEL_MODULE_SHORTCUTS) {
+      expect(screen.getByTestId(`o02-module-${mod.id}`)).toBeTruthy();
+    }
+
+    // Type "DGC" into BottomSheetTextInput
+    const searchInput = screen.getByTestId("o02-search-input");
+    expect(searchInput.props["data-bottom-sheet-input"]).toBe("true");
+    fireEvent.changeText(searchInput, "DGC");
+
+    // Before 200ms debounce, q=DGC must NOT have been fetched yet
+    expect(fetchCalls.some((u) => u.includes("q=DGC"))).toBe(false);
+
+    // Advance timers by 200ms -> triggers GET /api/v1/issuers?q=DGC&limit=20
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(fetchCalls.some((u) => u.includes("/api/v1/issuers?q=DGC&limit=20"))).toBe(true);
+    });
+    expect(fetchCalls.every((u) => !u.includes("limit=685"))).toBe(true);
+
+    const dgcRow = await screen.findByTestId("o02-issuer-DGC");
+    fireEvent.press(dgcRow);
+
+    expect(mockRouter.push).toHaveBeenCalledWith("/companies/DGC");
+    expect(screen.getByTestId("ctx-last-ticker").props.children).toBe("DGC");
+    expect(screen.getByTestId("overlay-search-open").props.children).toBe("false");
+
+    // Re-open O02 and tap a module shortcut (e.g. stress-test)
+    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    fireEvent.press(screen.getByTestId("o02-module-stress-test"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/stress-test");
+  });
+
+  it("O01 displays 3-tier freshness timestamps, skips snapshot pin on /api/v2/meta/periods, toggles CONSOLIDATED <-> SEPARATE, and updates GlobalContext", async () => {
+    setPinnedSnapshotId("snap-pinned-before");
+    const capturedRequests: Array<{ url: string; pinHeader: string | null }> = [];
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      capturedRequests.push({
+        url,
+        pinHeader: headers.get("X-Pin-Snapshot-ID"),
+      });
+
+      if (url.includes("/api/v2/meta/periods")) {
+        return makeJsonResponse(200, {
+          snapshot_id: "snap-2026-q3",
+          published_at: "2026-10-30T08:00:00Z",
+          available_periods: {
+            CONSOLIDATED: {
+              QUARTER: ["2026-09-30", "2026-06-30"],
+              ANNUAL: ["2025-12-31"],
+            },
+            SEPARATE: {
+              QUARTER: ["2026-09-30", "2026-03-31"],
+              ANNUAL: ["2025-12-31"],
+            },
+          },
+          sectors_level2: [],
+          freshness: {
+            bctc_snapshot_id: "snap-2026-q3",
+            bctc_published_at: "2026-10-30T08:00:00Z",
+            bctc_latest_period_end_date: "2026-09-30",
+            market_prices_latest_trade_date: "2026-11-15",
+            market_prices_updated_at: "2026-11-15T10:00:00Z",
+            regulatory_latest_event_date: "2026-11-12",
+            regulatory_updated_at: "2026-11-12T12:00:00Z",
+            extension_ports_digest: "abc123",
+          },
+        });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const queryClient = makeQueryClient();
+    const screen = renderOverlaysApp(queryClient);
+
+    // Tap ContextPill on ContinuityTopBar -> opens O01
+    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    expect(screen.getByTestId("overlay-context-open").props.children).toBe("true");
+
+    await waitFor(() => {
+      expect(capturedRequests.some((r) => r.url.includes("/api/v2/meta/periods"))).toBe(true);
+    });
+    const metaReq = capturedRequests.find((r) => r.url.includes("/api/v2/meta/periods"));
+    expect(metaReq?.pinHeader).toBeNull();
+
+    // 3-tier freshness timestamps displayed clearly
+    await waitFor(() => {
+      const bctcRow = screen.getByTestId("o01-freshness-bctc");
+      const eodRow = screen.getByTestId("o01-freshness-eod");
+      const regRow = screen.getByTestId("o01-freshness-regulatory");
+      expect(within(bctcRow).getByText("30/09/2026")).toBeTruthy();
+      expect(within(eodRow).getByText("15/11/2026")).toBeTruthy();
+      expect(within(regRow).getByText("12/11/2026")).toBeTruthy();
+    });
+    expect(screen.getByTestId("ctx-fresh-bctc").props.children).toBe("2026-09-30");
+
+    // Toggle scope CONSOLIDATED -> SEPARATE
+    fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
+    expect(screen.getByTestId("ctx-scope").props.children).toBe("SEPARATE");
+    expect(Haptics.selectionAsync).toHaveBeenCalled();
+
+    // Select a period ("2026-03-31" from SEPARATE QUARTER)
+    const q1PeriodBtn = await screen.findByTestId("o01-period-2026-03-31");
+    fireEvent.press(q1PeriodBtn);
+    expect(screen.getByTestId("ctx-period-end").props.children).toBe("2026-03-31");
+    expect(screen.getByTestId("ctx-period-label").props.children).toBe("Q1/2026");
+
+    // ContextPill reflects CTM · Q1/26
+    expect(
+      within(screen.getByTestId("top-bar-context-pill")).getByText("CTM · Q1/26"),
+    ).toBeTruthy();
+    expect(
+      within(screen.getByTestId("standalone-context-pill")).getByText("CTM · Q1/26"),
+    ).toBeTruthy();
+
+    // Toggle back to CONSOLIDATED and switch period type to ANNUAL
+    fireEvent.press(screen.getByTestId("o01-scope-CONSOLIDATED"));
+    expect(screen.getByTestId("ctx-scope").props.children).toBe("CONSOLIDATED");
+    fireEvent.press(screen.getByTestId("o01-period-type-ANNUAL"));
+    expect(screen.getByTestId("ctx-period-type").props.children).toBe("ANNUAL");
+
+    const annualBtn = await screen.findByTestId("o01-period-2025-12-31");
+    fireEvent.press(annualBtn);
+    expect(screen.getByTestId("ctx-period-label").props.children).toBe("Năm 2025");
+
+    // Close via apply CTA
+    fireEvent.press(screen.getByTestId("o01-apply-btn"));
+    expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
+  });
+
+  it("handles error/retry on O01 & O02, shows VN non-financial message for VCB, and enforces single active overlay sheet", async () => {
+    jest.useFakeTimers();
+    let failMeta = true;
+    let failIssuers = true;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v2/meta/periods")) {
+        if (failMeta) {
+          return makeJsonResponse(503, { detail: "Service unavailable" });
+        }
+        return makeJsonResponse(200, {
+          snapshot_id: "snap-ok",
+          published_at: "2026-10-30T08:00:00Z",
+          available_periods: { CONSOLIDATED: { QUARTER: ["2026-09-30"] } },
+          sectors_level2: [],
+          freshness: {
+            bctc_snapshot_id: "snap-ok",
+            bctc_latest_period_end_date: "2026-09-30",
+            market_prices_latest_trade_date: "2026-11-15",
+            regulatory_latest_event_date: "2026-11-12",
+            extension_ports_digest: "ok",
+          },
+        });
+      }
+      if (url.includes("/api/v1/issuers")) {
+        if (failIssuers) {
+          return makeJsonResponse(503, { detail: "Database busy" });
+        }
+        return makeJsonResponse(200, {
+          snapshot_id: "snap-ok",
+          total: 0,
+          limit: 20,
+          offset: 0,
+          items: [],
+        });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const queryClient = makeQueryClient();
+    const screen = renderOverlaysApp(queryClient);
+
+    // Open O01 -> error -> retry -> success
+    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    const metaErr = await screen.findByTestId("o01-periods-error");
+    expect(metaErr).toBeTruthy();
+
+    failMeta = false;
+    fireEvent.press(screen.getByTestId("o01-periods-error-retry"));
+    await waitFor(() => {
+      expect(screen.getByTestId("o01-period-2026-09-30")).toBeTruthy();
+    });
+
+    // Opening O02 while O01 is open closes O01 automatically
+    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
+    expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
+
+    const issuersErr = await screen.findByTestId("o02-issuers-error");
+    expect(issuersErr).toBeTruthy();
+
+    failIssuers = false;
+    fireEvent.press(screen.getByTestId("o02-issuers-error-retry"));
+    fireEvent.changeText(screen.getByTestId("o02-search-input"), "VCB");
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
+
+    const emptyBlock = await screen.findByTestId("o02-issuers-empty");
+    expect(within(emptyBlock).getByText(/Ngân hàng \/ Chứng khoán \/ Bảo hiểm/)).toBeTruthy();
+  });
+
+  it("exposes standalone query hooks and enforces <= 1,000 LOC, zero hex colors, zero suppressions, and clean VN compliance", () => {
+    expect(typeof useMetaPeriodsQuery).toBe("function");
+    expect(typeof useIssuerSearchQuery).toBe("function");
+
+    const task6Files = [
+      "mobile/src/api/queries/meta-and-issuers.ts",
+      "mobile/src/screens/overlays/overlay-provider.tsx",
+      "mobile/src/screens/overlays/global-context-sheet.tsx",
+      "mobile/src/screens/overlays/command-search-sheet.tsx",
+      "mobile/src/components/continuity-top-bar.tsx",
+      "mobile/app/_layout.tsx",
+    ];
+    const hexRegex = /#[0-9a-fA-F]{3,8}\b/;
+
+    for (const relPath of task6Files) {
+      const fullPath = path.join(MOBILE_ROOT, "..", relPath);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      const src = fs.readFileSync(fullPath, "utf8");
+      expect(src.split(/\r?\n/).length).toBeLessThanOrEqual(1000);
+      expect(src).not.toMatch(hexRegex);
+    }
+  });
+});

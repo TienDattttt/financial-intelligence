@@ -35,6 +35,9 @@ import { PUBLIC_CACHE_MAX_AGE_MS, createPublicSqlitePersister } from "@/cache/sq
 import { OfflineStaleBanner, ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
 import { UnlockScreen } from "@/screens/auth/unlock-screen";
+import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
+import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
+import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
 
 try {
@@ -72,20 +75,24 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
       <Stack screenOptions={{ headerShown: false }} />
 
       {session.status !== "locked" ? (
-        <View
-          testID="root-offline-overlay"
-          pointerEvents="box-none"
-          style={[
-            styles.offlineOverlay,
-            {
-              top: insets.top + platform.chrome.topBarHeight + spacing[1],
-              paddingHorizontal: spacing[3],
-              zIndex: zIndex.floatingCompareBar,
-            },
-          ]}
-        >
-          <OfflineStaleBanner testID="root-offline-stale-banner" />
-        </View>
+        <>
+          <View
+            testID="root-offline-overlay"
+            pointerEvents="box-none"
+            style={[
+              styles.offlineOverlay,
+              {
+                top: insets.top + platform.chrome.topBarHeight + spacing[1],
+                paddingHorizontal: spacing[3],
+                zIndex: zIndex.floatingCompareBar,
+              },
+            ]}
+          >
+            <OfflineStaleBanner testID="root-offline-stale-banner" />
+          </View>
+          <GlobalContextSheet />
+          <CommandSearchSheet />
+        </>
       ) : null}
 
       {session.status === "locked" ? (
@@ -165,7 +172,9 @@ export default function RootLayout(): React.ReactElement {
                 <SessionProvider queryClient={queryClient} autoHideSplash={false}>
                   <ToastProvider>
                     <BottomSheetModalProvider>
-                      <RootShell fontsReady={fontsReady} />
+                      <OverlayProvider>
+                        <RootShell fontsReady={fontsReady} />
+                      </OverlayProvider>
                     </BottomSheetModalProvider>
                   </ToastProvider>
                 </SessionProvider>
