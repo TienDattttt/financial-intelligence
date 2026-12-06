@@ -25,7 +25,7 @@ handoff_spec: HANDOFF_SPEC.md
 
 - **Đồng nhất 1:1 với FinIntel Web:** Giữ nguyên bảng màu Institutional Deep Navy (`#163a5f` Light / `#60a5fa` & `#1d4ed8` Dark), họ chữ `IBM Plex Sans` + `IBM Plex Mono`, quy ước màu cảnh báo định lượng `R1–R5`, cấu trúc 11 phân hệ và 6 tab Hồ sơ doanh nghiệp.
 - **Tối ưu cho thao tác một tay (Thumb-First Operate Mode):** Chuyển Sidebar cố định bên trái của Web thành thanh điều hướng 5 tab ở mép dưới (`Tổng quan · Sàng lọc · Hồ sơ · Theo dõi · Thêm`), đưa mọi bộ lọc phức tạp, bối cảnh kỳ báo cáo và ngăn kéo truy nguồn xuống **Bottom Sheet** trượt từ dưới lên trong tầm ngón cái.
-- **Kỷ luật dữ liệu & truy xuất nguồn gốc:** Mọi con số tài chính đều sử dụng chữ số đơn cách `tabular-nums`, canh phải nhất quán, và bất kỳ chỉ số phái sinh nào (ROE, Altman Z″, Beneish M-Score, 1Y PD) đều chạm được để mở **Ngăn kéo Truy nguồn Công thức (`SourceDrawer`)** tới đúng mã hồ sơ BCTC và hàm băm SHA-256.
+- **Kỷ luật dữ liệu & truy xuất nguồn gốc:** Mọi con số tài chính đều sử dụng chữ số đơn cách `tabular-nums`, canh phải nhất quán. Với 38 tỷ số thuộc `RATIO_LINEAGE_CATALOG` (như ROE, ROA, Debt/Equity), chạm để mở **Ngăn kéo Truy nguồn Công thức (`SourceDrawer`)** gọi `GET /api/v1/companies/{ticker}/lineage?ratio_name=...` tới đúng mã hồ sơ BCTC và hàm băm SHA-256; với điểm mô hình (1Y PD, Altman Z″, Beneish M-Score), Cờ đỏ và dòng BCTC, `SourceDrawer` hiển thị thông tin kiểm toán/kỳ báo cáo trực tiếp từ `CompanyProfileResponse`, `CompanyStatementsResponse` và `CompanyFilingsResponse`. Mọi công thức tài chính đều tính ở backend (không tính công thức tại client).
 - **Trung tính, điềm tĩnh, minh bạch pháp lý:** Tránh hoàn toàn phong cách giao dịch mang tính kích động (neon glow, confetti, badge gamification). Mọi nhãn trạng thái tuân thủ nghiêm Nghị định 88/2014/NĐ-CP, Luật Chứng khoán 56/2024/QH15 và Luật Bảo vệ Dữ liệu Cá nhân 91/2025/QH15.
 
 ---
@@ -77,7 +77,7 @@ Tất cả cặp màu nền–chữ đã kiểm tra đạt chuẩn tương phả
 | `monoBadge` | Mono | `11px / 14px` | `700` | Badge `R1`–`R5`, mã `RF_07`, chip `TT99` |
 | `tabLabel` | Sans | `10.5px / 13px` | `600` | Nhãn thanh 5 tab dưới cùng (không bao giờ < 10px) |
 
-**Dynamic Type & Accessibility Scaling:** Nội dung văn bản hỗ trợ phóng to tới `200%` (tự động chuyển hàng 2 cột thành 1 cột khi vượt `135%`). Các thanh cố định (Top Bar, 5-Tab Bar) giới hạn tỷ lệ ở `135%` để không che khuất vùng cuộn dữ liệu.
+**Dynamic Type & Accessibility Scaling:** Nội dung văn bản hỗ trợ phóng to tới `200%` (tự động chuyển hàng 2 cột thành 1 cột khi vượt `135%`). Các thanh cố định (Top Bar, 5-Tab Bar) và ô số liệu trong bảng BCTC/Sàng lọc giới hạn tỷ lệ ở `135%` (`maxFontSizeMultiplier={1.35}`) để giữ thẳng hàng, kèm thao tác chạm dòng mở chi tiết đầy đủ cho cỡ chữ `200%`.
 
 ---
 
@@ -122,7 +122,7 @@ Toàn bộ giao diện cấu thành từ **18 thành phần chuẩn hóa** (xem 
 5. `KpiMetricTile` (Nhãn, giá trị Mono, delta/chú thích, chạm mở `SourceDrawer`)
 6. `RiskTierBadge` (`R1`–`R5`, đi kèm mô tả bậc định lượng, màu + chữ)
 7. `CompanyListCard` (Dòng sàng lọc/theo dõi: Mã, Tên, Sàn/Ngành, 1Y PD, Z″, M-Score, F-Score, Checkbox so sánh)
-8. `PinnedDataTable` (Cột chỉ tiêu ghim trái `138px`, cuộn ngang các kỳ kèm bóng đổ mép phải biểu thị còn dữ liệu, gắn nhãn `TT99`)
+8. `PinnedDataTable` (Cột chỉ tiêu ghim trái `138px`, cột số tối thiểu `72px` hiển thị ~2,5–3 kỳ trên màn `375pt` kèm bóng đổ mép phải biểu thị còn dữ liệu, dùng một trục cuộn ngang duy nhất trên bảng 685 dòng S06, gắn nhãn `TT99` theo metadata backend)
 9. `SegmentedTabs` & `ScrollablePillTabs` (6 tab Hồ sơ DN, 3 bảng BCTC, 3 tab Phương pháp)
 10. `ShapWaterfallBar` (Thanh 2 chiều từ trục 0: đỏ sang phải = tăng rủi ro, xanh sang trái = giảm rủi ro)
 11. `PentagonRadarSvg` (Ngũ giác 5 trụ cột + đường nét đứt trung vị ngành, hỗ trợ chồng 2–5 mã ở màn So sánh)
@@ -130,7 +130,7 @@ Toàn bộ giao diện cấu thành từ **18 thành phần chuẩn hóa** (xem 
 13. `BottomSheet` (3 nấc `peek 36% / half 58% / full 92%`, tay nắm kéo, backdrop scrim, đóng khi vuốt xuống)
 14. `SourceLineageDrawer` (Công thức chuẩn, tử số/mẫu số, mã hồ sơ gốc, trạng thái kiểm toán, SHA-256)
 15. `Button` (`Primary`, `Secondary`, `Ghost`, `Destructive`) × 5 trạng thái (`Default / Pressed / Focus / Disabled / Loading`)
-16. `FormField` (Text, Password toggle, OTP 6 ô, Slider kịch bản sốc có ô nhập trực tiếp, Checkbox PDPL)
+16. `FormField` (Text, Password toggle, ô dán mã đặt lại mật khẩu 43 ký tự + tự điền Universal Link, Slider kịch bản sốc có ô nhập trực tiếp, Checkbox PDPL 2 mục đích)
 17. `SystemStateBlock` (`SkeletonShimmer`, `EmptyState`, `ErrorRetry`, `OfflineStaleBanner`, `PermissionGate`, `TT99WarningBanner`)
 18. `ToastSnackbar` & `DestructiveConfirmDialog`
 
@@ -143,7 +143,7 @@ Toàn bộ giao diện cấu thành từ **18 thành phần chuẩn hóa** (xem 
 - **Đường cong chuẩn:** `--ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1)` (đồng nhất với `frontend/src/app/globals.css`). Thoát dùng `cubic-bezier(0.4, 0, 1, 1)`.
 - **Thuộc tính được phép animate:** Chỉ dùng `transform` và `opacity` (GPU-composited, 60/120fps). Ngoại lệ duy nhất là `background-color` cho hiệu ứng chớp đổi số liệu (`flash-up` / `flash-down` `650ms`).
 - **Quy tắc chống xung đột cử chỉ (Gesture Conflict Prevention):**
-  - Màn hình có **Bảng BCTC cuộn ngang** hoặc **Biểu đồ thanh trượt ngang**: vùng vuốt quay lại từ mép trái (`edge-swipe back` trên iOS) giữ dải an toàn `20px` sát mép màn hình; các thao tác vuốt ngang bên trong khung bảng được ưu tiên khóa trục ngang (`horizontal pan lock`) để không vô tình thoát màn hình Hồ sơ DN.
+  - Màn hình có **Bảng BCTC cuộn ngang** hoặc **Biểu đồ thanh trượt ngang**: vùng vuốt quay lại từ mép trái (`edge-swipe back` trên iOS) giữ dải an toàn `20px` sát mép màn hình; phối hợp bằng `Gesture.Native()` với `activeOffsetX([-15, 15])` / `failOffsetY([-10, 10])` để không đánh nhau với quán tính cuộn gốc hay cử chỉ vuốt quay lại.
   - **Bottom Sheet có nội dung cuộn:** Chỉ kích hoạt kéo đóng Sheet khi vị trí cuộn bên trong ở đỉnh (`scrollTop === 0`).
 - **Giảm chuyển động (`prefers-reduced-motion: reduce`):** Tắt toàn bộ chuyển động trượt không gian và dải quét shimmer; giữ nguyên đổi màu/độ mờ tức thì (`0.01ms`) để không mất tín hiệu cập nhật trạng thái.
 
@@ -154,7 +154,7 @@ Toàn bộ giao diện cấu thành từ **18 thành phần chuẩn hóa** (xem 
 - **Rào chắn ngôn ngữ pháp lý (Zero-Violation Gate):**
   - **CẤM TUYỆT ĐỐI** xuất hiện trong toàn bộ UI, tooltip, thông báo đẩy hay tài liệu hướng dẫn bất kỳ nhãn xếp hạng tổ chức độc quyền nào thuộc phạm vi điều chỉnh của NĐ 88/2014/NĐ-CP hoặc lời khuyên giao dịch cổ phiếu theo Luật CK 56/2024/QH15 (kiểm tra tự động bởi `scripts/check_constraints.py`).
   - **BẮT BUỘC SỬ DỤNG:** `Nhóm cảnh báo rủi ro tài chính định lượng (R1–R5)`, `Xác suất kiệt quệ 1 năm (1Y PD)`, kèm chân trang miễn trừ trách nhiệm theo NĐ 88/2014/NĐ-CP và Luật CK 56/2024/QH15.
-- **Bảo vệ Dữ liệu Cá nhân (Luật PDPL 91/2025/QH15):** Màn hình Đăng ký và Tài khoản bắt buộc có ô đồng ý tách bạch, lịch sử phiên đăng nhập, nút xuất dữ liệu cá nhân (JSON) và quy trình xác nhận 2 bước khi xóa tài khoản.
+- **Bảo vệ Dữ liệu Cá nhân (Luật PDPL 91/2025/QH15):** Màn hình Đăng ký và Tài khoản bắt buộc có ô đồng ý tách bạch đúng 2 mục đích hiện hành (`ACCOUNT_CORE`, `ALERT_NOTIFICATIONS`), lịch sử phiên đăng nhập, nút xuất dữ liệu cá nhân dạng JSON đầy đủ (`GET /api/v3/auth/me/export`) và quy trình xác nhận 2 bước khi xóa tài khoản (gửi mật khẩu qua header `X-Confirm-Password`). Mọi quyền đẩy thông báo OS chỉ xin sau khi người dùng chủ động bật ở `S18`.
 - **Các mẫu thiết kế bị cấm (Craft Floor):**
   - Không dùng nhãn mở đầu (eyebrow/kicker) chữ in hoa trải rộng phía trên tiêu đề.
   - Không dùng thanh màu nhấn dọc một bên (`border-left`) gắn lên thẻ bo góc.
