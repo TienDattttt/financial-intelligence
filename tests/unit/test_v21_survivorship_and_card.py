@@ -738,3 +738,273 @@ print("LAZY_SURVIVORSHIP_IMPORT_OK")
     )
     assert proc.returncode == 0, proc.stderr
     assert "LAZY_SURVIVORSHIP_IMPORT_OK" in proc.stdout
+
+
+def test_resolve_audit_path_and_build_model_card_payload_end_to_end(
+    tmp_path: Path,
+) -> None:
+    """Positive end-to-end test for resolve_audit_path, build_card_survivorship_and_limitations & build_model_card_payload."""
+    from datetime import timedelta
+
+    from finintel.ml.survivorship_bounds import (
+        build_card_survivorship_and_limitations,
+        resolve_audit_path,
+    )
+    from finintel.ml.supervised.train import train_distress_model
+    from finintel.ml.tables import build_model_card_payload
+    from finintel.serving.schemas import (
+        ModelCardResponse,
+        SurvivorshipSensitivityItem,
+    )
+    from finintel.transform.incremental import MLTransformConfig
+
+    custom_audit = tmp_path / "custom" / "audit.json"
+    model_dir = tmp_path / "data" / "metadata" / "ml_models"
+    assert (
+        resolve_audit_path(
+            MLTransformConfig(
+                survivorship_audit_path=custom_audit, model_artifact_dir=model_dir
+            )
+        )
+        == custom_audit
+    )
+    assert (
+        resolve_audit_path(MLTransformConfig(model_artifact_dir=model_dir))
+        == tmp_path / "data" / "metadata" / "survivorship_audit_report.json"
+    )
+    assert resolve_audit_path(MLTransformConfig()) is None
+
+    audit_path = tmp_path / "data" / "metadata" / "survivorship_audit_report.json"
+    audit_path.parent.mkdir(parents=True, exist_ok=True)
+    audit_path.write_text(json.dumps(_sample_audit_report()), encoding="utf-8")
+    reg_events = _sample_reg_events()
+
+    cutoffs = {
+        "R2_min_pd": 0.02,
+        "R3_min_pd": 0.04,
+        "R4_min_pd": 0.08,
+        "R5_min_pd": 0.14,
+    }
+    wf_raw: dict[str, Any] = {
+        "test_years": [2021, 2022, 2023, 2024, 2025],
+        "evaluated_years": [2022, 2023, 2024, 2025],
+        "skipped_years": [2021],
+        "skipped_year_reasons": {"2021": "insufficient_positives"},
+        "per_year": {},
+        "yearly_summary_all_oos": {},
+        "pooled_oos_cluster_bootstrap": {},
+        "yearly_summary_true_unseen": {},
+        "pooled_true_unseen_cluster_bootstrap": {},
+        "paired_oos_comparisons": {},
+        "stratified_oos_comparisons": {
+            "XGBoost_vs_Logit": {
+                "equal_year_macro": {
+                    "delta_point": {"pr_auc": 0.0388, "prg_auc": 0.0412},
+                    "delta_ci95": {"pr_auc": [0.01, 0.07], "prg_auc": [0.01, 0.08]},
+                    "p_value_two_sided": {"pr_auc": 0.004, "prg_auc": 0.002},
+                },
+                "positive_weighted": {
+                    "delta_point": {"pr_auc": 0.0425, "prg_auc": 0.045},
+                    "delta_ci95": {"pr_auc": [0.015, 0.075], "prg_auc": [0.012, 0.082]},
+                    "p_value_two_sided": {"pr_auc": 0.002, "prg_auc": 0.002},
+                },
+                "per_year_deltas": {"2022": {"pr_auc": 0.0513}},
+                "per_year_win_count": {"pr_auc": [4, 4]},
+                "evaluated_years": [2022, 2023, 2024, 2025],
+                "n_bootstrap_valid": 1000,
+                "n_clusters": 600,
+            }
+        },
+        "tier_occupancy_audit": {
+            "pooled_is_monotone_non_decreasing": True,
+            "all_years_r1_non_empty": True,
+            "empty_r1_years": [],
+            "min_r1_share_across_years": 0.455,
+            "per_year_r1_counts": {"2022": 700},
+            "per_year_r1_shares": {"2022": 0.52},
+            "empty_tier_years": {"R1": []},
+            "evaluated_year_count": 4,
+        },
+        "pooled_oos_risk_tier_reliability": {
+            "cutoffs": cutoffs,
+            "tiers": [
+                {
+                    "risk_tier": "R1",
+                    "count": 6470,
+                    "share": 6470 / 6836,
+                    "positive_count": 100,
+                    "empirical_event_rate": 100 / 6470,
+                    "mean_predicted_pd": 0.015,
+                },
+                {
+                    "risk_tier": "R5",
+                    "count": 366,
+                    "share": 366 / 6836,
+                    "positive_count": 266,
+                    "empirical_event_rate": 266 / 366,
+                    "mean_predicted_pd": 0.30,
+                },
+            ],
+            "is_monotone_non_decreasing": True,
+        },
+    }
+
+    surv_direct, lims_direct = build_card_survivorship_and_limitations(
+        audit_path, wf_raw, reg_events, "PIT_REGIME_SYMMETRIC"
+    )
+    assert surv_direct is not None
+    assert surv_direct["window_missing_corporate_count"] == 25
+    assert surv_direct["v3_onset_verified_count"] == 4
+    assert len(lims_direct) == 5
+    assert "61/154" in lims_direct[3]
+    assert "6/7" in lims_direct[4] and "4/4" in lims_direct[4]
+
+    def _make_panel(
+        issuers_count: int, q_dates: list[date], pos_issuers: set[int]
+    ) -> pl.DataFrame:
+        rows: list[dict[str, Any]] = []
+        for i in range(issuers_count):
+            is_pos = i in pos_issuers
+            for q_idx, p_end in enumerate(q_dates):
+                avail = p_end + timedelta(days=30)
+                target = 1 if (is_pos and q_idx % 2 == 0) else 0
+                rows.append(
+                    {
+                        "issuer_id": f"ISS{i:02d}",
+                        "accounting_regime": "CORPORATE",
+                        "statement_scope": "CONSOLIDATED",
+                        "taxonomy_version": "VAS_TT200_2014",
+                        "icb_code_level2": "5000",
+                        "period_end_date": p_end,
+                        "_period_available_at": avail,
+                        "label_available_at": avail + timedelta(days=365),
+                        "already_distressed_at_t": False,
+                        "distress_target": target,
+                        "roa": -0.05 if target == 1 else 0.08 + 0.002 * i,
+                        "interest_coverage": 0.4 if target == 1 else 4.5 + 0.1 * i,
+                        "altman_z_double_prime": 0.8 if target == 1 else 3.2 + 0.05 * i,
+                    }
+                )
+        return pl.DataFrame(rows)
+
+    train_df = _make_panel(
+        8,
+        [
+            date(2020, 3, 31),
+            date(2020, 6, 30),
+            date(2020, 9, 30),
+            date(2020, 12, 31),
+            date(2021, 3, 31),
+            date(2021, 6, 30),
+            date(2021, 9, 30),
+            date(2021, 12, 31),
+        ],
+        pos_issuers={0, 1, 2},
+    )
+    val_df = _make_panel(
+        6,
+        [date(2023, 3, 31), date(2023, 6, 30)],
+        pos_issuers={0, 1},
+    )
+    training = train_distress_model(
+        train_df,
+        val_df,
+        features=("roa", "interest_coverage"),
+        min_unique_positive_issuers=2,
+    )
+
+    eval_report = {
+        "taxonomy_drift_psi": {
+            "reference_rows": 500,
+            "target_rows": 200,
+            "mean_feature_psi": 0.03,
+            "max_feature_psi": 0.04,
+            "features_psi_gt_0_25": [],
+            "mean_ref_missing_rate": 0.01,
+            "mean_tgt_missing_rate": 0.01,
+            "shap_weighted_psi": 0.021,
+            "gain_weighted_psi": 0.019,
+            "active_feature_max_psi": 0.04,
+            "active_missing_psi_features": [],
+            "feature_drift": {
+                "roa": {
+                    "psi": 0.04,
+                    "ref_missing_rate": 0.01,
+                    "tgt_missing_rate": 0.01,
+                    "missing_rate_delta": 0.0,
+                    "domain": "VAS_ACCOUNTING",
+                },
+                "interest_coverage": {
+                    "psi": 0.02,
+                    "ref_missing_rate": 0.01,
+                    "tgt_missing_rate": 0.01,
+                    "missing_rate_delta": 0.0,
+                    "domain": "VAS_ACCOUNTING",
+                },
+            },
+            "tt99_mrm_gate": {
+                "verdict": "READY_FOR_GA",
+                "shadow_mode_active": False,
+                "auto_promote_allowed": True,
+                "tt99_sample_count": 200,
+                "min_shadow_samples": 30,
+                "min_ga_samples": 150,
+                "psi_breach_threshold": 0.25,
+                "missing_jump_threshold": 0.15,
+                "gate_scope": "ACCOUNTING_AND_MODEL_OUTPUT",
+                "accounting_max_psi": 0.04,
+                "accounting_max_missing_jump": 0.0,
+                "score_psi": 0.0188,
+                "shap_weighted_psi": 0.021,
+                "gain_weighted_psi": 0.019,
+                "market_regime_advisory": True,
+                "market_advisory_features": ["excess_return_12m"],
+                "active_missing_psi_features": [],
+                "summary_vi": "Đạt chuẩn kiểm định MRM TT99/2025.",
+            },
+        }
+    }
+
+    empty = pl.DataFrame()
+    card = build_model_card_payload(
+        training=training,
+        evaluation_report=eval_report,
+        facts=empty,
+        issuers=empty,
+        eligible_scored_quarters=empty,
+        scores_table=empty,
+        as_of=date(2026, 8, 15),
+        run_id="test_v21_e2e_card",
+        feature_set="sector_adjusted",
+        selected_features=("roa", "interest_coverage"),
+        statement_scope="CONSOLIDATED",
+        taxonomy_version="VAS_TT200_2014",
+        target_mode="REGULATORY_DISTRESS",
+        peer_standardization_mode="PIT_REGIME_SYMMETRIC",
+        require_exact_filing=True,
+        reference_frame=val_df,
+        regulatory_events=reg_events,
+        precomputed_walk_forward=wf_raw,
+        survivorship_audit_path=audit_path,
+    )
+
+    assert card["survivorship_sensitivity"] == surv_direct
+    assert card["limitations"] == lims_direct
+    for line in card["limitations"]:
+        assert not _FORBIDDEN_COMPLIANCE_RE.search(line)
+
+    validated = ModelCardResponse.model_validate(
+        {"snapshot_id": "snap_v21_e2e", **card}
+    )
+    assert isinstance(validated.survivorship_sensitivity, SurvivorshipSensitivityItem)
+    assert validated.survivorship_sensitivity.window_missing_corporate_count == 25
+    assert validated.survivorship_sensitivity.v3_onset_verified_count == 4
+    assert validated.survivorship_sensitivity.scenarios["mid"].adjusted_base_rate == (
+        pytest.approx((366 + 25 * 3.5) / (6836 + 25 * 8.0), rel=1e-9)
+    )
+    assert validated.walk_forward.stratified_oos_comparisons is not None
+    assert validated.walk_forward.tier_occupancy_audit is not None
+    assert validated.taxonomy_drift_psi.shap_weighted_psi == pytest.approx(0.021)
+    assert validated.taxonomy_drift_psi.feature_drift[0].domain == "VAS_ACCOUNTING"
+    assert validated.tt99_mrm_gate is not None
+    assert validated.tt99_mrm_gate.market_regime_advisory is True
