@@ -24,24 +24,67 @@ const QUOTA_METER_LABELS_VI: Record<"xlsx_export" | "api_call", string> = {
 
 const AUDIT_ACTION_LABELS_VI: Record<string, string> = {
   AUTH_REGISTER: "Đăng ký tài khoản mới",
+  AUTH_REGISTER_RATE_LIMITED: "Đăng ký bị giới hạn tần suất",
+  AUTH_REGISTER_CONFLICT: "Đăng ký trùng email đã tồn tại",
   AUTH_LOGIN: "Đăng nhập phiên Web",
+  AUTH_LOGIN_SUCCESS: "Đăng nhập phiên Web thành công",
+  AUTH_LOGIN_FAILED: "Đăng nhập thất bại",
+  AUTH_LOGIN_LOCKED: "Tài khoản tạm khóa do đăng nhập sai",
+  AUTH_LOGIN_RATE_LIMITED: "Đăng nhập bị giới hạn tần suất",
   AUTH_MOBILE_LOGIN: "Đăng nhập ứng dụng di động",
+  AUTH_MOBILE_LOGIN_SUCCESS: "Đăng nhập ứng dụng di động thành công",
   AUTH_MOBILE_REFRESH: "Gia hạn phiên di động",
+  AUTH_MOBILE_TOKEN_REUSE_REVOKED: "Thu hồi phiên do tái sử dụng token",
   AUTH_LOGOUT: "Đăng xuất thiết bị",
   AUTH_LOGOUT_ALL: "Đăng xuất tất cả thiết bị",
   AUTH_SESSION_REVOKED: "Thu hồi phiên đăng nhập",
   AUTH_PASSWORD_CHANGE: "Đổi mật khẩu tài khoản",
   AUTH_PASSWORD_RESET_REQUEST: "Yêu cầu đặt lại mật khẩu",
+  AUTH_PASSWORD_RESET_RATE_LIMITED: "Đặt lại mật khẩu bị giới hạn tần suất",
   AUTH_PASSWORD_RESET_CONFIRM: "Xác nhận đặt lại mật khẩu",
-  AUTH_PROFILE_UPDATED: "Cập nhật hồ sơ & đồng thuận PDPL",
+  AUTH_PROFILE_UPDATED: "Cập nhật hồ sơ tài khoản",
+  AUTH_CONSENT_UPDATED: "Cập nhật đồng thuận PDPL",
+  AUTH_ACCOUNT_DELETE_DENIED: "Từ chối xóa tài khoản",
+  AUTH_ACCOUNT_DELETED: "Xóa tài khoản & ẩn danh dữ liệu",
   PDPL_DATA_EXPORT: "Xuất dữ liệu cá nhân PDPL (JSON)",
   PRIVATE_CREDIT_SCORE: "Chấm điểm doanh nghiệp chưa niêm yết",
+  PRIVATE_CREDIT_DOSSIER_PARSED: "Phân tích hồ sơ BCTC chưa niêm yết",
+  PRIVATE_CREDIT_DOSSIER_DELETED: "Xóa hồ sơ doanh nghiệp chưa niêm yết",
+  WORKSPACE_WATCHLIST_CREATE: "Tạo danh sách theo dõi",
+  WORKSPACE_WATCHLIST_RENAME: "Đổi tên danh sách theo dõi",
+  WORKSPACE_WATCHLIST_DELETE: "Xóa danh sách theo dõi",
+  WORKSPACE_WATCHLIST_ITEM_ADD: "Thêm mã vào danh sách theo dõi",
+  WORKSPACE_WATCHLIST_ITEM_REMOVE: "Xóa mã khỏi danh sách theo dõi",
+  WORKSPACE_WATCHLIST_IMPORT: "Đồng bộ danh sách theo dõi từ thiết bị",
+  WORKSPACE_NOTE_CREATE: "Tạo ghi chú phân tích",
+  WORKSPACE_NOTE_UPDATE: "Cập nhật ghi chú phân tích",
+  WORKSPACE_NOTE_DELETE: "Xóa ghi chú phân tích",
+  WORKSPACE_SAVED_SCREEN_UPSERT: "Lưu bộ lọc sàng lọc",
+  WORKSPACE_SAVED_SCREEN_DELETE: "Xóa bộ lọc sàng lọc",
+  ALERT_SUBSCRIPTION_UPDATED: "Cập nhật cấu hình kênh cảnh báo",
+  ALERT_PUSH_DEVICE_REGISTERED: "Đăng ký thiết bị nhận thông báo đẩy",
+  ALERT_PUSH_DEVICE_DEACTIVATED: "Gỡ thiết bị nhận thông báo đẩy",
+  HITL_FEEDBACK_SUBMITTED: "Gửi phản hồi chuyên gia (HITL)",
+};
+
+const AUDIT_OUTCOME_LABELS_VI: Record<string, string> = {
+  SUCCESS: "Thành công",
+  DENIED: "Bị từ chối",
+  FAILURE: "Thất bại",
+  FAILED: "Thất bại",
+  BLOCKED: "Bị chặn",
+  RATE_LIMITED: "Giới hạn tần suất",
 };
 
 function formatAuditActionVi(action: string): string {
   const mapped = AUDIT_ACTION_LABELS_VI[action];
   if (mapped) return mapped;
   return sanitizeTextVi(action.replace(/_/g, " "), "Thao tác tài khoản");
+}
+
+function formatAuditOutcomeVi(outcome: string): string {
+  const normalized = outcome.trim().toUpperCase();
+  return AUDIT_OUTCOME_LABELS_VI[normalized] ?? sanitizeTextVi(outcome, "Không xác định");
 }
 
 export interface QuotaUsageCardProps {
@@ -319,7 +362,7 @@ export function RecentActivityCard({
                       fontWeight: "700",
                     }}
                   >
-                    {isSuccess ? "Thành công" : sanitizeTextVi(item.outcome)}
+                    {formatAuditOutcomeVi(item.outcome)}
                   </Text>
                 </View>
                 <Text

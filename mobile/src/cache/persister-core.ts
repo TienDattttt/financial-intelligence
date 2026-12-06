@@ -187,6 +187,7 @@ export function buildPublicCachePersister(
       lastRestoredSnapshotId = nextSnapshotId;
       isReconcilingSnapshot = true;
       try {
+        await adapter.removeItem(storageKey);
         notifyManager.batch(() => {
           void queryClient.invalidateQueries({
             predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
@@ -199,7 +200,6 @@ export function buildPublicCachePersister(
       } finally {
         isReconcilingSnapshot = false;
       }
-      await adapter.removeItem(storageKey);
       return true;
     }
     lastRestoredSnapshotId = nextSnapshotId;

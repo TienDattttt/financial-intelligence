@@ -67,10 +67,18 @@ function OpsQaContent(): React.ReactElement {
   const [activeTab, setActiveTab] = useState<OpsTab>("queue");
   const [statusFilter, setStatusFilter] = useState<OpsQaTicketStatusFilter>(null);
 
-  const qaQueueQuery = useOpsQaQueueQuery(statusFilter);
-  const quarantineQuery = useOpsQuarantineQuery(25, 0);
-  const hitlSummaryQuery = useHitlSummaryQuery();
-  const auditLogsQuery = useOpsAuditLogsQuery(25, 0, null);
+  const qaQueueQuery = useOpsQaQueueQuery(statusFilter, {
+    enabled: activeTab === "queue",
+  });
+  const quarantineQuery = useOpsQuarantineQuery(25, 0, {
+    enabled: activeTab === "quarantine",
+  });
+  const hitlSummaryQuery = useHitlSummaryQuery({
+    enabled: activeTab === "hitl",
+  });
+  const auditLogsQuery = useOpsAuditLogsQuery(25, 0, null, {
+    enabled: activeTab === "audit",
+  });
 
   const syncMutation = useOpsQaSyncMutation();
   const assignMutation = useOpsAssignTicketMutation();

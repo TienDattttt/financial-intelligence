@@ -314,7 +314,7 @@ describe("Overview queries & public cache policy", () => {
   it("aligns public query keys with PUBLIC_PERSISTABLE_QUERY_PREFIXES and keeps handoff private", () => {
     const overviewKey = buildMarketOverviewQueryKey("CONSOLIDATED", "QUARTER", "2026-03-31");
     const sectorKey = buildSectorRiskSummaryQueryKey("SEPARATE", "ANNUAL", "2025-12-31");
-    const changesKey = buildMarketChangesQueryKey("CONSOLIDATED", "QUARTER", null, 10);
+    const changesKey = buildMarketChangesQueryKey("CONSOLIDATED", "QUARTER", 10);
 
     expect(isPublicPersistableQueryKey(overviewKey)).toBe(true);
     expect(isPublicPersistableQueryKey(sectorKey)).toBe(true);

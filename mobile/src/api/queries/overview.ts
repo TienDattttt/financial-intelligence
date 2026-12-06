@@ -32,7 +32,10 @@ export interface OverviewContextParams {
   readonly enabled?: boolean;
 }
 
-export interface MarketChangesQueryParams extends OverviewContextParams {
+export interface MarketChangesQueryParams {
+  readonly scope: StatementScope;
+  readonly periodType: PeriodType;
+  readonly enabled?: boolean;
   readonly limit?: number;
   readonly tickers?: readonly string[] | null;
 }
@@ -56,7 +59,6 @@ export function buildSectorRiskSummaryQueryKey(
 export function buildMarketChangesQueryKey(
   scope: StatementScope,
   periodType: PeriodType,
-  periodEndDate?: string | null,
   limit: number = DEFAULT_MARKET_CHANGES_LIMIT,
   tickersKey: string = "all",
 ) {
@@ -64,7 +66,6 @@ export function buildMarketChangesQueryKey(
     "market-changes",
     scope,
     periodType,
-    periodEndDate ?? "latest",
     limit,
     tickersKey,
   ] as const;
@@ -211,7 +212,6 @@ export function useMarketChangesQuery(
   const {
     scope,
     periodType,
-    periodEndDate = null,
     limit = DEFAULT_MARKET_CHANGES_LIMIT,
     tickers = null,
     enabled = true,
@@ -222,7 +222,7 @@ export function useMarketChangesQuery(
       : "all";
 
   return useQuery<MarketChangesResponse>({
-    queryKey: buildMarketChangesQueryKey(scope, periodType, periodEndDate, limit, tickersKey),
+    queryKey: buildMarketChangesQueryKey(scope, periodType, limit, tickersKey),
     queryFn: ({ signal }) =>
       fetchMarketChanges(scope, periodType, limit, tickers, signal),
     staleTime: 60_000,

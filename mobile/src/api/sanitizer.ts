@@ -40,12 +40,12 @@ export function sanitizeClientError(
     return "Bản phát hành dữ liệu hiện tại là phiên bản cũ chưa bao gồm các cột trung gian phục vụ mô phỏng kịch bản sốc (cần bản phát hành V2).";
   }
 
-  if (status === 404 || /\bnot found\b/i.test(cleaned)) {
-    return STATUS_FALLBACKS_VI[404];
-  }
-
   if (!cleaned || INTERNAL_LEAK_RE.test(cleaned) || INTERNAL_CODE_CS_RE.test(cleaned)) {
     return fallback;
+  }
+
+  if (status === 404 || /\bnot found\b/i.test(cleaned)) {
+    return STATUS_FALLBACKS_VI[404];
   }
 
   const compliant = sanitizeTextVi(cleaned, fallback);

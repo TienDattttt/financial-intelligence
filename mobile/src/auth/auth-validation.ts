@@ -26,8 +26,10 @@ export function validatePasswordStrengthVi(password: string): string | null {
   if (!password.trim()) {
     return "Mật khẩu không được chỉ gồm khoảng trắng.";
   }
-  const hasLetter = /[A-Za-zÀ-ỹ]/u.test(password);
-  const hasDigitOrSymbol = /[^A-Za-zÀ-ỹ\s]/u.test(password) || /\d/.test(password);
+  const hasLetter = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF]/.test(password);
+  const hasDigitOrSymbol =
+    /[^A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u024F\u1E00-\u1EFF\s]/.test(password) ||
+    /\d/.test(password);
   if (!hasLetter || !hasDigitOrSymbol) {
     return "Mật khẩu cần kết hợp cả chữ cái và chữ số hoặc ký tự đặc biệt.";
   }

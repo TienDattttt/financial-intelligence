@@ -8,7 +8,11 @@ export type PdplExportOutcome =
 export async function exportPdplJsonFile(
   payload: unknown,
 ): Promise<PdplExportOutcome> {
-  if (typeof document === "undefined" || typeof URL === "undefined") {
+  if (
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof Blob === "undefined"
+  ) {
     throw new Error("Trình duyệt hiện tại không hỗ trợ tải xuống tệp JSON.");
   }
 
@@ -25,7 +29,9 @@ export async function exportPdplJsonFile(
     anchor.click();
     anchor.remove();
   } finally {
-    URL.revokeObjectURL(objectUrl);
+    setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+    }, 1000);
   }
 
   return {

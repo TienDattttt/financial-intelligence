@@ -380,7 +380,6 @@ export function OverviewScreen(): React.ReactElement {
   const marketChangesQuery = useMarketChangesQuery({
     scope,
     periodType,
-    periodEndDate,
     limit: 10,
   });
   const handoffQuery = useWorkspaceHandoffQuery();

@@ -13,6 +13,7 @@ import * as SplashScreen from "expo-splash-screen";
 
 import {
   ApiError,
+  advanceApiAuthEpoch,
   apiRequest,
   configureApiAuthHandlers,
   refreshAccessTokenSingleFlight,
@@ -21,6 +22,7 @@ import {
   clearGuestWatchlistTickers,
   getGuestWatchlistTickers,
 } from "@/cache/guest-watchlist-store";
+import { PRIVATE_QUERY_PREFIXES } from "@/cache/public-cache-policy";
 import { purgeAllClientCaches } from "@/cache/sqlite-persister";
 import { CURRENT_CONSENT_POLICY_VERSION } from "@/compliance/legal";
 import type { components } from "@/types/api.generated";
@@ -115,6 +117,20 @@ function fallbackProfileFromSummary(summary: StoredUserSummary): UserProfileResp
   };
 }
 
+const PRIVATE_QUERY_PREFIX_SET = new Set<string>(PRIVATE_QUERY_PREFIXES);
+
+async function clearPrivateQueryCache(qc: QueryClient | undefined): Promise<void> {
+  if (!qc) return;
+  const isPrivateQuery = (query: { readonly queryKey: readonly unknown[] }): boolean =>
+    query.queryKey.some(
+      (segment) =>
+        typeof segment === "string" &&
+        PRIVATE_QUERY_PREFIX_SET.has(segment.trim().toLowerCase()),
+    );
+  await qc.cancelQueries({ predicate: isPrivateQuery });
+  qc.removeQueries({ predicate: isPrivateQuery });
+}
+
 let activeProviderInstanceId = 0;
 
 export function SessionProvider({
@@ -148,6 +164,7 @@ export function SessionProvider({
 
   const clearLocalSessionState = useCallback(async () => {
     sessionEpochRef.current += 1;
+    advanceApiAuthEpoch();
     tokenRef.current = null;
     expiresAtRef.current = null;
     maxExpiresAtRef.current = null;
@@ -424,6 +441,9 @@ export function SessionProvider({
       );
 
       sessionEpochRef.current += 1;
+      advanceApiAuthEpoch();
+      await clearPrivateQueryCache(queryClientRef.current);
+
       tokenRef.current = res.session_token;
       expiresAtRef.current = res.expires_at;
       maxExpiresAtRef.current = res.max_expires_at;
@@ -484,6 +504,7 @@ export function SessionProvider({
   const signOut = useCallback(
     async (options?: { revokeRemote?: boolean }): Promise<void> => {
       sessionEpochRef.current += 1;
+      advanceApiAuthEpoch();
       const currentToken = tokenRef.current;
       const shouldRevoke = options?.revokeRemote !== false;
       if (shouldRevoke && currentToken) {
@@ -559,7 +580,7 @@ export function SessionProvider({
 
   const confirmPasswordReset = useCallback(
     async (token: string, newPassword: string): Promise<AuthActionMessageResponse> => {
-      return apiRequest<AuthActionMessageResponse>(
+      const response = await apiRequest<AuthActionMessageResponse>(
         "/api/v3/auth/password-reset/confirm",
         {
           method: "POST",
@@ -570,8 +591,10 @@ export function SessionProvider({
         },
         { skipAuthRefresh: true, skipSnapshotPin: true },
       );
+      await clearLocalSessionState();
+      return response;
     },
-    [],
+    [clearLocalSessionState],
   );
 
   const value = useMemo<SessionContextValue>(

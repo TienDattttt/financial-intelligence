@@ -4,6 +4,30 @@ const CONTROL_OR_BACKSLASH_RE = /[\x00-\x1f\x7f\\]/;
 const SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i;
 const SAFE_TAB_RE = /^[a-z0-9_-]{1,24}$/i;
 
+const ALLOWED_DOSSIER_TABS = new Set<string>([
+  "overview",
+  "statements",
+  "ratios",
+  "quality",
+  "model",
+  "filings",
+  "risk",
+  "lineage",
+]);
+const ALLOWED_ALERTS_TABS = new Set<string>(["inbox", "channels"]);
+
+function isAllowedTabForPathname(pathname: string, rawTab: string): boolean {
+  const cleanTab = rawTab.trim();
+  if (!cleanTab || !SAFE_TAB_RE.test(cleanTab)) {
+    return false;
+  }
+  const normalized = cleanTab.toLowerCase();
+  if (pathname === "/alerts") {
+    return ALLOWED_ALERTS_TABS.has(normalized);
+  }
+  return ALLOWED_DOSSIER_TABS.has(normalized);
+}
+
 const ALLOWED_PATHNAME_PATTERNS: readonly RegExp[] = [
   /^\/$/,
   /^\/alerts$/,
@@ -68,8 +92,11 @@ export function isSafeInternalPushRoute(route: unknown, tab?: unknown): boolean 
     }
     const searchParams = new URLSearchParams(search);
     if (searchParams.has("tab")) {
-      const inlineTab = (searchParams.get("tab") ?? "").trim();
-      if (!inlineTab || !SAFE_TAB_RE.test(inlineTab)) {
+      const inlineTabs = searchParams.getAll("tab");
+      if (
+        inlineTabs.length === 0 ||
+        !inlineTabs.every((inlineTab) => isAllowedTabForPathname(pathname, inlineTab))
+      ) {
         return false;
       }
     }
@@ -80,7 +107,7 @@ export function isSafeInternalPushRoute(route: unknown, tab?: unknown): boolean 
       return false;
     }
     const cleanTab = tab.trim();
-    if (cleanTab && !SAFE_TAB_RE.test(cleanTab)) {
+    if (cleanTab && !isAllowedTabForPathname(pathname, cleanTab)) {
       return false;
     }
   }

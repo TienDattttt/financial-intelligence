@@ -263,7 +263,9 @@ function DevelopersContent(): React.ReactElement {
               <ApiKeyCard
                 key={item.key_id}
                 item={item}
-                rotating={rotateKeyMutation.isPending}
+                rotating={
+                  rotateKeyMutation.isPending && rotateKeyMutation.variables === item.key_id
+                }
                 onRotate={() => {
                   void handleRotateKey(item.key_id);
                 }}
@@ -333,7 +335,9 @@ function DevelopersContent(): React.ReactElement {
               <WebhookEndpointCard
                 key={wh.endpoint_id}
                 item={wh}
-                testing={testWebhookMutation.isPending}
+                testing={
+                  testWebhookMutation.isPending && testWebhookMutation.variables === wh.endpoint_id
+                }
                 lastTestResult={webhookTestResults[wh.endpoint_id]}
                 onTest={() => {
                   void handleTestWebhook(wh.endpoint_id);

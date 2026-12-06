@@ -150,6 +150,7 @@ export function ScrollablePillTabs<T extends string = string>({
       testID={testID}
       horizontal
       showsHorizontalScrollIndicator={false}
+      accessibilityRole="tablist"
       style={style}
       contentContainerStyle={[styles.pillListContent, { gap: spacing[2] }]}
     >

@@ -35,9 +35,11 @@ coverage/
 .DS_Store
 *.pem
 
-# local env files
+# local env files & service accounts
 .env
+.env*
 .env*.local
+*service-account*.json
 
 # typescript
 *.tsbuildinfo

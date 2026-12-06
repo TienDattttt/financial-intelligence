@@ -206,6 +206,7 @@ export function ProfileIdentityCard({
               color: colors.ink.muted,
               fontFamily: typography.fontFamily.sansPrimary,
               fontSize: typography.scale.caption.fontSize,
+              flexShrink: 1,
             }}
           >
             Ngày tạo tài khoản
@@ -230,6 +231,7 @@ export function ProfileIdentityCard({
               color: colors.ink.muted,
               fontFamily: typography.fontFamily.sansPrimary,
               fontSize: typography.scale.caption.fontSize,
+              flexShrink: 1,
             }}
           >
             Số phiên đang hoạt động

@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { triggerDestructiveWarningHaptic } from "@/utils/haptics";
@@ -76,7 +84,7 @@ export function DestructiveConfirmDialog({
       transparent
       visible={visible}
       animationType={reducedMotion ? "none" : "fade"}
-      onRequestClose={onCancel}
+      onRequestClose={loading ? undefined : onCancel}
     >
       <View
         style={[
@@ -94,20 +102,24 @@ export function DestructiveConfirmDialog({
           style={StyleSheet.absoluteFillObject}
         />
 
-        <View
-          testID={dialogId}
-          accessibilityViewIsModal
-          style={[
-            styles.dialogCard,
-            {
-              backgroundColor: colors.surface.surface,
-              borderColor: colors.border.strong,
-              borderRadius: radius.xl,
-              padding: spacing[4],
-              gap: spacing[3],
-            },
-          ]}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.keyboardAvoider}
         >
+          <View
+            testID={dialogId}
+            accessibilityViewIsModal
+            style={[
+              styles.dialogCard,
+              {
+                backgroundColor: colors.surface.surface,
+                borderColor: colors.border.strong,
+                borderRadius: radius.xl,
+                padding: spacing[4],
+                gap: spacing[3],
+              },
+            ]}
+          >
           <View style={[styles.headerRow, { gap: spacing["2_5"] }]}>
             <View
               style={[
@@ -212,7 +224,8 @@ export function DestructiveConfirmDialog({
               />
             )}
           </View>
-        </View>
+          </View>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -223,6 +236,11 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+  },
+  keyboardAvoider: {
+    width: "100%",
+    maxWidth: 400,
+    alignItems: "center",
   },
   dialogCard: {
     width: "100%",

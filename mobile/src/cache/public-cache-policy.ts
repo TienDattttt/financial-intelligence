@@ -7,7 +7,9 @@ export const PRIVATE_QUERY_PREFIXES = [
   "private-credit",
   "b2b",
   "ops",
+  "hitl",
   "quota",
+  "audit",
 ] as const;
 
 export const PUBLIC_PERSISTABLE_QUERY_PREFIXES = [

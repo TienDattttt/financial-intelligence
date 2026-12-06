@@ -623,6 +623,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     });
 
     try {
+      jest.useFakeTimers();
       const webOutcome = await exportWebPdplJsonFile(exportPayload);
       expect(webOutcome).toEqual({
         status: "downloaded",
@@ -631,8 +632,11 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
       expect(anchor.download).toBe(PDPL_EXPORT_FILENAME);
       expect(anchor.click).toHaveBeenCalledTimes(1);
+      expect(revokeObjectUrlMock).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(1000);
       expect(revokeObjectUrlMock).toHaveBeenCalledWith("blob:finintel-pdpl-json");
     } finally {
+      jest.useRealTimers();
       URL.createObjectURL = originalCreateUrl;
       URL.revokeObjectURL = originalRevokeUrl;
       Object.defineProperty(globalThis, "document", {

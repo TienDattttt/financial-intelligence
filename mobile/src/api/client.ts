@@ -93,12 +93,22 @@ const snapshotSubscribers = new Set<SnapshotSubscriberRecord>();
 let pinnedSnapshotId: string | null = null;
 let authHandlers: ApiAuthHandlers = {};
 let inFlightRefresh: Promise<RefreshOutcome> | null = null;
+let authEpoch = 0;
 let refreshEpoch = 0;
 let lastRefreshedToken: { epoch: number; token: string } | null = null;
 
+export function advanceApiAuthEpoch(): number {
+  authEpoch += 1;
+  lastRefreshedToken = null;
+  inFlightRefresh = null;
+  return authEpoch;
+}
+
 export function configureApiAuthHandlers(handlers: ApiAuthHandlers): void {
+  authEpoch += 1;
   authHandlers = { ...handlers };
   lastRefreshedToken = null;
+  inFlightRefresh = null;
 }
 
 export function getPinnedSnapshotId(): string | null {
@@ -142,6 +152,7 @@ export function resetApiClientForTests(): void {
   pinnedSnapshotId = null;
   authHandlers = {};
   inFlightRefresh = null;
+  authEpoch = 0;
   refreshEpoch = 0;
   lastRefreshedToken = null;
 }
@@ -233,7 +244,10 @@ async function defaultMobileRefreshRequest(
   }
 }
 
-async function notifyAuthFailure(): Promise<void> {
+async function notifyAuthFailure(expectedAuthEpoch?: number): Promise<void> {
+  if (expectedAuthEpoch !== undefined && expectedAuthEpoch !== authEpoch) {
+    return;
+  }
   lastRefreshedToken = null;
   await authHandlers.onAuthFailure?.();
 }
@@ -255,10 +269,16 @@ function runSingleFlightRefreshOutcome(
   failedToken?: string | null,
   explicitBaseUrl?: string,
   epochAtRequestStart?: number,
+  authEpochAtRequestStart?: number,
 ): Promise<RefreshOutcome> {
+  if (authEpochAtRequestStart !== undefined && authEpochAtRequestStart !== authEpoch) {
+    return Promise.resolve({ token: null, authRejected: true, transientError: false });
+  }
   if (inFlightRefresh) {
     return inFlightRefresh;
   }
+
+  const flightAuthEpoch = authEpochAtRequestStart ?? authEpoch;
 
   const flight: Promise<RefreshOutcome> = (async (): Promise<RefreshOutcome> => {
     const hasTokenGetter = typeof authHandlers.getAccessToken === "function";
@@ -267,9 +287,9 @@ function runSingleFlightRefreshOutcome(
       if (latestToken && (!failedToken || latestToken !== failedToken)) {
         return { token: latestToken, authRejected: false, transientError: false };
       }
-      // Never resurrect lastRefreshedToken if getAccessToken() explicitly cleared to null.
+      // Never resurrect lastRefreshedToken if getAccessToken() explicitly cleared to null/empty.
       if (
-        (!hasTokenGetter || latestToken !== null) &&
+        (!hasTokenGetter || Boolean(latestToken)) &&
         lastRefreshedToken &&
         lastRefreshedToken.epoch > epochAtRequestStart &&
         (!failedToken || lastRefreshedToken.token !== failedToken)
@@ -285,6 +305,9 @@ function runSingleFlightRefreshOutcome(
     if (authHandlers.refreshAccessToken) {
       try {
         const nextToken = await authHandlers.refreshAccessToken();
+        if (flightAuthEpoch !== authEpoch) {
+          return { token: null, authRejected: true, transientError: false };
+        }
         if (typeof nextToken === "string" && nextToken.trim()) {
           const trimmedToken = await recordRotatedToken(nextToken);
           return {
@@ -293,13 +316,13 @@ function runSingleFlightRefreshOutcome(
             transientError: false,
           };
         }
-        await notifyAuthFailure();
+        await notifyAuthFailure(flightAuthEpoch);
         return { token: null, authRejected: true, transientError: false };
       } catch (err) {
         const isConfirmedAuthError =
           err instanceof ApiError && (err.status === 401 || err.status === 403);
         if (isConfirmedAuthError) {
-          await notifyAuthFailure();
+          await notifyAuthFailure(flightAuthEpoch);
           return { token: null, authRejected: true, transientError: false };
         }
         return { token: null, authRejected: false, transientError: true };
@@ -310,6 +333,9 @@ function runSingleFlightRefreshOutcome(
       failedToken ?? latestToken ?? null,
       explicitBaseUrl,
     );
+    if (flightAuthEpoch !== authEpoch) {
+      return { token: null, authRejected: true, transientError: false };
+    }
     if (outcome.token) {
       const trimmedToken = await recordRotatedToken(outcome.token);
       return {
@@ -319,7 +345,7 @@ function runSingleFlightRefreshOutcome(
       };
     }
     if (outcome.authRejected) {
-      await notifyAuthFailure();
+      await notifyAuthFailure(flightAuthEpoch);
     }
     return outcome;
   })().finally(() => {
@@ -400,7 +426,9 @@ async function executeRequest<T>(
 
   let token = state.overrideToken ?? (await authHandlers.getAccessToken?.()) ?? null;
   const epochAtRequestStart = refreshEpoch;
-  let preRefreshAttempted = false;
+  const authEpochAtRequestStart = authEpoch;
+  let preRefreshRejected = false;
+  let preRefreshTransientError = false;
 
   if (
     !state.overrideToken &&
@@ -411,16 +439,19 @@ async function executeRequest<T>(
   ) {
     const shouldPreRefresh = await authHandlers.shouldRefreshBeforeRequest();
     if (shouldPreRefresh) {
-      preRefreshAttempted = true;
       const outcome = await runSingleFlightRefreshOutcome(
         token,
         opts?.baseUrl,
         epochAtRequestStart,
+        authEpochAtRequestStart,
       );
       if (outcome.token) {
         token = outcome.token;
       } else if (outcome.authRejected) {
+        preRefreshRejected = true;
         throw new ApiError(401, sanitizeClientError("", 401));
+      } else if (outcome.transientError) {
+        preRefreshTransientError = true;
       }
       // On transient network/5xx errors during <48h pre-refresh, proceed with unexpired token.
     }
@@ -455,15 +486,19 @@ async function executeRequest<T>(
     state.overrideToken ??
     (hadAuthToken ? sentAuthHeader.replace(/^Bearer\s+/i, "").trim() : null);
 
-  const shouldPinSnapshot =
+  const sentPinnedSnapshotId =
     !opts?.skipSnapshotPin &&
     !UNPINNED_PATHS.has(routePath) &&
-    pinnedSnapshotId !== null;
-  if (shouldPinSnapshot && pinnedSnapshotId) {
-    headers.set(PIN_SNAPSHOT_HEADER_NAME, pinnedSnapshotId);
+    pinnedSnapshotId !== null
+      ? pinnedSnapshotId
+      : null;
+  if (sentPinnedSnapshotId) {
+    headers.set(PIN_SNAPSHOT_HEADER_NAME, sentPinnedSnapshotId);
   } else {
     headers.delete(PIN_SNAPSHOT_HEADER_NAME);
   }
+  const requestMethod = (init?.method ?? "GET").trim().toUpperCase();
+  const isIdempotentRead = requestMethod === "GET" || requestMethod === "HEAD";
 
   let res: Response;
   try {
@@ -486,12 +521,15 @@ async function executeRequest<T>(
   const observedSnap = observeResponseSnapshotHeader(res);
 
   // Stale-snapshot GC rollover recovery: clear pin and retry once transparently.
+  // Restrict 404 rollover retry to idempotent GET/HEAD reads; always handle explicit 410.
   if (
-    shouldPinSnapshot &&
+    sentPinnedSnapshotId !== null &&
     !state.hasRetriedSnapshotPin &&
-    (res.status === 410 || res.status === 404)
+    (res.status === 410 || (res.status === 404 && isIdempotentRead))
   ) {
-    pinnedSnapshotId = null;
+    if (pinnedSnapshotId === sentPinnedSnapshotId) {
+      pinnedSnapshotId = null;
+    }
     return executeRequest<T>(path, init, opts, {
       ...state,
       hasRetriedSnapshotPin: true,
@@ -503,21 +541,29 @@ async function executeRequest<T>(
     res.status === 401 &&
     hadAuthToken &&
     !state.hasRetriedAuth &&
-    !preRefreshAttempted &&
     !skipRefresh
   ) {
-    const outcome = await runSingleFlightRefreshOutcome(
-      usedToken,
-      opts?.baseUrl,
-      epochAtRequestStart,
-    );
-    if (outcome.token) {
-      return executeRequest<T>(path, init, opts, {
-        overrideToken: outcome.token,
-        hasRetriedAuth: true,
-        hasRetriedSnapshotPin: state.hasRetriedSnapshotPin,
-        responseMode: state.responseMode,
-      });
+    if (authEpochAtRequestStart !== authEpoch) {
+      throw new ApiError(401, sanitizeClientError("", 401), undefined, observedSnap);
+    }
+    if (preRefreshRejected) {
+      await notifyAuthFailure(authEpochAtRequestStart);
+    } else {
+      const outcome = await runSingleFlightRefreshOutcome(
+        usedToken,
+        opts?.baseUrl,
+        epochAtRequestStart,
+        authEpochAtRequestStart,
+      );
+      if (outcome.token) {
+        return executeRequest<T>(path, init, opts, {
+          overrideToken: outcome.token,
+          hasRetriedAuth: true,
+          hasRetriedSnapshotPin: state.hasRetriedSnapshotPin,
+          responseMode: state.responseMode,
+        });
+      }
+      void preRefreshTransientError;
     }
   }
 

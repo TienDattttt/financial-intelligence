@@ -5,7 +5,12 @@ const FACE_ID_USAGE_DESCRIPTION_VI =
 
 function resolveWebDomain(): string {
   const raw = process.env.EXPO_PUBLIC_WEB_DOMAIN?.trim() || "app.finintel.vn";
-  return raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "") || "app.finintel.vn";
+  const normalized = raw
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .toLowerCase();
+  return normalized || "app.finintel.vn";
 }
 
 export default ({ config }: ConfigContext): ExpoConfig => {
@@ -138,6 +143,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       typedRoutes: true,
     },
     extra: {
+      ...(config.extra ?? {}),
       webDomain,
     },
   };

@@ -213,7 +213,11 @@ export function AlertsChannelsTab({
         await updateSubscriptionMutation.mutateAsync(
           toSubscriptionRequest(draft, subscriptionQuery.data, { pushEnabled: true }),
         );
-        setDraft((prev) => ({ ...prev, pushEnabled: true }));
+        setDraft((prev) => ({
+          ...prev,
+          pushEnabled: true,
+          webhookSecretDraft: "",
+        }));
         setIsDirty(false);
         void devicesQuery.refetch();
         void triggerPrimaryActionHaptic();
