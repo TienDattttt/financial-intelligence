@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -222,9 +223,20 @@ def _live_postgres_valkey_session() -> Iterator[tuple[str, str, str]]:
 def _clean_pg_state_between_tests(
     _live_postgres_valkey_session: tuple[str, str, str],
 ) -> Iterator[None]:
-    """Reset PostgreSQL test tables before each test without hiding live DB errors."""
+    """Reset PostgreSQL test tables and Valkey test DB 15 before each test."""
     app_dsn, ducklake_dsn, dagster_dsn = _live_postgres_valkey_session
     _reset_test_databases(app_dsn, ducklake_dsn, dagster_dsn)
+    valkey_url = os.getenv("FININTEL_VALKEY_URL", "").strip()
+    if valkey_url.endswith("/15"):
+        try:
+            redis_mod = importlib.import_module("redis")
+            redis_mod.Redis.from_url(
+                valkey_url,
+                socket_connect_timeout=1.0,
+                socket_timeout=1.0,
+            ).flushdb()
+        except Exception:
+            pass
     yield
 
 

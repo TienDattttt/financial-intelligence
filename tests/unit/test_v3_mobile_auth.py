@@ -452,23 +452,23 @@ def test_register_and_password_reset_rate_limits_isolated_from_login_key(
         )
         assert r_login.status_code == 200
 
-        # Exhaust register rate limit for isolated@finintel.vn (1 already used above, 4 duplicates -> 6th -> 429)
-        for _ in range(4):
+        # Exhaust remaining 4 register slots with distinct emails (1 already used above) -> 6th -> 429
+        for idx in range(4):
             r_reg = client.post(
                 "/api/v3/auth/register",
                 json={
-                    "email": "isolated@finintel.vn",
+                    "email": f"extra{idx}@finintel.vn",
                     "password": "MobileAuthPass!2026",
                     "accepted_consent_version": CURRENT_CONSENT_POLICY_VERSION.version,
                     "accept_account_core": True,
                 },
             )
-            assert r_reg.status_code == 409
+            assert r_reg.status_code == 201
 
         r_reg_limited = client.post(
             "/api/v3/auth/register",
             json={
-                "email": "isolated@finintel.vn",
+                "email": "extra_blocked@finintel.vn",
                 "password": "MobileAuthPass!2026",
                 "accepted_consent_version": CURRENT_CONSENT_POLICY_VERSION.version,
                 "accept_account_core": True,

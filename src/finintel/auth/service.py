@@ -206,11 +206,10 @@ class AuthService:
         accept_alert_notifications: bool = False,
         client_ip: str = "",
     ) -> UserProfileView:
-        clean_email = normalize_email(email)
         ip_hash = sha256_hex(client_ip or "unknown")
-        email_hash = sha256_hex(clean_email)
+        reg_scope_hash = sha256_hex("register")
         allowed, retry_after = self._register_rate_limiter.check_allowed(
-            ip_hash, email_hash
+            ip_hash, reg_scope_hash
         )
         if not allowed:
             record_audit_event(
@@ -221,14 +220,15 @@ class AuthService:
                 resource_type="user",
                 outcome="DENIED",
                 client_ip=client_ip,
-                subject_identifier=clean_email,
             )
             raise AuthError(
                 429,
                 "Quá nhiều yêu cầu đăng ký. Vui lòng thử lại sau 15 phút.",
                 headers={"Retry-After": str(retry_after)},
             )
-        self._register_rate_limiter.record_failure(ip_hash, email_hash)
+        self._register_rate_limiter.record_failure(ip_hash, reg_scope_hash)
+
+        clean_email = normalize_email(email)
         if not accept_account_core:
             raise AuthError(
                 422,
