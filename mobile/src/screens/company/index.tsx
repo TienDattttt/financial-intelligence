@@ -14,6 +14,7 @@ import { ApiError } from "@/api/client";
 import {
   isValidCompanyTicker,
   normalizeCompanyTicker,
+  selectActiveStatementPeriod,
   useCompanyAnomalyDriversQuery,
   useCompanyBenchmarksSummaryQuery,
   useCompanyBondSignalsQuery,
@@ -270,7 +271,7 @@ export function CompanyDossierScreen({
     );
   }, [normalizedTicker, profile, validTicker]);
 
-  const canFetchCorporateData = validTicker && !isExcludedEntity;
+  const canFetchCorporateData = validTicker && Boolean(profile) && !isExcludedEntity;
   const bondSignalsQuery = useCompanyBondSignalsQuery(normalizedTicker, {
     enabled: canFetchCorporateData && activeTab === "overview",
   });
@@ -394,19 +395,22 @@ export function CompanyDossierScreen({
           : sevUpper === "MEDIUM"
             ? "mid"
             : "low";
+      const severityLabelVi =
+        sevUpper === "CRITICAL"
+          ? "Nghiêm trọng"
+          : sevUpper === "HIGH"
+            ? "Mức cao"
+            : sevUpper === "MEDIUM"
+              ? "Trung bình"
+              : "Lưu ý";
       openSourceDrawer({
         kind: "red_flag",
         title: sanitizeTextVi(flag.flag_title_vn, formatRedFlagCodeLabelVi(flag.flag_code)),
         ticker: normalizedTicker,
         provenance: {
           primaryLabel: formatRedFlagCodeLabelVi(flag.flag_code),
-          primaryValue:
-            sevUpper === "HIGH" || sevUpper === "CRITICAL"
-              ? "Mức cao"
-              : sevUpper === "MEDIUM"
-                ? "Trung bình"
-                : "Lưu ý",
-          statusLabel: sevUpper,
+          primaryValue: severityLabelVi,
+          statusLabel: severityLabelVi,
           statusTone: tone,
           periodEndDate: flag.period_end_date,
           periodType,
@@ -435,8 +439,10 @@ export function CompanyDossierScreen({
 
   const openStatementRowSource = useCallback(
     (row: StatementRowItem) => {
-      const periods = statementsQuery.data?.periods ?? [];
-      const activePeriod = periods[periods.length - 1] ?? null;
+      const activePeriod = selectActiveStatementPeriod(
+        statementsQuery.data?.periods,
+        periodEndDate,
+      );
       const val = activePeriod ? row.values[activePeriod.period_end_date] : null;
       const formattedVal = formatStatementMetricValueVi(row.metric_id, val);
       openSourceDrawer({
@@ -468,6 +474,7 @@ export function CompanyDossierScreen({
       latestFiling,
       normalizedTicker,
       openSourceDrawer,
+      periodEndDate,
       periodType,
       profile?.latest_taxonomy_version,
       scope,
@@ -656,6 +663,7 @@ export function CompanyDossierScreen({
                   onChangeStatementType={setStatementType}
                   scopeLabel={scopeLabel}
                   periodLabel={periodLabel}
+                  preferredPeriodEndDate={periodEndDate}
                   data={statementsQuery.data}
                   isLoading={statementsQuery.isLoading}
                   isError={statementsQuery.isError}

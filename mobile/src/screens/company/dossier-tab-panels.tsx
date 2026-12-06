@@ -1,15 +1,16 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import type {
-  CompanyBenchmarksSummaryResponse,
-  CompanyBondSignalsResponse,
-  CompanyStatementsResponse,
-  MLScoreItem,
-  RedFlagItem,
-  SourceDrawerRequest,
-  StatementRowItem,
-  StatementType,
+import {
+  selectActiveStatementPeriod,
+  type CompanyBenchmarksSummaryResponse,
+  type CompanyBondSignalsResponse,
+  type CompanyStatementsResponse,
+  type MLScoreItem,
+  type RedFlagItem,
+  type SourceDrawerRequest,
+  type StatementRowItem,
+  type StatementType,
 } from "@/api/queries/company";
 import {
   NEGATIVE_EQUITY_FLAG,
@@ -339,6 +340,7 @@ export interface StatementsTabPreviewProps {
   readonly onChangeStatementType: (next: StatementType) => void;
   readonly scopeLabel: string;
   readonly periodLabel: string;
+  readonly preferredPeriodEndDate?: string | null;
   readonly data?: CompanyStatementsResponse;
   readonly isLoading: boolean;
   readonly isError: boolean;
@@ -352,6 +354,7 @@ export function StatementsTabPreview({
   onChangeStatementType,
   scopeLabel,
   periodLabel,
+  preferredPeriodEndDate,
   data,
   isLoading,
   isError,
@@ -362,7 +365,7 @@ export function StatementsTabPreview({
   const { colors, radius, spacing, typography } = useTheme();
   const periods = data?.periods ?? [];
   const rows = data?.rows ?? [];
-  const latestPeriod = periods[periods.length - 1] ?? null;
+  const latestPeriod = selectActiveStatementPeriod(periods, preferredPeriodEndDate);
 
   return (
     <View testID="s08-statements-panel" style={{ gap: spacing[3] }}>

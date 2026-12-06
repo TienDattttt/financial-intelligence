@@ -1,4 +1,4 @@
-import type { UserProfileResponse } from "@/auth/session-provider";
+import type { SessionContextValue, SessionStatus, UserProfileResponse } from "@/auth/session-provider";
 import type { components } from "@/types/api.generated";
 
 export type CompanyProfileResponse = components["schemas"]["CompanyProfileResponse"];
@@ -264,6 +264,14 @@ export const SAMPLE_DGC_STATEMENTS: CompanyStatementsResponse = {
       taxonomy_version: "VAS_TT200_2014",
       audit_status: "AUDITED",
     },
+    {
+      period_end_date: "2024-06-30",
+      fiscal_year: 2024,
+      fiscal_quarter: 2,
+      label: "Q2/2024",
+      taxonomy_version: "VAS_TT200_2014",
+      audit_status: "REVIEWED",
+    },
   ],
   rows: [
     {
@@ -275,9 +283,12 @@ export const SAMPLE_DGC_STATEMENTS: CompanyStatementsResponse = {
       is_total: false,
       comparable_across_taxonomy: true,
       sort_order: 1,
-      values: { "2026-03-31": 2_850_000_000_000 },
-      qoq_values: { "2026-03-31": 0.084 },
-      qoq_flags: { "2026-03-31": "VALID" },
+      values: {
+        "2026-03-31": 2_850_000_000_000,
+        "2024-06-30": 1_100_000_000_000,
+      },
+      qoq_values: { "2026-03-31": 0.084, "2024-06-30": 0.02 },
+      qoq_flags: { "2026-03-31": "VALID", "2024-06-30": "VALID" },
     },
     {
       metric_id: "IS_EPS_BASIC_REPORTED",
@@ -288,9 +299,12 @@ export const SAMPLE_DGC_STATEMENTS: CompanyStatementsResponse = {
       is_total: false,
       comparable_across_taxonomy: true,
       sort_order: 2,
-      values: { "2026-03-31": 4_250 },
-      qoq_values: { "2026-03-31": 0.05 },
-      qoq_flags: { "2026-03-31": "VALID" },
+      values: {
+        "2026-03-31": 4_250,
+        "2024-06-30": 1_500,
+      },
+      qoq_values: { "2026-03-31": 0.05, "2024-06-30": 0.01 },
+      qoq_flags: { "2026-03-31": "VALID", "2024-06-30": "VALID" },
     },
   ],
 };
@@ -449,4 +463,54 @@ export function createDgcFetchMock(opts?: DgcFetchMockOptions) {
   }) as unknown as typeof fetch;
 
   return { fetchMock, requestedUrls, lineageCalls, handoffCalls };
+}
+
+export function makeSessionMock(
+  status: SessionStatus,
+  user: UserProfileResponse | null = null,
+): SessionContextValue {
+  return {
+    status,
+    user,
+    lockedEmail: user?.email ?? null,
+    isPrivacyShieldVisible: false,
+    isLoading: status === "loading",
+    isAuthenticated: status === "authenticated",
+    login: jest.fn(),
+    register: jest.fn(),
+    signOut: jest.fn(),
+    unlockWithBiometrics: jest.fn(),
+    refreshProfile: jest.fn(),
+    requestPasswordReset: jest.fn(),
+    confirmPasswordReset: jest.fn(),
+  };
+}
+
+export function createPendingExcludedFetchMock(ticker: string) {
+  const requestedUrls: string[] = [];
+  let resolveProfile!: (res: Response) => void;
+  const pendingProfile = new Promise<Response>((resolve) => {
+    resolveProfile = resolve;
+  });
+
+  const fetchMock = jest.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes(`/api/v1/companies/${ticker}/profile`)) {
+      return pendingProfile;
+    }
+    if (url.includes(`/api/v2/companies/${ticker}/filings`)) {
+      return Promise.resolve(
+        makeJsonResponse(200, {
+          snapshot_id: "snap-2026-q1",
+          ticker,
+          issuer_id: `issuer-${ticker.toLowerCase()}`,
+          items: [],
+        }),
+      );
+    }
+    return Promise.resolve(makeJsonResponse(404, { detail: "Should not request corporate routes" }));
+  }) as unknown as typeof fetch;
+
+  return { fetchMock, requestedUrls, resolveProfile: () => resolveProfile };
 }

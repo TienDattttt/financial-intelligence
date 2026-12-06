@@ -27,6 +27,7 @@ import type {
   CompanyStatementsResponse,
   PeriodView,
   RatioLineageResponse,
+  StatementPeriodItem,
   StatementType,
   SuggestedPeersResponse,
 } from "./company-types";
@@ -49,6 +50,25 @@ export function resolveProfilePeriodView(
 ): PeriodView {
   if (override) return override;
   return periodType === "ANNUAL" ? "Annual" : "TTM";
+}
+
+export function selectActiveStatementPeriod(
+  periods: readonly StatementPeriodItem[] | null | undefined,
+  preferredPeriodEndDate?: string | null,
+): StatementPeriodItem | null {
+  if (!periods || periods.length === 0) return null;
+  if (preferredPeriodEndDate) {
+    const exact = periods.find((item) => item.period_end_date === preferredPeriodEndDate);
+    if (exact) return exact;
+  }
+  let latest = periods[0] ?? null;
+  for (let i = 1; i < periods.length; i += 1) {
+    const candidate = periods[i];
+    if (candidate && latest && candidate.period_end_date.localeCompare(latest.period_end_date) > 0) {
+      latest = candidate;
+    }
+  }
+  return latest;
 }
 
 function buildCompanyUrl(

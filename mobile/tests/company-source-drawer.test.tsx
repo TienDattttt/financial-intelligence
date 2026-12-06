@@ -8,7 +8,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PIN_SNAPSHOT_HEADER_NAME } from "@/api/config";
 import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
 import * as SessionModule from "@/auth/session-provider";
-import type { UserProfileResponse } from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { isPublicPersistableQueryKey } from "@/cache/public-cache-policy";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/compliance/legal";
@@ -45,6 +44,7 @@ import {
   buildRatioLineagePath,
   buildRatioLineageQueryKey,
   fetchRatioLineage,
+  selectActiveStatementPeriod,
 } from "@/api/queries/company";
 import { WORKSPACE_HANDOFF_QUERY_KEY } from "@/api/queries/overview";
 import { CompanyDossierScreen } from "@/screens/company";
@@ -56,11 +56,14 @@ import {
   SAMPLE_DGC_FILINGS,
   SAMPLE_DGC_LINEAGE_ROE,
   SAMPLE_DGC_PROFILE,
+  SAMPLE_DGC_STATEMENTS,
   SAMPLE_DGC_SUMMARY,
   SAMPLE_USER,
   SAMPLE_VCB_PROFILE,
   createDgcFetchMock,
+  createPendingExcludedFetchMock,
   makeJsonResponse,
+  makeSessionMock,
 } from "./fixtures/company-dossier-fixtures";
 
 const mockRouter = {
@@ -160,27 +163,6 @@ jest.mock("react-native-screens", () => {
   };
 });
 
-function makeSessionMock(
-  status: SessionModule.SessionStatus,
-  user: UserProfileResponse | null = null,
-): SessionModule.SessionContextValue {
-  return {
-    status,
-    user,
-    lockedEmail: user?.email ?? null,
-    isPrivacyShieldVisible: false,
-    isLoading: status === "loading",
-    isAuthenticated: status === "authenticated",
-    login: jest.fn(),
-    register: jest.fn(),
-    signOut: jest.fn(),
-    unlockWithBiometrics: jest.fn(),
-    refreshProfile: jest.fn(),
-    requestPasswordReset: jest.fn(),
-    confirmPasswordReset: jest.fn(),
-  };
-}
-
 const activeClients: QueryClient[] = [];
 
 function createTestQueryClient(): QueryClient {
@@ -256,6 +238,12 @@ describe("Ratio Lineage Catalog & Company Queries Contract", () => {
     expect(formatAuditOpinionLabelVi("UNMODIFIED")).toBe("Chấp nhận toàn phần");
     expect(formatAuditOpinionLabelVi("EXCEPT_FOR")).toBe("Ý kiến ngoại trừ");
     expect(formatAuditOpinionLabelVi("NOT_APPLICABLE")).toBe("Không áp dụng kiểm toán");
+
+    const desc = SAMPLE_DGC_STATEMENTS.periods;
+    const asc = [...desc].reverse();
+    expect(selectActiveStatementPeriod(desc, null)?.period_end_date).toBe("2026-03-31");
+    expect(selectActiveStatementPeriod(asc, null)?.period_end_date).toBe("2026-03-31");
+    expect(selectActiveStatementPeriod(desc, "2024-06-30")?.period_end_date).toBe("2024-06-30");
   });
 
   it("uses public 'company' query key prefix and exact live OpenAPI paths", async () => {
@@ -413,7 +401,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
-    // 3. Red Flag source: 0 new /lineage calls & sanitized code
+    // 3. Red Flag source: 0 new /lineage calls, sanitized code & localized severity label
     fireEvent.press(screen.getByTestId("s08-red-flag-item-0"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
@@ -423,6 +411,9 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
         ),
       ).toBeTruthy();
     });
+    const rfDrawer = within(screen.getByTestId("s15-source-drawer"));
+    expect(rfDrawer.queryByText("MEDIUM")).toBeNull();
+    expect(rfDrawer.getAllByText("Trung bình").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText(/RF_02_AR_VS_REVENUE_DIVERGENCE/)).toBeNull();
     expect(lineageCalls.length).toBe(1);
 
@@ -431,17 +422,27 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
-    // 4. Statement Row source & EPS formatting in StatementsTabPreview -> 0 new /lineage calls
+    // 4. Statement Row source picks newest (2026-03-31) from descending periods & EPS formatting -> 0 new /lineage calls
     fireEvent.press(screen.getByTestId("s08-tab-statements"));
     await waitFor(() => {
       expect(screen.getByTestId("s08-statement-row-IS_NET_REVENUE")).toBeTruthy();
     });
-    expect(within(screen.getByTestId("s08-statement-row-IS_EPS_BASIC_REPORTED")).getByText("4.250 đ/cp")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("s08-statement-row-IS_NET_REVENUE")).getByText("2.850,0 tỷ"),
+    ).toBeTruthy();
+    expect(screen.queryByText("1.100,0 tỷ")).toBeNull();
+    expect(
+      within(screen.getByTestId("s08-statement-row-IS_EPS_BASIC_REPORTED")).getByText("4.250 đ/cp"),
+    ).toBeTruthy();
     fireEvent.press(screen.getByTestId("s08-statement-row-IS_NET_REVENUE"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/Mã TT200: 10/)).toBeTruthy();
     });
+    const stmtDrawer = within(screen.getByTestId("s15-source-drawer"));
+    expect(stmtDrawer.getAllByText(/Q1\/2026/).length).toBeGreaterThanOrEqual(1);
+    expect(stmtDrawer.getByText("2.850,0 tỷ")).toBeTruthy();
+    expect(stmtDrawer.queryByText("1.100,0 tỷ")).toBeNull();
     expect(lineageCalls.length).toBe(1);
   });
 
@@ -558,6 +559,56 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(screen.queryByTestId("s08-statements-panel")).toBeNull();
     expect(screen.queryByTestId("s08-ratios-panel")).toBeNull();
     expect(screen.queryByTestId("s08-model-summary-panel")).toBeNull();
+  });
+
+  it("defers corporate queries until /profile loads and gates non-hardcoded excluded tickers (e.g. KLB)", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
+    const { fetchMock, requestedUrls, resolveProfile } = createPendingExcludedFetchMock("KLB");
+    global.fetch = fetchMock;
+
+    const screen = renderWithProviders(<CompanyDossierScreen ticker="KLB" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const corporateSegments = [
+      "/bond-signals",
+      "/statements",
+      "/benchmarks",
+      "/market-overlay",
+      "/anomaly-drivers",
+    ];
+    for (const seg of corporateSegments) {
+      expect(requestedUrls.some((u) => u.includes(seg))).toBe(false);
+    }
+
+    await act(async () => {
+      resolveProfile()(
+        makeJsonResponse(200, {
+          ...SAMPLE_VCB_PROFILE,
+          ticker: "KLB",
+          issuer_id: "issuer-klb",
+          company_name_vn: "Ngân hàng TMCP Kiên Long",
+          accounting_regime: "BANK",
+          latest_quality_status: "EXCLUDED",
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("s08-financial-institution-notice")).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    fireEvent.press(screen.getByTestId("s08-tab-ratios"));
+    fireEvent.press(screen.getByTestId("s08-tab-model"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    for (const seg of corporateSegments) {
+      expect(requestedUrls.some((u) => u.includes(seg))).toBe(false);
+    }
   });
 
   it("handles invalid ticker params gracefully without issuing network requests", async () => {
