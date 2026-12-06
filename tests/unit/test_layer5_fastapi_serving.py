@@ -38,6 +38,7 @@ from finintel.analytics.stress_test import (  # noqa: E402
     summarize_stress_by_sector,
 )
 from finintel.analytics.tables import build_analytics_tables  # noqa: E402
+from finintel.ml.supervised.train import MODEL_VERSION  # noqa: E402
 from finintel.pipeline.state_store import StateStore  # noqa: E402
 from finintel.quality.gate import evaluate_quality_gate, verify_analytics_quality_gate  # noqa: E402
 from finintel.serving.api import create_app  # noqa: E402
@@ -451,7 +452,7 @@ def _build_synthetic_v2_tables() -> dict[str, pl.DataFrame]:
                 "relative_risk_lift": (prob / 0.025)
                 if (is_q and prob is not None)
                 else None,
-                "model_version": "xgboost-layer4b-v2" if is_q else None,
+                "model_version": MODEL_VERSION if is_q else None,
                 "shap_top_drivers_json": shap_str,
             }
         )
@@ -693,8 +694,8 @@ def test_all_10_routes_etag_304_and_38_lineage_cards(
         assert r_bench_no_hist.status_code == 200
         assert r_bench_no_hist.json()["history"] == []
 
-        # Route 6: GET /api/v1/companies/{ticker}/lineage — ALL 39/39 ALL_RATIOS!
-        assert len(ALL_RATIOS) == 39
+        # Route 6: GET /api/v1/companies/{ticker}/lineage — ALL 40/40 ALL_RATIOS!
+        assert len(ALL_RATIOS) == 40
         assert set(ALL_RATIOS) == set(RATIO_LINEAGE_CATALOG)
         for ratio_name in ALL_RATIOS:
             r_lin = client.get(
@@ -1162,8 +1163,8 @@ def test_pushdown_and_overview_efficiency_spy(
 
 def test_serving_queries_helpers_and_zero_anti_patterns() -> None:
     # Canonical catalog and UI conversion/pagination helpers exposed via serving.queries.
-    assert len(ALL_RATIOS) == 39
-    assert len(RATIO_LINEAGE_CATALOG) == 39
+    assert len(ALL_RATIOS) == 40
+    assert len(RATIO_LINEAGE_CATALOG) == 40
     assert DashboardQueryService is not None
     assert StressScenario is not None
     assert simulate_financial_stress is not None

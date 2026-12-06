@@ -351,6 +351,91 @@ def test_publish_marts_config_unlocks_target_mode_and_confined_regulatory_events
     assert resolved.regulatory_events.height == 2
 
 
+def test_f2_resolve_ml_config_loads_regulatory_events_in_incremental_score_mode(
+    tmp_path: Path,
+) -> None:
+    """T3.4 (F2): Dagster _resolve_ml_config and CLI AnalyticsHandler._build_ml_config
+    load optional regulatory_events_path in incremental_score mode while keeping
+    disabled mode untouched and mandatory enforcement on retrain."""
+    from finintel.pipeline.analytics import AnalyticsHandler
+    from finintel.pipeline.state_store import StateStore
+
+    paths = FinIntelPathsResource(project_root=str(tmp_path))
+    curated = tmp_path / "data" / "curated"
+    curated.mkdir(parents=True)
+    reg_path = curated / "regulatory_events.parquet"
+    _sample_regulatory_events().write_parquet(reg_path)
+
+    # 1. Dagster incremental_score with regulatory_events_path loads validated ledger
+    inc_cfg = _resolve_ml_config(
+        PublishMartsConfig(
+            ml_enabled=False,
+            ml_mode="incremental_score",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events_path="data/curated/regulatory_events.parquet",
+        ),
+        paths=paths,
+    )
+    assert inc_cfg.mode == "incremental_score"
+    assert inc_cfg.enabled is False
+    assert inc_cfg.regulatory_events is not None
+    assert inc_cfg.regulatory_events.height == 2
+
+    # 2. Dagster incremental_score without regulatory_events_path remains optional (None)
+    inc_none = _resolve_ml_config(
+        PublishMartsConfig(
+            ml_enabled=False,
+            ml_mode="incremental_score",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events_path=None,
+        ),
+        paths=paths,
+    )
+    assert inc_none.mode == "incremental_score"
+    assert inc_none.regulatory_events is None
+
+    # 3. Dagster disabled mode does not load regulatory_events
+    dis_cfg = _resolve_ml_config(
+        PublishMartsConfig(
+            ml_enabled=False,
+            ml_mode="disabled",
+            regulatory_events_path="data/curated/regulatory_events.parquet",
+        ),
+        paths=paths,
+    )
+    assert dis_cfg.mode == "disabled"
+    assert dis_cfg.regulatory_events is None
+
+    # 4. CLI AnalyticsHandler._build_ml_config supports incremental_score regulatory_events
+    state = StateStore(data_root=tmp_path / "data")
+    handler = AnalyticsHandler(
+        state=state,
+        config_dir=tmp_path,
+        settings={
+            "ml": {
+                "enabled": False,
+                "mode": "incremental_score",
+                "regulatory_events_path": "data/curated/regulatory_events.parquet",
+            }
+        },
+    )
+    cli_inc = handler._build_ml_config()
+    assert cli_inc.mode == "incremental_score"
+    assert cli_inc.enabled is False
+    assert cli_inc.regulatory_events is not None
+    assert cli_inc.regulatory_events.height == 2
+
+    # Disabled CLI config remains untouched
+    cli_disabled = AnalyticsHandler(
+        state=state,
+        config_dir=tmp_path,
+        settings={"ml": {"enabled": False}},
+    )._build_ml_config()
+    assert cli_disabled.enabled is False
+    assert cli_disabled.mode is None
+    assert cli_disabled.regulatory_events is None
+
+
 # ---------------------------------------------------------------------------
 # Port 3: Market Prices EOD (B-06) & PIT Forward Join
 # ---------------------------------------------------------------------------

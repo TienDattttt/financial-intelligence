@@ -5,7 +5,7 @@ contract, schemas, and ML guardrails used by Dagster ``published_financial_marts
 (ARCH-07b).
 
 Verified Sources:
-    docs/layers/LAYER_0_ORCHESTRATION.md and docs/layers/LAYER_4_ANALYTICS_AND_ML.md.
+    docs/layers/LAYER_0_ORCHESTRATION.md and improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     docs/v2_specs/06_STREAM_A4_LAYER4B_ML_REMEDIATION_SECTOR_ADJ_AND_REGULATORY_TARGET.md.
     docs/refactor/01_ARCHITECTURE_AND_STACK_PLAN.md (ARCH-07b).
 """
@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
-from typing import Literal, NoReturn
+from typing import Literal, NoReturn, cast
 
 import polars as pl
 
@@ -44,7 +44,9 @@ from finintel.storage.schemas import (
 from finintel.transform import run_blocking_publish_audits
 from finintel.transform.incremental import (
     TRANSFORM_STATE_FILENAME,
+    MLFeatureSet,
     MLTransformConfig,
+    PriorShiftCalibrationMode,
     load_transform_state,
     run_incremental_analytics_transform,
 )
@@ -197,6 +199,47 @@ class AnalyticsHandler:
                     "Analytics requires readable market_prices Parquet input."
                 ) from exc
 
+        leading_disclosure_events_df: pl.DataFrame | None = (
+            ml_cfg.leading_disclosure_events
+        )
+        if ml_cfg.mode == "incremental_score":
+            needs_optional_lde_autoload = True
+        elif ml_cfg.enabled:
+            from finintel.analytics.disclosure_signals import (
+                DISCLOSURE_SIGNAL_FEATURES,
+            )
+            from finintel.ml.supervised.train import resolve_feature_set
+
+            needs_optional_lde_autoload = bool(
+                set(resolve_feature_set(ml_cfg.feature_set))
+                & set(DISCLOSURE_SIGNAL_FEATURES)
+            )
+        else:
+            needs_optional_lde_autoload = False
+        if leading_disclosure_events_df is None and needs_optional_lde_autoload:
+            reg_dir = data_root / "regulatory_ledger"
+            for lde_name in (
+                "leading_disclosure_events_685.parquet",
+                "leading_disclosure_events.parquet",
+            ):
+                lde_candidate = reg_dir / lde_name
+                if lde_candidate.is_file():
+                    from finintel.analytics.disclosure_signals import (
+                        validate_leading_disclosure_events,
+                    )
+
+                    try:
+                        leading_disclosure_events_df = (
+                            validate_leading_disclosure_events(
+                                pl.read_parquet(lde_candidate)
+                            )
+                        )
+                    except (OSError, pl.exceptions.PolarsError) as exc:
+                        raise ContractViolationError(
+                            "Analytics requires readable leading_disclosure_events Parquet input."
+                        ) from exc
+                    break
+
         if (
             previous_state is not None
             and previous_snapshot_id is not None
@@ -243,6 +286,7 @@ class AnalyticsHandler:
             ml_config=ml_cfg,
             quality_config=quality_cfg,
             market_prices=market_prices_df,
+            leading_disclosure_events=leading_disclosure_events_df,
             persist_state=False,
         )
 
@@ -344,6 +388,42 @@ class AnalyticsHandler:
             staging.rename(parent / context.run_id)
         return StepOutcome()
 
+    def _load_optional_regulatory_events(
+        self, raw_ml: Mapping[str, object]
+    ) -> pl.DataFrame | None:
+        raw_reg_path = raw_ml.get("regulatory_events_path")
+        if raw_reg_path is None:
+            return None
+        reg_path = self._confined_ml_input_path(
+            raw_reg_path, "ml.regulatory_events_path"
+        )
+        try:
+            return pl.read_parquet(reg_path)
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "Analytics ml.regulatory_events_path must point to a readable Parquet file."
+            ) from exc
+
+    def _load_optional_leading_disclosure_events(
+        self, raw_ml: Mapping[str, object]
+    ) -> pl.DataFrame | None:
+        raw_lde_path = raw_ml.get("leading_disclosure_events_path")
+        if raw_lde_path is None:
+            return None
+        lde_path = self._confined_ml_input_path(
+            raw_lde_path, "ml.leading_disclosure_events_path"
+        )
+        from finintel.analytics.disclosure_signals import (
+            validate_leading_disclosure_events,
+        )
+
+        try:
+            return validate_leading_disclosure_events(pl.read_parquet(lde_path))
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "Analytics ml.leading_disclosure_events_path must point to a readable Parquet file."
+            ) from exc
+
     def _build_ml_config(self) -> MLTransformConfig:
         raw_ml = self.settings.get("ml")
         if raw_ml is None:
@@ -356,6 +436,15 @@ class AnalyticsHandler:
         if not isinstance(enabled, bool):
             raise ContractViolationError("Analytics ml.enabled must be a boolean.")
         if not enabled:
+            if raw_ml.get("mode") == "incremental_score":
+                return MLTransformConfig(
+                    enabled=False,
+                    mode="incremental_score",
+                    regulatory_events=self._load_optional_regulatory_events(raw_ml),
+                    leading_disclosure_events=self._load_optional_leading_disclosure_events(
+                        raw_ml
+                    ),
+                )
             return MLTransformConfig(enabled=False)
 
         require_exact = raw_ml.get("require_exact_filing", True)
@@ -399,13 +488,23 @@ class AnalyticsHandler:
         scored_taxonomies = tuple(str(item) for item in raw_scored_taxonomies)
 
         raw_feature_set = raw_ml.get("feature_set", "sector_adjusted")
-        if raw_feature_set not in ("sector_adjusted", "base"):
+        if raw_feature_set not in (
+            "sector_adjusted",
+            "base",
+            "v2_parsimonious_multimodal",
+        ):
             raise ContractViolationError(
-                "Analytics ml.feature_set must be 'sector_adjusted' or 'base'."
+                "Analytics ml.feature_set must be 'sector_adjusted', 'base', "
+                "or 'v2_parsimonious_multimodal'."
             )
-        feature_set: Literal["sector_adjusted", "base"] = (
-            "sector_adjusted" if raw_feature_set == "sector_adjusted" else "base"
-        )
+        feature_set = cast(MLFeatureSet, raw_feature_set)
+
+        raw_prior_shift = raw_ml.get("prior_shift_calibration", "none")
+        if raw_prior_shift not in ("none", "prior_adjusted_recent8q"):
+            raise ContractViolationError(
+                "Analytics ml.prior_shift_calibration must be 'none' or 'prior_adjusted_recent8q'."
+            )
+        prior_shift_calibration = cast(PriorShiftCalibrationMode, raw_prior_shift)
 
         target_mode = raw_ml.get("target_mode", "FUNDAMENTAL_DISTRESS")
         if not isinstance(target_mode, str) or target_mode not in (
@@ -421,18 +520,10 @@ class AnalyticsHandler:
             else "FUNDAMENTAL_DISTRESS"
         )
 
-        raw_reg_path = raw_ml.get("regulatory_events_path")
-        regulatory_events: pl.DataFrame | None = None
-        if raw_reg_path is not None:
-            reg_path = self._confined_ml_input_path(
-                raw_reg_path, "ml.regulatory_events_path"
-            )
-            try:
-                regulatory_events = pl.read_parquet(reg_path)
-            except (OSError, pl.exceptions.PolarsError) as exc:
-                raise ContractViolationError(
-                    "Analytics ml.regulatory_events_path must point to a readable Parquet file."
-                ) from exc
+        regulatory_events = self._load_optional_regulatory_events(raw_ml)
+        leading_disclosure_events = self._load_optional_leading_disclosure_events(
+            raw_ml
+        )
 
         return MLTransformConfig(
             enabled=True,
@@ -444,8 +535,10 @@ class AnalyticsHandler:
             taxonomy_version=taxonomy,
             scored_taxonomies=scored_taxonomies,
             feature_set=feature_set,
+            prior_shift_calibration=prior_shift_calibration,
             target_mode=resolved_target_mode,
             regulatory_events=regulatory_events,
+            leading_disclosure_events=leading_disclosure_events,
         )
 
     def _confined_ml_input_path(self, value: object, field_name: str) -> Path:

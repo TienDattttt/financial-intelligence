@@ -28,10 +28,19 @@ from finintel.serving._schema_extensions import (
     FeatureDriftItem as FeatureDriftItem,
 )
 from finintel.serving._schema_extensions import (
+    GlobalFeatureImportanceEntryItem as GlobalFeatureImportanceEntryItem,
+)
+from finintel.serving._schema_extensions import (
+    GlobalFeatureImportanceItem as GlobalFeatureImportanceItem,
+)
+from finintel.serving._schema_extensions import (
     HistoricalCaseStudyItem as HistoricalCaseStudyItem,
 )
 from finintel.serving._schema_extensions import (
     ModelCardResponse as ModelCardResponse,
+)
+from finintel.serving._schema_extensions import (
+    ModelSelectionDecisionItem as ModelSelectionDecisionItem,
 )
 from finintel.serving.routers.screener_v3 import (
     RatioNameV3,
@@ -206,6 +215,10 @@ class MLScoreItem(BaseModel):
     anomaly_flag: str | None = None
     distress_risk_score: float | None = None
     calibrated_distress_prob: float | None = None
+    active_regulatory_distress: bool | None = Field(
+        default=None,
+        description="PIT active regulatory distress at filing availability date a_t.",
+    )
     risk_tier: RiskTier | str | None = None
     risk_market_percentile: float | None = None
     market_base_rate: float | None = None
@@ -448,6 +461,10 @@ class ScreenerItem(ScreenerV3ItemFields):
     anomaly_flag: str | None = None
     distress_risk_score: float | None = None
     calibrated_distress_prob: float | None = None
+    active_regulatory_distress: bool | None = Field(
+        default=None,
+        description="PIT active regulatory distress at filing availability date a_t.",
+    )
     risk_tier: RiskTier | str | None = None
     risk_market_percentile: float | None = None
     market_base_rate: float | None = None

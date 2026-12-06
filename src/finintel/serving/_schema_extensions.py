@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import math
+import numbers
 import re
 from datetime import date
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from finintel.serving.queries import RiskTier
 
@@ -108,6 +110,7 @@ class BootstrapCI95Item(BaseModel):
     pr_auc: list[float] | None = None
     brier_score: list[float] | None = None
     brier_skill_score: list[float] | None = None
+    f2_score: list[float] | None = None
     recall_at_top_5_percent: list[float] | None = None
     recall_at_top_10_percent: list[float] | None = None
 
@@ -128,6 +131,7 @@ class WalkForwardYearItem(BaseModel):
     unseen_unique_positive_issuers: int
     models: dict[str, ModelMetricsItem]
     true_unseen_models: dict[str, ModelMetricsItem]
+    per_event_type_recall: dict[str, Any] | None = None
 
 
 class WalkForwardModelSummaryItem(BaseModel):
@@ -155,11 +159,17 @@ class WalkForwardReportItem(BaseModel):
 
     test_years: list[int]
     skipped_years: list[int] = Field(default_factory=list)
+    skipped_year_reasons: dict[str, str] = Field(default_factory=dict)
     pooled_reference_train_prevalence: float | None = None
     per_year: list[WalkForwardYearItem]
     summary_all_oos: list[WalkForwardModelSummaryItem]
     summary_true_unseen: list[WalkForwardModelSummaryItem]
     pooled_oos_risk_tier_reliability: RiskTierReliabilityReportItem | None = None
+
+    @field_validator("skipped_year_reasons", mode="before")
+    @classmethod
+    def _coerce_null_skipped_year_reasons(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 class TaxonomyScoreDriftItem(BaseModel):
@@ -245,6 +255,70 @@ class TT99MrmGateItem(BaseModel):
     summary_vi: str
 
 
+class GlobalFeatureImportanceEntryItem(BaseModel):
+    """Single original-feature global importance entry (booster gain + exact TreeSHAP, T3.3 / B-11)."""
+
+    feature: str
+    gain_share: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    split_share: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    tree_coverage: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    mean_abs_shap: float = Field(ge=0.0, allow_inf_nan=False)
+
+
+class GlobalFeatureImportanceItem(BaseModel):
+    """Global booster gain/split/tree coverage and exact TreeSHAP payload (T3.3 / B-11)."""
+
+    features: list[GlobalFeatureImportanceEntryItem] = Field(default_factory=list)
+    total_gain: float = Field(ge=0.0, allow_inf_nan=False)
+    total_splits: int = Field(ge=0)
+    reference_rows: int = Field(ge=0)
+
+
+class ModelSelectionDecisionItem(BaseModel):
+    """Formal paired-bootstrap champion model selection rule decision (T3.4 / B-09)."""
+
+    status: Literal[
+        "XGB_WINS",
+        "LOGIT_WINS",
+        "STATISTICAL_TIE",
+        "INSUFFICIENT_EVIDENCE",
+    ]
+    selected_model: Literal["XGBoost", "Baseline_2_Logit"]
+    baseline_challenger: str
+    min_practical_delta: float = Field(ge=0.0, allow_inf_nan=False)
+    delta_pr_auc_point: float | None = Field(default=None, allow_inf_nan=False)
+    delta_pr_auc_ci95: list[float] | None = None
+    p_value_two_sided: float | None = Field(
+        default=None, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    tie_break_metrics: dict[str, Any] = Field(default_factory=dict)
+    rationale: str
+
+    @field_validator("delta_pr_auc_ci95", mode="before")
+    @classmethod
+    def _validate_delta_ci95(cls, value: object) -> list[float] | None:
+        if value is None:
+            return None
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise ValueError("delta_pr_auc_ci95 must be a two-element list or tuple.")
+        if len(value) != 2:
+            raise ValueError("delta_pr_auc_ci95 must contain exactly two bounds.")
+        lo_raw, hi_raw = value[0], value[1]
+        if (
+            isinstance(lo_raw, bool)
+            or isinstance(hi_raw, bool)
+            or not isinstance(lo_raw, numbers.Real)
+            or not isinstance(hi_raw, numbers.Real)
+        ):
+            raise ValueError("delta_pr_auc_ci95 bounds must be finite non-bool numbers.")
+        lo, hi = float(lo_raw), float(hi_raw)
+        if not (math.isfinite(lo) and math.isfinite(hi)):
+            raise ValueError("delta_pr_auc_ci95 bounds must be finite.")
+        if lo > hi:
+            raise ValueError("delta_pr_auc_ci95 lower bound cannot exceed upper bound.")
+        return [lo, hi]
+
+
 class ModelCardResponse(BaseModel):
     """V2 Meta route response: complete DuckLake-persisted Model Card (ML-08 / H-04)."""
 
@@ -264,10 +338,15 @@ class ModelCardResponse(BaseModel):
     artifact_sha256: str
     platt_slope: float
     platt_intercept: float
+    prior_shift_calibration: str | None = None
+    prior_shift_applied: bool | None = None
+    prior_shift_target_prior: float | None = None
     train_prevalence: float
     risk_tier_cutoffs: RiskTierCutoffsItem
     f2_thresholds: dict[str, float]
     walk_forward: WalkForwardReportItem
+    model_selection_decision: ModelSelectionDecisionItem | None = None
+    global_feature_importance: GlobalFeatureImportanceItem | None = None
     risk_tier_reliability: RiskTierReliabilityReportItem
     taxonomy_drift_psi: TaxonomyDriftPSIItem
     tt99_mrm_gate: TT99MrmGateItem | None = None

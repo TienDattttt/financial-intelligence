@@ -32,7 +32,7 @@ import os
 import pickle
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields, replace
 from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -97,6 +97,16 @@ _ISSUER_METADATA_COLUMNS: tuple[tuple[str, pl.DataType], ...] = (
 )
 
 
+MLFeatureSet = Literal["sector_adjusted", "base", "v2_parsimonious_multimodal"]
+PriorShiftCalibrationMode = Literal["none", "prior_adjusted_recent8q"]
+_VALID_ML_FEATURE_SETS: frozenset[str] = frozenset(
+    {"sector_adjusted", "base", "v2_parsimonious_multimodal"}
+)
+_VALID_PRIOR_SHIFT_MODES: frozenset[str] = frozenset(
+    {"none", "prior_adjusted_recent8q"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class MLTransformConfig:
     """Explicit guardrail configuration for optional Layer 4B ML execution."""
@@ -109,7 +119,7 @@ class MLTransformConfig:
     statement_scope: str = "CONSOLIDATED"
     taxonomy_version: str = "VAS_TT200_2014"
     scored_taxonomies: tuple[str, ...] = ("VAS_TT200_2014", "VAS_TT99_2025")
-    feature_set: Literal["sector_adjusted", "base"] = "sector_adjusted"
+    feature_set: MLFeatureSet = "sector_adjusted"
     target_mode: Literal["FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"] = (
         "FUNDAMENTAL_DISTRESS"
     )
@@ -118,6 +128,8 @@ class MLTransformConfig:
     mode: Literal["disabled", "incremental_score", "retrain"] | None = None
     model_artifact_dir: Path | None = None
     model_run_id: str | None = None
+    prior_shift_calibration: PriorShiftCalibrationMode = "none"
+    leading_disclosure_events: pl.DataFrame | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +137,7 @@ class PersistedMLArtifactBundle:
     """Versioned trained ML artifact bundle persisted for incremental scoring."""
 
     model_version: str
-    feature_set: Literal["sector_adjusted", "base"]
+    feature_set: MLFeatureSet
     statement_scope: str
     taxonomy_version: str
     scored_taxonomies: tuple[str, ...]
@@ -140,6 +152,71 @@ class PersistedMLArtifactBundle:
     run_manifest: dict[str, Any]
     model_card: dict[str, Any] | None = None
     artifact_sha256: str | None = None
+    regulatory_events: pl.DataFrame | None = None
+    prior_shift_calibration: PriorShiftCalibrationMode = "none"
+    leading_disclosure_events: pl.DataFrame | None = None
+
+    def __getstate__(self) -> tuple[Any, ...]:
+        """Serialize all declared slots in declaration order for pickle compatibility."""
+        return tuple(getattr(self, f.name) for f in fields(self))
+
+    def __setstate__(self, state: object) -> None:
+        """Hydrate missing defaulted slots when unpickling legacy 16-/17-slot bundles."""
+        bundle_fields = fields(self)
+        if (
+            isinstance(state, tuple)
+            and len(state) == 2
+            and (state[0] is None or isinstance(state[0], Mapping))
+            and isinstance(state[1], Mapping)
+        ):
+            slot_map: dict[str, Any] = {str(k): v for k, v in state[1].items()}
+            if isinstance(state[0], Mapping):
+                for k, v in state[0].items():
+                    slot_map.setdefault(str(k), v)
+            for f in bundle_fields:
+                if f.name in slot_map:
+                    val: Any = slot_map[f.name]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        if isinstance(state, Mapping):
+            for f in bundle_fields:
+                if f.name in state:
+                    val = state[f.name]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        if isinstance(state, (tuple, list)):
+            for idx, f in enumerate(bundle_fields):
+                if idx < len(state):
+                    val = state[idx]
+                elif f.default is not MISSING:
+                    val = f.default
+                elif f.default_factory is not MISSING:
+                    val = f.default_factory()
+                else:
+                    raise ValueError(
+                        f"Legacy PersistedMLArtifactBundle pickle missing required field {f.name!r}."
+                    )
+                object.__setattr__(self, f.name, val)
+            return
+        raise TypeError(
+            f"Unsupported PersistedMLArtifactBundle pickle state type: {type(state).__name__}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,9 +332,21 @@ def _validate_ml_config(ml_config: MLTransformConfig) -> None:
         raise ContractViolationError(
             "MLTransformConfig.scored_taxonomies must be a nonempty tuple of strings."
         )
-    if ml_config.feature_set not in ("sector_adjusted", "base"):
+    if (
+        not isinstance(ml_config.feature_set, str)
+        or ml_config.feature_set not in _VALID_ML_FEATURE_SETS
+    ):
         raise ContractViolationError(
-            "MLTransformConfig.feature_set must be 'sector_adjusted' or 'base'."
+            "MLTransformConfig.feature_set must be one of "
+            f"{sorted(_VALID_ML_FEATURE_SETS)}."
+        )
+    if (
+        not isinstance(ml_config.prior_shift_calibration, str)
+        or ml_config.prior_shift_calibration not in _VALID_PRIOR_SHIFT_MODES
+    ):
+        raise ContractViolationError(
+            "MLTransformConfig.prior_shift_calibration must be one of "
+            f"{sorted(_VALID_PRIOR_SHIFT_MODES)}."
         )
     if ml_config.target_mode not in ("FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"):
         raise ContractViolationError(
@@ -415,6 +504,68 @@ def _hash_market_shares_per_issuer(
     return ordered_hashes, digest
 
 
+def _hash_market_prices_pit(
+    market_prices: pl.DataFrame | None, *, as_of: date
+) -> str:
+    """Compute deterministic SHA-256 over PIT-visible EOD market prices, volume, and shares."""
+    if market_prices is None or market_prices.is_empty():
+        return hashlib.sha256(b"[]").hexdigest()
+    if {"issuer_id", "trade_date"} - set(market_prices.columns):
+        return hashlib.sha256(b"[]").hexdigest()
+    exprs: list[pl.Expr] = [
+        pl.col("issuer_id").cast(pl.String),
+        pl.col("trade_date").cast(pl.Date),
+    ]
+    for col_name in ("close_adj", "close_raw", "volume", "shares_outstanding_market"):
+        if col_name in market_prices.columns:
+            exprs.append(pl.col(col_name).cast(pl.Float64))
+        else:
+            exprs.append(pl.lit(None, dtype=pl.Float64).alias(col_name))
+    visible = market_prices.select(exprs).filter(pl.col("trade_date") <= as_of)
+    if visible.is_empty():
+        return hashlib.sha256(b"[]").hexdigest()
+    normalized = _canonicalize_for_hash(visible).sort(
+        ["issuer_id", "trade_date"], nulls_last=True
+    )
+    return _sha256_frame(normalized)
+
+
+def _hash_leading_disclosure_events_per_issuer(
+    leading_disclosure_events: pl.DataFrame | None, *, as_of: date
+) -> tuple[dict[str, str], str]:
+    """Compute deterministic per-issuer SHA-256 digests over PIT-visible leading disclosures."""
+    if leading_disclosure_events is None or leading_disclosure_events.is_empty():
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    if {"issuer_id", "event_date"} - set(leading_disclosure_events.columns):
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    visible = leading_disclosure_events.with_columns(
+        pl.col("issuer_id").cast(pl.String),
+        pl.col("event_date").cast(pl.Date),
+    ).filter(pl.col("event_date") <= as_of)
+    if visible.is_empty():
+        return {}, hashlib.sha256(b"{}").hexdigest()
+    normalized = _canonicalize_for_hash(visible)
+    sort_cols = [
+        col
+        for col in normalized.columns
+        if not isinstance(normalized.schema[col], (pl.List, pl.Struct))
+    ]
+    if sort_cols:
+        normalized = normalized.sort(sort_cols, nulls_last=True)
+    schema_header = _schema_header_bytes(normalized)
+    partitions = normalized.partition_by("issuer_id", as_dict=True, maintain_order=True)
+    issuer_hashes: dict[str, str] = {}
+    for key, sub_df in partitions.items():
+        issuer_hashes[str(key[0])] = _sha256_frame(sub_df, schema_header=schema_header)
+    ordered_hashes = dict(sorted(issuer_hashes.items()))
+    digest = hashlib.sha256(
+        json.dumps(ordered_hashes, sort_keys=True, separators=(",", ":")).encode(
+            "utf-8"
+        )
+    ).hexdigest()
+    return ordered_hashes, digest
+
+
 def _filter_market_prices(
     market_prices: pl.DataFrame | None, issuer_ids: Sequence[str]
 ) -> pl.DataFrame | None:
@@ -469,19 +620,26 @@ def _hash_transform_config(
     ).hexdigest()
 
 
+def _hash_optional_events_frame(frame: pl.DataFrame | None) -> str | None:
+    if frame is None:
+        return None
+    df = _canonicalize_for_hash(frame)
+    sort_cols = [
+        col
+        for col in df.columns
+        if not isinstance(df.schema[col], (pl.List, pl.Struct))
+    ]
+    if not df.is_empty() and sort_cols:
+        df = df.sort(sort_cols, nulls_last=True)
+    return _sha256_frame(df)
+
+
 def _hash_ml_config(ml_config: MLTransformConfig) -> str:
     """Hash supervised ML algorithm configuration separately from Layer 4A transform config."""
-    reg_events_sha: str | None = None
-    if ml_config.regulatory_events is not None:
-        reg_df = _canonicalize_for_hash(ml_config.regulatory_events)
-        reg_sort_cols = [
-            col
-            for col in reg_df.columns
-            if not isinstance(reg_df.schema[col], (pl.List, pl.Struct))
-        ]
-        if not reg_df.is_empty() and reg_sort_cols:
-            reg_df = reg_df.sort(reg_sort_cols, nulls_last=True)
-        reg_events_sha = _sha256_frame(reg_df)
+    reg_events_sha = _hash_optional_events_frame(ml_config.regulatory_events)
+    leading_events_sha = _hash_optional_events_frame(
+        ml_config.leading_disclosure_events
+    )
 
     payload: dict[str, object] = {
         "validation_start": (
@@ -499,9 +657,11 @@ def _hash_ml_config(ml_config: MLTransformConfig) -> str:
         "taxonomy_version": ml_config.taxonomy_version,
         "scored_taxonomies": list(ml_config.scored_taxonomies),
         "feature_set": ml_config.feature_set,
+        "prior_shift_calibration": ml_config.prior_shift_calibration,
         "target_mode": ml_config.target_mode,
         "min_unique_positive_issuers": ml_config.min_unique_positive_issuers,
         "regulatory_events_sha256": reg_events_sha,
+        "leading_disclosure_events_sha256": leading_events_sha,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -763,6 +923,7 @@ def write_ml_artifact_bundle(
     from finintel.ml.supervised.train import (
         export_calibrator_spec,
         export_risk_tier_cutoffs_spec,
+        resolve_git_commit_sha,
     )
 
     resolved_dir = artifact_dir.resolve()
@@ -840,8 +1001,10 @@ def write_ml_artifact_bundle(
     run_manifest_payload: dict[str, object] = {
         "schema_version": ML_ARTIFACT_SCHEMA_VERSION,
         "run_id": artifact.trained_run_id,
+        "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
+        "prior_shift_calibration": getattr(artifact, "prior_shift_calibration", "none"),
         "statement_scope": artifact.statement_scope,
         "taxonomy_version": artifact.taxonomy_version,
         "scored_taxonomies": list(artifact.scored_taxonomies),
@@ -870,8 +1033,10 @@ def write_ml_artifact_bundle(
         "versioned_dir": versioned_rel,
         "component_sha256s": component_sha256s,
         "risk_tier_cutoffs": cutoffs_spec,
+        "code_commit_sha": resolve_git_commit_sha(),
         "model_version": artifact.model_version,
         "feature_set": artifact.feature_set,
+        "prior_shift_calibration": getattr(artifact, "prior_shift_calibration", "none"),
         "statement_scope": artifact.statement_scope,
         "taxonomy_version": artifact.taxonomy_version,
         "scored_taxonomies": list(artifact.scored_taxonomies),
@@ -1006,7 +1171,27 @@ def _assemble_ml_scores_table(
     unsupervised_out: pl.DataFrame,
     supervised_out: pl.DataFrame,
     shap_out: pl.DataFrame,
+    *,
+    run_id: str | None = None,
+    regulatory_events: pl.DataFrame | None = None,
+    as_of: date | None = None,
 ) -> pl.DataFrame:
+    if regulatory_events is not None and as_of is None:
+        raise ContractViolationError(
+            "_assemble_ml_scores_table requires as_of when regulatory_events is provided."
+        )
+    if as_of is not None:
+        from finintel.ml.supervised.target import attach_active_regulatory_distress
+
+        classical_flagged = attach_active_regulatory_distress(
+            classical_df,
+            regulatory_events,
+            as_of=as_of,
+        )
+    else:
+        classical_flagged = classical_df.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
     join_keys = list(ML_SCORES_KEY)
     supervised_join = (
         supervised_out.rename({"model_role": "_supervised_model_role"})
@@ -1016,11 +1201,14 @@ def _assemble_ml_scores_table(
         )
     )
     assembled = (
-        classical_df.join(unsupervised_out, on=join_keys, how="left", validate="1:1")
+        classical_flagged.join(
+            unsupervised_out, on=join_keys, how="left", validate="1:1"
+        )
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
-            pl.coalesce("_supervised_model_role", "model_role").alias("model_role")
+            pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+            pl.lit(run_id, dtype=pl.String).alias("run_id"),
         )
         .select(
             *(
@@ -1040,11 +1228,13 @@ def _score_ml_classical_fallback(
     *,
     as_of: date,
     market_prices: pl.DataFrame | None = None,
+    regulatory_events: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Compute classical screening scores matching ``ML_SCORES_SCHEMA`` without model artifact."""
     if facts_subset.is_empty():
         return pl.DataFrame(schema=ML_SCORES_SCHEMA)
     from finintel.ml.classical_scores import add_classical_scores
+    from finintel.ml.supervised.target import attach_active_regulatory_distress
 
     periods = prepare_periods(
         facts_subset,
@@ -1058,6 +1248,11 @@ def _score_ml_classical_fallback(
     classical = add_classical_scores(calculate_ratios(periods))
     if classical.is_empty():
         return pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    classical = attach_active_regulatory_distress(
+        classical,
+        regulatory_events,
+        as_of=as_of,
+    )
     missing_exprs = [
         pl.lit(None, dtype=dtype).alias(name)
         for name, dtype in ML_SCORES_SCHEMA.items()
@@ -1099,33 +1294,41 @@ def _train_ml_with_bundle(
     from datetime import UTC, datetime
 
     from finintel.ml.classical_scores import add_classical_scores
-    from finintel.ml.supervised.explain import explain_distress
     from finintel.ml.supervised.temporal_split import (
+        attach_multimodal_features_for_serving,
         attach_pit_sector_z_features,
         build_pit_ml_splits,
+        resolve_multimodal_inputs_for_features,
         resolve_peer_standardization_mode,
     )
     from finintel.ml.supervised.train import (
-        BASE_FEATURES,
         MODEL_VERSION,
-        SECTOR_ADJUSTED_FEATURES,
         build_evaluation_report,
-        score_distress_model,
+        resolve_feature_set,
+        resolve_git_commit_sha,
         train_distress_model,
+        validate_prior_shift_calibration,
     )
     from finintel.ml.tables import (
         _compute_training_artifact_sha256,
         _installed_versions,
         build_model_card_meta_table,
         build_model_card_payload,
+        score_and_explain_with_pit_roles,
     )
     from finintel.ml.unsupervised import FinancialArchetypes
 
     assert ml_config.test_start is not None
-    selected_features = (
-        SECTOR_ADJUSTED_FEATURES
-        if ml_config.feature_set == "sector_adjusted"
-        else BASE_FEATURES
+    selected_features = resolve_feature_set(ml_config.feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(
+        ml_config.prior_shift_calibration
+    )
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=ml_config.leading_disclosure_events,
+        )
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1153,6 +1356,9 @@ def _train_ml_with_bundle(
         target_mode=ml_config.target_mode,
         regulatory_events=ml_config.regulatory_events,
         precomputed_as_of_scored=classical_as_of,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
     peer_standardization_mode = resolve_peer_standardization_mode(
@@ -1164,6 +1370,8 @@ def _train_ml_with_bundle(
         validation_fold,
         features=selected_features,
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
+        prior_shift_calibration=resolved_prior_shift,
+        calibration_cutoff=ml_config.validation_start or ml_config.test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1179,11 +1387,16 @@ def _train_ml_with_bundle(
             "scored_taxonomies": list(ml_config.scored_taxonomies),
             "scored_period_types": ["QUARTER"],
             "feature_set": ml_config.feature_set,
+            "feature_count": len(selected_features),
+            "selected_features": list(selected_features),
             "peer_standardization_mode": peer_standardization_mode,
             "target_mode": ml_config.target_mode,
             "split_mode": split_mode,
             "platt_slope": training.platt_slope,
             "platt_intercept": training.platt_intercept,
+            "prior_shift_calibration": training.prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
             "risk_tier_cutoffs": {
                 "R2_min_pd": training.risk_tier_cutoffs[0],
                 "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1207,30 +1420,54 @@ def _train_ml_with_bundle(
         if ml_config.require_exact_filing
         else eligible_with_z
     )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=clean_facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        statement_scope=ml_config.statement_scope,
+    )
 
     evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
         training, eligible, features=tuple(selected_features)
     )
     unsupervised_out = archetypes.transform(eligible)
-    role_values = [
-        "OUT_OF_SAMPLE_LIVE"
-        if isinstance(pend, date) and pend >= ml_config.test_start
-        else "IN_SAMPLE_TRAIN"
-        for pend in eligible["period_end_date"].cast(pl.Date).to_list()
-    ]
-    supervised_out = score_distress_model(training, eligible, model_role=role_values)
-    shap_out = explain_distress(
-        training,
-        eligible,
+    supervised_out, shap_out = score_and_explain_with_pit_roles(
+        training=training,
+        eligible=eligible,
+        facts=clean_facts,
+        issuers=issuers,
+        classical_as_of=classical_as_of,
         peer_medians=industry_benchmarks,
+        as_of=as_of,
+        test_start=ml_config.test_start,
+        selected_features=selected_features,
+        statement_scope=ml_config.statement_scope,
+        taxonomy_version=ml_config.taxonomy_version,
+        target_mode=ml_config.target_mode,
         peer_standardization_mode=peer_standardization_mode,
+        require_exact_filing=ml_config.require_exact_filing,
+        regulatory_events=ml_config.regulatory_events,
+        min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        prior_shift_calibration=resolved_prior_shift,
     )
     scores_table = _assemble_ml_scores_table(
-        classical_as_of, unsupervised_out, supervised_out, shap_out
+        classical_as_of,
+        unsupervised_out,
+        supervised_out,
+        shap_out,
+        run_id=run_id,
+        regulatory_events=ml_config.regulatory_events,
+        as_of=as_of,
     )
 
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "code_commit_sha": resolve_git_commit_sha(),
         "cadence_mode": "retrain",
         "retrained": True,
         "as_of": as_of.isoformat(),
@@ -1248,6 +1485,8 @@ def _train_ml_with_bundle(
         "scored_taxonomies": list(ml_config.scored_taxonomies),
         "scored_period_types": ["QUARTER"],
         "feature_set": ml_config.feature_set,
+        "feature_count": len(selected_features),
+        "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
         "target_mode": ml_config.target_mode,
         "oof_strategy": training.oof_strategy,
@@ -1255,6 +1494,9 @@ def _train_ml_with_bundle(
         "train_prevalence": training.train_prevalence,
         "platt_slope": training.platt_slope,
         "platt_intercept": training.platt_intercept,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "risk_tier_cutoffs": {
             "R2_min_pd": training.risk_tier_cutoffs[0],
             "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1302,6 +1544,12 @@ def _train_ml_with_bundle(
         min_unique_positive_issuers=ml_config.min_unique_positive_issuers,
         precomputed_as_of_scored=classical_as_of,
         artifact_sha256=artifact_sha256,
+        # T3.3 (B-11): same reference frame as the build_ml_artifacts path —
+        # the evaluation (test) fold. Required by build_model_card_payload.
+        reference_frame=splits["test"],
+        prior_shift_calibration=resolved_prior_shift,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
     )
     model_card_meta = build_model_card_meta_table(model_card)
     bundle = PersistedMLArtifactBundle(
@@ -1321,6 +1569,9 @@ def _train_ml_with_bundle(
         run_manifest=run_manifest,
         model_card=model_card,
         artifact_sha256=artifact_sha256,
+        regulatory_events=ml_config.regulatory_events,
+        prior_shift_calibration=resolved_prior_shift,
+        leading_disclosure_events=ml_config.leading_disclosure_events,
     )
     return scores_table, evaluation_report, run_manifest, bundle, model_card_meta
 
@@ -1335,6 +1586,8 @@ def _score_ml_with_bundle(
     industry_benchmarks: pl.DataFrame,
     market_prices: pl.DataFrame | None = None,
     context_facts: pl.DataFrame | None = None,
+    regulatory_events: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
     """Score only ``facts_subset`` (dirty issuers) using a persisted model artifact."""
     if facts_subset.is_empty():
@@ -1342,10 +1595,20 @@ def _score_ml_with_bundle(
 
     from finintel.ml.classical_scores import add_classical_scores
     from finintel.ml.supervised.explain import explain_distress
-    from finintel.ml.supervised.train import score_distress_model
+    from finintel.ml.supervised.temporal_split import (
+        attach_multimodal_features_for_serving,
+    )
+    from finintel.ml.supervised.train import resolve_feature_set, score_distress_model
 
+    selected_features = resolve_feature_set(artifact.feature_set)
+    effective_leading_events = (
+        leading_disclosure_events
+        if leading_disclosure_events is not None
+        else getattr(artifact, "leading_disclosure_events", None)
+    )
+    scoring_facts = context_facts if context_facts is not None else facts_subset
     periods_sub = prepare_periods(
-        context_facts if context_facts is not None else facts_subset,
+        scoring_facts,
         issuers,
         as_of=as_of,
         include_ml_inputs=True,
@@ -1380,6 +1643,15 @@ def _score_ml_with_bundle(
         if artifact.require_exact_filing
         else eligible_with_z
     )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=scoring_facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=market_prices,
+        leading_disclosure_events=effective_leading_events,
+        statement_scope=artifact.statement_scope,
+    )
     raw_test_start = (
         artifact.run_manifest.get("test_start")
         if isinstance(artifact.run_manifest, Mapping)
@@ -1396,11 +1668,8 @@ def _score_ml_with_bundle(
         else "IN_SAMPLE_TRAIN"
         for pend in eligible["period_end_date"].cast(pl.Date).to_list()
     ]
-    refresh_tt99_mrm_gate(
-        artifact.training,
-        eligible,
-        features=tuple(artifact.training.preprocessor.features),
-    )
+    # Universe-level MRM gate: refresh only on a full-universe retrain, never
+    # on a dirty-issuer subset (too few TT99 samples would degrade it).
     unsupervised_out = artifact.archetypes.transform(eligible)
     supervised_out = score_distress_model(
         artifact.training, eligible, model_role=role_values
@@ -1412,8 +1681,132 @@ def _score_ml_with_bundle(
         peer_standardization_mode=artifact.peer_standardization_mode,
     )
     return _assemble_ml_scores_table(
-        classical_sub, unsupervised_out, supervised_out, shap_out
+        classical_sub,
+        unsupervised_out,
+        supervised_out,
+        shap_out,
+        run_id=artifact.trained_run_id,
+        regulatory_events=regulatory_events,
+        as_of=as_of,
     )
+
+
+def _refresh_active_regulatory_distress(
+    ml_scores: pl.DataFrame,
+    financial_ratios: pl.DataFrame,
+    regulatory_events: pl.DataFrame | None,
+    *,
+    as_of: date,
+) -> pl.DataFrame:
+    """Re-evaluate PIT ``active_regulatory_distress`` on ``ml_scores`` using ``financial_ratios.available_at``.
+
+    Guarantees DBSP parity between ``incremental_score`` (including ``dirty_issuers == ()``
+    and preserved ``OUT_OF_SAMPLE_WALK_FORWARD`` rows) and a full rebuild without
+    re-running XGBoost or TreeSHAP on clean issuers.
+    """
+    if ml_scores.is_empty():
+        return ml_scores
+    if regulatory_events is None:
+        return ml_scores.with_columns(
+            pl.lit(None, dtype=pl.Boolean).alias("active_regulatory_distress")
+        )
+    from finintel.ml.supervised.target import attach_active_regulatory_distress
+
+    keys = list(ML_SCORES_KEY)
+    avail_lookup = financial_ratios.select(
+        [*keys, pl.col("available_at").cast(pl.Date)]
+    ).unique(subset=keys, keep="first")
+    avail_col = "_refresh_available_at"
+    while avail_col in ml_scores.columns:
+        avail_col = f"_{avail_col}"
+    with_avail = ml_scores.join(
+        avail_lookup.rename({"available_at": avail_col}),
+        on=keys,
+        how="left",
+        validate="1:1",
+        maintain_order="left",
+    )
+    refreshed = attach_active_regulatory_distress(
+        with_avail,
+        regulatory_events,
+        as_of=as_of,
+        availability_col=avail_col,
+    ).drop(avail_col)
+    return refreshed.select(
+        *(
+            pl.col(name).cast(dtype, strict=True).alias(name)
+            for name, dtype in ML_SCORES_SCHEMA.items()
+        )
+    )
+
+
+def _merge_incremental_ml_scores(
+    previous_ml_scores: pl.DataFrame,
+    new_ml: pl.DataFrame,
+    *,
+    known_filings: pl.DataFrame,
+    artifact_model_version: str,
+    artifact_trained_run_id: str | None = None,
+    preserve_walk_forward: bool = True,
+) -> pl.DataFrame:
+    """Merge rescored rows into previous ML scores, preserving history.
+
+    A dirty-issuer rescore regenerates that issuer's history with the
+    persisted artifact, which can only label pre-test_start quarters
+    ``IN_SAMPLE_TRAIN`` (B-08). A previous row already scored as
+    ``OUT_OF_SAMPLE_WALK_FORWARD`` with this exact model version and
+    ``trained_run_id`` therefore keeps its role, version, calibrated
+    probability, risk tier and SHAP drivers verbatim instead of being
+    downgraded, while refreshing ``active_regulatory_distress`` from
+    ``new_ml`` when that key was rescored; every other previous row whose
+    join key was rescored is replaced by the new row, and previous rows
+    with unknown filings drop.
+    """
+    keys = list(ML_SCORES_KEY)
+    previous = previous_ml_scores.select(ML_SCORES_SCHEMA.names()).join(
+        known_filings, on="filing_id", how="semi"
+    )
+    new = (
+        new_ml.select(ML_SCORES_SCHEMA.names())
+        if not new_ml.is_empty()
+        else pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    )
+    if preserve_walk_forward:
+        wf_cond = (pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD") & (
+            pl.col("model_version") == artifact_model_version
+        )
+        if artifact_trained_run_id is not None:
+            wf_cond = wf_cond & (pl.col("run_id") == artifact_trained_run_id)
+        preserved = previous.filter(wf_cond)
+    else:
+        preserved = pl.DataFrame(schema=ML_SCORES_SCHEMA)
+    new_kept = new.join(preserved.select(keys), on=keys, how="anti")
+    previous_kept = previous.join(new_kept.select(keys), on=keys, how="anti")
+    if not new.is_empty() and not previous_kept.is_empty():
+        new_flag_updates = new.select(
+            [
+                *keys,
+                pl.col("active_regulatory_distress").alias("_new_active_reg_distress"),
+                pl.lit(True, dtype=pl.Boolean).alias("_has_new_active_reg"),
+            ]
+        )
+        previous_kept = (
+            previous_kept.join(
+                new_flag_updates,
+                on=keys,
+                how="left",
+                validate="1:1",
+                maintain_order="left",
+            )
+            .with_columns(
+                pl.when(pl.col("_has_new_active_reg").fill_null(False))
+                .then(pl.col("_new_active_reg_distress"))
+                .otherwise(pl.col("active_regulatory_distress"))
+                .alias("active_regulatory_distress")
+            )
+            .drop("_new_active_reg_distress", "_has_new_active_reg")
+        )
+    return pl.concat([previous_kept, new_kept], how="vertical").sort(keys)
 
 
 def run_incremental_analytics_transform(
@@ -1434,6 +1827,7 @@ def run_incremental_analytics_transform(
     quality_config: QualityGateConfig | None = None,
     on_quarantine: Callable[[pl.DataFrame], None] | None = None,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
     persist_state: bool = False,
 ) -> TransformBundle:
     """Run QG1, DBSP incremental Layer 4A ratios/red_flags/benchmarks, and gated Layer 4B ML.
@@ -1450,6 +1844,13 @@ def run_incremental_analytics_transform(
         raise ContractViolationError("persist_state=True requires state_path.")
 
     effective_ml = ml_config or MLTransformConfig()
+    if (
+        leading_disclosure_events is not None
+        and effective_ml.leading_disclosure_events is None
+    ):
+        effective_ml = replace(
+            effective_ml, leading_disclosure_events=leading_disclosure_events
+        )
     _validate_ml_config(effective_ml)
     effective_qg = quality_config or QualityGateConfig()
 
@@ -1484,6 +1885,7 @@ def run_incremental_analytics_transform(
     issuer_market_shares_sha256, market_shares_sha256 = _hash_market_shares_per_issuer(
         market_prices, as_of=as_of
     )
+    market_prices_sha256 = _hash_market_prices_pit(market_prices, as_of=as_of)
     issuers_metadata_sha256 = _hash_issuers_metadata(issuers, as_of=as_of)
     transform_config_sha256 = _hash_transform_config(
         quality_config=effective_qg,
@@ -1691,6 +2093,18 @@ def run_incremental_analytics_transform(
     ml_run_manifest: dict[str, Any] | None = None
     ml_artifact_payload: PersistedMLArtifactBundle | None = None
     model_card_meta: pl.DataFrame | None = None
+    active_ml_artifact_sha256: str | None = None
+    active_ml_trained_run_id: str | None = None
+    state_leading_disclosure_events: pl.DataFrame | None = (
+        effective_ml.leading_disclosure_events
+    )
+    # Provenance for the inline run manifests below (retrain resolves its own
+    # inside _train_ml_with_bundle; the incremental_score branches share this one).
+    code_commit_sha: str | None = None
+    if effective_ml_mode in ("retrain", "incremental_score"):
+        from finintel.ml.supervised.train import resolve_git_commit_sha
+
+        code_commit_sha = resolve_git_commit_sha()
     if effective_ml_mode == "retrain":
         assert effective_ml.test_start is not None
         if effective_ml.model_artifact_dir is not None:
@@ -1712,6 +2126,8 @@ def run_incremental_analytics_transform(
                 precomputed_ratios_as_of=precomputed_ml_ratios,
                 market_prices=market_prices,
             )
+            active_ml_artifact_sha256 = ml_artifact_payload.artifact_sha256
+            active_ml_trained_run_id = ml_artifact_payload.trained_run_id
         else:
             from finintel.ml.tables import build_ml_artifacts
 
@@ -1727,6 +2143,7 @@ def run_incremental_analytics_transform(
                 taxonomy_version=effective_ml.taxonomy_version,
                 scored_taxonomies=effective_ml.scored_taxonomies,
                 feature_set=effective_ml.feature_set,
+                prior_shift_calibration=effective_ml.prior_shift_calibration,
                 target_mode=effective_ml.target_mode,
                 regulatory_events=effective_ml.regulatory_events,
                 min_unique_positive_issuers=effective_ml.min_unique_positive_issuers,
@@ -1735,12 +2152,21 @@ def run_incremental_analytics_transform(
                 issuers_sha256=diff.issuers_metadata_sha256,
                 precomputed_ratios_as_of=precomputed_ml_ratios,
                 market_prices=market_prices,
+                leading_disclosure_events=effective_ml.leading_disclosure_events,
                 run_id=run_id,
             )
             ml_scores = ml_artifacts.scores_table
             evaluation_report = ml_artifacts.evaluation_report
             ml_run_manifest = ml_artifacts.run_manifest
             model_card_meta = ml_artifacts.model_card_meta
+            if (
+                isinstance(ml_artifacts.model_card, Mapping)
+                and ml_artifacts.model_card.get("artifact_sha256") is not None
+            ):
+                active_ml_artifact_sha256 = str(
+                    ml_artifacts.model_card["artifact_sha256"]
+                )
+            active_ml_trained_run_id = run_id
     elif effective_ml_mode == "incremental_score":
         ml_usable = (
             previous_ml_scores is not None
@@ -1751,8 +2177,109 @@ def run_incremental_analytics_transform(
             pl.col("filing_id").cast(pl.String)
         ).unique()
 
+        effective_reg_events: pl.DataFrame | None = (
+            effective_ml.regulatory_events
+            if effective_ml.regulatory_events is not None
+            else (
+                getattr(loaded_artifact, "regulatory_events", None)
+                if loaded_artifact is not None
+                else None
+            )
+        )
+        effective_leading_events: pl.DataFrame | None = (
+            effective_ml.leading_disclosure_events
+            if effective_ml.leading_disclosure_events is not None
+            else (
+                getattr(loaded_artifact, "leading_disclosure_events", None)
+                if loaded_artifact is not None
+                else None
+            )
+        )
+        state_leading_disclosure_events = effective_leading_events
+        issuer_lde_sha256, _ = _hash_leading_disclosure_events_per_issuer(
+            effective_leading_events, as_of=as_of
+        )
+
         if loaded_artifact is not None:
-            if not full_rebuild and not dirty_issuers and ml_usable:
+            from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+            from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
+            from finintel.ml.supervised.temporal_split import MERTON_FEATURES
+            from finintel.ml.supervised.train import resolve_feature_set
+
+            active_ml_artifact_sha256 = loaded_artifact.artifact_sha256
+            active_ml_trained_run_id = loaded_artifact.trained_run_id
+            artifact_features = set(resolve_feature_set(loaded_artifact.feature_set))
+            artifact_uses_market = bool(
+                artifact_features & (set(MARKET_SIGNAL_FEATURES) | set(MERTON_FEATURES))
+            )
+            artifact_uses_disclosure = bool(
+                artifact_features & set(DISCLOSURE_SIGNAL_FEATURES)
+            )
+
+            prev_artifact_sha = (
+                loaded_prev_state.get("ml_artifact_sha256")
+                if loaded_prev_state is not None
+                else None
+            )
+            prev_trained_run_id = (
+                loaded_prev_state.get("ml_trained_run_id")
+                if loaded_prev_state is not None
+                else None
+            )
+            artifact_changed = False
+            if loaded_prev_state is None:
+                artifact_changed = True
+            elif prev_artifact_sha is not None or prev_trained_run_id is not None:
+                if (
+                    loaded_artifact.artifact_sha256 is not None
+                    and prev_artifact_sha != loaded_artifact.artifact_sha256
+                ) or prev_trained_run_id != loaded_artifact.trained_run_id:
+                    artifact_changed = True
+            elif ml_usable:
+                assert previous_ml_scores is not None
+                prev_run_ids = set(
+                    previous_ml_scores["run_id"].drop_nulls().unique().to_list()
+                )
+                if prev_run_ids != {loaded_artifact.trained_run_id}:
+                    artifact_changed = True
+
+            prev_market_prices_sha = (
+                loaded_prev_state.get("market_prices_sha256")
+                if loaded_prev_state is not None
+                else None
+            )
+            market_prices_changed = artifact_uses_market and (
+                prev_market_prices_sha != market_prices_sha256
+            )
+
+            disclosure_dirty: set[str] = set()
+            disclosure_full_rescore = False
+            if artifact_uses_disclosure:
+                prev_issuer_lde = (
+                    loaded_prev_state.get("issuer_leading_disclosure_sha256")
+                    if loaded_prev_state is not None
+                    else None
+                )
+                if not isinstance(prev_issuer_lde, Mapping):
+                    disclosure_full_rescore = True
+                else:
+                    prev_lde_map = {str(k): str(v) for k, v in prev_issuer_lde.items()}
+                    disclosure_dirty = {
+                        iid
+                        for iid in (set(issuer_lde_sha256) | set(prev_lde_map))
+                        if issuer_lde_sha256.get(iid) != prev_lde_map.get(iid)
+                    }
+
+            ml_full_rescore = (
+                full_rebuild
+                or not ml_usable
+                or artifact_changed
+                or market_prices_changed
+                or disclosure_full_rescore
+            )
+            ml_dirty_issuers = tuple(sorted(set(dirty_issuers) | disclosure_dirty))
+
+            if not ml_full_rescore and not ml_dirty_issuers:
                 assert previous_ml_scores is not None
                 kept_ml = (
                     previous_ml_scores.select(ML_SCORES_SCHEMA.names())
@@ -1760,23 +2287,26 @@ def run_incremental_analytics_transform(
                     .sort(list(ML_SCORES_KEY))
                 )
                 scored_issuers: list[str] = []
-                ml_scores = kept_ml
-            elif ml_usable and not full_rebuild:
-                assert previous_ml_scores is not None
-                dirty_list = list(dirty_issuers)
-                kept_ml = (
-                    previous_ml_scores.filter(~pl.col("issuer_id").is_in(dirty_list))
-                    .select(ML_SCORES_SCHEMA.names())
-                    .join(known_filings, on="filing_id", how="semi")
+                ml_scores = (
+                    _refresh_active_regulatory_distress(
+                        kept_ml,
+                        financial_ratios,
+                        effective_reg_events,
+                        as_of=as_of,
+                    )
+                    if effective_reg_events is not None
+                    else kept_ml
                 )
-                issuers_to_score = sorted(set(dirty_issuers) & curr_ids)
+            elif not ml_full_rescore:
+                assert previous_ml_scores is not None
+                issuers_to_score = sorted(set(ml_dirty_issuers) & curr_ids)
                 if issuers_to_score:
                     dirty_ml_facts = qg1.clean_facts.filter(
                         pl.col("issuer_id").is_in(issuers_to_score)
                     )
-                    dirty_ml_prices = _filter_market_prices(
-                        market_prices, issuers_to_score
-                    )
+                    # Pass full-universe market_prices (never filtered to dirty_issuers)
+                    # so cross-sectional market signals (excess_return_12m, idio vol,
+                    # relative_market_cap_pct) preserve 100% DBSP parity with full rebuild.
                     new_ml = _score_ml_with_bundle(
                         dirty_ml_facts,
                         issuers,
@@ -1784,8 +2314,10 @@ def run_incremental_analytics_transform(
                         artifact=loaded_artifact,
                         financial_ratios=financial_ratios,
                         industry_benchmarks=industry_benchmarks,
-                        market_prices=dirty_ml_prices,
+                        market_prices=market_prices,
                         context_facts=qg1.clean_facts,
+                        regulatory_events=effective_reg_events,
+                        leading_disclosure_events=effective_leading_events,
                     )
                 else:
                     new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1795,12 +2327,26 @@ def run_incremental_analytics_transform(
                 )
 
                 ml_scores = compute_cross_sectional_risk_percentile(
-                    pl.concat([kept_ml, new_ml], how="vertical")
+                    _merge_incremental_ml_scores(
+                        previous_ml_scores,
+                        new_ml,
+                        known_filings=known_filings,
+                        artifact_model_version=loaded_artifact.model_version,
+                        artifact_trained_run_id=loaded_artifact.trained_run_id,
+                        preserve_walk_forward=not artifact_changed,
+                    )
                 ).sort(list(ML_SCORES_KEY))
+                if effective_reg_events is not None:
+                    ml_scores = _refresh_active_regulatory_distress(
+                        ml_scores,
+                        financial_ratios,
+                        effective_reg_events,
+                        as_of=as_of,
+                    )
             else:
                 issuers_to_score = sorted(curr_ids)
                 scored_issuers = issuers_to_score
-                ml_scores = _score_ml_with_bundle(
+                new_ml = _score_ml_with_bundle(
                     qg1.clean_facts,
                     issuers,
                     as_of=as_of,
@@ -1808,7 +2354,34 @@ def run_incremental_analytics_transform(
                     financial_ratios=financial_ratios,
                     industry_benchmarks=industry_benchmarks,
                     market_prices=market_prices,
+                    regulatory_events=effective_reg_events,
+                    leading_disclosure_events=effective_leading_events,
                 )
+                if ml_usable and not full_rebuild and not artifact_changed:
+                    assert previous_ml_scores is not None
+                    from finintel.ml.supervised.train import (
+                        compute_cross_sectional_risk_percentile,
+                    )
+
+                    ml_scores = compute_cross_sectional_risk_percentile(
+                        _merge_incremental_ml_scores(
+                            previous_ml_scores,
+                            new_ml,
+                            known_filings=known_filings,
+                            artifact_model_version=loaded_artifact.model_version,
+                            artifact_trained_run_id=loaded_artifact.trained_run_id,
+                            preserve_walk_forward=True,
+                        )
+                    ).sort(list(ML_SCORES_KEY))
+                    if effective_reg_events is not None:
+                        ml_scores = _refresh_active_regulatory_distress(
+                            ml_scores,
+                            financial_ratios,
+                            effective_reg_events,
+                            as_of=as_of,
+                        )
+                else:
+                    ml_scores = new_ml
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if loaded_artifact.model_card is not None:
                 from finintel.ml.tables import build_model_card_meta_table
@@ -1827,6 +2400,7 @@ def run_incremental_analytics_transform(
             ml_run_manifest = {
                 "cadence_mode": "incremental_score",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "model_version": loaded_artifact.model_version,
                 "trained_run_id": loaded_artifact.trained_run_id,
                 "artifact_sha256": loaded_artifact.artifact_sha256,
@@ -1853,6 +2427,7 @@ def run_incremental_analytics_transform(
                     issuers,
                     as_of=as_of,
                     market_prices=dirty_ml_prices,
+                    regulatory_events=effective_reg_events,
                 )
             else:
                 new_ml = pl.DataFrame(schema=ML_SCORES_SCHEMA)
@@ -1863,6 +2438,13 @@ def run_incremental_analytics_transform(
             ml_scores = compute_cross_sectional_risk_percentile(
                 pl.concat([kept_ml, new_ml], how="vertical")
             ).sort(list(ML_SCORES_KEY))
+            if effective_reg_events is not None:
+                ml_scores = _refresh_active_regulatory_distress(
+                    ml_scores,
+                    financial_ratios,
+                    effective_reg_events,
+                    as_of=as_of,
+                )
             validate_analytics_table(ML_SCORES_TABLE, ml_scores)
             if (
                 previous_model_card_meta is not None
@@ -1875,6 +2457,7 @@ def run_incremental_analytics_transform(
             ml_run_manifest = {
                 "cadence_mode": "incremental_score_preserve_prior",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "scored_issuers": issuers_to_score,
                 "scored_issuers_count": len(issuers_to_score),
                 "total_ml_rows": int(ml_scores.height),
@@ -1882,15 +2465,37 @@ def run_incremental_analytics_transform(
         else:
             # Classical screening rows carry no supervised PD or risk tier.
             ml_scores = _score_ml_classical_fallback(
-                qg1.clean_facts, issuers, as_of=as_of, market_prices=market_prices
+                qg1.clean_facts,
+                issuers,
+                as_of=as_of,
+                market_prices=market_prices,
+                regulatory_events=effective_reg_events,
             )
             ml_run_manifest = {
                 "cadence_mode": "classical_screening_pending_model",
                 "retrained": False,
+                "code_commit_sha": code_commit_sha,
                 "total_ml_rows": ml_scores.height,
             }
     else:
         ml_scores = pl.DataFrame(schema=ML_SCORES_SCHEMA)
+
+    issuer_leading_disclosure_sha256, leading_disclosure_sha256 = (
+        _hash_leading_disclosure_events_per_issuer(
+            state_leading_disclosure_events, as_of=as_of
+        )
+    )
+    if (
+        effective_ml_mode == "incremental_score"
+        and loaded_artifact is None
+        and loaded_prev_state is not None
+    ):
+        prev_sha_carry = loaded_prev_state.get("ml_artifact_sha256")
+        prev_run_carry = loaded_prev_state.get("ml_trained_run_id")
+        if isinstance(prev_sha_carry, str):
+            active_ml_artifact_sha256 = prev_sha_carry
+        if isinstance(prev_run_carry, str):
+            active_ml_trained_run_id = prev_run_carry
 
     next_transform_state: dict[str, object] = {
         "schema_version": TRANSFORM_STATE_SCHEMA_VERSION,
@@ -1900,10 +2505,15 @@ def run_incremental_analytics_transform(
         "issuers_metadata_sha256": issuers_metadata_sha256,
         "transform_config_sha256": transform_config_sha256,
         "ml_config_sha256": ml_config_sha256,
+        "ml_artifact_sha256": active_ml_artifact_sha256,
+        "ml_trained_run_id": active_ml_trained_run_id,
         "facts_sha256": facts_sha256,
         "issuer_facts_sha256": issuer_facts_sha256,
         "market_shares_sha256": market_shares_sha256,
         "issuer_market_shares_sha256": issuer_market_shares_sha256,
+        "market_prices_sha256": market_prices_sha256,
+        "leading_disclosure_sha256": leading_disclosure_sha256,
+        "issuer_leading_disclosure_sha256": issuer_leading_disclosure_sha256,
     }
     if persist_state and state_path is not None:
         write_transform_state(state_path, next_transform_state)

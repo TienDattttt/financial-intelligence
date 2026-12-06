@@ -39,12 +39,22 @@ def apply_duckdb_runtime_limits(connection: duckdb.DuckDBPyConnection) -> None:
         connection.execute(f"SET memory_limit = '{raw_mem}';")
 
     raw_tmp = os.getenv("FININTEL_DUCKDB_TEMP_DIR", "").strip()
-    if raw_tmp or raw_mem:
-        temp_dir = (
-            Path(raw_tmp)
-            if raw_tmp
-            else Path(tempfile.gettempdir()) / "finintel_duckdb_tmp"
-        )
+    if raw_tmp:
+        temp_dir = Path(raw_tmp)
         temp_dir.mkdir(parents=True, exist_ok=True)
         escaped_tmp = temp_dir.resolve().as_posix().replace("'", "''")
         connection.execute(f"SET temp_directory = '{escaped_tmp}';")
+    elif raw_mem:
+        current_tmp_row = connection.execute(
+            "SELECT current_setting('temp_directory')"
+        ).fetchone()
+        current_tmp = (
+            str(current_tmp_row[0]).strip()
+            if current_tmp_row is not None and current_tmp_row[0] is not None
+            else ""
+        )
+        if not current_tmp or current_tmp == ".tmp":
+            temp_dir = Path(tempfile.gettempdir()) / "finintel_duckdb_tmp"
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            escaped_tmp = temp_dir.resolve().as_posix().replace("'", "''")
+            connection.execute(f"SET temp_directory = '{escaped_tmp}';")

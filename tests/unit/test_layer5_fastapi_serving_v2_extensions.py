@@ -254,6 +254,7 @@ def v2_published_root(tmp_path: Path) -> tuple[Path, str]:
 
 
 def test_dictionary_and_yaml_catalog_completeness() -> None:
+    assert len(ALL_RATIOS) == 40
     assert set(RATIO_DICTIONARY_META.keys()) == set(ALL_RATIOS)
     assert set(RATIO_DICTIONARY_META.keys()) == set(RATIO_LINEAGE_CATALOG.keys())
     assert len(OVERVIEW_CORE_RATIOS) == 12
@@ -321,7 +322,7 @@ def test_all_7_v2_routes_etag_304_and_screener_extensions(
         r_dict = client.get("/api/v2/meta/dictionary")
         assert r_dict.status_code == 200
         d_json = r_dict.json()
-        assert len(d_json["ratios"]) == 39
+        assert len(d_json["ratios"]) == 40
         assert len(d_json["red_flags"]) == 10
         dte = next(r for r in d_json["ratios"] if r["ratio_name"] == "debt_to_equity")
         assert dte["direction"] == "LOWER_IS_BETTER"
@@ -434,3 +435,47 @@ def test_v2_routes_fallback_without_manifest_or_ml_tables(tmp_path: Path) -> Non
         r_sec = client.get("/api/v2/sectors/risk-summary")
         assert r_sec.status_code == 200
         assert r_sec.json()["total_issuers"] == 2
+
+
+def test_ocf_to_total_debt_layer5_seam_and_explain_labels() -> None:
+    """Action 2: ocf_to_total_debt is wired through Layer 5 catalogs, RatioName, and explain labels."""
+    from typing import get_args
+
+    from finintel.ml.supervised.explain import get_feature_display_names
+    from finintel.serving.routers.screener_v3 import RatioNameV3
+    from finintel.serving.schemas import RatioName
+
+    assert "ocf_to_total_debt" in RATIO_LINEAGE_CATALOG
+    lineage = RATIO_LINEAGE_CATALOG["ocf_to_total_debt"]
+    assert lineage.ratio_name == "ocf_to_total_debt"
+    assert lineage.display_name_vn == "CFO / Tổng nợ vay tài chính"
+    assert lineage.formula == "CF_OPERATING_CASH_FLOW / TotalDebt"
+    assert lineage.numerator_metrics == ("CF_OPERATING_CASH_FLOW",)
+    assert lineage.denominator_metrics == (
+        "BS_SHORT_TERM_BORROWINGS",
+        "BS_LONG_TERM_BORROWINGS",
+        "BS_CONVERTIBLE_BONDS",
+    )
+    assert lineage.denominator_mode == "POINT_IN_TIME_STOCK"
+
+    assert "ocf_to_total_debt" in RATIO_DICTIONARY_META
+    meta = RATIO_DICTIONARY_META["ocf_to_total_debt"]
+    assert meta.category == "LIQUIDITY"
+    assert meta.format_type == "MULTIPLE"
+    assert meta.unit == "x"
+    assert meta.direction == "HIGHER_IS_BETTER"
+    assert meta.is_overview_core is False
+    assert len(OVERVIEW_CORE_RATIOS) == 12
+
+    assert "ocf_to_total_debt" in get_args(RatioNameV3)
+    assert "ocf_to_total_debt" in get_args(RatioName)
+
+    labels = get_feature_display_names()
+    for feat in (
+        "ocf_to_total_debt",
+        "is_negative_equity",
+        "is_non_positive_ebitda",
+        "is_filed_late",
+    ):
+        assert feat in labels
+        assert isinstance(labels[feat], str) and labels[feat].strip()

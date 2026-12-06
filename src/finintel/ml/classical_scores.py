@@ -44,6 +44,11 @@ from finintel.analytics.intermediates import (
 
 c = pl.col
 
+# T2.4 (B-05): a Piotroski F-score is computed only when at least this many
+# of the 9 signals are valid; below the minimum the score stays None
+# (fail-closed) instead of silently dropping to a partial sum.
+PIOTROSKI_MIN_VALID_COMPONENTS = 6
+
 
 def _divide(numerator: pl.Expr, denominator: pl.Expr) -> pl.Expr:
     result = numerator / denominator
@@ -95,44 +100,117 @@ def _altman(frame: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _safe_avail_expr(
+    frame: pl.DataFrame, col_name: str, fallback_dtype: pl.DataType
+) -> pl.Expr:
+    return (
+        c(col_name).cast(fallback_dtype)
+        if frame.schema[col_name] == pl.Null
+        else c(col_name)
+    )
+
+
 def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
     """Sum nine known signals using same-regime annual comparisons and filing evidence."""
     if "_prior_end" in frame.columns:
         frame = frame.drop("_prior_end")
+    has_pit = "_period_available_at" in frame.columns
+    temp_cols: list[str] = []
+    if has_pit:
+        raw_dtype = frame.schema["_period_available_at"]
+        avail_dtype: pl.DataType = pl.Date() if raw_dtype == pl.Null else raw_dtype
+        cur_avail = _safe_avail_expr(frame, "_period_available_at", avail_dtype)
+        if (
+            "_amounts_available_at" in frame.columns
+            and "_period_available_at_prior" in frame.columns
+        ):
+            amt_avail = _safe_avail_expr(frame, "_amounts_available_at", avail_dtype)
+            prior_amt_avail = _safe_avail_expr(
+                frame, "_period_available_at_prior", avail_dtype
+            )
+            expected_prepared = (
+                pl.when(amt_avail.is_not_null())
+                .then(pl.max_horizontal(amt_avail, prior_amt_avail))
+                .otherwise(None)
+            )
+            own_avail = (
+                pl.when(cur_avail.eq_missing(expected_prepared))
+                .then(amt_avail)
+                .otherwise(cur_avail)
+            )
+        else:
+            own_avail = cur_avail
+        frame = (
+            with_prior_year(
+                frame.with_columns(
+                    cur_avail.alias("_piotroski_avail"),
+                    own_avail.alias("_piotroski_own_avail"),
+                ),
+                "_piotroski_own_avail",
+            )
+            .drop("_prior_end")
+            .rename({"_piotroski_own_avail_prior": "_piotroski_t4_avail"})
+        )
+        temp_cols = [
+            "_piotroski_avail",
+            "_piotroski_own_avail",
+            "_piotroski_t4_avail",
+            "_piotroski_t4_avail_prior",
+        ]
     leverage = pl.when(
         (c(ASSETS) > 0)
         & (c(f"{ASSETS}_prior") > 0)
         & ~cross_taxonomy(ASSETS)
         & ~input_has("mixed", ASSETS, LT_DEBT, f"{ASSETS}_prior", f"{LT_DEBT}_prior")
     ).then(_divide(c(LT_DEBT), average(ASSETS)))
-    frame = with_prior_year(
-        frame.with_columns(leverage.alias("_lt_leverage")),
+    prior_cols = [
         "roa",
         "_lt_leverage",
         "current_ratio",
         "gross_margin",
         "asset_turnover",
+        *(("_piotroski_t4_avail",) if has_pit else ()),
+    ]
+    frame = with_prior_year(
+        frame.with_columns(leverage.alias("_lt_leverage")),
+        *prior_cols,
+    )
+    prior_pit_ok = (
+        (c("_piotroski_t4_avail") <= c("_piotroski_avail")).fill_null(False)
+        if has_pit
+        else pl.lit(True)
+    )
+    avg_assets_prior_pit_ok = (
+        (
+            prior_pit_ok
+            & (c("_piotroski_t4_avail_prior") <= c("_piotroski_avail")).fill_null(False)
+        )
+        if has_pit
+        else pl.lit(True)
     )
     proceeds, noncash = c(EQUITY_PROCEEDS), c(NONCASH_ISSUANCE)
     shares, shares_prior = c(SHARES), c(f"{SHARES}_prior")
     unchanged_charter_shares = (
-        (shares > 0)
+        prior_pit_ok
+        & (shares > 0)
         & (shares_prior > 0)
         & (shares <= shares_prior)
         & ~cross_taxonomy(SHARES)
         & ~input_has("mixed", SHARES, f"{SHARES}_prior")
     ).fill_null(False)
     signals = (
-        pl.when(c("roa_flag") != "MIXED_TAXONOMY").then(c("roa") > 0),
+        pl.when((c("roa_flag") != "MIXED_TAXONOMY") & prior_pit_ok).then(c("roa") > 0),
         pl.when(~input_has("mixed", CFO)).then(c(CFO) > 0),
-        pl.when(~cross_taxonomy(ASSETS, EARNINGS)).then(c("roa") > c("roa_prior")),
+        pl.when(~cross_taxonomy(ASSETS, EARNINGS) & avg_assets_prior_pit_ok).then(
+            c("roa") > c("roa_prior")
+        ),
         pl.when(~input_has("mixed", CFO, EARNINGS)).then(c(CFO) > c(EARNINGS)),
-        pl.when(~cross_taxonomy(ASSETS, LT_DEBT)).then(
+        pl.when(~cross_taxonomy(ASSETS, LT_DEBT) & avg_assets_prior_pit_ok).then(
             c("_lt_leverage") <= c("_lt_leverage_prior")
         ),
-        pl.when(~cross_taxonomy(CURRENT_ASSETS, CURRENT_LIABILITIES)).then(
-            c("current_ratio") > c("current_ratio_prior")
-        ),
+        pl.when(
+            ~cross_taxonomy(CURRENT_ASSETS, CURRENT_LIABILITIES) & prior_pit_ok
+        ).then(c("current_ratio") > c("current_ratio_prior")),
         pl.when(input_has("mixed", EQUITY_PROCEEDS, NONCASH_ISSUANCE))
         .then(None)
         .when((proceeds > 0) | (noncash > 0))
@@ -142,10 +220,10 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
             & ((noncash == 0).fill_null(False) | unchanged_charter_shares)
         )
         .then(True),
-        pl.when(~cross_taxonomy(GROSS_PROFIT, REVENUE)).then(
+        pl.when(~cross_taxonomy(GROSS_PROFIT, REVENUE) & prior_pit_ok).then(
             c("gross_margin") > c("gross_margin_prior")
         ),
-        pl.when(~input_has("mixed", REVENUE)).then(
+        pl.when(~input_has("mixed", REVENUE) & avg_assets_prior_pit_ok).then(
             c("asset_turnover") > c("asset_turnover_prior")
         ),
     )
@@ -158,13 +236,32 @@ def _piotroski(frame: pl.DataFrame) -> pl.DataFrame:
             pl.sum_horizontal(*(c(name).is_not_null().cast(pl.Int8) for name in names))
             .cast(pl.Int8)
             .alias("piotroski_valid_components_count"),
-            pl.sum_horizontal(
-                *(c(name).cast(pl.Int8) for name in names), ignore_nulls=False
+        )
+        .with_columns(
+            # T2.4 (B-05): scale the partial sum back to the 0..9 scale so a
+            # firm with 6–8 valid signals is scored like one with 9/9 — it
+            # must NOT lose a point just because one signal is missing (e.g.
+            # no share-issuance cash-flow line). Below the minimum the score
+            # stays None (fail-closed). The valid sum ignores nulls; the
+            # count column (first with_columns above) is visible here.
+            pl.when(
+                c("piotroski_valid_components_count") >= PIOTROSKI_MIN_VALID_COMPONENTS
             )
+            .then(
+                (
+                    9.0
+                    * pl.sum_horizontal(
+                        *(c(name).cast(pl.Int8) for name in names),
+                        ignore_nulls=True,
+                    )
+                    / c("piotroski_valid_components_count")
+                ).round(0)
+            )
+            .otherwise(None)
             .cast(pl.Int8)
             .alias("piotroski_f_score"),
         )
-        .drop(names)
+        .drop([*names, *temp_cols])
     )
 
 

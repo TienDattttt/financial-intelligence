@@ -64,6 +64,10 @@ CORE_RATIOS = (
     "quick_ratio",
     "cash_ratio",
     "ocf_to_current_liabilities",
+    # T2.5 (Beaver 1966 #1): OCF / total debt. FINANCIAL_RATIOS_SCHEMA is
+    # generated from this tuple, so this one line also creates the
+    # ocf_to_total_debt_flag (String) column.
+    "ocf_to_total_debt",
     "liabilities_to_assets",
     "financial_debt_to_assets",
     "debt_to_equity",
@@ -207,11 +211,15 @@ ML_SCORES_SCHEMA = pl.Schema(
         "distress_risk_score": pl.Float64,
         "calibrated_distress_prob": pl.Float64,
         "pd_display_suppressed": pl.Boolean,
+        # PIT active regulatory distress at filing availability date a_t (_period_available_at);
+        # matches Mode B already_distressed_at_t 1:1 (GATE-ML-2 / H-05 / Ruling R10).
+        "active_regulatory_distress": pl.Boolean,
         "risk_tier": pl.String,
         "risk_market_percentile": pl.Float64,
         "market_base_rate": pl.Float64,
         "relative_risk_lift": pl.Float64,
         "model_version": pl.String,
+        "run_id": pl.String,
         "shap_top_drivers_json": pl.String,
     }
 )
@@ -458,7 +466,9 @@ REGULATORY_EVENT_TYPES: frozenset[str] = frozenset(
         "ADVERSE_OR_DISCLAIMER_AUDIT",
     }
 )
-REGULATORY_EVENT_STAGES: frozenset[str] = frozenset({"FIRST_ENTRY", "ESCALATION"})
+REGULATORY_EVENT_STAGES: frozenset[str] = frozenset(
+    {"FIRST_ENTRY", "ESCALATION", "CONTINUATION"}
+)
 REGULATORY_DELISTING_EXCHANGES: frozenset[str] = frozenset({"HOSE", "HNX", "UPCOM"})
 REGULATORY_EVENTS_SCHEMA = pl.Schema(
     {

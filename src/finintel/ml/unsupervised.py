@@ -5,7 +5,7 @@ Verified Sources:
     https://scikit-learn.org/stable/modules/decomposition.html
     https://scikit-learn.org/stable/modules/outlier_detection.html
     https://github.com/yzhao062/pyod
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, section 5.2.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     Reverse sklearn IsolationForest scores so larger values are more unusual.
     Estimate percentiles against the training scores, clip scaled unsupervised
     features to [-5.0, 5.0] when configured, and guarantee unique cluster names.
@@ -40,6 +40,16 @@ UNSUPERVISED_FEATURE_SET = (
     "accruals_to_assets",
 )
 INDUSTRY = "icb_code_level2"
+# Flags whose interest_coverage is a favorable (non-distress) signal when the
+# firm is profitable: zero interest expense and a tiny interest denominator
+# are the same economic fact — the firm comfortably covers its interest.
+FAVORABLE_INTEREST_COVERAGE_FLAGS = frozenset(
+    {"NO_INTEREST_EXPENSE", "TINY_DENOMINATOR"}
+)
+# Principled economic cap for the favorable interest_coverage value, applied
+# as min(train p95, 30.0): it follows the training data while blocking
+# volatile p95 outliers (e.g. 153.71) from becoming the favorable value.
+INTEREST_COVERAGE_FAVORABLE_CAP = 30.0
 _POSITIVE_UNSUPERVISED_DIRECTIONS: tuple[float, ...] = (
     1.0,  # roa
     1.0,  # ebit_margin
@@ -137,6 +147,7 @@ class CrossSectionalPreprocessor:
         features: tuple[str, ...],
         *,
         clip_range: tuple[float, float] | None = None,
+        peer_group_col: str = INDUSTRY,
     ) -> None:
         if clip_range is not None:
             low, high = clip_range
@@ -144,8 +155,29 @@ class CrossSectionalPreprocessor:
                 raise ContractViolationError(
                     "clip_range must be a finite (low, high) pair with low < high."
                 )
+        if not isinstance(peer_group_col, str) or not peer_group_col.strip():
+            raise ContractViolationError(
+                "peer_group_col must be a non-empty column name string."
+            )
+        normalized_peer_col = peer_group_col.strip()
+        if normalized_peer_col in features:
+            raise ContractViolationError(
+                f"peer_group_col {normalized_peer_col!r} must not be in ML features."
+            )
+        reserved_cols = {
+            "accounting_regime",
+            "interest_coverage_flag",
+            "ebit_ttm",
+            *(f"{name}_industry_median" for name in features),
+            *(f"{name}_missing" for name in features),
+        }
+        if normalized_peer_col in reserved_cols:
+            raise ContractViolationError(
+                f"peer_group_col {normalized_peer_col!r} collides with a reserved preprocessing column."
+            )
         self.features = features
         self.clip_range = clip_range
+        self.peer_group_col = normalized_peer_col
         self.indicators = tuple(f"{name}_missing" for name in features)
         self._scaler = RobustScaler()
         self._p95: float | None = None
@@ -197,26 +229,69 @@ class CrossSectionalPreprocessor:
                 "Every ML feature needs observed training data."
             )
         self._industry = (
-            adjusted.filter(pl.col(INDUSTRY).is_not_null())
-            .group_by(INDUSTRY)
+            adjusted.filter(
+                pl.col(self.peer_group_col).is_not_null()
+                & (pl.col(self.peer_group_col).str.strip_chars() != "")
+            )
+            .group_by(self.peer_group_col)
             .agg(pl.col(self.features).median().name.suffix("_industry_median"))
+            .sort(self.peer_group_col)
         )
         self._scaler.fit(self.impute(train).select(self.features).to_numpy())
         return self
 
     def _clean(self, frame: pl.DataFrame) -> pl.DataFrame:
         optional = {
-            INDUSTRY: pl.String,
+            self.peer_group_col: pl.String,
             "interest_coverage_flag": pl.String,
             "ebit_ttm": pl.Float64,
         }
+        # ebit_ttm is an optional column that gates the favorable-flag
+        # replacement in _adjust: non-finite values (NaN / ±inf) are unknown
+        # profitability and must behave exactly like null (median imputation,
+        # missing 1.0), not like a positive number (Polars evaluates
+        # NaN > 0 as True, so the gate alone cannot exclude them).
+        # T2.5 fix loop round 1 (F1): cast to Float64 BEFORE is_finite —
+        # Polars is_finite() raises InvalidOperationError on bool, so a
+        # Boolean feature (e.g. is_filed_late) crashed _clean. The cast is
+        # behavior-identical for numeric columns (integers are always
+        # finite; Float64 cast is identity before is_finite); Boolean
+        # True/False become 1.0/0.0 with null preserved.
+        finite_exprs = [
+            pl.when(pl.col(name).cast(pl.Float64).is_finite())
+            .then(pl.col(name).cast(pl.Float64))
+            .alias(name)
+            for name in self.features
+        ]
+        if self.peer_group_col in frame.columns:
+            peer_dtype = frame.schema[self.peer_group_col]
+            if isinstance(peer_dtype, (pl.List, pl.Struct, pl.Array)):
+                raise ContractViolationError(
+                    f"peer_group_col {self.peer_group_col!r} must have a scalar dtype, "
+                    f"got nested dtype {peer_dtype!r}."
+                )
+            peer_expr: pl.Expr = pl.col(self.peer_group_col)
+            if peer_dtype.is_float():
+                peer_expr = (
+                    pl.when(peer_expr.is_finite())
+                    .then(peer_expr)
+                    .otherwise(pl.lit(None, dtype=peer_dtype))
+                )
+            raw_peer = peer_expr.cast(pl.String).str.strip_chars()
+            finite_exprs.append(
+                pl.when(raw_peer != "")
+                .then(raw_peer)
+                .otherwise(pl.lit(None, dtype=pl.String))
+                .alias(self.peer_group_col)
+            )
+        if "ebit_ttm" in frame.columns:
+            finite_exprs.append(
+                pl.when(pl.col("ebit_ttm").is_finite())
+                .then(pl.col("ebit_ttm").cast(pl.Float64))
+                .alias("ebit_ttm")
+            )
         return frame.with_columns(
-            *(
-                pl.when(pl.col(name).is_finite())
-                .then(pl.col(name).cast(pl.Float64))
-                .alias(name)
-                for name in self.features
-            ),
+            *finite_exprs,
             *(
                 pl.lit(None, dtype=dtype).alias(name)
                 for name, dtype in optional.items()
@@ -232,9 +307,12 @@ class CrossSectionalPreprocessor:
             )
             if name == "interest_coverage" and self._p95 is not None:
                 favorable = (
-                    pl.col("interest_coverage_flag") == "NO_INTEREST_EXPENSE"
+                    pl.col("interest_coverage_flag").is_in(
+                        FAVORABLE_INTEREST_COVERAGE_FLAGS
+                    )
                 ) & (pl.col("ebit_ttm") > 0)
-                value = pl.when(favorable).then(self._p95).otherwise(value)
+                favorable_value = min(float(self._p95), INTEREST_COVERAGE_FAVORABLE_CAP)
+                value = pl.when(favorable).then(favorable_value).otherwise(value)
             values.append(value.alias(name))
         return clean.with_columns(values)
 
@@ -251,7 +329,8 @@ class CrossSectionalPreprocessor:
                 "Fit the ML preprocessor before transforming data."
             )
         adjusted = self._adjust(self._clean(frame))
-        # Record missingness only for values still null after contextual NO_INTEREST_EXPENSE replacement.
+        # Record missingness only for values still null after contextual
+        # favorable-flag (NO_INTEREST_EXPENSE / TINY_DENOMINATOR) replacement.
         missing = adjusted.select(
             *(
                 pl.col(name).is_null().cast(pl.Float64).alias(indicator)
@@ -259,8 +338,13 @@ class CrossSectionalPreprocessor:
             )
         )
         return (
-            adjusted.select(INDUSTRY, *self.features)
-            .join(self._industry, on=INDUSTRY, how="left", maintain_order="left")
+            adjusted.select(self.peer_group_col, *self.features)
+            .join(
+                self._industry,
+                on=self.peer_group_col,
+                how="left",
+                maintain_order="left",
+            )
             .select(
                 *(
                     pl.coalesce(

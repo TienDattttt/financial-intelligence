@@ -710,6 +710,7 @@ def test_private_credit_scoring_with_real_training_result_handles_null_market_fe
 
     from finintel.ml.supervised.train import (
         MERTON_ABLATION_FEATURES,
+        MODEL_VERSION,
         train_distress_model,
     )
     from finintel.private_credit._store import PrivateCreditDossierRecord
@@ -808,7 +809,7 @@ def test_private_credit_scoring_with_real_training_result_handles_null_market_fe
 
     scored = score_private_dossier(dossier, ml_training_result=trained_result)
     assert scored.ml_assessment.ml_mode == "ACCOUNTING_ONLY_MODE"
-    assert scored.ml_assessment.model_version == "xgboost-layer4b-v2"
+    assert scored.ml_assessment.model_version == MODEL_VERSION
     assert scored.ml_assessment.calibrated_distress_prob is not None
     assert math.isfinite(scored.ml_assessment.calibrated_distress_prob)
     assert 0.0 <= scored.ml_assessment.calibrated_distress_prob <= 1.0

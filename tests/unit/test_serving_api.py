@@ -124,6 +124,28 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         assert sorted(
             [*walk_forward["test_years"], *walk_forward["skipped_years"]]
         ) == [2021, 2022, 2023, 2024, 2025]
+        assert list(walk_forward["skipped_year_reasons"].keys()) == [
+            str(y) for y in walk_forward["skipped_years"]
+        ]
+        assert (
+            parsed.walk_forward.skipped_year_reasons
+            == walk_forward["skipped_year_reasons"]
+        )
+        # Legacy snapshot compatibility: omitted or explicit null skipped_year_reasons defaults to {}
+        legacy_card_json = dict(r1.json())
+        legacy_card_json["walk_forward"] = {
+            k: v for k, v in walk_forward.items() if k != "skipped_year_reasons"
+        }
+        assert ModelCardResponse(**legacy_card_json).walk_forward.skipped_year_reasons == {}
+        null_reasons_card_json = dict(r1.json())
+        null_reasons_card_json["walk_forward"] = {
+            **walk_forward,
+            "skipped_year_reasons": None,
+        }
+        assert (
+            ModelCardResponse(**null_reasons_card_json).walk_forward.skipped_year_reasons
+            == {}
+        )
         assert [item["year"] for item in walk_forward["per_year"]] == (
             parsed.walk_forward.test_years
         )
@@ -137,6 +159,16 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
             "Baseline_2_Logit",
             "XGBoost",
         }
+        # Actions 5 & 6: f2_score CI95 and per_event_type_recall flow through /api/v2/meta/model-card.
+        for s_item in walk_forward["summary_all_oos"]:
+            assert "f2_score" in s_item["pooled_ci95"]
+        for yr_item, parsed_yr in zip(
+            walk_forward["per_year"], parsed.walk_forward.per_year, strict=True
+        ):
+            assert "per_event_type_recall" in yr_item
+            assert parsed_yr.per_event_type_recall == yr_item["per_event_type_recall"]
+            if yr_item["per_event_type_recall"] is not None:
+                assert "per_event_type" in yr_item["per_event_type_recall"]
         assert len(parsed.risk_tier_reliability.tiers) == 5
         assert parsed.taxonomy_drift_psi.reference_taxonomy == "VAS_TT200_2014"
         assert parsed.taxonomy_drift_psi.target_taxonomy == "VAS_TT99_2025"
@@ -146,6 +178,214 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         assert any(
             cs.ticker == "HBC" and cs.top_3_shap_drivers for cs in parsed.case_studies
         )
+        # T3.3 (F7): ModelCardResponse preserves global_feature_importance end-to-end.
+        raw_payload = r1.json()
+        assert "global_feature_importance" in raw_payload
+        assert parsed.global_feature_importance is not None
+        assert len(parsed.global_feature_importance.features) == 23
+        assert parsed.global_feature_importance.total_splits > 0
+        assert parsed.global_feature_importance.total_gain > 0.0
+        assert parsed.global_feature_importance.reference_rows > 0
+        for item in parsed.global_feature_importance.features:
+            assert 0.0 <= item.gain_share <= 1.0
+            assert 0.0 <= item.split_share <= 1.0
+            assert 0.0 <= item.tree_coverage <= 1.0
+            assert item.mean_abs_shap >= 0.0
+
+
+def test_model_card_response_preserves_global_feature_importance_and_legacy_default(
+    ml08_ducklake_root: tuple[Path, str, str],
+) -> None:
+    """T3.3 (F7): ModelCardResponse validates and preserves global_feature_importance
+    while remaining backward-compatible (default None) for legacy snapshots."""
+    from finintel.serving.queries import DashboardQueryService
+    from finintel.serving.schemas import (
+        GlobalFeatureImportanceEntryItem,
+        GlobalFeatureImportanceItem,
+    )
+
+    data_root, snapshot_id, _ = ml08_ducklake_root
+    repo = ParquetRepository(data_root=data_root, backend="ducklake")
+    card_payload = DashboardQueryService(repo).get_model_card()
+
+    parsed = ModelCardResponse(snapshot_id=snapshot_id, **card_payload)
+    assert isinstance(parsed.global_feature_importance, GlobalFeatureImportanceItem)
+    assert len(parsed.global_feature_importance.features) == 23
+    assert all(
+        isinstance(entry, GlobalFeatureImportanceEntryItem)
+        for entry in parsed.global_feature_importance.features
+    )
+
+    legacy_payload = {
+        k: v for k, v in card_payload.items() if k != "global_feature_importance"
+    }
+    legacy_parsed = ModelCardResponse(snapshot_id=snapshot_id, **legacy_payload)
+    assert legacy_parsed.global_feature_importance is None
+
+
+def test_model_card_response_preserves_model_selection_decision_and_ml_score_flag(
+    ml08_ducklake_root: tuple[Path, str, str],
+) -> None:
+    """T3.4 (B-09): ModelCardResponse validates & preserves model_selection_decision
+    (defaulting to None for legacy snapshots), rejects corrupt CIs, and MLScoreItem
+    preserves active_regulatory_distress (defaulting to None for legacy snapshots)."""
+    from pydantic import ValidationError
+
+    from finintel.serving.queries import DashboardQueryService
+    from finintel.serving.schemas import MLScoreItem, ModelSelectionDecisionItem
+
+    data_root, snapshot_id, _ = ml08_ducklake_root
+    repo = ParquetRepository(data_root=data_root, backend="ducklake")
+    card_payload = DashboardQueryService(repo).get_model_card()
+
+    parsed = ModelCardResponse(snapshot_id=snapshot_id, **card_payload)
+    assert isinstance(parsed.model_selection_decision, ModelSelectionDecisionItem)
+    assert parsed.model_selection_decision.status in {
+        "XGB_WINS",
+        "LOGIT_WINS",
+        "STATISTICAL_TIE",
+        "INSUFFICIENT_EVIDENCE",
+    }
+    assert parsed.model_selection_decision.selected_model in {
+        "XGBoost",
+        "Baseline_2_Logit",
+    }
+    assert parsed.model_selection_decision.baseline_challenger == "Baseline_2_Logit"
+    assert parsed.model_selection_decision.min_practical_delta == pytest.approx(0.01)
+    assert parsed.model_selection_decision.rationale.strip()
+
+    # Live HTTP route preserves model_selection_decision end-to-end
+    with live_api(data_root, backend="ducklake") as client:
+        resp = client.get("/api/v2/meta/model-card")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "model_selection_decision" in body
+        assert body["model_selection_decision"]["status"] == (
+            parsed.model_selection_decision.status
+        )
+
+    # Backward-compatible with legacy snapshots lacking model_selection_decision
+    legacy_payload = {
+        k: v for k, v in card_payload.items() if k != "model_selection_decision"
+    }
+    legacy_parsed = ModelCardResponse(snapshot_id=snapshot_id, **legacy_payload)
+    assert legacy_parsed.model_selection_decision is None
+
+    # Corrupt inverted CI and boolean CI rejected by ModelSelectionDecisionItem (F4)
+    for bad_ci in ([0.05, 0.01], [False, True]):
+        with pytest.raises(ValidationError):
+            ModelSelectionDecisionItem(
+                status="XGB_WINS",
+                selected_model="XGBoost",
+                baseline_challenger="Baseline_2_Logit",
+                min_practical_delta=0.01,
+                delta_pr_auc_point=0.03,
+                delta_pr_auc_ci95=bad_ci,
+                p_value_two_sided=0.02,
+                tie_break_metrics={},
+                rationale="invalid bounds",
+            )
+
+    # MLScoreItem and ScreenerItem preserve active_regulatory_distress and default to None (F3)
+    from finintel.serving.schemas import ScreenerItem
+
+    score_active = MLScoreItem(
+        issuer_id="HBC",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        filing_id="FIL_HBC_2025Q1",
+        active_regulatory_distress=True,
+    )
+    assert score_active.active_regulatory_distress is True
+    score_legacy = MLScoreItem(
+        issuer_id="FPT",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        filing_id="FIL_FPT_2025Q1",
+    )
+    assert score_legacy.active_regulatory_distress is None
+
+    scr_active = ScreenerItem(
+        issuer_id="HBC",
+        ticker="HBC",
+        accounting_regime="CORPORATE",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        red_flag_count=0,
+        critical_red_flag_count=0,
+        active_regulatory_distress=True,
+    )
+    assert scr_active.active_regulatory_distress is True
+    scr_legacy = ScreenerItem(
+        issuer_id="FPT",
+        ticker="FPT",
+        accounting_regime="CORPORATE",
+        statement_scope="CONSOLIDATED",
+        period_type="QUARTER",
+        period_end_date=date(2025, 3, 31),
+        red_flag_count=0,
+        critical_red_flag_count=0,
+    )
+    assert scr_legacy.active_regulatory_distress is None
+
+    # Live HTTP /api/v1/companies/{ticker}/profile and /api/v1/screener preserve
+    # active_regulatory_distress end-to-end (F3 + F5)
+    with live_api(data_root, backend="ducklake") as client:
+        hbc_prof = client.get("/api/v1/companies/HBC/profile?period_view=TTM")
+        assert hbc_prof.status_code == 200
+        hbc_ml = hbc_prof.json()["ml_scores"]
+        assert hbc_ml
+        assert all("active_regulatory_distress" in row for row in hbc_ml)
+        assert any(row["active_regulatory_distress"] is True for row in hbc_ml)
+
+        fpt_prof = client.get("/api/v1/companies/FPT/profile?period_view=TTM")
+        assert fpt_prof.status_code == 200
+        fpt_ml = fpt_prof.json()["ml_scores"]
+        assert fpt_ml
+        assert all(row["active_regulatory_distress"] is False for row in fpt_ml)
+
+        scr_resp = client.get(
+            "/api/v1/screener",
+            params={
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "limit": 100,
+            },
+        )
+        assert scr_resp.status_code == 200
+        scr_body = scr_resp.json()
+        scr_items = scr_body["items"]
+        assert scr_items
+        assert all("active_regulatory_distress" in item for item in scr_items)
+        flags_by_ticker = {
+            item["ticker"]: item["active_regulatory_distress"] for item in scr_items
+        }
+        assert any(val is False for val in flags_by_ticker.values())
+        assert any(val is True for val in flags_by_ticker.values())
+        # Verify 1:1 parity against ml_scores_and_explanations for the screened period
+        import polars as pl
+        from finintel.storage.schemas import ML_SCORES_TABLE
+
+        scr_period = date.fromisoformat(scr_body["period_end_date"])
+        ml_period_flags = {
+            row["issuer_id"]: row["active_regulatory_distress"]
+            for row in repo.read_table(ML_SCORES_TABLE)
+            .filter(
+                (pl.col("statement_scope") == "CONSOLIDATED")
+                & (pl.col("period_type") == "QUARTER")
+                & (pl.col("period_end_date") == scr_period)
+            )
+            .iter_rows(named=True)
+        }
+        for item in scr_items:
+            if item["issuer_id"] in ml_period_flags:
+                assert (
+                    item["active_regulatory_distress"]
+                    == ml_period_flags[item["issuer_id"]]
+                )
 
 
 def test_v2_meta_model_card_returns_404_when_table_absent(tmp_path: Path) -> None:

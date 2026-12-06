@@ -297,10 +297,10 @@ def test_gap04_med03_exact_filing_basis_eliminates_8q_domino_and_rejects_late_pr
 
 
 def test_hi11_disjoint_ml_inputs_no_duplicate_error_and_38_benchmark_ratios() -> None:
-    """Verify STOCKS/ML_STOCKS and FLOWS/ML_FLOWS are disjoint and benchmark_ratios covers 38 ratios."""
+    """Verify STOCKS/ML_STOCKS and FLOWS/ML_FLOWS are disjoint and benchmark_ratios covers 40 ratios."""
     assert set(STOCKS).isdisjoint(ML_STOCKS)
     assert set(FLOWS).isdisjoint(ML_FLOWS)
-    assert len(CORE_RATIOS) == 28
+    assert len(CORE_RATIOS) == 29
     assert len(EXTRA_RATIOS) == 7
     assert len(FORENSIC_RATIOS) == 3
 
@@ -371,9 +371,10 @@ def test_hi11_disjoint_ml_inputs_no_duplicate_error_and_38_benchmark_ratios() ->
     benchmarks = benchmark_ratios(ratios)
     bench_2025 = benchmarks.filter(pl.col("period_end_date") == date(2025, 12, 31))
     observed_metrics = set(bench_2025["metric_or_ratio_name"].to_list())
-    expected_39 = set((*CORE_RATIOS, *EXTRA_RATIOS, *FORENSIC_RATIOS, *V3_RATIOS))
-    assert len(expected_39) == 39
-    assert observed_metrics == expected_39
+    expected_40 = set((*CORE_RATIOS, *EXTRA_RATIOS, *FORENSIC_RATIOS, *V3_RATIOS))
+    assert len(expected_40) == 40
+    assert "ocf_to_total_debt" in expected_40
+    assert observed_metrics == expected_40
 
 
 def test_core_earnings_signed_expense_reversal_and_pre_ttm_missing_selling_rule() -> (
@@ -586,20 +587,21 @@ def test_rf08_branch_separation_tt99_code21_and_other_profit_fallback() -> None:
 
 def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() -> None:
     """RF_09 uses BS_CIP_LONG_TERM (242 -> 252), handles TFA_{t-4} == 0 without ZeroDivisionError, and ignores healthy CAPEX."""
+    vnd = 10_000_000.0
     # Case 1: TFA_{t-4} == 0 and TFA_t == 0 across TT200 (2025) -> TT99 (2026) transition.
     frozen_zero_tfa = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_CIP_LONG_TERM": 250.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_CIP_LONG_TERM": 250.0 * vnd,
                 "BS_TANGIBLE_FIXED_ASSETS": 0.0,
-                "IS_NET_REVENUE": 500.0,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_CIP_LONG_TERM": 260.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_CIP_LONG_TERM": 260.0 * vnd,
                 "BS_TANGIBLE_FIXED_ASSETS": 0.0,
-                "IS_NET_REVENUE": 510.0,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
@@ -622,16 +624,16 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
     healthy_commissioning = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_CIP_LONG_TERM": 250.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 500.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_CIP_LONG_TERM": 250.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_CIP_LONG_TERM": 260.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 250.0,
-                "IS_NET_REVENUE": 510.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_CIP_LONG_TERM": 260.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 250.0 * vnd,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
@@ -646,14 +648,14 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
     no_cip = _build_facts(
         {
             (2025, None): {
-                "BS_TOTAL_ASSETS": 1000.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 500.0,
+                "BS_TOTAL_ASSETS": 1000.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 500.0 * vnd,
             },
             (2026, None): {
-                "BS_TOTAL_ASSETS": 1020.0,
-                "BS_TANGIBLE_FIXED_ASSETS": 200.0,
-                "IS_NET_REVENUE": 510.0,
+                "BS_TOTAL_ASSETS": 1020.0 * vnd,
+                "BS_TANGIBLE_FIXED_ASSETS": 200.0 * vnd,
+                "IS_NET_REVENUE": 510.0 * vnd,
             },
         }
     )
@@ -678,6 +680,77 @@ def test_rf09_frozen_cip_uses_bs_cip_long_term_and_handles_zero_opening_tfa() ->
         )
     ).filter(pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION")
     assert flags_mismatch.is_empty()
+
+
+def test_rf09_frozen_cip_fires_under_tiny_denominator_and_ignores_revenue_ramp_up() -> (
+    None
+):
+    """T4.1 F1: RF_09 preserves detection under TINY_DENOMINATOR (<1B VND prior revenue) while excluding genuine ramp-ups."""
+
+    def build_frozen_cip_ratios(prior_rev: float, current_rev: float) -> pl.DataFrame:
+        source = _build_facts(
+            {
+                (2025, None): {
+                    "BS_TOTAL_ASSETS": 500_000_000_000.0,
+                    "BS_CIP_LONG_TERM": 200_000_000_000.0,
+                    "BS_TANGIBLE_FIXED_ASSETS": 0.0,
+                    "IS_NET_REVENUE": prior_rev,
+                },
+                (2026, None): {
+                    "BS_TOTAL_ASSETS": 510_000_000_000.0,
+                    "BS_CIP_LONG_TERM": 210_000_000_000.0,
+                    "BS_TANGIBLE_FIXED_ASSETS": 0.0,
+                    "IS_NET_REVENUE": current_rev,
+                },
+            }
+        )
+        return calculate_ratios(
+            prepare_periods(source, _issuer(), as_of=date(2027, 6, 1))
+        )
+
+    # 1. Collapsing sub-1B revenue (500M -> 400M VND): revenue_growth_yoy is
+    # TINY_DENOMINATOR (None), yet frozen CIP MUST still fire RF_09.
+    collapsing_ratios = build_frozen_cip_ratios(500_000_000.0, 400_000_000.0)
+    latest = collapsing_ratios.row(-1, named=True)
+    assert latest["revenue_growth_yoy"] is None
+    assert latest["revenue_growth_yoy_flag"] == "TINY_DENOMINATOR"
+    flags_collapse = detect_red_flags(collapsing_ratios).filter(
+        pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+    )
+    assert flags_collapse.height == 1
+    row = flags_collapse.row(0, named=True)
+    assert row["severity"] == "MEDIUM"
+    ev = json.loads(row["evidence_json"])
+    assert ev["revenue_growth_yoy"] is None
+    assert ev["cip_to_assets_t"] == pytest.approx(210.0 / 510.0)
+    assert ev["cip_to_assets_prior"] == pytest.approx(200.0 / 500.0)
+
+    # 2. Total collapse (500M -> 0) and exact 1.05x stagnant boundary (500M -> 525M) also fire RF_09.
+    for current_rev in (0.0, 525_000_000.0):
+        flags_stagnant = detect_red_flags(
+            build_frozen_cip_ratios(500_000_000.0, current_rev)
+        ).filter(pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION")
+        assert flags_stagnant.height == 1
+
+    # 3. Genuine revenue ramp-up (500M -> 10B VND) and just-above-1.05x (500M -> 526M) do NOT fire RF_09.
+    for current_rev in (10_000_000_000.0, 526_000_000.0):
+        ramp_ratios = build_frozen_cip_ratios(500_000_000.0, current_rev)
+        assert ramp_ratios.row(-1, named=True)["revenue_growth_yoy_flag"] == (
+            "TINY_DENOMINATOR"
+        )
+        flags_ramp = detect_red_flags(ramp_ratios).filter(
+            pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+        )
+        assert flags_ramp.is_empty()
+
+    # 4. Non-finite revenue injected on a TINY_DENOMINATOR row must NOT fire RF_09.
+    nan_rev = collapsing_ratios.with_columns(
+        pl.lit(float("nan")).alias("IS_NET_REVENUE")
+    )
+    flags_nan = detect_red_flags(nan_rev).filter(
+        pl.col("flag_code") == "RF_09_FROZEN_CIP_CAPITALIZATION"
+    )
+    assert flags_nan.is_empty()
 
 
 def test_stress_test_zero_shock_identity_monotonicity_and_edge_cases() -> None:

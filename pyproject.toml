@@ -31,6 +31,11 @@ ml = [
 ]
 notebooks = [
     "plotly==6.0.1",
+    "matplotlib==3.11.2",
+    "seaborn==0.13.2",
+    "ipykernel==7.4.0",
+    "nbformat==5.11.1",
+    "nbconvert==7.17.2",
 ]
 spike = [
     "httpx==0.28.1",

@@ -1432,3 +1432,904 @@ def test_incremental_market_prices_change_marks_only_affected_treasury_issuer_di
     ).row(0, named=True)
     assert c1_r2["estimated_shares_outstanding"] == pytest.approx(900_000.0)
     assert c1_r2["eps_ttm_estimated"] > c1_r1["eps_ttm_estimated"]
+
+
+def test_retrain_with_artifact_dir_matches_build_ml_artifacts_roles(
+    tmp_path: Path,
+) -> None:
+    """T0.2 (A1, amended per Ruling R3): retrain via _train_ml_with_bundle must
+    produce the same (join-key, model_role) mapping as build_ml_artifacts.
+
+    Why test_start=2026-01-01: WF years 2021-2024 fail closed on every
+    available fixture (Ruling R1), so with test_start=2025-01-01 the
+    reference emits 0 WF rows and this comparison is vacuous. With
+    test_start=2026-01-01 the WF loop reaches 2025, the one year whose
+    training succeeds, and the reference emits real WF rows (120 rows, 30
+    issuers on the ml08 fixture) — so a retrain that hard-codes
+    IN_SAMPLE_TRAIN for pre-test_start quarters fails this test.
+
+    Why the reference is built from bundle.clean_facts: the retrain path
+    runs QG1 first, which drops 7 early filings (2013/2015/2018 quarters)
+    that build_ml_artifacts on raw facts still scores, so exact key-set
+    equality against a raw-facts reference is unachievable even with a
+    correct fix (verified by probe). Building the reference from the same
+    QG1-cleaned facts equalises the inputs; the comparison then tests
+    exactly the B-08 unification.
+    """
+    from finintel.ml.tables import build_ml_artifacts
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    test_start = date(2026, 1, 1)
+    run_id = "t02_a1_retrain_equiv"
+    model_dir = tmp_path / "models"
+
+    bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=test_start,
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=False,
+    )
+    retrain = bundle.ml_scores
+
+    reference = build_ml_artifacts(
+        bundle.clean_facts,
+        issuers,
+        as_of=as_of,
+        validation_start=None,
+        test_start=test_start,
+        approved_target=True,
+        require_exact_filing=True,
+        feature_set="sector_adjusted",
+        target_mode="REGULATORY_DISTRESS",
+        regulatory_events=regulatory_events,
+        min_unique_positive_issuers=2,
+        run_id=run_id,
+        walk_forward_n_bootstrap=60,
+    ).scores_table
+    wf_ref = reference.filter(pl.col("model_role") == "OUT_OF_SAMPLE_WALK_FORWARD")
+    assert wf_ref.height > 0, "reference must emit real WF rows or this test is vacuous"
+    keys = [
+        "issuer_id",
+        "statement_scope",
+        "period_type",
+        "period_end_date",
+        "filing_id",
+    ]
+    assert {tuple(r) for r in retrain.select(keys).iter_rows()} == {
+        tuple(r) for r in reference.select(keys).iter_rows()
+    }
+    ref_roles = {
+        tuple(r[:5]): r[5] for r in reference.select([*keys, "model_role"]).iter_rows()
+    }
+    ret_roles = {
+        tuple(r[:5]): r[5] for r in retrain.select([*keys, "model_role"]).iter_rows()
+    }
+    assert ret_roles == ref_roles
+    # Retrain stamps the same run_id on every scored row.
+    assert "run_id" in retrain.columns
+    assert retrain["run_id"].drop_nulls().unique().to_list() == [run_id]
+
+
+def _ml_scores_frame_from_rows(rows: list[dict]) -> pl.DataFrame:
+    """Build a small ML_SCORES_SCHEMA frame from sparse row dicts (rest null)."""
+    data = {
+        name: [row.get(name) for row in rows] for name, _ in ML_SCORES_SCHEMA.items()
+    }
+    return pl.DataFrame(data, schema=ML_SCORES_SCHEMA)
+
+
+def test_merge_incremental_ml_scores_preserves_walk_forward_rows() -> None:
+    """T0.2 (A2a): _merge_incremental_ml_scores keeps historical WF rows
+    verbatim when the same model version rescored them, and replaces the
+    rest with the rescored rows."""
+    from finintel.ml.supervised.train import MODEL_VERSION
+    from finintel.transform.incremental import _merge_incremental_ml_scores
+
+    previous = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-1",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.42,
+            },
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2025, 6, 30),
+                "filing_id": "f-live-1",
+                "model_role": "OUT_OF_SAMPLE_LIVE",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.10,
+            },
+            {
+                "issuer_id": "BBB",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 6, 30),
+                "filing_id": "f-wf-oldver",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": "xgboost-layer4b-v1",
+                "calibrated_distress_prob": 0.33,
+            },
+            {
+                "issuer_id": "CCC",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2024, 3, 31),
+                "filing_id": "f-unknown",
+                "model_role": "IN_SAMPLE_TRAIN",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.05,
+            },
+        ]
+    )
+    new_ml = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-1",
+                "model_role": "IN_SAMPLE_TRAIN",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.99,
+            },
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2025, 6, 30),
+                "filing_id": "f-live-1",
+                "model_role": "OUT_OF_SAMPLE_LIVE",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.20,
+            },
+            {
+                "issuer_id": "BBB",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 6, 30),
+                "filing_id": "f-wf-oldver",
+                "model_role": "IN_SAMPLE_TRAIN",
+                "model_version": "xgboost-layer4b-v1",
+                "calibrated_distress_prob": 0.50,
+            },
+        ]
+    )
+    known_filings = pl.DataFrame({"filing_id": ["f-wf-1", "f-live-1", "f-wf-oldver"]})
+
+    merged = _merge_incremental_ml_scores(
+        previous,
+        new_ml,
+        known_filings=known_filings,
+        artifact_model_version=MODEL_VERSION,
+    )
+    assert merged.schema == ML_SCORES_SCHEMA
+    assert merged.height == 3
+    by_filing = {row["filing_id"]: row for row in merged.iter_rows(named=True)}
+    # Same-version WF row survives verbatim despite the rescore downgrade.
+    assert by_filing["f-wf-1"]["model_role"] == "OUT_OF_SAMPLE_WALK_FORWARD"
+    assert by_filing["f-wf-1"]["calibrated_distress_prob"] == 0.42
+    assert by_filing["f-wf-1"]["model_version"] == MODEL_VERSION
+    # Non-WF row is replaced by the rescored row.
+    assert by_filing["f-live-1"]["model_role"] == "OUT_OF_SAMPLE_LIVE"
+    assert by_filing["f-live-1"]["calibrated_distress_prob"] == 0.20
+    # WF row from a different model version is NOT preserved.
+    assert by_filing["f-wf-oldver"]["model_role"] == "IN_SAMPLE_TRAIN"
+    assert by_filing["f-wf-oldver"]["calibrated_distress_prob"] == 0.50
+    # Row whose filing is unknown is dropped.
+    assert "f-unknown" not in by_filing
+
+    # Empty rescore keeps the known previous rows untouched.
+    kept = _merge_incremental_ml_scores(
+        previous,
+        pl.DataFrame(schema=ML_SCORES_SCHEMA),
+        known_filings=known_filings,
+        artifact_model_version=MODEL_VERSION,
+    )
+    assert kept.height == 3
+    assert {row["filing_id"] for row in kept.iter_rows(named=True)} == {
+        "f-wf-1",
+        "f-live-1",
+        "f-wf-oldver",
+    }
+
+
+def test_incremental_score_preserves_simulated_walk_forward_history(
+    tmp_path: Path,
+) -> None:
+    """T0.2 (A2b): end-to-end incremental_score keeps pre-test_start WF rows.
+
+    SIMULATED WF HISTORY: the WF rows below are created by relabelling
+    retrained IN_SAMPLE_TRAIN rows, because no available fixture produces
+    real WF rows with test_start=2025-01-01 (Ruling R1). This test proves
+    only that the incremental_score merge guard preserves WF rows it is
+    handed; it is NOT evidence that real WF rows existed.
+    """
+    from tests.real_financial import SOURCE
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+    from finintel.transform.incremental import write_ml_artifact_bundle
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t02_a2_retrain"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    assert bundle.ml_artifact_payload is not None
+    write_ml_artifact_bundle(model_dir, bundle.ml_artifact_payload)
+    write_transform_state(
+        state_path, bundle.next_transform_state, snapshot_id="snap_t02_a2_1"
+    )
+
+    # Relabel 3 pre-test_start FPT quarters as SIMULATED walk-forward rows.
+    # Only genuinely supervised-scored rows qualify: they must already
+    # carry IN_SAMPLE_TRAIN with this model version and a real calibrated
+    # probability, so the guard's same-version precondition holds. (Early
+    # SCREENING_INDICATOR quarters have null model_version/probability and
+    # were never supervised-scored, so relabelling them would not exercise
+    # the guard contract.)
+    fpt_history = bundle.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT")
+        & (pl.col("period_type") == "QUARTER")
+        & (pl.col("period_end_date") < date(2025, 1, 1))
+        & (pl.col("model_role") == "IN_SAMPLE_TRAIN")
+        & pl.col("calibrated_distress_prob").is_not_null()
+    )
+    assert fpt_history.height >= 3
+    simulated_ids = fpt_history["filing_id"].head(3).to_list()
+    simulated_before = {
+        row["filing_id"]: row for row in fpt_history.head(3).iter_rows(named=True)
+    }
+    previous_ml_scores = bundle.ml_scores.with_columns(
+        pl.when(pl.col("filing_id").is_in(simulated_ids))
+        .then(pl.lit("OUT_OF_SAMPLE_WALK_FORWARD"))
+        .otherwise(pl.col("model_role"))
+        .alias("model_role")
+    )
+
+    # One new FPT quarter makes FPT dirty, forcing a rescore of its history.
+    new_quarter = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(
+            (pl.col("issuer_id") == "FPT")
+            & (pl.col("period_end_date") == date(2026, 9, 30))
+        )
+        .collect()
+    )
+    assert new_quarter.height > 0
+    facts_v2 = canonicalize_financial_facts(
+        pl.concat(
+            [facts, canonicalize_financial_facts(new_quarter).select(facts.columns)]
+        )
+    )
+    inc_bundle = run_incremental_analytics_transform(
+        facts_v2,
+        issuers,
+        as_of=date(2026, 11, 1),
+        run_id="t02_a2_inc",
+        previous_ratios=bundle.financial_ratios,
+        previous_benchmarks=bundle.industry_benchmarks,
+        previous_red_flags=bundle.accounting_red_flags,
+        previous_ml_scores=previous_ml_scores,
+        previous_model_card_meta=bundle.model_card_meta,
+        previous_snapshot_id="snap_t02_a2_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+        ),
+        persist_state=False,
+    )
+    assert inc_bundle.ml_run_manifest is not None
+    assert inc_bundle.ml_run_manifest["cadence_mode"] == "incremental_score"
+    assert inc_bundle.ml_run_manifest["trained_run_id"] == run_id
+    after = {
+        row["filing_id"]: row
+        for row in inc_bundle.ml_scores.filter(
+            pl.col("filing_id").is_in(simulated_ids)
+        ).iter_rows(named=True)
+    }
+    assert set(after) == set(simulated_ids)
+    for filing_id in simulated_ids:
+        assert after[filing_id]["model_role"] == "OUT_OF_SAMPLE_WALK_FORWARD"
+        assert (
+            after[filing_id]["model_version"]
+            == simulated_before[filing_id]["model_version"]
+        )
+        assert (
+            after[filing_id]["calibrated_distress_prob"]
+            == (simulated_before[filing_id]["calibrated_distress_prob"])
+        )
+
+
+def test_incremental_score_subset_does_not_mutate_bundle_tt99_gate(
+    tmp_path: Path,
+) -> None:
+    """T0.4: scoring 1 dirty issuer must NOT degrade a READY_FOR_GA universe gate.
+
+    Setup: a real retrain bundle on the ml08 real-shape fixture. Its
+    artifact.training.tt99_mrm_gate is set to a real READY_FOR_GA evaluation
+    (evaluate_tt99_mrm_gate with 200 TT99 samples, per-feature PSI/delta
+    0.01) standing in for the universe-level gate a full-universe retrain
+    produces. The fixture retrain itself only reaches DRIFT_BREACH (38 TT99
+    samples, max PSI 1.13), so the gate is arranged as input state of the
+    artifact under test -- never mocked: the function under test is
+    _score_ml_with_bundle and the gate dict is its input.
+    """
+    from finintel.ml.mrm_tt99 import evaluate_tt99_mrm_gate
+    from finintel.transform.incremental import _score_ml_with_bundle
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t04_retrain"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    artifact = bundle.ml_artifact_payload
+    assert artifact is not None
+
+    # Universe-level gate: a real evaluation that yields READY_FOR_GA.
+    features = tuple(artifact.training.preprocessor.features)
+    universe_gate = evaluate_tt99_mrm_gate(
+        tt99_sample_count=200,
+        feature_psi={f: 0.01 for f in features},
+        missing_rate_delta={f: 0.01 for f in features},
+    ).to_dict()
+    assert universe_gate["verdict"] == "READY_FOR_GA"
+    assert universe_gate["shadow_mode_active"] is False
+    artifact.training.tt99_mrm_gate.clear()
+    artifact.training.tt99_mrm_gate.update(universe_gate)
+    gate_before = dict(artifact.training.tt99_mrm_gate)
+
+    # ml_scores carries no taxonomy_version column; recover it by joining
+    # fixture facts on filing_id, then take the first issuer with scored
+    # TT99 quarters.
+    tax_lookup = facts.select("filing_id", "taxonomy_version").unique()
+    tt99_issuers = (
+        bundle.ml_scores.join(tax_lookup, on="filing_id", how="left")
+        .filter(pl.col("taxonomy_version") == "VAS_TT99_2025")
+        .select("issuer_id")
+        .unique()
+        .sort("issuer_id")
+        .to_series()
+        .to_list()
+    )
+    assert tt99_issuers
+    issuer = tt99_issuers[0]
+
+    scored = _score_ml_with_bundle(
+        facts.filter(pl.col("issuer_id") == issuer),
+        issuers,
+        as_of=as_of,
+        artifact=artifact,
+        financial_ratios=bundle.financial_ratios,
+        industry_benchmarks=bundle.industry_benchmarks,
+    )
+
+    # The universe gate must survive the 1-issuer rescore untouched.
+    assert artifact.training.tt99_mrm_gate == gate_before
+    assert artifact.training.tt99_mrm_gate["verdict"] == "READY_FOR_GA"
+
+    tt99_scored = scored.join(tax_lookup, on="filing_id", how="left").filter(
+        pl.col("taxonomy_version") == "VAS_TT99_2025"
+    )
+    assert tt99_scored.height >= 1
+    assert (
+        tt99_scored["pd_display_suppressed"].to_list() == [False] * tt99_scored.height
+    )
+    assert tt99_scored["calibrated_distress_prob"].is_not_null().all()
+
+
+def test_incremental_transform_active_regulatory_distress_parity_across_paths(
+    tmp_path: Path,
+) -> None:
+    """T3.4: active_regulatory_distress is populated consistently across disabled,
+    classical-only fallback, retrain (_train_ml_with_bundle), and incremental_score
+    (_score_ml_with_bundle) paths, defaulting to None when regulatory_events is None."""
+    from finintel.transform.incremental import (
+        _score_ml_classical_fallback,
+        _score_ml_with_bundle,
+        write_ml_artifact_bundle,
+    )
+    from tests.real_financial import SOURCE
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, regulatory_events = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t34_inc_retrain"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    # 1. Retrain via _train_ml_with_bundle populates both active_regulatory_distress
+    #    and model_card["model_selection_decision"]
+    retrain_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    assert retrain_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    assert (
+        int(retrain_bundle.ml_scores["active_regulatory_distress"].eq(True).sum()) > 0
+    )
+    assert (
+        int(retrain_bundle.ml_scores["active_regulatory_distress"].eq(False).sum()) > 0
+    )
+    assert retrain_bundle.ml_artifact_payload is not None
+    assert retrain_bundle.ml_artifact_payload.model_card is not None
+    assert "model_selection_decision" in retrain_bundle.ml_artifact_payload.model_card
+    write_ml_artifact_bundle(model_dir, retrain_bundle.ml_artifact_payload)
+    write_transform_state(
+        state_path, retrain_bundle.next_transform_state, snapshot_id="snap_t34_1"
+    )
+
+    # 2. Classical-only fallback on identical clean_facts matches retrain 100%,
+    #    and defaults to all-None Boolean when regulatory_events is None
+    classical_with_reg = _score_ml_classical_fallback(
+        retrain_bundle.clean_facts,
+        issuers,
+        as_of=as_of,
+        regulatory_events=regulatory_events,
+    )
+    assert classical_with_reg.schema == ML_SCORES_SCHEMA
+    assert classical_with_reg.height == retrain_bundle.ml_scores.height
+    assert (
+        retrain_bundle.ml_scores["active_regulatory_distress"].to_list()
+        == classical_with_reg["active_regulatory_distress"].to_list()
+    )
+
+    classical_no_reg = _score_ml_classical_fallback(
+        retrain_bundle.clean_facts, issuers, as_of=as_of, regulatory_events=None
+    )
+    assert classical_no_reg.schema == ML_SCORES_SCHEMA
+    assert (
+        classical_no_reg["active_regulatory_distress"].null_count()
+        == classical_no_reg.height
+    )
+
+    # 3. Direct _score_ml_with_bundle with and without regulatory_events
+    distressed_issuers = (
+        retrain_bundle.ml_scores.filter(pl.col("active_regulatory_distress").eq(True))[
+            "issuer_id"
+        ]
+        .unique()
+        .sort()
+        .to_list()
+    )
+    assert distressed_issuers
+    target_issuer = distressed_issuers[0]
+
+    scored_with_reg = _score_ml_with_bundle(
+        retrain_bundle.clean_facts.filter(pl.col("issuer_id") == target_issuer),
+        issuers,
+        as_of=as_of,
+        artifact=retrain_bundle.ml_artifact_payload,
+        financial_ratios=retrain_bundle.financial_ratios,
+        industry_benchmarks=retrain_bundle.industry_benchmarks,
+        regulatory_events=regulatory_events,
+    )
+    expected_issuer_flags = retrain_bundle.ml_scores.filter(
+        pl.col("issuer_id") == target_issuer
+    )["active_regulatory_distress"].to_list()
+    assert scored_with_reg["active_regulatory_distress"].to_list() == expected_issuer_flags
+
+    scored_without_reg = _score_ml_with_bundle(
+        retrain_bundle.clean_facts.filter(pl.col("issuer_id") == target_issuer),
+        issuers,
+        as_of=as_of,
+        artifact=retrain_bundle.ml_artifact_payload,
+        financial_ratios=retrain_bundle.financial_ratios,
+        industry_benchmarks=retrain_bundle.industry_benchmarks,
+        regulatory_events=None,
+    )
+    assert (
+        scored_without_reg["active_regulatory_distress"].null_count()
+        == scored_without_reg.height
+    )
+
+    # 4. End-to-end incremental_score with a new quarter for FPT + regulatory_events
+    new_quarter = (
+        pl.scan_parquet(
+            SOURCE / "curated/financial_facts/ml03b_full/financial_facts.parquet"
+        )
+        .filter(
+            (pl.col("issuer_id") == "FPT")
+            & (pl.col("period_end_date") == date(2026, 9, 30))
+        )
+        .collect()
+    )
+    assert new_quarter.height > 0
+    facts_v2 = canonicalize_financial_facts(
+        pl.concat(
+            [facts, canonicalize_financial_facts(new_quarter).select(facts.columns)]
+        )
+    )
+    inc_bundle = run_incremental_analytics_transform(
+        facts_v2,
+        issuers,
+        as_of=date(2026, 11, 1),
+        run_id="t34_inc_score",
+        previous_ratios=retrain_bundle.financial_ratios,
+        previous_benchmarks=retrain_bundle.industry_benchmarks,
+        previous_red_flags=retrain_bundle.accounting_red_flags,
+        previous_ml_scores=retrain_bundle.ml_scores,
+        previous_model_card_meta=retrain_bundle.model_card_meta,
+        previous_snapshot_id="snap_t34_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=regulatory_events,
+        ),
+        persist_state=False,
+    )
+    assert inc_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    fpt_new_row = inc_bundle.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT")
+        & (pl.col("period_end_date") == date(2026, 9, 30))
+    )
+    assert fpt_new_row.height >= 1
+    assert fpt_new_row["active_regulatory_distress"].to_list() == [
+        False
+    ] * fpt_new_row.height
+    # Clean distressed issuer flags preserved intact across incremental_score
+    assert (
+        int(
+            inc_bundle.ml_scores.filter(pl.col("issuer_id") == target_issuer)[
+                "active_regulatory_distress"
+            ]
+            .eq(True)
+            .sum()
+        )
+        > 0
+    )
+
+    # 5. Disabled mode returns empty ML_SCORES_SCHEMA carrying Boolean active_regulatory_distress
+    disabled_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_disabled",
+        ml_config=MLTransformConfig(enabled=False, mode="disabled"),
+        persist_state=False,
+    )
+    assert disabled_bundle.ml_scores.is_empty()
+    assert disabled_bundle.ml_scores.schema == ML_SCORES_SCHEMA
+    assert disabled_bundle.ml_scores.schema["active_regulatory_distress"] == pl.Boolean
+
+
+def test_merge_incremental_ml_scores_updates_active_regulatory_distress_on_preserved_wf_rows() -> (
+    None
+):
+    """T3.4 (F1): _merge_incremental_ml_scores preserves model_role, model_version,
+    and calibrated_distress_prob on OUT_OF_SAMPLE_WALK_FORWARD rows while updating
+    active_regulatory_distress from new_ml (and keeping untouched keys verbatim)."""
+    from finintel.ml.supervised.train import MODEL_VERSION
+    from finintel.transform.incremental import _merge_incremental_ml_scores
+
+    previous = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-rescored",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.42,
+                "risk_tier": "R4",
+                "active_regulatory_distress": False,
+            },
+            {
+                "issuer_id": "BBB",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 6, 30),
+                "filing_id": "f-wf-untouched",
+                "model_role": "OUT_OF_SAMPLE_WALK_FORWARD",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.11,
+                "risk_tier": "R2",
+                "active_regulatory_distress": False,
+            },
+        ]
+    )
+    new_ml = _ml_scores_frame_from_rows(
+        [
+            {
+                "issuer_id": "AAA",
+                "statement_scope": "CONSOLIDATED",
+                "period_type": "QUARTER",
+                "period_end_date": date(2023, 3, 31),
+                "filing_id": "f-wf-rescored",
+                "model_role": "IN_SAMPLE_TRAIN",
+                "model_version": MODEL_VERSION,
+                "calibrated_distress_prob": 0.99,
+                "risk_tier": "R5",
+                "active_regulatory_distress": True,
+            }
+        ]
+    )
+    known_filings = pl.DataFrame({"filing_id": ["f-wf-rescored", "f-wf-untouched"]})
+    merged = _merge_incremental_ml_scores(
+        previous,
+        new_ml,
+        known_filings=known_filings,
+        artifact_model_version=MODEL_VERSION,
+    )
+    by_filing = {row["filing_id"]: row for row in merged.iter_rows(named=True)}
+    assert by_filing["f-wf-rescored"]["model_role"] == "OUT_OF_SAMPLE_WALK_FORWARD"
+    assert by_filing["f-wf-rescored"]["calibrated_distress_prob"] == pytest.approx(0.42)
+    assert by_filing["f-wf-rescored"]["risk_tier"] == "R4"
+    assert by_filing["f-wf-rescored"]["active_regulatory_distress"] is True
+    assert by_filing["f-wf-untouched"]["active_regulatory_distress"] is False
+
+
+def test_incremental_score_refreshes_active_regulatory_distress_with_zero_dirty_issuers(
+    tmp_path: Path,
+) -> None:
+    """T3.4 (F1): DBSP parity when regulatory_events updates (None -> ledger and
+    ledger v1 -> ledger v2 backfilled event) with unchanged facts (dirty_issuers == ())."""
+    from finintel.transform.incremental import (
+        _score_ml_classical_fallback,
+        write_ml_artifact_bundle,
+    )
+    from tests.unit.test_ml08_model_card import build_ml08_real_shape_fixture
+
+    facts, issuers, reg_v1 = build_ml08_real_shape_fixture()
+    as_of = date(2026, 8, 15)
+    run_id = "t34_f1_mode_a"
+    data_root = tmp_path / "data"
+    model_dir = data_root / "metadata" / "ml_models"
+    state_path = data_root / "metadata" / TRANSFORM_STATE_FILENAME
+
+    # Run 1: retrain with regulatory_events=None -> all active_regulatory_distress are None
+    base_bundle = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id=run_id,
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=True,
+            mode="retrain",
+            model_artifact_dir=model_dir,
+            approved_target=True,
+            require_exact_filing=True,
+            validation_start=None,
+            test_start=date(2025, 1, 1),
+            target_mode="FUNDAMENTAL_DISTRESS",
+            regulatory_events=None,
+            min_unique_positive_issuers=2,
+        ),
+        persist_state=True,
+    )
+    assert base_bundle.ml_artifact_payload is not None
+    assert (
+        base_bundle.ml_scores["active_regulatory_distress"].null_count()
+        == base_bundle.ml_scores.height
+    )
+    write_ml_artifact_bundle(model_dir, base_bundle.ml_artifact_payload)
+    write_transform_state(
+        state_path, base_bundle.next_transform_state, snapshot_id="snap_f1_1"
+    )
+
+    # Run 2: incremental_score with IDENTICAL facts (dirty_issuers == ()) + reg_v1
+    inc_v1 = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_inc_v1",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=base_bundle.ml_scores,
+        previous_model_card_meta=base_bundle.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=reg_v1,
+        ),
+        persist_state=False,
+    )
+    assert inc_v1.diff.dirty_issuers == ()
+    expected_v1 = _score_ml_classical_fallback(
+        inc_v1.clean_facts, issuers, as_of=as_of, regulatory_events=reg_v1
+    )
+    assert (
+        inc_v1.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v1["active_regulatory_distress"].to_list()
+    )
+    assert int(inc_v1.ml_scores["active_regulatory_distress"].eq(True).sum()) > 0
+
+    # Run 3: ledger v2 adds a historical event <= a_t for FPT (still dirty_issuers == ())
+    extra_fpt_event = pl.DataFrame(
+        [
+            {
+                "issuer_id": "FPT",
+                "event_date": date(2024, 6, 1),
+                "effective_from": date(2024, 6, 1),
+                "resolution_date": None,
+                "event_type": "CONTROL",
+                "event_stage": "FIRST_ENTRY",
+            }
+        ],
+        schema={
+            "issuer_id": pl.String,
+            "event_date": pl.Date,
+            "effective_from": pl.Date,
+            "resolution_date": pl.Date,
+            "event_type": pl.String,
+            "event_stage": pl.String,
+        },
+    )
+    reg_v2 = pl.concat(
+        [
+            reg_v1.select(
+                "issuer_id",
+                "event_date",
+                "effective_from",
+                "resolution_date",
+                "event_type",
+                "event_stage",
+            ),
+            extra_fpt_event,
+        ],
+        how="vertical",
+    )
+    inc_v2 = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_inc_v2",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=inc_v1.ml_scores,
+        previous_model_card_meta=inc_v1.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=model_dir,
+            model_run_id=run_id,
+            regulatory_events=reg_v2,
+        ),
+        persist_state=False,
+    )
+    assert inc_v2.diff.dirty_issuers == ()
+    expected_v2 = _score_ml_classical_fallback(
+        inc_v2.clean_facts, issuers, as_of=as_of, regulatory_events=reg_v2
+    )
+    assert (
+        inc_v2.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v2["active_regulatory_distress"].to_list()
+    )
+    fpt_post = inc_v2.ml_scores.filter(
+        (pl.col("issuer_id") == "FPT") & (pl.col("period_end_date") >= date(2024, 6, 30))
+    )
+    assert fpt_post.height > 0
+    assert fpt_post["active_regulatory_distress"].all()
+
+    # Run 4: preserve_prior path (no persisted artifact) also refreshes clean issuers
+    inc_preserve = run_incremental_analytics_transform(
+        facts,
+        issuers,
+        as_of=as_of,
+        run_id="t34_f1_preserve_v2",
+        previous_ratios=base_bundle.financial_ratios,
+        previous_benchmarks=base_bundle.industry_benchmarks,
+        previous_red_flags=base_bundle.accounting_red_flags,
+        previous_ml_scores=inc_v1.ml_scores,
+        previous_model_card_meta=inc_v1.model_card_meta,
+        previous_snapshot_id="snap_f1_1",
+        state_path=state_path,
+        ml_config=MLTransformConfig(
+            enabled=False,
+            mode="incremental_score",
+            model_artifact_dir=None,
+            regulatory_events=reg_v2,
+        ),
+        persist_state=False,
+    )
+    assert inc_preserve.ml_run_manifest is not None
+    assert (
+        inc_preserve.ml_run_manifest["cadence_mode"] == "incremental_score_preserve_prior"
+    )
+    assert (
+        inc_preserve.ml_scores["active_regulatory_distress"].to_list()
+        == expected_v2["active_regulatory_distress"].to_list()
+    )

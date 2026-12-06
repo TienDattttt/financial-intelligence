@@ -1,7 +1,7 @@
 """Assemble Layer 4B ML scores, explanations, evaluation report and run manifest.
 
 Verified Sources:
-    docs/layers/LAYER_4_ANALYTICS_AND_ML.md, sections 2.1 (G1-G5), 5.3.4 and 6.4.
+    improve_ML_docs/01_SPEC_ML_IMPROVEMENT_V1.md.
     Shumway, T. (2001). "Forecasting Bankruptcy More Accurately: A Simple Hazard Model."
         The Journal of Business, Vol. 74, No. 1, pp. 101-124.
     Platt, J. C. (1999) & Niculescu-Mizil, A., & Caruana, R. (2005) (ICML 2005, pp. 625-632).
@@ -27,26 +27,39 @@ from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
 from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
-from finintel.ml.supervised.explain import explain_distress
-from finintel.ml.supervised.target import resolve_target_mode
+from finintel.ml.supervised.explain import (
+    explain_distress,
+    export_global_feature_importance,
+)
+from finintel.ml.supervised.target import (
+    attach_active_regulatory_distress,
+    resolve_target_mode,
+)
 from finintel.ml.supervised.temporal_split import (
+    attach_multimodal_features_for_serving,
     attach_pit_sector_z_features,
     build_pit_ml_splits,
+    resolve_multimodal_inputs_for_features,
     resolve_peer_standardization_mode,
 )
 from finintel.ml.supervised.train import (
-    BASE_FEATURES,
     MODEL_VERSION,
-    SECTOR_ADJUSTED_FEATURES,
+    MLFeatureSet,
+    PriorShiftCalibrationMode,
     TrainingResult,
     build_evaluation_report,
     compute_cross_sectional_risk_percentile,
     evaluate_risk_tier_reliability,
     export_calibrator_spec,
     export_risk_tier_cutoffs_spec,
+    resolve_feature_set,
+    resolve_git_commit_sha,
     run_expanding_walk_forward_evaluation,
     score_distress_model,
+    select_champion_model,
     train_distress_model,
+    validate_feature_set,
+    validate_prior_shift_calibration,
 )
 from finintel.ml.unsupervised import FinancialArchetypes, InsufficientModelData
 from finintel.storage.schemas import (
@@ -442,6 +455,24 @@ def _normalize_metrics_dict(raw: Mapping[str, Any] | None) -> dict[str, float | 
     return {k: _finite_or_none(src.get(k)) for k in keys}
 
 
+def _parse_walk_forward_year_key(raw_key: object) -> int:
+    if isinstance(raw_key, bool):
+        raise ContractViolationError(
+            f"Walk-forward year keys must be integer years, got bool {raw_key!r}."
+        )
+    if isinstance(raw_key, int):
+        return raw_key
+    if isinstance(raw_key, str):
+        tok = raw_key.strip()
+        if tok and tok.isascii() and (
+            tok.isdigit() or (len(tok) > 1 and tok[0] == "-" and tok[1:].isdigit())
+        ):
+            return int(tok)
+    raise ContractViolationError(
+        f"Walk-forward year keys must be integer years, got {raw_key!r}."
+    )
+
+
 def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
     model_names = ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     per_year_raw = wf_raw.get("per_year", {})
@@ -477,6 +508,7 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
                     m: _normalize_metrics_dict(unseen_block.get("models", {}).get(m))
                     for m in model_names
                 },
+                "per_event_type_recall": ydata.get("per_event_type_recall"),
             }
         )
 
@@ -494,6 +526,7 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
                 "pr_auc",
                 "brier_score",
                 "brier_skill_score",
+                "f2_score",
                 "recall_at_top_5_percent",
                 "recall_at_top_10_percent",
             ):
@@ -548,12 +581,46 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
             )
         return out
 
+    raw_eval_years = wf_raw.get("evaluated_years")
+    if raw_eval_years is not None:
+        resolved_test_years = [_parse_walk_forward_year_key(y) for y in raw_eval_years]
+    else:
+        resolved_test_years = [
+            _parse_walk_forward_year_key(y) for y in wf_raw.get("test_years") or []
+        ]
+
+    skipped_years = sorted(
+        {_parse_walk_forward_year_key(y) for y in wf_raw.get("skipped_years") or []}
+    )
+
+    raw_skip_reasons = wf_raw.get("skipped_year_reasons")
+    skipped_year_reasons: dict[str, str] = {}
+    if raw_skip_reasons is not None:
+        if not isinstance(raw_skip_reasons, Mapping):
+            raise ContractViolationError(
+                "skipped_year_reasons must be a mapping keyed by integer years."
+            )
+        parsed_reasons: dict[int, str] = {}
+        for yr_key, raw_reason in raw_skip_reasons.items():
+            yr_int = _parse_walk_forward_year_key(yr_key)
+            if yr_int in parsed_reasons:
+                raise ContractViolationError(
+                    f"Duplicate skipped_year_reasons key for year {yr_int}."
+                )
+            clean_reason = (
+                "unspecified reason"
+                if raw_reason is None
+                else (str(raw_reason).strip() or "unspecified reason")
+            )
+            parsed_reasons[yr_int] = clean_reason
+        skipped_year_reasons = {
+            str(yr): parsed_reasons[yr] for yr in sorted(parsed_reasons)
+        }
+
     return {
-        "test_years": [
-            int(y)
-            for y in wf_raw.get("evaluated_years") or wf_raw.get("test_years") or []
-        ],
-        "skipped_years": [int(y) for y in wf_raw.get("skipped_years") or []],
+        "test_years": resolved_test_years,
+        "skipped_years": skipped_years,
+        "skipped_year_reasons": skipped_year_reasons,
         "pooled_reference_train_prevalence": _finite_or_none(
             wf_raw.get("pooled_reference_train_prevalence")
         ),
@@ -622,38 +689,67 @@ def build_model_card_payload(
     scores_table: pl.DataFrame,
     as_of: date,
     run_id: str,
-    feature_set: Literal["sector_adjusted", "base"],
+    feature_set: MLFeatureSet,
     selected_features: Sequence[str],
     statement_scope: str,
     taxonomy_version: str,
     target_mode: str,
     peer_standardization_mode: str,
     require_exact_filing: bool,
+    reference_frame: pl.DataFrame,
     regulatory_events: pl.DataFrame | None = None,
     min_unique_positive_issuers: int = 3,
     precomputed_as_of_scored: pl.DataFrame | None = None,
     artifact_sha256: str | None = None,
     walk_forward_n_bootstrap: int = 1000,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    precomputed_walk_forward: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
+    if reference_frame is None:
+        raise ContractViolationError(
+            "build_model_card_payload requires reference_frame: the "
+            "evaluation (test) fold the global feature importance is "
+            "computed on — pass splits['test'] from the caller."
+        )
+    resolved_feature_set = validate_feature_set(feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
+    )
     resolved_sha = artifact_sha256 or _compute_training_artifact_sha256(training)
-    wf_raw = run_expanding_walk_forward_evaluation(
-        facts,
-        issuers,
-        as_of=as_of,
-        test_years=DEFAULT_WALK_FORWARD_YEARS,
-        features=tuple(selected_features),
-        require_exact_filing=require_exact_filing,
-        statement_scope=statement_scope,
-        taxonomy_version=taxonomy_version,
-        target_mode=target_mode,
-        regulatory_events=regulatory_events,
-        min_unique_positive_issuers=min_unique_positive_issuers,
-        n_bootstrap=walk_forward_n_bootstrap,
-        precomputed_as_of_scored=precomputed_as_of_scored,
-        strict_years=False,
+    wf_raw: dict[str, Any] = (
+        dict(precomputed_walk_forward)
+        if precomputed_walk_forward is not None
+        else run_expanding_walk_forward_evaluation(
+            facts,
+            issuers,
+            as_of=as_of,
+            test_years=DEFAULT_WALK_FORWARD_YEARS,
+            features=tuple(selected_features),
+            require_exact_filing=require_exact_filing,
+            statement_scope=statement_scope,
+            taxonomy_version=taxonomy_version,
+            target_mode=target_mode,
+            regulatory_events=regulatory_events,
+            min_unique_positive_issuers=min_unique_positive_issuers,
+            n_bootstrap=walk_forward_n_bootstrap,
+            precomputed_as_of_scored=precomputed_as_of_scored,
+            strict_years=False,
+            market_prices=ml_market_prices,
+            leading_disclosure_events=ml_leading_events,
+            include_forensic_proxies=include_forensic_proxies,
+            prior_shift_calibration=resolved_prior_shift,
+        )
     )
     walk_forward = _format_walk_forward_for_card(wf_raw)
+    model_selection_decision = select_champion_model(wf_raw)
 
     pooled_rel = walk_forward.get("pooled_oos_risk_tier_reliability")
     test_rel = evaluation_report.get("test", {}).get("risk_tier_reliability")
@@ -701,9 +797,28 @@ def build_model_card_payload(
 
     limitations = [
         "Phạm vi áp dụng: chỉ chấm điểm doanh nghiệp phi tài chính niêm yết/đăng ký giao dịch (CORPORATE); loại trừ Ngân hàng, Chứng khoán và Bảo hiểm.",
-        f"Chế độ chuẩn hóa đặc trưng ngành: {peer_standardization_mode}.",
+        f"Chế độ chuẩn hóa đặc trưng so sánh: {peer_standardization_mode}.",
         "Dữ liệu BCTC lịch sử từ FHSC hiện lưu ở revision_no = 1 (chưa có chuỗi tái lập kiểm toán trước năm 2026).",
     ]
+
+    # T3.3 (B-11, F4): align reference_frame to the onset evaluation cohort
+    # used by _prepare_eval_fold (exclude already_distressed_at_t rows and
+    # unlabeled target rows) before computing global booster + TreeSHAP
+    # importance; export_global_feature_importance itself stays pure.
+    eval_reference = reference_frame
+    if "accounting_regime" in eval_reference.columns:
+        eval_reference = eval_reference.filter(
+            pl.col("accounting_regime").eq("CORPORATE").fill_null(False)
+        )
+    if "already_distressed_at_t" in eval_reference.columns:
+        eval_reference = eval_reference.filter(
+            ~pl.col("already_distressed_at_t").fill_null(True)
+        )
+    if "distress_target" in eval_reference.columns:
+        eval_reference = eval_reference.filter(pl.col("distress_target").is_not_null())
+    global_feature_importance = export_global_feature_importance(
+        training, eval_reference
+    )
 
     return {
         "schema_version": MODEL_CARD_SCHEMA_VERSION,
@@ -712,7 +827,7 @@ def build_model_card_payload(
         "model_role": "SCREENING_INDICATOR",
         "target_mode": target_mode,
         "statement_scope": statement_scope,
-        "feature_set": feature_set,
+        "feature_set": resolved_feature_set,
         "feature_count": len(selected_features),
         "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
@@ -721,6 +836,13 @@ def build_model_card_payload(
         "artifact_sha256": resolved_sha,
         "platt_slope": float(training.platt_slope),
         "platt_intercept": float(training.platt_intercept),
+        "prior_shift_calibration": str(
+            getattr(training, "prior_shift_calibration", resolved_prior_shift)
+        ),
+        "prior_shift_applied": bool(getattr(training, "prior_shift_applied", False)),
+        "prior_shift_target_prior": _finite_or_none(
+            getattr(training, "prior_shift_target_prior", None)
+        ),
         "train_prevalence": float(training.train_prevalence),
         "risk_tier_cutoffs": {
             "R2_min_pd": float(training.risk_tier_cutoffs[0]),
@@ -730,6 +852,8 @@ def build_model_card_payload(
         },
         "f2_thresholds": {k: float(v) for k, v in training.f2_thresholds.items()},
         "walk_forward": walk_forward,
+        "model_selection_decision": model_selection_decision,
+        "global_feature_importance": global_feature_importance,
         "risk_tier_reliability": risk_tier_reliability,
         "taxonomy_drift_psi": taxonomy_drift_psi,
         "tt99_mrm_gate": psi_raw.get("tt99_mrm_gate"),
@@ -810,8 +934,19 @@ def score_and_explain_with_pit_roles(
     require_exact_filing: bool,
     regulatory_events: pl.DataFrame | None,
     min_unique_positive_issuers: int,
+    market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Score eligible quarters with honest PIT ``model_role`` (OUT_OF_SAMPLE_* vs IN_SAMPLE_TRAIN)."""
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
+    )
     if eligible.is_empty():
         return (
             score_distress_model(training, eligible, model_role="OUT_OF_SAMPLE_LIVE"),
@@ -875,6 +1010,9 @@ def score_and_explain_with_pit_roles(
                 target_mode=target_mode,
                 regulatory_events=regulatory_events,
                 precomputed_as_of_scored=classical_as_of,
+                market_prices=ml_market_prices,
+                leading_disclosure_events=ml_leading_events,
+                include_forensic_proxies=include_forensic_proxies,
             )
             if not wf_split["train"].is_empty():
                 wf_model = train_distress_model(
@@ -882,6 +1020,8 @@ def score_and_explain_with_pit_roles(
                     None,
                     features=tuple(selected_features),
                     min_unique_positive_issuers=min_unique_positive_issuers,
+                    prior_shift_calibration=resolved_prior_shift,
+                    calibration_cutoff=yr_start,
                 )
         except (InsufficientModelData, ContractViolationError):
             wf_model = None
@@ -936,7 +1076,8 @@ def build_ml_artifacts(
     statement_scope: str = "CONSOLIDATED",
     taxonomy_version: str = "VAS_TT200_2014",
     scored_taxonomies: tuple[str, ...] = ("VAS_TT200_2014", "VAS_TT99_2025"),
-    feature_set: Literal["sector_adjusted", "base"] = "sector_adjusted",
+    feature_set: MLFeatureSet = "sector_adjusted",
+    prior_shift_calibration: PriorShiftCalibrationMode = "none",
     target_mode: str | None = None,
     regulatory_events: pl.DataFrame | None = None,
     min_unique_positive_issuers: int = 3,
@@ -945,6 +1086,7 @@ def build_ml_artifacts(
     issuers_sha256: str | None = None,
     precomputed_ratios_as_of: pl.DataFrame | None = None,
     market_prices: pl.DataFrame | None = None,
+    leading_disclosure_events: pl.DataFrame | None = None,
     run_id: str | None = None,
     artifact_sha256: str | None = None,
     include_model_card: bool = True,
@@ -972,13 +1114,16 @@ def build_ml_artifacts(
         raise ContractViolationError(
             "Layer 4B scored_taxonomies must be a nonempty tuple of taxonomy strings."
         )
-    if feature_set not in ("sector_adjusted", "base"):
-        raise ContractViolationError(
-            f"Unsupported feature_set {feature_set!r}; expected 'sector_adjusted' or 'base'."
-        )
+    resolved_feature_set = validate_feature_set(feature_set)
+    resolved_prior_shift = validate_prior_shift_calibration(prior_shift_calibration)
     resolved_target_mode = resolve_target_mode(target_mode, regulatory_events)
-    selected_features = (
-        SECTOR_ADJUSTED_FEATURES if feature_set == "sector_adjusted" else BASE_FEATURES
+    selected_features = resolve_feature_set(resolved_feature_set)
+    ml_market_prices, ml_leading_events, include_forensic_proxies = (
+        resolve_multimodal_inputs_for_features(
+            selected_features,
+            market_prices=market_prices,
+            leading_disclosure_events=leading_disclosure_events,
+        )
     )
 
     if precomputed_ratios_as_of is not None:
@@ -1011,6 +1156,9 @@ def build_ml_artifacts(
         target_mode=resolved_target_mode,
         regulatory_events=regulatory_events,
         precomputed_as_of_scored=classical_as_of,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        include_forensic_proxies=include_forensic_proxies,
     )
     validation_fold = splits.get("validation")
     peer_standardization_mode = resolve_peer_standardization_mode(
@@ -1022,6 +1170,8 @@ def build_ml_artifacts(
         validation_fold,
         features=selected_features,
         min_unique_positive_issuers=min_unique_positive_issuers,
+        prior_shift_calibration=resolved_prior_shift,
+        calibration_cutoff=validation_start or test_start,
     )
     evaluation_report = build_evaluation_report(
         training,
@@ -1033,7 +1183,7 @@ def build_ml_artifacts(
         {
             "scored_taxonomies": list(scored_taxonomies),
             "scored_period_types": ["QUARTER"],
-            "feature_set": feature_set,
+            "feature_set": resolved_feature_set,
             "feature_count": len(selected_features),
             "selected_features": list(selected_features),
             "peer_standardization_mode": peer_standardization_mode,
@@ -1043,6 +1193,9 @@ def build_ml_artifacts(
             else "THREE_WAY_HOLD_OUT",
             "platt_slope": training.platt_slope,
             "platt_intercept": training.platt_intercept,
+            "prior_shift_calibration": training.prior_shift_calibration,
+            "prior_shift_applied": training.prior_shift_applied,
+            "prior_shift_target_prior": training.prior_shift_target_prior,
             "risk_tier_cutoffs": {
                 "R2_min_pd": training.risk_tier_cutoffs[0],
                 "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1066,6 +1219,15 @@ def build_ml_artifacts(
         if require_exact_filing
         else eligible_with_z
     )
+    eligible = attach_multimodal_features_for_serving(
+        eligible,
+        facts=facts,
+        as_of=as_of,
+        features=selected_features,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        statement_scope=statement_scope,
+    )
 
     evaluation_report["taxonomy_drift_psi"] = refresh_tt99_mrm_gate(
         training, eligible, features=tuple(selected_features)
@@ -1088,16 +1250,33 @@ def build_ml_artifacts(
         require_exact_filing=require_exact_filing,
         regulatory_events=regulatory_events,
         min_unique_positive_issuers=min_unique_positive_issuers,
+        market_prices=ml_market_prices,
+        leading_disclosure_events=ml_leading_events,
+        prior_shift_calibration=resolved_prior_shift,
+    )
+
+    resolved_run_id = (
+        run_id.strip()
+        if isinstance(run_id, str) and run_id.strip()
+        else f"ml_{as_of.strftime('%Y%m%d')}_{(facts_sha256 or 'manual')[:12]}"
     )
 
     join_keys = list(ML_SCORES_KEY)
     supervised_join = supervised_out.rename({"model_role": "_supervised_model_role"})
+    classical_flagged = attach_active_regulatory_distress(
+        classical_as_of,
+        regulatory_events,
+        as_of=as_of,
+    )
     assembled = (
-        classical_as_of.join(unsupervised_out, on=join_keys, how="left", validate="1:1")
+        classical_flagged.join(
+            unsupervised_out, on=join_keys, how="left", validate="1:1"
+        )
         .join(supervised_join, on=join_keys, how="left", validate="1:1")
         .join(shap_out, on=join_keys, how="left", validate="1:1")
         .with_columns(
-            pl.coalesce("_supervised_model_role", "model_role").alias("model_role")
+            pl.coalesce("_supervised_model_role", "model_role").alias("model_role"),
+            pl.lit(resolved_run_id, dtype=pl.String).alias("run_id"),
         )
         .select(
             *(
@@ -1111,6 +1290,7 @@ def build_ml_artifacts(
 
     run_manifest: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "code_commit_sha": resolve_git_commit_sha(),
         "as_of": as_of.isoformat(),
         "validation_start": validation_start.isoformat()
         if validation_start is not None
@@ -1128,13 +1308,16 @@ def build_ml_artifacts(
         "taxonomy_version": taxonomy_version,
         "scored_taxonomies": list(scored_taxonomies),
         "scored_period_types": ["QUARTER"],
-        "feature_set": feature_set,
+        "feature_set": resolved_feature_set,
         "feature_count": len(selected_features),
         "selected_features": list(selected_features),
         "peer_standardization_mode": peer_standardization_mode,
         "target_mode": resolved_target_mode,
         "platt_slope": training.platt_slope,
         "platt_intercept": training.platt_intercept,
+        "prior_shift_calibration": training.prior_shift_calibration,
+        "prior_shift_applied": training.prior_shift_applied,
+        "prior_shift_target_prior": training.prior_shift_target_prior,
         "risk_tier_cutoffs": {
             "R2_min_pd": training.risk_tier_cutoffs[0],
             "R3_min_pd": training.risk_tier_cutoffs[1],
@@ -1161,11 +1344,6 @@ def build_ml_artifacts(
         },
         "package_versions": _installed_versions(),
     }
-    resolved_run_id = (
-        run_id.strip()
-        if isinstance(run_id, str) and run_id.strip()
-        else f"ml_{as_of.strftime('%Y%m%d')}_{(facts_sha256 or 'manual')[:12]}"
-    )
     model_card: dict[str, Any] | None = None
     model_card_meta: pl.DataFrame | None = None
     if include_model_card:
@@ -1178,7 +1356,7 @@ def build_ml_artifacts(
             scores_table=assembled,
             as_of=as_of,
             run_id=resolved_run_id,
-            feature_set=feature_set,
+            feature_set=resolved_feature_set,
             selected_features=selected_features,
             statement_scope=statement_scope,
             taxonomy_version=taxonomy_version,
@@ -1190,6 +1368,10 @@ def build_ml_artifacts(
             precomputed_as_of_scored=classical_as_of,
             artifact_sha256=artifact_sha256,
             walk_forward_n_bootstrap=walk_forward_n_bootstrap,
+            reference_frame=splits["test"],
+            prior_shift_calibration=resolved_prior_shift,
+            market_prices=ml_market_prices,
+            leading_disclosure_events=ml_leading_events,
         )
         model_card_meta = build_model_card_meta_table(model_card)
     return MLArtifacts(

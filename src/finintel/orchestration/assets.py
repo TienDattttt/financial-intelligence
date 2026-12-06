@@ -16,7 +16,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Literal
+from typing import Literal, cast
 
 import dagster as dg
 import polars as pl
@@ -95,7 +95,11 @@ from finintel.transform import (
     run_blocking_publish_audits,
     run_incremental_analytics_transform,
 )
-from finintel.transform.incremental import write_ml_artifact_bundle
+from finintel.transform.incremental import (
+    MLFeatureSet,
+    PriorShiftCalibrationMode,
+    write_ml_artifact_bundle,
+)
 from finintel.transform.publish_service import (
     PipelinePublishService,
     build_snapshot_id,
@@ -159,8 +163,11 @@ class PublishMartsConfig(dg.Config):
     ml_validation_start: str | None = None
     ml_test_start: str | None = None
     ml_approved_target: bool = False
+    ml_feature_set: str = "sector_adjusted"
+    ml_prior_shift_calibration: str = "none"
     target_mode: str = "FUNDAMENTAL_DISTRESS"
     regulatory_events_path: str | None = None
+    leading_disclosure_events_path: str | None = None
     max_critical_issuer_ratio: float | None = None
 
 
@@ -456,6 +463,31 @@ def _resolve_model_artifact_dir(
     return resolved_ml_models_dir()
 
 
+def _load_optional_leading_disclosure_events_from_data_root(
+    data_root: Path,
+) -> pl.DataFrame | None:
+    """Load optional leading disclosure events Parquet from ``data_root / regulatory_ledger``."""
+    reg_dir = data_root / "regulatory_ledger"
+    for filename in (
+        "leading_disclosure_events_685.parquet",
+        "leading_disclosure_events.parquet",
+    ):
+        candidate = reg_dir / filename
+        if candidate.is_file():
+            from finintel.analytics.disclosure_signals import (
+                validate_leading_disclosure_events,
+            )
+
+            try:
+                raw_lde = pl.read_parquet(candidate)
+            except (OSError, pl.exceptions.PolarsError) as exc:
+                raise ContractViolationError(
+                    f"Optional leading disclosure ledger is unreadable: {candidate}"
+                ) from exc
+            return validate_leading_disclosure_events(raw_lde)
+    return None
+
+
 def _resolve_ml_config(
     config: PublishMartsConfig, *, paths: FinIntelPathsResource | None = None
 ) -> MLTransformConfig:
@@ -467,6 +499,23 @@ def _resolve_ml_config(
         raise ContractViolationError(
             "PublishMartsConfig.ml_mode must be 'disabled', 'incremental_score', or 'retrain'."
         )
+    if config.ml_feature_set not in (
+        "sector_adjusted",
+        "base",
+        "v2_parsimonious_multimodal",
+    ):
+        raise ContractViolationError(
+            "PublishMartsConfig.ml_feature_set must be 'sector_adjusted', 'base', "
+            "or 'v2_parsimonious_multimodal'."
+        )
+    if config.ml_prior_shift_calibration not in ("none", "prior_adjusted_recent8q"):
+        raise ContractViolationError(
+            "PublishMartsConfig.ml_prior_shift_calibration must be 'none' or 'prior_adjusted_recent8q'."
+        )
+    effective_feature_set = cast(MLFeatureSet, config.ml_feature_set)
+    effective_prior_shift = cast(
+        PriorShiftCalibrationMode, config.ml_prior_shift_calibration
+    )
     effective_target_mode: Literal["FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"] = (
         "REGULATORY_DISTRESS"
         if config.target_mode == "REGULATORY_DISTRESS"
@@ -486,13 +535,76 @@ def _resolve_ml_config(
         else None
     )
 
+    if effective_mode == "disabled":
+        return MLTransformConfig(
+            enabled=False,
+            mode="disabled",
+            model_artifact_dir=artifact_dir,
+            model_run_id=model_run_id,
+            feature_set=effective_feature_set,
+            prior_shift_calibration=effective_prior_shift,
+            target_mode=effective_target_mode,
+        )
+
+    regulatory_events_df: pl.DataFrame | None = None
+    if config.regulatory_events_path is not None:
+        reg_path = _resolve_confined_regulatory_events_path(
+            config.regulatory_events_path, paths
+        )
+        try:
+            raw_reg = pl.read_parquet(reg_path)
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "PublishMartsConfig.regulatory_events_path must point to a readable Parquet file."
+            ) from exc
+        regulatory_events_df = validate_regulatory_events(raw_reg)
+
+    leading_disclosure_events_df: pl.DataFrame | None = None
+    if effective_mode == "incremental_score":
+        needs_optional_lde_autoload = True
+    elif effective_mode == "retrain":
+        from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
+        from finintel.ml.supervised.train import resolve_feature_set
+
+        needs_optional_lde_autoload = bool(
+            set(resolve_feature_set(effective_feature_set))
+            & set(DISCLOSURE_SIGNAL_FEATURES)
+        )
+    else:
+        needs_optional_lde_autoload = False
+    if config.leading_disclosure_events_path is not None:
+        from finintel.analytics.disclosure_signals import (
+            validate_leading_disclosure_events,
+        )
+
+        lde_path = _resolve_confined_regulatory_events_path(
+            config.leading_disclosure_events_path, paths
+        )
+        try:
+            raw_lde = pl.read_parquet(lde_path)
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "PublishMartsConfig.leading_disclosure_events_path must point to a readable Parquet file."
+            ) from exc
+        leading_disclosure_events_df = validate_leading_disclosure_events(raw_lde)
+    elif paths is not None and needs_optional_lde_autoload:
+        leading_disclosure_events_df = (
+            _load_optional_leading_disclosure_events_from_data_root(
+                paths.resolved_data_root()
+            )
+        )
+
     if effective_mode != "retrain":
         return MLTransformConfig(
             enabled=False,
             mode=effective_mode,
             model_artifact_dir=artifact_dir,
             model_run_id=model_run_id,
+            feature_set=effective_feature_set,
+            prior_shift_calibration=effective_prior_shift,
             target_mode=effective_target_mode,
+            regulatory_events=regulatory_events_df,
+            leading_disclosure_events=leading_disclosure_events_df,
         )
     val_start: date | None = None
     test_start: date | None = None
@@ -511,19 +623,6 @@ def _resolve_ml_config(
                 "PublishMartsConfig.ml_test_start must be YYYY-MM-DD."
             ) from exc
 
-    regulatory_events_df: pl.DataFrame | None = None
-    if config.regulatory_events_path is not None:
-        reg_path = _resolve_confined_regulatory_events_path(
-            config.regulatory_events_path, paths
-        )
-        try:
-            raw_reg = pl.read_parquet(reg_path)
-        except (OSError, pl.exceptions.PolarsError) as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.regulatory_events_path must point to a readable Parquet file."
-            ) from exc
-        regulatory_events_df = validate_regulatory_events(raw_reg)
-
     if effective_target_mode == "REGULATORY_DISTRESS" and regulatory_events_df is None:
         raise ContractViolationError(
             "PublishMartsConfig.regulatory_events_path is required when target_mode='REGULATORY_DISTRESS'."
@@ -537,8 +636,11 @@ def _resolve_ml_config(
         test_start=test_start,
         approved_target=config.ml_approved_target,
         require_exact_filing=True,
+        feature_set=effective_feature_set,
+        prior_shift_calibration=effective_prior_shift,
         target_mode=effective_target_mode,
         regulatory_events=regulatory_events_df,
+        leading_disclosure_events=leading_disclosure_events_df,
     )
 
 
@@ -1063,6 +1165,9 @@ def published_financial_marts(
                         pl.read_parquet(mp_candidate)
                     )
                     break
+            leading_disclosure_events_df: pl.DataFrame | None = (
+                ml_cfg.leading_disclosure_events
+            )
 
             if (
                 previous_state is not None
@@ -1119,6 +1224,7 @@ def published_financial_marts(
                     quality_config=quality_cfg,
                     on_quarantine=quarantine_frames.append,
                     market_prices=market_prices_df,
+                    leading_disclosure_events=leading_disclosure_events_df,
                     persist_state=False,
                 )
                 updated_quality_summary = run_blocking_publish_audits(

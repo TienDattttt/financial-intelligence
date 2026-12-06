@@ -98,6 +98,42 @@ _DATE_DM_SHORT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+# Optional subject phrase ("cổ phiếu <name>" / "chứng khoán <name>"): length- and
+# punctuation-bounded so multi-word company names cannot cause catastrophic
+# backtracking (ReDoS). Never use an unbounded ``.*`` / ``\S+`` here.
+_SUBJECT_OPT = r"(?:(?:cổ\s+phiếu|chứng\s+khoán)(?:\s+của)?(?:\s+[^,.;:()]{1,60})?\s+)?"
+
+# Remediation plan / roadmap / report on fixing a controlled state:
+# commentary about the state, not a new state decision. (F4: this pattern
+# yields to a genuine Port-1 entry verb — an entry-led announcement that
+# merely mentions the plan is an EVENT, not plan commentary.)
+# T1.1 Fix Round 3 (1): a board remediation-plan RESOLUTION ("nghị quyết
+# … khắc phục", AUDIT-007 TOP) is the same family — a plan, not an audit
+# event. The gap is bounded ({0,40}, no sentence punctuation) so it cannot
+# swallow a following decision clause. Exactly 1 corpus match (TOP).
+_REMEDIATION_PLAN_EXCLUDE_RE = re.compile(
+    r"(?:kế\s+hoạch|lộ\s+trình|báo\s+cáo|giải\s+trình|biện\s+pháp)"
+    r"\s+khắc\s+phục"
+    r"|nghị\s+quyết[^,.;:()]{0,40}khắc\s+phục",
+    flags=re.IGNORECASE,
+)
+
+# Personal penalty of an executive / insider (e.g. PBC CEO): the ban hits
+# the person, not the listed company, so it is not a corporate event.
+# T1.1 Fix Round 3 (3): the family extends to relatives / related
+# parties ("người nhà", "người liên quan", "công ty/tổ chức liên quan",
+# "vợ"/"chồng") — DHM/KOS personal bans slipped through because only
+# the office-holders were listed. Zero currently-classified corpus
+# headlines contain these words, so the extension excludes nothing real.
+_EXECUTIVE_PERSONAL_BAN_RE: re.Pattern[str] = re.compile(
+    r"(?:tổng\s+giám\s+đốc|giám\s+đốc|chủ\s+tịch|thành\s+viên\s+hđqt"
+    r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân|người\s+nhà"
+    r"|người\s+liên\s+quan|(?:công\s+ty|tổ\s+chức)\s+liên\s+quan"
+    r"|vợ|chồng)"
+    r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
+    flags=re.IGNORECASE,
+)
+
 # Strictly excluded false-positive patterns (commentary, explanations, bonds, governance)
 _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"trái\s+phiếu", flags=re.IGNORECASE),
@@ -106,6 +142,10 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"kiểm\s+soát\s+nội\s+bộ", flags=re.IGNORECASE),
     re.compile(r"kiểm\s+soát\s+viên", flags=re.IGNORECASE),
     re.compile(r"giải\s+trình", flags=re.IGNORECASE),
+    _EXECUTIVE_PERSONAL_BAN_RE,
+    # Remediation plan / roadmap / report on fixing a controlled state:
+    # commentary about the state, not a new state decision.
+    _REMEDIATION_PLAN_EXCLUDE_RE,
     re.compile(
         r"báo\s+cáo\s+(?:biện\s+pháp|tình\s+hình|tiến\s+độ)?\s*khắc\s+phục",
         flags=re.IGNORECASE,
@@ -121,6 +161,15 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"nguy\s+cơ\s+(?:bị\s+)?(?:kiểm\s+soát|hủy\s+niêm\s+yết|huỷ\s+niêm\s+yết|đình\s+chỉ)",
         flags=re.IGNORECASE,
     ),
+    # T1.1 Fix Round 2 F5: "nguy cơ rơi vào diện kiểm soát" is a risk
+    # warning, not an onset — the existing "nguy cơ" pattern above does
+    # not cover the "rơi vào" form, so PNC (2018-02-07) slipped through
+    # as a false-positive CONTROL entry. Genuine "rơi vào" entries
+    # (no "nguy cơ") are unaffected.
+    re.compile(
+        r"nguy\s+cơ\s+rơi\s+vào\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát",
+        flags=re.IGNORECASE,
+    ),
     re.compile(
         r"có\s+khả\s+năng\s+(?:bị\s+)?(?:hủy\s+niêm\s+yết|huỷ\s+niêm\s+yết|kiểm\s+soát|đình\s+chỉ)",
         flags=re.IGNORECASE,
@@ -131,6 +180,26 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
         flags=re.IGNORECASE,
     ),
     re.compile(r"phúc\s+đáp\s+thông\s+báo", flags=re.IGNORECASE),
+    # T1.1 Fix Round 3 (1): a company REPLY letter ("phúc đáp công văn",
+    # FORCED_DELISTING-030 SJF) is not an exchange decision. Evidence: 10
+    # corpus matches, only SJF currently classified.
+    re.compile(r"phúc\s+đáp\s+công\s+văn", flags=re.IGNORECASE),
+    # T1.1 Fix Round 3 (1): a company PETITION ("đơn đề nghị xem xét",
+    # RESOLUTION-020 VGP) is a request, not a decision — no exchange
+    # decision exists yet. Evidence: exactly 1 corpus match (VGP).
+    re.compile(r"đơn\s+đề\s+nghị\s+xem\s+xét", flags=re.IGNORECASE),
+    # T1.1 Fix Round 3 (1): press questions / post-decision commentary.
+    # A trailing "?" or "vì sao" / "nói gì" / "ra sao" marks a press
+    # question; "sau quyết định" marks commentary about a past decision.
+    # Evidence (full corpus): trailing "?" newly excludes 7 headlines, all
+    # press (DNM, DRH, PVC, TIE, KPF, TCD, VMD); "vì sao" 4, "nói gì" 3,
+    # "ra sao" 1, "sau quyết định" 1 — zero genuine decisions among them.
+    # ("?" survives _normalize_text, which only collapses whitespace.)
+    re.compile(r"\?\s*$", flags=re.IGNORECASE),
+    re.compile(r"vì\s+sao", flags=re.IGNORECASE),
+    re.compile(r"nói\s+gì", flags=re.IGNORECASE),
+    re.compile(r"ra\s+sao", flags=re.IGNORECASE),
+    re.compile(r"sau\s+quyết\s+định", flags=re.IGNORECASE),
     re.compile(
         r"hủy\s+niêm\s+yết\s+tự\s+nguyện|huỷ\s+niêm\s+yết\s+tự\s+nguyện",
         flags=re.IGNORECASE,
@@ -152,30 +221,76 @@ _EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"chờ\s+hướng\s+dẫn\s+(?:hủy|huỷ)\s+niêm\s+yết", flags=re.IGNORECASE),
 )
 
+# T1.1 Fix Round 3 (3): the resolution loop returns the FIRST matching
+# pattern, so the tuple order is the heavier-wins order (Clark's T1.4
+# principle: FORCED_DELISTING > SUSPENSION > TRADING_RESTRICTION >
+# CONTROL). Previously CONTROL came first; that only mattered once a
+# headline matched two resolutions — AMV-035 ("Hết hạn chế GD, hết đình
+# chỉ GD") is the first such headline (0 multi-resolution matches in the
+# corpus before this round), and gold says SUSPENSION.
 _RESOLUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
-        "CONTROL",
+        "SUSPENSION",
         re.compile(
-            r"(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?)\s*diện\s+kiểm\s+soát"
-            r"|chuyển\s+(?:cổ\s+phiếu\s+)?từ\s+diện\s+kiểm\s+soát\s+sang\s+(?:diện|điện)\s+cảnh\s+báo"
-            r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?kiểm\s+soát",
+            r"(?:được\s+giao\s+dịch\s+trở\s+lại"
+            r"|ra\s+khỏi\s+(?:diện\s+)?(?:bị\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
+            r"\s+giao\s+dịch"
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?\s*(?:diện\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
+            r"\s+giao\s+dịch"
+            # T1.1 Fix Round 3 (3): "hết đình chỉ/tạm ngừng GD" (AMV-035,
+            # abbreviated "GD" for "giao dịch"). Evidence: exactly 1
+            # corpus match (AMV itself); zero full-word "hết đình chỉ
+            # giao dịch" headlines exist.
+            r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
+            r"\s+(?:giao\s+dịch|\bgd\b))"
+            r"(?!.*(?:dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
+            r"|hạn\s+chế\s+giao\s+dịch))",
             flags=re.IGNORECASE,
         ),
     ),
     (
         "TRADING_RESTRICTION",
         re.compile(
-            r"(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?|gỡ(?:\s+bỏ)?)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dich"
-            r"|(?:đưa\s+(?:cổ\s+phiếu\s+)?ra\s+khỏi|thoát\s+(?:khỏi\s+)?|gỡ(?:\s+bỏ)?)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
-            r"|chuyển\s+(?:cổ\s+phiếu\s+)?từ\s+diện\s+hạn\s+chế\s+giao\s+dịch\s+sang\s+diện\s+cảnh\s+báo",
+            r"(?:đưa\s+" + _SUBJECT_OPT + r"ra\s+khỏi|thoát\s+(?:khỏi\s+)?"
+            # T1.1 Fix Round 3 (3): "danh sách" is a slot word like
+            # "diện"/"hiện" (PAT-038: "đưa ra khỏi danh sách hạn chế giao
+            # dịch" — Round 2 deferred micro-family).
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?)\s*(?:(?:diện|hiện|danh\s+sách)\s+)?(?:bị\s+)?"
+            r"hạn\s+chế\s+giao\s+dịch"
+            r"|ra\s+khỏi\s+(?:diện|hiện|danh\s+sách)\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+            r"|chuyển\s+" + _SUBJECT_OPT + r"từ\s+(?:diện|hiện)\s+(?:bị\s+)?"
+            r"hạn\s+chế\s+giao\s+dịch\s+sang\s+(?:diện|điện)\s+cảnh\s+báo"
+            # T1.1 Fix Round 3 (3): dual resolution "đưa ra khỏi diện
+            # cảnh báo, hạn chế giao dịch" (TH1-036 — the resolution form
+            # of the F6A dual listing). Evidence: 2 corpus matches (the
+            # same TH1 headline twice).
+            r"|ra\s+khỏi\s+(?:diện|hiện)\s+(?:bị\s+)?cảnh\s+báo\s*,\s*hạn\s+chế\s+giao\s+dịch"
+            # T1.1 Fix Round 3 (3): "đưa ra diện hạn chế giao dịch"
+            # without "khỏi" (PLO-025). Evidence: exactly 1 corpus match.
+            r"|đưa\s+"
+            + _SUBJECT_OPT
+            + r"ra\s+(?:diện|hiện)\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+            # T1.1 Fix Round 3 (3): "hết hạn chế GD" (AMV-035).
+            r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?hạn\s+chế\s+(?:giao\s+dịch|\bgd\b)",
             flags=re.IGNORECASE,
         ),
     ),
     (
-        "SUSPENSION",
+        "CONTROL",
         re.compile(
-            r"(?:được\s+giao\s+dịch\s+trở\s+lại|ra\s+khỏi\s+diện\s+đình\s+chỉ\s+giao\s+dịch|gỡ\s+đình\s+chỉ\s+giao\s+dịch)"
-            r"(?!.*(?:dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát|hạn\s+chế\s+giao\s+dịch))",
+            r"(?:đưa\s+" + _SUBJECT_OPT + r"ra\s+khỏi|thoát\s+(?:khỏi\s+)?"
+            r"|(?:gỡ|dỡ)(?:\s+bỏ)?)\s*(?:diện\s+)?(?:bị\s+)?kiểm\s+soát"
+            # T1.1 Fix Round 2 F7: bare "ra khỏi (diện|điện) (bị )?kiểm
+            # soát" (10 headlines) is a CONTROL resolution. The TR
+            # pattern has had this bare alternative since T1.1; CONTROL
+            # lacked it — a pattern asymmetry, not a new rule. The
+            # "\s*" covers the FID "ra khỏidiện" missing-space typo.
+            r"|ra\s+khỏi\s*(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
+            r"|chuyển\s+" + _SUBJECT_OPT + r"từ\s+(?:diện|điện)\s+(?:bị\s+)?"
+            # T1.1 Fix Round 2 F3: CONTROL→WARNING transfers may carry
+            # "bị" before "cảnh báo" (VHL, 11 headlines).
+            r"kiểm\s+soát\s+sang\s+(?:diện|điện)\s+(?:bị\s+)?cảnh\s+báo"
+            r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?kiểm\s+soát",
             flags=re.IGNORECASE,
         ),
     ),
@@ -188,16 +303,81 @@ _FORCED_DELISTING_RE = re.compile(
 )
 _FORCED_DELISTING_STRONG_RE = re.compile(
     r"(?:hủy|huỷ)(?:\s+bỏ)?\s+niêm\s+yết\s+bắt\s+buộc"
-    r"|(?:quyết\s+định|thông\s+báo)(?:\s+về\s+việc)?\s+(?:hủy|huỷ)(?:\s+bỏ)?\s+niêm\s+yết"
+    # T1.1 Fix Round 3 (3): "CBTT" is a notification prefix like
+    # "quyết định"/"thông báo" (PDV-031). Narrow: "CBTT + hủy niêm yết"
+    # matches exactly 3 corpus headlines (APC already FD, PDV-031, VIC
+    # bonds — the last stays excluded by "trái phiếu").
+    r"|(?:quyết\s+định|thông\s+báo|\bcbtt\b)(?:\s+về\s+việc)?\s+(?:hủy|huỷ)(?:\s+bỏ)?\s+niêm\s+yết"
     r"|ngày\s+\d{1,2}/\d{1,2}/\d{4},\s*ngày\s+(?:hủy|huỷ)\s+niêm\s+yết\s+cổ\s+phiếu"
     r"|chính\s+thức\s+bị\s+(?:hủy|huỷ)\s+niêm\s+yết"
-    r"|sẽ\s+bị\s+(?:hủy|huỷ)\s+niêm\s+yết\s+(?:từ|kể\s+từ|ngày)"
-    r"|(?:hủy|huỷ)\s+niêm\s+yết\s+cổ\s+phiếu\s+(?:trên\s+sàn|tại\s+(?:hose|hsx|hnx))",
+    # T1.1 Fix Round 3 (3): "sẽ bị … trên <exchange> từ ngày" (HNM-012)
+    # — the old form required "từ|ngày" immediately after "niêm yết";
+    # an exchange phrase may intervene. Evidence: 4 corpus matches.
+    r"|sẽ\s+bị\s+(?:hủy|huỷ)\s+niêm\s+yết\s+(?:trên\s+(?:sàn\s+)?(?:hose|hsx|hnx)\s+|tại\s+(?:hose|hsx|hnx)\s+)?(?:từ|kể\s+từ|ngày)"
+    r"|(?:hủy|huỷ)\s+niêm\s+yết\s+cổ\s+phiếu\s+(?:trên\s+sàn|tại\s+(?:hose|hsx|hnx))"
+    # T1.1 Fix Round 3 (3): "hủy niêm yết trên sàn <exchange>" (HHP-014).
+    # Narrowed to the two evidenced forms — the bare phrase also matches
+    # news predictions ("sẽ bị huỷ … trên HoSE", QBS gold AUDIT-003),
+    # proposals ("xin/muốn hủy", CMT/SSC), and UPCoM transfers (VHG/STT/
+    # VCR "chuyển xuống UpCom"), all of which must stay None:
+    # (a) the official-notice shape "Công ty Cổ phần <name>: TICKER -
+    # Hủy niêm yết trên sàn <exchange>" (16 corpus rows, all notices);
+    # (b) the same phrase with a DATE within 40 chars after it (VCG
+    # "trên HNX ngày 22/12", SDT/VGC "từ ngày/từ <date>"). Evidence:
+    # 37 corpus matches of the bare phrase — 16 notices + 7 dated +
+    # 14 predictions/proposals/transfers (all correctly None now).
+    r"|(?:công\s+ty\s+cổ\s+phần|tổng\s+công\s+ty|ctcp)[^:]{0,120}:\s*"
+    r"(?:[A-Z0-9]{1,16}\s*-\s*)?(?:hủy|huỷ)\s+niêm\s+yết\s+"
+    r"(?:trên\s+(?:sàn\s+)?(?:hose|hsx|hnx)|tại\s+(?:hose|hsx|hnx))"
+    r"|(?:hủy|huỷ)\s+niêm\s+yết\s+(?:trên\s+(?:sàn\s+)?(?:hose|hsx|hnx)|tại\s+(?:hose|hsx|hnx))[^,.;:()]{0,40}(?:từ|kể\s+từ|ngày|vào\s+ngày)\s+(?:ngày\s+)?\d"
+    # T1.1 Fix Round 3 (3): official HNX notice with an EMPTY date slot
+    # ("Ngày , ngày hủy niêm yết cổ phiếu …", S74/SD2; 2 corpus matches).
+    r"|ngày\s*,?\s*ngày\s+(?:hủy|huỷ)\s+niêm\s+yết\s+cổ\s+phiếu"
+    # T1.1 Fix Round 3 (3): bare "bị hủy niêm yết" + exchange/date tail
+    # (AGM "từ ngày 9/5", ATG/DLR/SDT "trên HOSE/HNX từ ngày", TAR
+    # "từ ngày 21/05", L35 "vào ngày 19/5", MCG "từ 12/5"). The DATE
+    # is required: an exchange-only tail ("bị huỷ niêm yết trên HoSE",
+    # QBS gold AUDIT-003) is a news headline about a future delisting,
+    # not a scheduled one — matching it would be a NEW false positive
+    # on a gold row.
+    r"|bị\s+(?:hủy|huỷ)\s+niêm\s+yết\s+"
+    r"(?:(?:trên\s+(?:sàn\s+)?(?:hose|hsx|hnx)|tại\s+(?:hose|hsx|hnx))\s+)?"
+    r"(?:từ|kể\s+từ|ngày|vào\s+ngày)\s+(?:ngày\s+)?\d"
+    # T1.1 Fix Round 3 (3): headline-final bare "bị hủy niêm yết"
+    # (HNM-004, HNG, KVC, TH1 — factual reports, nothing else in the
+    # headline). Guarded by lookbehinds: a preceding "sẽ"/"sắp"/"có thể"/
+    # "không"/"sau khi"/"diện"/"hủy" (future, possibility, negation,
+    # post-event recall, warning-status, garbled double-"hủy") defeats
+    # it — those are news predictions/recalls, not events (PVE, CTX,
+    # CDO, SD6, ALV, TTF, PXS stay None).
+    r"|(?<!sẽ\s)(?<!sắp\s)(?<!có\sthể\s)(?<!không\s)(?<!sau\skhi\s)(?<!diện\s)(?<!hủy\s)(?<!huỷ\s)\bbị\s+(?:hủy|huỷ)\s+niêm\s+yết\s*$",
     flags=re.IGNORECASE,
 )
 _DELISTING_WARNING_RE = re.compile(
     r"khả\s+năng\s+(?:cổ\s+phiếu\s+)?(?:bị\s+)?(?:hủy|huỷ)(?:\s+bỏ)?\s+niêm\s+yết"
-    r"|lưu\s+ý|nhắc\s+nhở|nguy\s+cơ|đối\s+mặt|chờ\s+hướng\s+dẫn|kêu\s+cứu",
+    r"|lưu\s+ý|nhắc\s+nhở|nguy\s+cơ|đối\s+mặt|chờ\s+hướng\s+dẫn|kêu\s+cứu"
+    # T1.1 Fix Round 3 (3): news predictions / recalls / status mentions
+    # of a delisting are not delisting events — "sắp bị" (about to be),
+    # "có thể bị" (possibility), "thuộc diện bị" (status mention), "sau
+    # khi bị" (post-event recall). Evidence: "sắp bị … <date/exchange
+    # tail>" matches only 2 corpus headlines (CTX, TTZ), both news
+    # predictions; "tình trạng bị hủy niêm yết" without "giải trình"
+    # matches 0. NOT extended with "sẽ bị": "sẽ bị hủy niêm yết trên
+    # <exchange> từ ngày" (HNM-012) IS a genuine scheduled delisting.
+    # The "sắp bị" alt carries a "bắt buộc" lookahead: "sắp bị huỷ niêm
+    # yết BẮT BUỘC" is a scheduled MANDATORY delisting, not a vague
+    # prediction (HOT FD-017, gold EVENT/FORCED_DELISTING — regressed to
+    # NONE by the bare "sắp bị" alt; SCJ/DPC are the same family).
+    # The "^sau khi" alt: a headline STARTING with "Sau khi" is a
+    # retrospective news narrative, not a delisting event (TCD-039, gold
+    # NONE — regressed to FORCED_DELISTING by the headline-final bare
+    # alt). Evidence: exactly 1 corpus headline starts with "Sau khi"
+    # and mentions a delisting (TCD itself).
+    r"|sắp\s+bị\s+(?:hủy|huỷ)\s+niêm\s+yết(?!\s+bắt\s+buộc)"
+    r"|có\s+thể\s+(?:bị\s+)?(?:hủy|huỷ)\s+niêm\s+yết"
+    r"|thuộc\s+diện\s+(?:bị\s+)?(?:hủy|huỷ)\s+niêm\s+yết"
+    r"|sau\s+khi\s+(?:bị\s+)?(?:hủy|huỷ)\s+niêm\s+yết"
+    r"|^sau\s+khi\b",
     flags=re.IGNORECASE,
 )
 _BOARD_TRANSFER_UPGRADE_RE = re.compile(
@@ -217,18 +397,201 @@ _SUSPENSION_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _TECH_HALT_RE = re.compile(
-    r"(?:cổ\s+tức|chốt\s+quyền|ngày\s+đăng\s+ký\s+cuối\s+cùng|đại\s+hội\s+(?:đồng\s+)?cổ\s+đông|vụ\s+án|xét\s+xử|tòa\s+án|thi\s+hành\s+án)",
+    r"(?:cổ\s+tức|chốt\s+quyền|ngày\s+đăng\s+ký\s+cuối\s+cùng|đại\s+hội\s+(?:đồng\s+)?cổ\s+đông|vụ\s+án|xét\s+xử|tòa\s+án|thi\s+hành\s+án"
+    # T1.1 Fix Round 3 (1): a suspension limited to a share count for a
+    # registration change ("thay đổi đăng ký giao dịch", SUSPENSION-004
+    # ALV) is a partial-lot technical halt, not a full Port-1 suspension.
+    # Evidence: 370 corpus matches, only 2 classified — ALV 2019-08-22
+    # (this FP) and ALV 2019-11-05 (a TR transfer, unaffected: this list
+    # is consulted only by the suspension branch).
+    r"|thay\s+đổi\s+đăng\s+ký\s+giao\s+dịch"
+    # T1.1 Fix Round 3 (3): "sau khi" / "trước khi" + suspension mention
+    # is a post/pre-event mention, not a fresh suspension ("…sau khi bị
+    # đình chỉ giao dịch", "…trước khi bị đình chỉ giao dịch"). Evidence:
+    # zero genuine EVENT/SUSPENSION corpus rows contain either phrase
+    # (the one "sau khi" SUSPENSION row is a RESOLUTION, unaffected —
+    # the resolution loop does not consult this list).
+    r"|sau\s+khi|trước\s+khi)",
     flags=re.IGNORECASE,
 )
+# One shared entry-verb fragment (F1): "đưa <subject> vào" / "chuyển <subject>
+# (từ ...) sang". Reused by both entry patterns and the continuation gate so
+# the gate cannot drift from the entry patterns again.
+# T1.1 Fix Round 3 (3): "đưa <subject> (từ …) sang" is an entry verb too
+# (PXT: "đưa cổ phiếu từ diện cảnh báo sang diện kiểm soát"). The gate
+# still requires a Port-1 state word after "sang", so a "sang diện cảnh
+# báo" transfer (CONTROL→WARNING resolution) does not fire it.
+_ENTRY_VERB = (
+    r"(?:đưa\s+" + _SUBJECT_OPT + r"vào"
+    r"|đưa\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang"
+    r"|chuyển\s+" + _SUBJECT_OPT + r"(?:từ\s+[^,.;:()]{1,60}\s+)?sang)"
+)
+
+# Bare-"bị" TR entry form (F1): "cổ phiếu <name> bị [đưa vào] [diện] hạn chế
+# giao dịch". The name slot is tempered so it cannot swallow a removal /
+# transfer verb phrase ("ra khỏi diện", "từ diện", ...) — otherwise a removal
+# headline ("đưa cổ phiếu ra khỏi diện bị hạn chế giao dịch") would match
+# this entry form and, via the gate, defeat the RESOLUTION check (F2).
+# Shared by the entry pattern and the gate so they cannot drift (F1(d)).
+_BARE_BI_TR = (
+    r"cổ\s+phiếu\s+"
+    r"(?:(?!ra\s+khỏi|thoát\b|gỡ\b|dỡ\b|từ\b|diện\b|hiện\b|chuyển\b|đưa\b|vào\b|sang\b)[^,.;:()]){1,40}"
+    r"\s+bị\s+(?:đưa\s+vào\s+)?(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
+)
+
+# Entry patterns use explicit action verbs only. The old bare ``|bị`` branch is
+# gone: a lone "bị ..." never proves an onset (it also matched removals).
 _TRADING_RESTRICTION_RE = re.compile(
-    r"(?:đưa\s+(?:cổ\s+phiếu\s+)?vào|chuyển(?:\s+cổ\s+phiếu)?(?:\s+từ[^,.]+)?\s+sang|duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên)|bị)\s*(?:diện\s+)?hạn\s+chế\s+giao\s+dịch"
-    r"|hạn\s+chế\s+giao\s+dịch\s+(?:từ|kể\s+từ)",
+    _ENTRY_VERB
+    + r"\s*(?:diện\s+)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F4: the abbreviated "TB" notification (DCH/DLD/
+    # DUS, 2021-07-26). Word-bound so "tb" cannot match inside another
+    # word (e.g. a "CTB" ticker).
+    # T1.1 Fix Round 3 (3): "CBTT" (công bố thông tin) is a notification
+    # prefix like "thông báo"/"TB" (DLR-009). Narrow: "CBTT + hạn chế
+    # giao dịch" matches exactly 1 corpus headline.
+    + r"|(?:thông\s+báo|\btb\b|\bcbtt\b)(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
+    + r"|"
+    + _BARE_BI_TR
+    # T1.1 Fix Round 3 (3): ENTRY-form dual listing "đưa … vào diện kiểm
+    # soát, hạn chế giao dịch" (CONTROL-032 AMV) takes the heavier state
+    # (TR) — the Round 2 F6A dual form covered only the "duy trì" form.
+    # Evidence: exactly 1 corpus match (AMV itself).
+    + r"|"
+    + _ENTRY_VERB
+    + r"\s*(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát\s*,\s*hạn\s+chế\s+giao\s+dịch"
+    # F5 (brief correction, ratified R5): the "từ|kể từ" form allows an
+    # intervening subject — bare "cổ phiếu" or "cổ phiếu <name>".
+    + r"|hạn\s+chế\s+giao\s+dịch\s+(?:cổ\s+phiếu(?:\s+[^,.;:()]{1,40})?\s+)?"
+    + r"(?:từ|kể\s+từ)"
+    + r"|(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)\s*(?:diện\s+)?(?:bị\s+)?"
+    + r"hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F1: "bổ sung/thay đổi lý do hạn chế giao dịch"
+    # (208 UPCoM restatements). The "thông báo" prefix is optional and
+    # takes the "về việc" / "v/v" forms. The "(?:lý|lí)" covers the
+    # exchange's diacritic typo "lí do" (×2 in the post-fix audit).
+    # is_continuation=True comes from the matching bare form in
+    # _CONTINUATION_RE.
+    + r"|(?:thông\s+báo(?:\s+về\s+việc|\s+v/v)?\s+)?"
+    + r"(?:bổ\s+sung|thay\s+đổi)\s+(?:lý|lí)\s+do\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F6A-TR: dual listing "duy trì diện cảnh báo,
+    # hạn chế giao dịch" (6) — the TR state wins the single return
+    # because the TR check precedes CONTROL. (diện|điện) is optional:
+    # the same listing without "diện" carries the same meaning.
+    + r"|duy\s+trì\s+(?:(?:diện|điện)\s+)?(?:bị\s+)?cảnh\s+báo\s*,\s*"
+    + r"hạn\s+chế\s+giao\s+dịch"
+    # T1.1 Fix Round 2 F6B: bare restriction status lines (14) — only
+    # when headline-anchored (optional "TICKER: " prefix), so
+    # remediation commentary and mid-headline mentions cannot match.
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch\s+trên\s+"
+    + r"(?:hệ\s+thống\s+giao\s+dịch|htgd)\s+upcom"
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?chứng\s+khoán\s+bị\s+hạn\s+chế\s+giao\s+dịch\s*$"
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?bị\s+hạn\s+chế\s+giao\s+dịch\s*$",
     flags=re.IGNORECASE,
 )
 _CONTROL_RE = re.compile(
-    r"(?:đưa\s+(?:cổ\s+phiếu\s+)?vào|chuyển(?:\s+cổ\s+phiếu)?(?:\s+từ[^,.]+)?\s+sang|duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên)|bị)\s*diện\s+(?:cảnh\s+báo\s+và\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
-    r"|(?:cổ\s+phiếu\s+\S+\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)\s+diện\s+kiểm\s+soát(?:\s+đặc\s+biệt)?"
-    r"|dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát",
+    _ENTRY_VERB + r"\s*(?:(?:diện|điện)\s+)?(?:cảnh\s+báo\s+và\s+)?(?:bị\s+)?"
+    r"kiểm\s+soát(?:\s+đặc\s+biệt)?"
+    r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
+    r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát(?:\s+đặc\s+biệt)?"
+    r"|dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
+    # T1.1 Fix Round 2 F2b: the (diện|điện) word is optional — bare
+    # "duy trì kiểm soát" (no diện, no date tail) is the same
+    # continuation. The "kiểm soát nội bộ / kiểm soát viên" exclusions
+    # run first, so this cannot match those.
+    r"|(?:duy\s+trì|giữ\s+nguyên|tiếp\s+tục\s+(?:duy\s+trì|giữ\s+nguyên))"
+    r"\s*(?:(?:diện|điện)\s+)?(?:bị\s+)?kiểm\s+soát"
+    # T1.1 Fix Round 2 F2a: bare CONTROL continuations "kiểm soát từ
+    # <dot-date>" (42). The date tail is what makes the form safe to
+    # match bare: an entry always carries a decision verb ("đưa vào",
+    # "chuyển sang", "rơi vào"), never a bare date tail. The
+    # lookbehinds keep out the resolution ("hết ...", "trạng ..."),
+    # board-appointment ("Ban ...") and onset ("vào diện/điện ...")
+    # forms. Single "\s" in the lookbehinds is exact because norm
+    # collapses whitespace (Python lookbehinds must be fixed-width).
+    r"|(?:hạn\s+chế\s+gd\s*,\s*)?"
+    r"(?:duy\s+trì\s+cảnh\s+báo\s*,\s*)?"
+    r"(?:cổ\s+phiếu\s+)?(?:duy\s+trì\s+|bị\s+)?"
+    r"(?<!hết\s)(?<!trạng\s)(?<!ban\s)(?<!vào\sdiện\s)(?<!vào\sđiện\s)"
+    r"kiểm\s+soát(?:\s*,\s*duy\s+trì\s+cảnh\s+báo)?\s+từ\s+\d{1,2}\.\d{1,2}\.\d{4}"
+    # T1.1 Fix Round 2 F6A-CONTROL: dual listing "duy trì diện cảnh
+    # báo, kiểm soát" (19, diện optional) — a CONTROL continuation.
+    # The TR check runs first, so the TR dual listing cannot flip here.
+    r"|duy\s+trì\s+(?:(?:diện|điện)\s+)?(?:bị\s+)?cảnh\s+báo\s*,\s*kiểm\s+soát"
+    # T1.1 Fix Round 3 (3): headline-anchored bare "vào diện kiểm soát"
+    # is a CONTROL entry (CDO/HNG/ITA/SPI + LEC/PVX/VPG/AGF/NVT/MAS).
+    # The subject slot is deliberately tight — "cổ phiếu <name>" or a bare
+    # ticker, nothing else — so mid-headline news mentions ("…, cổ phiếu
+    # L61 vào diện kiểm soát …") and "Giải trình … vào diện kiểm soát"
+    # cannot match. Evidence: exactly 14 corpus matches — 11
+    # currently-None (all genuine entries) and 3 already EVENT/CONTROL.
+    # The Round 2 deferral is reversed by Clark's T1.4 gold (SPI-022).
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:cổ\s+phiếu\s+(?:của\s+)?(?:[^,.;:]{1,60}\s+)?|(?:[A-Z0-9]{1,16}\s+))?vào\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
+    # T1.1 Fix Round 3 (3): bare dual decision "Quyết định cảnh báo, kiểm
+    # soát" (GKM-037) is a CONTROL entry. The "cảnh báo," is required, so
+    # a WARNING-only decision ("Quyết định cảnh báo") cannot match.
+    # Evidence: 2 corpus matches (the same GKM headline twice).
+    r"|(?:quyết\s+định|thông\s+báo)(?:\s+về\s+việc)?\s+cảnh\s+báo\s*,\s*(?:bị\s+)?kiểm\s+soát",
+    flags=re.IGNORECASE,
+)
+# A headline is a CONTINUATION ("duy trì" / "giữ nguyên" / full-time restore
+# under CONTROL) only when it matches this pattern AND no new-entry action
+# verb is present in the same headline (composite headlines such as ECI/CVN
+# announce a heavier state and are entries, not continuations).
+# T1.1 Fix Round 2: the bare status-listing forms below are also
+# continuations — they maintain an already-open state without a "duy trì" /
+# "giữ nguyên" word and without a "diện" word. Each form is anchored or
+# date-tailed so it cannot match an entry:
+# - F1: "(bổ sung|thay đổi) lý do hạn chế giao dịch" (reason restatement);
+# - F2a: "kiểm soát từ <dot-date>" (bare CONTROL status listing);
+# - F6B: bare TR status lines (headline-start anchored).
+# The audit script imports this pattern for its pure-duy_tri zero-target
+# counter, so the bare forms are covered by that check too.
+_CONTINUATION_RE = re.compile(
+    r"(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)"
+    r"|giao\s+dịch\s+toàn\s+thời\s+gian\s+trở\s+lại\s+dưới\s+dạng\s+chứng\s+khoán"
+    r"\s+bị\s+kiểm\s+soát"
+    r"|(?:bổ\s+sung|thay\s+đổi)\s+(?:lý|lí)\s+do\s+(?:bị\s+)?hạn\s+chế\s+giao\s+dịch"
+    r"|(?:hạn\s+chế\s+gd\s*,\s*)?"
+    r"(?:duy\s+trì\s+cảnh\s+báo\s*,\s*)?"
+    r"(?:cổ\s+phiếu\s+)?(?:duy\s+trì\s+|bị\s+)?"
+    r"(?<!hết\s)(?<!trạng\s)(?<!ban\s)(?<!vào\sdiện\s)(?<!vào\sđiện\s)"
+    r"kiểm\s+soát(?:\s*,\s*duy\s+trì\s+cảnh\s+báo)?\s+từ\s+\d{1,2}\.\d{1,2}\.\d{4}"
+    # T1.1 Fix Round 3 (2): the F6B bare TR line is a continuation ONLY
+    # when the headline ENDS there (a bare status listing). With a
+    # trailing reason clause ("… upcom đối với cổ phiếu … không công bố
+    # thông tin …", HTT-009 and the 2021-07-26 UPCoM batch) it is an
+    # entry notification imposing the restriction. Evidence: 11 form-A
+    # corpus matches — 5 bare (continuations) vs 6 with a trailing
+    # clause (entries). The unanchored form stays in
+    # _TRADING_RESTRICTION_RE, so the with-clause form still classifies
+    # as TR — with is_continuation=False.
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:bị\s+)?hạn\s+chế\s+giao\s+dịch\s+trên\s+"
+    r"(?:hệ\s+thống\s+giao\s+dịch|htgd)\s+upcom\s*$"
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?chứng\s+khoán\s+bị\s+hạn\s+chế\s+giao\s+dịch\s*$"
+    r"|^(?:[A-Z0-9]{1,16}:\s*)?bị\s+hạn\s+chế\s+giao\s+dịch\s*$",
+    flags=re.IGNORECASE,
+)
+# The continuation gate must mirror the entry patterns exactly (F1): a Port-1
+# state word is REQUIRED after "vào"/"sang" (so "đưa vào diện cảnh báo" does
+# not fire it), the state word itself ("diện"/"điện"/"hiện") is optional (AGM
+# bare form), and the "rơi vào" / bare-"bị" entry forms are included.
+_NEW_ENTRY_VERB_RE = re.compile(
+    _ENTRY_VERB
+    + r"\s+(?:(?:diện|điện|hiện)\s+)?(?:bị\s+)?(?:hạn\s+chế\s+giao\s+dịch|kiểm\s+soát)"
+    + r"|(?:cổ\s+phiếu\s+[^,.;:()]{1,40}\s+)?(?:bị\s+đưa\s+vào|rơi\s+vào)"
+    + r"\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
+    + r"|"
+    + _BARE_BI_TR
+    # T1.1 Fix Round 2 F4: keep the gate in sync with the TR entry
+    # pattern — the abbreviated "TB" notification is an entry verb too.
+    # T1.1 Fix Round 3 (3): keep the gate in sync with the new entry
+    # forms — "CBTT" notification prefix, headline-anchored bare "vào
+    # diện kiểm soát", and the bare dual decision "Quyết định cảnh báo,
+    # kiểm soát" are entry verbs too.
+    + r"|(?:thông\s+báo|\btb\b|\bcbtt\b)(?:\s+về\s+việc)?\s+hạn\s+chế\s+giao\s+dịch"
+    + r"|^(?:[A-Z0-9]{1,16}:\s*)?(?:cổ\s+phiếu\s+(?:của\s+)?(?:[^,.;:]{1,60}\s+)?|(?:[A-Z0-9]{1,16}\s+))?vào\s+(?:diện|điện)\s+(?:bị\s+)?kiểm\s+soát"
+    + r"|(?:quyết\s+định|thông\s+báo)(?:\s+về\s+việc)?\s+cảnh\s+báo\s*,\s*(?:bị\s+)?kiểm\s+soát",
     flags=re.IGNORECASE,
 )
 _AUDIT_DISCLAIMER_RE = re.compile(
@@ -283,6 +646,12 @@ class ClassifiedHeadline:
     effective_from: date
     exchange_hint: str | None
     is_official_decision: bool
+    # True only when the headline maintains an already-open distress state
+    # ("duy trì" / "giữ nguyên" / full-time restore under CONTROL / the
+    # bare status-listing forms added in T1.1 Fix Round 2) with no
+    # new-entry action verb in the same headline. T1.2 maps this to
+    # event_stage "CONTINUATION" (left-censored, no onset label).
+    is_continuation: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -801,6 +1170,87 @@ def parse_cafef_events_candidates(
     return candidates
 
 
+# A "duy trì" / "giữ nguyên" phrase (optionally "tiếp tục …").
+_DUY_TRI_RE = re.compile(
+    r"(?:tiếp\s+tục\s+)?(?:duy\s+trì|giữ\s+nguyên)",
+    flags=re.IGNORECASE,
+)
+# Port-1 states, for deciding which state a "duy trì" phrase attaches to.
+# "cảnh báo" (WARNING) is deliberately NOT a Port-1 state.
+_PORT1_STATE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("CONTROL", re.compile(r"kiểm\s+soát", flags=re.IGNORECASE)),
+    (
+        "TRADING_RESTRICTION",
+        re.compile(r"hạn\s+chế\s+giao\s+dịch", flags=re.IGNORECASE),
+    ),
+    (
+        "SUSPENSION",
+        re.compile(r"(?:đình\s+chỉ|tạm\s+ngừng)\s+giao\s+dịch", flags=re.IGNORECASE),
+    ),
+    (
+        "FORCED_DELISTING",
+        re.compile(r"(?:hủy|huỷ)\s+niêm\s+yết", flags=re.IGNORECASE),
+    ),
+)
+
+
+def _is_continuation(norm: str, event_type: str, has_port1_entry: bool) -> bool:
+    """Whether a headline maintains an already-open ``event_type`` state.
+
+    T1.1 Fix Round 3 (2): the old rule matched "duy trì" ANYWHERE in the
+    headline, so it over-fired on four gold rows. Continuation now
+    requires the "duy trì" phrase to attach to the CLASSIFIED event's
+    state:
+
+    - Form-based continuations (F1 reason restatement, F2a bare date
+      tail, F6B bare status line, full-time restore) need no "duy trì"
+      phrase at all — the form itself is the evidence.
+    - R-B: if a "duy trì" phrase's first following Port-1 state is a
+      DIFFERENT state than the classified event, and no "duy trì" phrase
+      attaches to the event state, the headline maintains the other
+      state, not this one (GKM-037: governs TR, event is SUSPENSION;
+      ECI-040: governs CONTROL, event is SUSPENSION). A "duy trì" that
+      governs only WARNING ("cảnh báo", not Port-1) does not defeat the
+      continuation — e.g. "bị kiểm soát, duy trì cảnh báo từ <date>"
+      (F2a) stays a CONTROL continuation.
+    - R-C: "bị <state> từ <date>" after "duy trì … cảnh báo," is a NEW
+      onset, not a continuation (GKM-033: "Duy trì cảnh báo, bị kiểm
+      soát từ 22.9.2025" — the Vietcap IQ original is a "Quyết định đưa
+      vào kiểm soát"). The "bị" onset marker is required: bare "kiểm
+      soát từ <date>" (F2a) stays a continuation.
+    """
+    if has_port1_entry:
+        return False
+    if _CONTINUATION_RE.search(norm) is None:
+        return False
+    attaches_to_event = False
+    attaches_to_other = False
+    for duy in _DUY_TRI_RE.finditer(norm):
+        tail = norm[duy.end() :]
+        first_state: str | None = None
+        first_pos = len(tail) + 1
+        for state, pat in _PORT1_STATE_RES:
+            m = pat.search(tail)
+            if m is not None and m.start() < first_pos:
+                first_state, first_pos = state, m.start()
+        if first_state == event_type:
+            attaches_to_event = True
+        elif first_state is not None:
+            attaches_to_other = True
+    if attaches_to_other and not attaches_to_event:
+        return False
+    state_pat = dict(_PORT1_STATE_RES)[event_type]
+    onset = re.compile(
+        r"(?:duy\s+trì|giữ\s+nguyên)[^,]*cảnh\s+báo\s*,[^,]*\bbị\s+"
+        + state_pat.pattern
+        + r"\s+từ\s+\d",
+        flags=re.IGNORECASE,
+    )
+    if onset.search(norm) is not None:
+        return False
+    return True
+
+
 def classify_regulatory_headline(
     headline: str,
     *,
@@ -811,8 +1261,19 @@ def classify_regulatory_headline(
     norm = _normalize_text(headline)
     if not norm:
         return None
+    # Genuine Port-1 entry verb, computed once and reused by the
+    # remediation-plan exclusion (F4), the resolution loop (F2), and the
+    # continuation gate below.
+    has_port1_entry = _NEW_ENTRY_VERB_RE.search(norm) is not None
     for pat in _EXCLUDE_PATTERNS:
         if pat.search(norm) is not None:
+            # F4: the remediation-plan exclusion yields to a genuine entry
+            # verb (entry-verb presence, not position): an entry-led
+            # announcement that merely mentions the plan (IDJ/LDP/QTC) is
+            # an EVENT, not plan commentary. Only this pattern is
+            # entry-aware; the other exclusions are untouched.
+            if pat is _REMEDIATION_PLAN_EXCLUDE_RE and has_port1_entry:
+                continue
             return None
 
     combined = f"{norm} {_normalize_text(body_text)}".strip()
@@ -826,9 +1287,16 @@ def classify_regulatory_headline(
     exchange_hint = extract_exchange_from_text(combined)
     effective_from = _extract_effective_date(combined, event_date)
 
-    # Check explicit state resolution decisions before entry patterns
+    # Check explicit state resolution decisions before entry patterns,
+    # but a composite headline that also announces an entry into a
+    # different Port-1 state is an EVENT, not a pure RESOLUTION (F2):
+    # entry wins, and the ledger closes the old interval on the next
+    # resolution. Known single-return limitation (not covered): a headline
+    # that is a resolution of one state AND a pure continuation of another
+    # (e.g. "ra khỏi diện kiểm soát và duy trì diện hạn chế giao dịch")
+    # still returns the RESOLUTION.
     for resolved_type, res_pat in _RESOLUTION_PATTERNS:
-        if res_pat.search(norm) is not None:
+        if res_pat.search(norm) is not None and not has_port1_entry:
             return ClassifiedHeadline(
                 kind="RESOLUTION",
                 event_type=resolved_type,
@@ -855,6 +1323,12 @@ def classify_regulatory_headline(
     if (
         _SUSPENSION_RE.search(norm) is not None
         and _TECH_HALT_RE.search(norm) is None
+        # F2 (completion): a headline announcing a Port-1 entry is not a
+        # fresh suspension either — without this the AGF composite
+        # ("ra khỏi diện tạm ngừng ... và chuyển sang diện kiểm soát đặc biệt")
+        # would be intercepted here as EVENT/SUSPENSION before the CONTROL
+        # entry check below can decide it. The entry branch decides.
+        and not has_port1_entry
         and (
             is_official
             or "cổ phiếu" in norm.lower()
@@ -862,6 +1336,15 @@ def classify_regulatory_headline(
             or "hose" in norm.lower()
             or "hnx" in norm.lower()
             or "upcom" in norm.lower()
+            # T1.1 Fix Round 3 (3): a bare "bị đình chỉ / bị tạm ngừng
+            # giao dịch" is a factual suspension report (UNMATCHED-029
+            # SPI: "Tiếp tục không công bố thông tin, SPI bị đình chỉ
+            # giao dịch") — the officialness condition was too strict.
+            # The personal-penalty exclusion (extended), the "sau khi" /
+            # "trước khi" tech-halt guards and the press-question
+            # exclusions keep personal bans and news mentions out.
+            or "bị đình chỉ giao dịch" in norm.lower()
+            or "bị tạm ngừng giao dịch" in norm.lower()
         )
     ):
         return ClassifiedHeadline(
@@ -870,6 +1353,7 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=_is_continuation(norm, "SUSPENSION", has_port1_entry),
         )
 
     if _TRADING_RESTRICTION_RE.search(norm) is not None:
@@ -879,6 +1363,9 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=_is_continuation(
+                norm, "TRADING_RESTRICTION", has_port1_entry
+            ),
         )
 
     if _CONTROL_RE.search(norm) is not None:
@@ -888,6 +1375,7 @@ def classify_regulatory_headline(
             effective_from=effective_from,
             exchange_hint=exchange_hint,
             is_official_decision=is_official,
+            is_continuation=_is_continuation(norm, "CONTROL", has_port1_entry),
         )
 
     if (
@@ -1073,7 +1561,16 @@ def build_regulatory_events_table(
                 dedup_daily[dkey] = (cand, cls)
             else:
                 _, prev_cls = existing
-                if cls.is_official_decision and not prev_cls.is_official_decision:
+                if prev_cls.is_continuation and not cls.is_continuation:
+                    # A genuine entry on the same day is the onset: a
+                    # continuation restatement must not displace it, or the
+                    # onset would be silently lost (T1.2).
+                    dedup_daily[dkey] = (cand, cls)
+                elif (
+                    cls.is_continuation == prev_cls.is_continuation
+                    and cls.is_official_decision
+                    and not prev_cls.is_official_decision
+                ):
                     dedup_daily[dkey] = (cand, cls)
 
         ordered = sorted(
@@ -1122,12 +1619,15 @@ def build_regulatory_events_table(
                 ]
                 continue
 
-            # Determine FIRST_ENTRY vs ESCALATION before closing prior states on FORCED_DELISTING
+            # Determine FIRST_ENTRY vs ESCALATION vs CONTINUATION before closing
+            # prior states on FORCED_DELISTING. An orphan continuation
+            # ("duy trì" / "giữ nguyên" with no open state) is left-censored:
+            # it opens an active interval but creates NO onset label (T1.2).
             stage = (
                 "ESCALATION"
                 if _has_active_distress(cand.event_date, same_day_counts=True)
                 or _has_active_distress(cls.effective_from, same_day_counts=True)
-                else "FIRST_ENTRY"
+                else ("CONTINUATION" if cls.is_continuation else "FIRST_ENTRY")
             )
 
             # If FORCED_DELISTING occurs, close prior listing-board CONTROL/TRADING_RESTRICTION/SUSPENSION
