@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { AccessibilityInfo, Platform, Text, View } from "react-native";
+import { AccessibilityInfo, Platform, StyleSheet, Text, View } from "react-native";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
@@ -9,7 +9,8 @@ import * as Haptics from "expo-haptics";
 import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
-import { ContinuityTopBar, ContextPill } from "@/components";
+import { ContinuityTopBar, ContextPill, type ContinuitySheetRef } from "@/components";
+import { ContinuitySheet as WebContinuitySheet } from "@/components/continuity-sheet.web";
 import { GlobalContextProvider, useGlobalContext } from "@/context/global-context";
 import { ThemeProvider } from "@/theme/theme-context";
 import { useMetaPeriodsQuery, useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
@@ -305,6 +306,11 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(searchInput.props["data-bottom-sheet-input"]).toBe("true");
     fireEvent.changeText(searchInput, "DGC");
 
+    // During 200ms debounce, loading skeleton must show and EmptyState must NOT flash
+    expect(screen.getByTestId("o02-issuers-loading")).toBeTruthy();
+    expect(screen.queryByTestId("o02-issuers-empty")).toBeNull();
+    expect(screen.queryByText(/Không tìm thấy/)).toBeNull();
+
     // Before 200ms debounce, q=DGC must NOT have been fetched yet
     expect(fetchCalls.some((u) => u.includes("q=DGC"))).toBe(false);
 
@@ -506,6 +512,179 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(within(emptyBlock).getByText(/Ngân hàng \/ Chứng khoán \/ Bảo hiểm/)).toBeTruthy();
   });
 
+  it("O01 invalidates non-meta queries on context change, resets periodEndDate when target scope has 0 periods, guards unmounted refs, and Web ContinuitySheet applies dynamic detent height", async () => {
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v2/meta/periods")) {
+        return makeJsonResponse(200, {
+          snapshot_id: "snap-2026-q3",
+          published_at: "2026-10-30T08:00:00Z",
+          available_periods: {
+            CONSOLIDATED: {
+              QUARTER: ["2026-09-30", "2026-06-30"],
+              ANNUAL: ["2025-12-31"],
+            },
+            SEPARATE: {
+              QUARTER: [],
+              ANNUAL: [],
+            },
+          },
+          sectors_level2: [],
+          freshness: {
+            bctc_snapshot_id: "snap-2026-q3",
+            bctc_latest_period_end_date: "2026-09-30",
+            market_prices_latest_trade_date: "2026-11-15",
+            regulatory_latest_event_date: "2026-11-12",
+            extension_ports_digest: "ok",
+          },
+        });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const queryClient = makeQueryClient();
+    queryClient.setQueryData(["overview", "latest"], { total_issuers: 685 });
+    const invalidateSpy = jest.spyOn(queryClient, "invalidateQueries");
+
+    const screen = renderOverlaysApp(queryClient);
+
+    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    const q2Btn = await screen.findByTestId("o01-period-2026-06-30");
+    fireEvent.press(q2Btn);
+    expect(screen.getByTestId("ctx-period-end").props.children).toBe("2026-06-30");
+
+    // Verify invalidation excludes ["meta", ...] and targets non-meta queries
+    expect(invalidateSpy).toHaveBeenCalled();
+    const lastCallArg = invalidateSpy.mock.calls.at(-1)?.[0] as {
+      predicate?: (q: { queryKey: readonly unknown[] }) => boolean;
+    };
+    expect(lastCallArg?.predicate?.({ queryKey: ["overview", "latest"] })).toBe(true);
+    expect(lastCallArg?.predicate?.({ queryKey: ["meta", "periods"] })).toBe(false);
+
+    // Switching to SEPARATE (which has 0 QUARTER periods) must reset periodEndDate to null ("Mới nhất")
+    fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
+    expect(screen.getByTestId("ctx-scope").props.children).toBe("SEPARATE");
+    expect(screen.getByTestId("ctx-period-end").props.children).toBe("NULL");
+    expect(screen.getByTestId("ctx-period-label").props.children).toBe("Mới nhất");
+    screen.unmount();
+
+    // Unmounted sheets guard + closeAllOverlays() + Web Cmd+K listener
+    Object.defineProperty(Platform, "OS", { configurable: true, value: "web" });
+    const keyListeners: Record<string, Array<(e: { metaKey?: boolean; ctrlKey?: boolean; key: string; preventDefault: () => void }) => void>> = {};
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      addEventListener: (type: string, cb: (e: { metaKey?: boolean; ctrlKey?: boolean; key: string; preventDefault: () => void }) => void) => {
+        keyListeners[type] = keyListeners[type] ?? [];
+        keyListeners[type].push(cb);
+      },
+      removeEventListener: (type: string, cb: (e: { metaKey?: boolean; ctrlKey?: boolean; key: string; preventDefault: () => void }) => void) => {
+        keyListeners[type] = (keyListeners[type] ?? []).filter((fn) => fn !== cb);
+      },
+      matchMedia: undefined,
+    };
+
+    try {
+      function UnmountedRefProbe() {
+        const overlays = useOverlays();
+        return (
+          <View>
+            <Text testID="probe-ctx-open">{String(overlays.isContextOpen)}</Text>
+            <Text testID="probe-search-open">{String(overlays.isSearchOpen)}</Text>
+            <Text testID="probe-open-ctx" onPress={overlays.openContextSheet}>openCtx</Text>
+            <Text testID="probe-open-search" onPress={overlays.openCommandSearch}>openSearch</Text>
+            <Text testID="probe-close-all" onPress={overlays.closeAllOverlays}>closeAll</Text>
+          </View>
+        );
+      }
+
+      const probeScreen = render(
+        <ThemeProvider initialPreference="light">
+          <GlobalContextProvider>
+            <OverlayProvider>
+              <UnmountedRefProbe />
+            </OverlayProvider>
+          </GlobalContextProvider>
+        </ThemeProvider>,
+      );
+
+      // Without mounted sheets, openContextSheet / openCommandSearch / Cmd+K must NOT mark state open
+      fireEvent.press(probeScreen.getByTestId("probe-open-ctx"));
+      fireEvent.press(probeScreen.getByTestId("probe-open-search"));
+      expect(probeScreen.getByTestId("probe-ctx-open").props.children).toBe("false");
+      expect(probeScreen.getByTestId("probe-search-open").props.children).toBe("false");
+
+      const preventDefault = jest.fn();
+      act(() => {
+        for (const cb of keyListeners.keydown ?? []) {
+          cb({ metaKey: true, key: "k", preventDefault });
+        }
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(probeScreen.getByTestId("probe-search-open").props.children).toBe("false");
+      probeScreen.unmount();
+
+      // With mounted sheets, Cmd+K toggles CommandSearch open/closed and closeAllOverlays resets open state
+      const mountedProbeScreen = render(
+        <QueryClientProvider client={makeQueryClient()}>
+          <ThemeProvider initialPreference="light">
+            <GlobalContextProvider>
+              <NetworkProvider>
+                <OverlayProvider>
+                  <UnmountedRefProbe />
+                  <GlobalContextSheet />
+                  <CommandSearchSheet />
+                </OverlayProvider>
+              </NetworkProvider>
+            </GlobalContextProvider>
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        for (const cb of keyListeners.keydown ?? []) {
+          cb({ metaKey: true, key: "k", preventDefault });
+        }
+      });
+      expect(mountedProbeScreen.getByTestId("probe-search-open").props.children).toBe("true");
+      fireEvent.press(mountedProbeScreen.getByTestId("probe-close-all"));
+      expect(mountedProbeScreen.getByTestId("probe-search-open").props.children).toBe("false");
+      expect(mountedProbeScreen.getByTestId("probe-ctx-open").props.children).toBe("false");
+      mountedProbeScreen.unmount();
+
+      // With mounted WebContinuitySheet, detent height + maxHeight match selected snapPoints
+      const webSheetRef = React.createRef<ContinuitySheetRef>();
+      const webScreen = render(
+        <ThemeProvider initialPreference="light">
+          <WebContinuitySheet
+            testID="web-detent-sheet"
+            sheetRef={webSheetRef}
+            snapPoints={["36%", "58%", "92%"]}
+            initialSnapIndex={1}
+          >
+            <Text>Body</Text>
+          </WebContinuitySheet>
+        </ThemeProvider>,
+      );
+
+      act(() => {
+        webSheetRef.current?.present();
+      });
+      const initialCardStyle = StyleSheet.flatten(webScreen.getByTestId("web-detent-sheet").props.style);
+      expect(initialCardStyle.height).toBe("58%");
+      expect(initialCardStyle.maxHeight).toBe("58%");
+
+      act(() => {
+        webSheetRef.current?.snapToIndex?.(2);
+      });
+      const fullCardStyle = StyleSheet.flatten(webScreen.getByTestId("web-detent-sheet").props.style);
+      expect(fullCardStyle.height).toBe("92%");
+      expect(fullCardStyle.maxHeight).toBe("92%");
+      webScreen.unmount();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  });
+
   it("exposes standalone query hooks and enforces <= 1,000 LOC, zero hex colors, zero suppressions, and clean VN compliance", () => {
     expect(typeof useMetaPeriodsQuery).toBe("function");
     expect(typeof useIssuerSearchQuery).toBe("function");
@@ -515,6 +694,7 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
       "mobile/src/screens/overlays/overlay-provider.tsx",
       "mobile/src/screens/overlays/global-context-sheet.tsx",
       "mobile/src/screens/overlays/command-search-sheet.tsx",
+      "mobile/src/components/continuity-sheet.web.tsx",
       "mobile/src/components/continuity-top-bar.tsx",
       "mobile/app/_layout.tsx",
     ];

@@ -19,6 +19,7 @@ export interface OverlayContextValue {
   readonly closeContextSheet: () => void;
   readonly openCommandSearch: () => void;
   readonly closeCommandSearch: () => void;
+  readonly closeAllOverlays: () => void;
   readonly isContextOpen: boolean;
   readonly isSearchOpen: boolean;
 }
@@ -60,12 +61,13 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
   }, []);
 
   const openContextSheet = useCallback(() => {
+    if (!contextSheetRef.current) return;
     if (isSearchOpenRef.current) {
       syncSearchOpen(false);
       searchSheetRef.current?.dismiss();
     }
     syncContextOpen(true);
-    contextSheetRef.current?.present();
+    contextSheetRef.current.present();
   }, [syncContextOpen, syncSearchOpen]);
 
   const closeContextSheet = useCallback(() => {
@@ -74,18 +76,34 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
   }, [syncContextOpen]);
 
   const openCommandSearch = useCallback(() => {
+    if (!searchSheetRef.current) return;
     if (isContextOpenRef.current) {
       syncContextOpen(false);
       contextSheetRef.current?.dismiss();
     }
     syncSearchOpen(true);
-    searchSheetRef.current?.present();
+    searchSheetRef.current.present();
   }, [syncContextOpen, syncSearchOpen]);
 
   const closeCommandSearch = useCallback(() => {
     syncSearchOpen(false);
     searchSheetRef.current?.dismiss();
   }, [syncSearchOpen]);
+
+  const closeAllOverlays = useCallback(() => {
+    syncContextOpen(false);
+    syncSearchOpen(false);
+    contextSheetRef.current?.dismiss();
+    searchSheetRef.current?.dismiss();
+  }, [syncContextOpen, syncSearchOpen]);
+
+  const toggleCommandSearch = useCallback(() => {
+    if (isSearchOpenRef.current) {
+      closeCommandSearch();
+    } else {
+      openCommandSearch();
+    }
+  }, [closeCommandSearch, openCommandSearch]);
 
   const handleContextDismiss = useCallback(() => {
     syncContextOpen(false);
@@ -108,16 +126,12 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        if (isSearchOpenRef.current) {
-          closeCommandSearch();
-        } else {
-          openCommandSearch();
-        }
+        toggleCommandSearch();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeCommandSearch, openCommandSearch]);
+  }, [toggleCommandSearch]);
 
   const value = useMemo<OverlayControllerContextValue>(
     () => ({
@@ -125,6 +139,7 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
       closeContextSheet,
       openCommandSearch,
       closeCommandSearch,
+      closeAllOverlays,
       isContextOpen,
       isSearchOpen,
       contextSheetRef,
@@ -139,6 +154,7 @@ export function OverlayProvider({ children }: OverlayProviderProps): React.React
       closeContextSheet,
       openCommandSearch,
       closeCommandSearch,
+      closeAllOverlays,
       isContextOpen,
       isSearchOpen,
       handleContextDismiss,
@@ -159,6 +175,7 @@ export function useOptionalOverlays(): OverlayContextValue | null {
     closeContextSheet: ctx.closeContextSheet,
     openCommandSearch: ctx.openCommandSearch,
     closeCommandSearch: ctx.closeCommandSearch,
+    closeAllOverlays: ctx.closeAllOverlays,
     isContextOpen: ctx.isContextOpen,
     isSearchOpen: ctx.isSearchOpen,
   };

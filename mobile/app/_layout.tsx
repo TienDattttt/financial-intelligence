@@ -37,7 +37,7 @@ import { GlobalContextProvider } from "@/context/global-context";
 import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
-import { OverlayProvider } from "@/screens/overlays/overlay-provider";
+import { OverlayProvider, useOptionalOverlays } from "@/screens/overlays/overlay-provider";
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
 
 try {
@@ -57,8 +57,16 @@ const DEFAULT_INITIAL_METRICS: Metrics = {
 function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.ReactElement {
   const { colors, mode, platform, spacing, zIndex } = useTheme();
   const session = useSession();
+  const overlays = useOptionalOverlays();
+  const closeAllOverlays = overlays?.closeAllOverlays;
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const splashHiddenRef = useRef(false);
+
+  useEffect(() => {
+    if (session.status !== "authenticated" && session.status !== "guest") {
+      closeAllOverlays?.();
+    }
+  }, [closeAllOverlays, session.status]);
 
   useEffect(() => {
     if (!splashHiddenRef.current && fontsReady && session.status !== "loading") {

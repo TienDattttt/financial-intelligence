@@ -255,6 +255,16 @@ export function CommandSearchSheet(): React.ReactElement {
 
   const upperQuery = inputValue.trim().toUpperCase();
   const isFinancialInstitution = FINANCIAL_INSTITUTION_TICKERS.has(upperQuery);
+  const isDebouncing = inputValue.trim() !== debouncedQuery;
+  const isSearchingIssuers =
+    isDebouncing ||
+    issuersQuery.isLoading ||
+    (issuersQuery.isFetching && normQuery.length > 0 && matchedIssuers.length === 0);
+  const showEmptyIssuers =
+    !isDebouncing &&
+    !issuersQuery.isFetching &&
+    !issuersQuery.isError &&
+    matchedIssuers.length === 0;
   const maxScale = typography.numericRules.dynamicType.chromeMaxScale;
 
   return (
@@ -453,18 +463,20 @@ export function CommandSearchSheet(): React.ReactElement {
               fontWeight: "600",
             }}
           >
-            {normQuery
-              ? `Kết quả Doanh nghiệp (${matchedIssuers.length})`
-              : "Doanh nghiệp niêm yết"}
+            {isSearchingIssuers
+              ? "Đang tìm doanh nghiệp..."
+              : normQuery
+                ? `Kết quả Doanh nghiệp (${matchedIssuers.length})`
+                : "Doanh nghiệp niêm yết"}
           </Text>
 
-          {issuersQuery.isLoading && !issuersQuery.data ? (
+          {isSearchingIssuers ? (
             <View style={{ gap: spacing[2] }} testID="o02-issuers-loading">
               <SkeletonShimmer height={52} />
               <SkeletonShimmer height={52} />
               <SkeletonShimmer height={52} />
             </View>
-          ) : issuersQuery.error && !issuersQuery.data ? (
+          ) : issuersQuery.isError && !issuersQuery.data ? (
             <ErrorRetry
               testID="o02-issuers-error"
               title="Không tải được danh sách doanh nghiệp"
@@ -473,7 +485,7 @@ export function CommandSearchSheet(): React.ReactElement {
                 void issuersQuery.refetch();
               }}
             />
-          ) : matchedIssuers.length === 0 ? (
+          ) : showEmptyIssuers ? (
             <EmptyState
               testID="o02-issuers-empty"
               title={

@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
@@ -46,6 +47,7 @@ const PERIOD_TYPE_OPTIONS: readonly {
 
 export function GlobalContextSheet(): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const queryClient = useQueryClient();
   const {
     scope,
     periodEndDate,
@@ -64,6 +66,21 @@ export function GlobalContextSheet(): React.ReactElement {
   } = useOverlayController();
 
   const metaQuery = useMetaPeriodsQuery({ enabled: isContextOpen });
+
+  const prevContextRef = useRef({ scope, periodType, periodEndDate });
+  useEffect(() => {
+    const prev = prevContextRef.current;
+    if (
+      prev.scope !== scope ||
+      prev.periodType !== periodType ||
+      prev.periodEndDate !== periodEndDate
+    ) {
+      prevContextRef.current = { scope, periodType, periodEndDate };
+      void queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey[0] !== "meta",
+      });
+    }
+  }, [periodEndDate, periodType, queryClient, scope]);
 
   useEffect(() => {
     if (metaQuery.data?.freshness) {
@@ -87,7 +104,11 @@ export function GlobalContextSheet(): React.ReactElement {
       setScope(nextScope);
       const nextPeriods =
         metaQuery.data?.available_periods?.[nextScope]?.[periodType] ?? [];
-      if (periodEndDate && nextPeriods.length > 0 && !nextPeriods.includes(periodEndDate)) {
+      if (
+        periodEndDate &&
+        metaQuery.data?.available_periods &&
+        !nextPeriods.includes(periodEndDate)
+      ) {
         setPeriod(null, DEFAULT_PERIOD_LABEL);
       }
     },

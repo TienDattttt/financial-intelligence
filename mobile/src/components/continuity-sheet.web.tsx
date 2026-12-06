@@ -9,6 +9,7 @@ import {
   Text,
   TextInput,
   View,
+  type DimensionValue,
   type ScrollViewProps,
 } from "react-native";
 
@@ -36,6 +37,16 @@ export interface ContinuitySheetProps {
 }
 
 const DEFAULT_SNAP_POINTS: (string | number)[] = ["36%", "58%", "92%"];
+
+function resolveDetentDimension(detent: string | number): DimensionValue {
+  if (typeof detent === "number") {
+    return detent;
+  }
+  if (/^\d+(?:\.\d+)?%$/.test(detent)) {
+    return detent as `${number}%`;
+  }
+  return "58%";
+}
 
 export const ContinuitySheetScrollView = ScrollView;
 export const ContinuitySheetView = View;
@@ -65,6 +76,7 @@ export function ContinuitySheet({
   const { colors, radius, spacing, typography, zIndex } = useTheme();
   const reducedMotion = useReducedMotion();
   const [visible, setVisible] = useState(false);
+  const [snapIndex, setSnapIndex] = useState(initialSnapIndex);
 
   const handleDismiss = useCallback(() => {
     setVisible(false);
@@ -74,25 +86,27 @@ export function ContinuitySheet({
   useImperativeHandle(
     sheetRef,
     () => ({
-      present: () => setVisible(true),
+      present: () => {
+        setSnapIndex(initialSnapIndex);
+        setVisible(true);
+      },
       dismiss: handleDismiss,
       close: handleDismiss,
       snapToIndex: (index: number) => {
         if (index < 0) {
           handleDismiss();
         } else {
+          setSnapIndex(index);
           setVisible(true);
         }
       },
     }),
-    [handleDismiss],
+    [handleDismiss, initialSnapIndex],
   );
 
   const selectedDetent =
-    snapPoints[Math.min(Math.max(initialSnapIndex, 0), snapPoints.length - 1)] ?? "58%";
-  const resolvedHeight =
-    typeof selectedDetent === "number" ? selectedDetent : undefined;
-  const maxHeightStyle = typeof selectedDetent === "string" ? "92%" : undefined;
+    snapPoints[Math.min(Math.max(snapIndex, 0), snapPoints.length - 1)] ?? "58%";
+  const resolvedDetent = resolveDetentDimension(selectedDetent);
 
   return (
     <Modal
@@ -125,8 +139,8 @@ export function ContinuitySheet({
                 borderColor: colors.border.default,
                 borderTopLeftRadius: radius.sheetTop,
                 borderTopRightRadius: radius.sheetTop,
-                height: resolvedHeight,
-                maxHeight: maxHeightStyle ?? "92%",
+                height: resolvedDetent,
+                maxHeight: resolvedDetent,
                 minHeight: 240,
               },
             ]}

@@ -5918,6 +5918,7 @@ export interface operations {
     list_issuers_api_v1_issuers_get: {
         parameters: {
             query?: {
+                q?: string | null;
                 limit?: number;
                 offset?: number;
             };
