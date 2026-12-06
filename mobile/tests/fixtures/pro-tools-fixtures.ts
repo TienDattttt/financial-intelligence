@@ -1,0 +1,440 @@
+import type {
+  ApiKeyListResponse,
+  ApiUsageSummaryResponse,
+  AuditLogsPageResponse,
+  AuditQuarantinePageResponse,
+  B2BWebhookListResponse,
+  HitlSummaryResponse,
+  MetaDictionaryResponse,
+  ModelCardResponse,
+  OpsQaQueueResponse,
+  PrivateDossierListResponse,
+  PrivateDossierPreviewResponse,
+  PrivateScoreResponse,
+  QualitySummaryPageResponse,
+} from "@/api/queries/private-b2b-ops";
+
+export const SAMPLE_PRIVATE_DOSSIERS: PrivateDossierListResponse = {
+  items: [
+    {
+      dossier_id: "dos-001",
+      company_name: "Công ty TNHH Cơ khí An Bình",
+      tax_code: "0102030405",
+      taxonomy_version: "VAS_TT99_2025",
+      qg1_status: "PASS",
+      periods: ["2024-12-31", "2025-12-31"],
+      has_score: true,
+      retention_expires_at: "2027-01-15T00:00:00Z",
+      created_at: "2026-12-15T00:00:00Z",
+    },
+  ],
+};
+
+export const SAMPLE_PRIVATE_PARSE_QG1_FAIL: PrivateDossierPreviewResponse = {
+  dossier_id: "dos-fail-1",
+  company_name: "Công ty TNHH Thương mại Hòa An",
+  tax_code: "0309998887",
+  icb_code_level2: "5300",
+  statement_scope: "SEPARATE",
+  taxonomy_version: "VAS_TT99_2025",
+  unit_multiplier: 1000000,
+  source_filename: "hoaan_2025.xlsx",
+  source_sha256: "abc123",
+  periods: ["2025-12-31"],
+  qg1: {
+    status: "FAIL",
+    can_score: false,
+    discrepancies: [
+      {
+        period_end_date: "2025-12-31",
+        rule_code: "BALANCE_SHEET_IDENTITY",
+        severity: "CRITICAL",
+        message_vi:
+          "Tổng Tài sản (125.000 triệu đ) không khớp Tổng Nguồn vốn (120.500 triệu đ) tại kỳ 31/12/2025.",
+        expected_value_vnd: 125_000_000_000,
+        actual_value_vnd: 120_500_000_000,
+        abs_residual_vnd: 4_500_000_000,
+        missing_metrics: [],
+      },
+    ],
+    warnings: ["Kiểm tra lại chỉ tiêu Nợ phải trả dài hạn."],
+    info_signals: [],
+  },
+  lines: [],
+  retention_days: 30,
+  retention_expires_at: "2027-01-15T00:00:00Z",
+  processing_mode: "LOCAL_SERVER_ONLY",
+  created_at: "2026-12-15T00:00:00Z",
+  audit_status: "UNAUDITED_PRIVATE",
+  audit_opinion: "UNKNOWN",
+  period_type: "ANNUAL",
+};
+
+export const SAMPLE_PRIVATE_SCORE: PrivateScoreResponse = {
+  dossier_id: "dos-001",
+  company_name: "Công ty TNHH Cơ khí An Bình",
+  tax_code: "0102030405",
+  taxonomy_version: "VAS_TT99_2025",
+  statement_scope: "SEPARATE",
+  scored_period_end_date: "2025-12-31",
+  qg1_status: "PASS",
+  ratios: { roe_total: 0.145, current_ratio: 1.42 },
+  ratio_flags: { roe_total: "VALID", current_ratio: "VALID" },
+  dupont: {
+    tax_burden: 0.8,
+    interest_burden: 0.85,
+    ebit_margin: 0.12,
+    asset_turnover: 1.1,
+    equity_multiplier_total: 1.6,
+    parent_profit_share: 1.0,
+    equity_multiplier_parent: 1.6,
+    roe_total: 0.145,
+    roe_parent: 0.145,
+    dupont_valid_flag: true,
+  },
+  classical: {
+    altman_z_double_prime: 5.42,
+    altman_em_score: 5.42,
+    altman_zone: "SAFE",
+    piotroski_f_score: 7,
+    piotroski_valid_components_count: 9,
+    beneish_m8_score: -2.41,
+    beneish_flag: "LOW_RISK",
+  },
+  red_flags: [],
+  ml_assessment: {
+    ml_mode: "ACCOUNTING_ONLY_MODE",
+    calibrated_distress_prob: 0.024,
+    is_calibrated: true,
+    heuristic_distress_score: 0.03,
+    risk_tier: "R2",
+    model_version: "v2.4.0",
+    accounting_feature_coverage: 0.92,
+    missing_market_tt96_features: ["market_cap"],
+    coverage_warning_vi: "Không có dữ liệu thị trường; sử dụng nhóm đặc trưng kế toán.",
+  },
+  stress_test: {
+    scenario_name: "Kịch bản bất lợi chuẩn IMF",
+    baseline_ebit_vnd: 18_000_000_000,
+    stressed_ebit_vnd: 11_500_000_000,
+    baseline_interest_coverage: 3.6,
+    stressed_interest_coverage: 2.1,
+    stressed_interest_coverage_flag: "OK",
+    baseline_cfo_vnd: 21_000_000_000,
+    stressed_cfo_vnd: 14_200_000_000,
+    baseline_debt_at_risk: false,
+    stressed_debt_at_risk: false,
+  },
+  ducklake_contaminated: false,
+  ml_labels_modified: false,
+  elapsed_ms: 42,
+};
+
+export const SAMPLE_DICTIONARY: MetaDictionaryResponse = {
+  ratios: [
+    {
+      ratio_name: "roe_total",
+      display_name_vn: "Tỷ suất sinh lời trên vốn chủ sở hữu (ROE)",
+      category: "PROFITABILITY",
+      unit: "%",
+      format_type: "PERCENT",
+      direction: "HIGHER_IS_BETTER",
+      formula_display: "Lợi nhuận sau thuế / VCSH bình quân",
+      description_vn: "Đo lường hiệu quả tạo lợi nhuận trên mỗi đồng vốn chủ sở hữu.",
+      is_overview_core: true,
+    },
+  ],
+  red_flags: [
+    {
+      flag_code: "FLAG_01",
+      title_vn: "Chênh lệch lợi nhuận và dòng tiền kinh doanh",
+      default_severity: "HIGH",
+      methodology_ref: "Sloan (1996) Accruals Quality",
+      description_vn: "Lợi nhuận kế toán tăng trưởng nhưng dòng tiền thuần từ hoạt động kinh doanh âm kéo dài.",
+    },
+  ],
+};
+
+export const SAMPLE_MODEL_CARD: ModelCardResponse = {
+  snapshot_id: "snap-mc-1",
+  schema_version: 1,
+  run_id: "run-2026-12",
+  model_version: "v2.4.0",
+  model_role: "CHALLENGER_OOS",
+  target_mode: "REGULATORY_DISTRESS_12M",
+  statement_scope: "CONSOLIDATED",
+  feature_set: "FULL_ACCOUNTING_MARKET",
+  feature_count: 42,
+  selected_features: ["roe_total", "interest_coverage"],
+  peer_standardization_mode: "ICB_ROBUST_Z",
+  trained_as_of: "2025-12-31",
+  generated_at: "2026-12-01T00:00:00Z",
+  artifact_sha256: "sha256-demo",
+  platt_slope: -1.12,
+  platt_intercept: -2.85,
+  train_prevalence: 0.042,
+  risk_tier_cutoffs: {
+    R2_min_pd: 0.015,
+    R3_min_pd: 0.04,
+    R4_min_pd: 0.1,
+    R5_min_pd: 0.25,
+  },
+  f2_thresholds: { "2025": 0.12 },
+  walk_forward: {
+    test_years: [2023, 2024, 2025],
+    skipped_years: [],
+    pooled_reference_train_prevalence: 0.042,
+    per_year: [],
+    summary_all_oos: [
+      {
+        model: "lgbm_calibrated",
+        yearly_roc_auc_mean: 0.874,
+        yearly_roc_auc_std: 0.018,
+        yearly_pr_auc_mean: 0.412,
+        yearly_pr_auc_std: 0.032,
+        yearly_brier_mean: 0.031,
+        yearly_brier_std: 0.004,
+        yearly_bss_mean: 0.24,
+        yearly_bss_std: 0.05,
+        pooled_point: {
+          roc_auc: 0.874,
+          pr_auc: 0.412,
+          brier_score: 0.031,
+          brier_skill_score: 0.24,
+        },
+        pooled_ci95: {
+          roc_auc: [0.84, 0.9],
+          pr_auc: [0.35, 0.47],
+        },
+        n_bootstrap_valid: 1000,
+        n_clusters: 620,
+      },
+    ],
+    summary_true_unseen: [],
+  },
+  risk_tier_reliability: {
+    evaluation_source: "OOS_POOLED",
+    cutoffs: {
+      R2_min_pd: 0.015,
+      R3_min_pd: 0.04,
+      R4_min_pd: 0.1,
+      R5_min_pd: 0.25,
+    },
+    tiers: [
+      {
+        risk_tier: "R1",
+        count: 300,
+        share: 0.5,
+        positive_count: 1,
+        empirical_event_rate: 0.003,
+        mean_predicted_pd: 0.006,
+      },
+    ],
+    is_monotone_non_decreasing: true,
+  },
+  taxonomy_drift_psi: {
+    reference_taxonomy: "VAS_TT200_2014",
+    target_taxonomy: "VAS_TT99_2025",
+    reference_rows: 4800,
+    target_rows: 120,
+    mean_feature_psi: 0.082,
+    max_feature_psi: 0.195,
+    features_psi_gt_0_25: [],
+    mean_ref_missing_rate: 0.03,
+    mean_tgt_missing_rate: 0.04,
+    score_drift: {
+      score_psi: 0.064,
+    },
+    feature_drift: [],
+  },
+  tt99_mrm_gate: {
+    verdict: "SHADOW_MONITORING",
+    shadow_mode_active: true,
+    auto_promote_allowed: false,
+    tt99_sample_count: 120,
+    min_shadow_samples: 50,
+    min_ga_samples: 300,
+    psi_breach_threshold: 0.25,
+    missing_jump_threshold: 0.15,
+    max_feature_psi: 0.195,
+    max_missing_jump: 0.03,
+    breached_psi_features: [],
+    breached_missing_features: [],
+    non_finite_features: [],
+    summary_vi: "Đang theo dõi song song TT99/2025 với 120 hồ sơ; PSI dưới ngưỡng 0,25.",
+  },
+  case_studies: [
+    {
+      issuer_id: "CASE_1",
+      ticker: "FLC",
+      company_name_vn: "CTCP Tập đoàn FLC",
+      early_warning_lead_quarters: 6,
+      early_warning_lead_days: 540,
+      peak_risk_tier: "R5",
+      peak_pd: 0.48,
+    },
+  ],
+  limitations: ["Dữ liệu quá khứ không bảo đảm kết quả tương lai."],
+};
+
+export const SAMPLE_QUALITY_SUMMARY: QualitySummaryPageResponse = {
+  snapshot_id: "snap-mc-1",
+  total: 1,
+  limit: 25,
+  offset: 0,
+  items: [
+    {
+      issuer_id: "DGC_ID",
+      statement_scope: "CONSOLIDATED",
+      period_type: "QUARTER",
+      fiscal_year: 2025,
+      fiscal_quarter: 4,
+      period_end_date: "2025-12-31",
+      taxonomy_version: "VAS_TT200_2014",
+      quality_status: "PASS",
+      warning_codes: [],
+      info_codes: [],
+      filing_ids: ["FIL-1"],
+      checked_at: "2026-01-30T00:00:00Z",
+    },
+  ],
+};
+
+export const SAMPLE_B2B_KEYS: ApiKeyListResponse = {
+  items: [
+    {
+      key_id: "key-1",
+      name: "Pipeline Research",
+      key_prefix: "fi_res_abc",
+      scopes: ["read:derived_risk"],
+      rate_limit_per_min: 60,
+      daily_limit: 5000,
+      is_active: true,
+      created_at: "2026-12-01T00:00:00Z",
+    },
+  ],
+  raw_redistribution_enabled: false,
+  default_rate_limit_per_min: 60,
+  default_daily_limit: 5000,
+};
+
+export const SAMPLE_B2B_USAGE: ApiUsageSummaryResponse = {
+  from_date: "2026-12-01",
+  to_date: "2026-12-06",
+  total_requests: 1240,
+  total_cache_hits: 980,
+  daily: [
+    {
+      usage_date: "2026-12-06",
+      key_id: "key-1",
+      key_prefix: "fi_res_abc",
+      endpoint: "/api/v3/open/companies/DGC/risk",
+      status_class: "2xx",
+      request_count: 320,
+      cache_hits: 280,
+    },
+  ],
+};
+
+export const SAMPLE_B2B_WEBHOOKS: B2BWebhookListResponse = {
+  items: [
+    {
+      endpoint_id: "wh-1",
+      label: "Risk Webhook",
+      url: "https://hooks.example.vn/finintel",
+      event_types: ["RISK_TIER_UPGRADE"],
+      secret_configured: true,
+      is_active: true,
+      created_at: "2026-12-01T00:00:00Z",
+    },
+  ],
+};
+
+export const SAMPLE_OPS_QUARANTINE: AuditQuarantinePageResponse = {
+  snapshot_id: "snap-ops-1",
+  total: 1,
+  limit: 25,
+  offset: 0,
+  items: [
+    {
+      issuer_id: "XYZ_ID",
+      filing_id: "FIL-XYZ-2025",
+      statement_scope: "SEPARATE",
+      period_type: "QUARTER",
+      period_end_date: "2025-12-31",
+      taxonomy_version: "VAS_TT200_2014",
+      rule_code: "BALANCE_MISMATCH",
+      severity: "CRITICAL",
+      details_json: "{}",
+      quarantined_at: "2026-12-05T00:00:00Z",
+    },
+  ],
+};
+
+export const SAMPLE_OPS_QA_QUEUE: OpsQaQueueResponse = {
+  snapshot_id: "snap-ops-1",
+  total: 1,
+  items: [
+    {
+      ticket_id: "tkt-001",
+      issuer_id: "XYZ_ID",
+      ticker: "XYZ",
+      filing_id: "FIL-XYZ-2025",
+      statement_scope: "SEPARATE",
+      period_type: "QUARTER",
+      period_end_date: "2025-12-31",
+      taxonomy_version: "VAS_TT200_2014",
+      rule_code: "BALANCE_MISMATCH",
+      severity: "CRITICAL",
+      details_json: "{}",
+      status: "OPEN",
+      decision: null,
+      assigned_to_user_id: null,
+      root_cause_note: "Lệch tổng nguồn vốn",
+      latest_revision_no: 0,
+      created_at: "2026-12-05T00:00:00Z",
+      updated_at: "2026-12-05T00:00:00Z",
+      resolved_at: null,
+      revisions: [],
+    },
+  ],
+};
+
+export const SAMPLE_OPS_AUDIT_LOGS: AuditLogsPageResponse = {
+  total: 1,
+  limit: 25,
+  offset: 0,
+  items: [
+    {
+      audit_id: 101,
+      actor_user_id: "ops-1",
+      actor_subject_hash: "hash-ops",
+      actor_role: "INTERNAL_OPS",
+      action: "OPS_QA_SYNC",
+      resource_type: "qa_queue",
+      resource_id: "batch-1",
+      outcome: "SUCCESS",
+      ip_hash: "ip-hash",
+      metadata_json: {},
+      created_at: "2026-12-06T00:00:00Z",
+    },
+  ],
+};
+
+export const SAMPLE_HITL_SUMMARY: HitlSummaryResponse = {
+  total_feedback: 12,
+  overall_false_positive_rate: 0.25,
+  items: [
+    {
+      signal_code: "FLAG_02",
+      icb_code_level2: "8600",
+      total_count: 8,
+      confirmed_risk_count: 6,
+      benign_exception_count: 2,
+      false_positive_rate: 0.25,
+      top_reason_categories: ["CONSTRUCTION_PROGRESS_BILLING"],
+    },
+  ],
+  mrm_governance_note:
+    "Dữ liệu HITL phục vụ đánh giá ngoại lệ theo ngành; nhãn huấn luyện ML gốc không bị thay đổi.",
+};

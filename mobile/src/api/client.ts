@@ -424,7 +424,9 @@ async function executeRequest<T>(
   }
   headers.set(MOBILE_CSRF_HEADER_NAME, MOBILE_CSRF_HEADER_VALUE);
 
-  if (typeof init?.body === "string" && !headers.has("Content-Type")) {
+  if (typeof FormData !== "undefined" && init?.body instanceof FormData) {
+    headers.delete("Content-Type");
+  } else if (typeof init?.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -583,4 +585,34 @@ export async function apiRequestBinary(
     hasRetriedSnapshotPin: false,
     responseMode: "binary",
   });
+}
+
+/**
+ * Authenticated `multipart/form-data` upload client (e.g. private SME `.xlsx` upload).
+ * Preserves `credentials: "omit"`, CSRF header, Bearer auth, single-flight refresh,
+ * and omits `Content-Type` so `fetch` generates the multipart boundary automatically.
+ */
+export async function apiRequestFormData<T>(
+  path: string,
+  formData: FormData,
+  opts?: ApiRequestOptions & { readonly signal?: AbortSignal },
+): Promise<T> {
+  return executeRequest<T>(
+    path,
+    {
+      method: "POST",
+      body: formData,
+      signal: opts?.signal,
+    },
+    {
+      skipSnapshotPin: opts?.skipSnapshotPin ?? true,
+      skipAuthRefresh: opts?.skipAuthRefresh,
+      baseUrl: opts?.baseUrl,
+    },
+    {
+      hasRetriedAuth: false,
+      hasRetriedSnapshotPin: false,
+      responseMode: "json",
+    },
+  );
 }
