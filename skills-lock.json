@@ -1,11 +1,25 @@
 {
   "skills": {
+    "assess-react-native-migration": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "ebc1e557c84deb3c22e9df39fffb3876f33ec4a3ac1441b6f059031c5264e4f4",
+      "skillPath": "skills/assess-react-native-migration/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
     "astryx": {
       "commit": "b795facd7dc96fc5a64134470545bd99766cd4b8",
       "computedHash": "2371b28458bf63a85e8fca1f9d06388863cb4bdda3c77e4cfae08042d0a1225f",
       "installMode": "copy",
       "skillPath": "plugins/astryx/skills/astryx/SKILL.md",
       "source": "meta/astryx",
+      "sourceType": "github"
+    },
+    "create-react-native-library": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "949f38c137d9bbaf8e7d6c8d0869c489e1d4a7e52edec7c9c74ac8631fdfe1a2",
+      "skillPath": "skills/create-react-native-library/SKILL.md",
+      "source": "callstackincubator/agent-skills",
       "sourceType": "github"
     },
     "design-taste-frontend": {
@@ -101,6 +115,20 @@
       "source": "pbakaus/impeccable",
       "sourceType": "github"
     },
+    "open-code-review": {
+      "commit": "22cfc246eec3436e19716c3f2af8a3d7a4bbbf38",
+      "computedHash": "69c200178df6b756b7c9d2d95b7686989d1d53a607d94642517da3384dbd8ca3",
+      "skillPath": "skills/open-code-review/SKILL.md",
+      "source": "alibaba/open-code-review",
+      "sourceType": "github"
+    },
+    "open-code-review-delegate": {
+      "commit": "22cfc246eec3436e19716c3f2af8a3d7a4bbbf38",
+      "computedHash": "d3e445be2d49015039f3f03a304baa2816f6d8ed83afff635e240b0ba8b68861",
+      "skillPath": "skills/open-code-review-delegate/SKILL.md",
+      "source": "alibaba/open-code-review",
+      "sourceType": "github"
+    },
     "react-native-best-practices": {
       "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
       "computedHash": "03a527a04426ca72763396170997a51d6d07600100a549f09915a6b4e8dc10c1",
@@ -108,10 +136,38 @@
       "source": "callstackincubator/agent-skills",
       "sourceType": "github"
     },
+    "react-native-brownfield-migration": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "ae87741cfc3523dc3e39b2440f9594a5cf03162befda89f8f6e1fdb2d0a1fa68",
+      "skillPath": "skills/react-native-brownfield-migration/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
+    "react-native-tv-best-practices": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "c0d4e6313537c95586a61f4e1a492fd29f3b7a04ad7bf8d159a4dbbf7cd37bc7",
+      "skillPath": "skills/react-native-tv-best-practices/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
     "react-navigation": {
       "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
       "computedHash": "7c68186b107a625be4e3a71157b5ee88af843b3b5d48aab03363239134d4844c",
       "skillPath": "skills/react-navigation/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
+    "upgrading-react-native": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "c35cbd36fed8075e657160bee9cc7f06c839a008595a5b2f5b65480b865cfbf6",
+      "skillPath": "skills/upgrading-react-native/SKILL.md",
+      "source": "callstackincubator/agent-skills",
+      "sourceType": "github"
+    },
+    "validate-skills": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "03bd8e408fc80843bab3292a6298573274615fca7ef39a2cd1dcd061fa5ea91f",
+      "skillPath": ".claude/skills/validate-skills/SKILL.md",
       "source": "callstackincubator/agent-skills",
       "sourceType": "github"
     },
@@ -127,6 +183,13 @@
       "computedHash": "4c160f1f4e623b989cadb71f42a0813be574d172acf5e32a6411c87f3e28c05a",
       "skillPath": "skills/react-native-skills/SKILL.md",
       "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
+    },
+    "writing-user-docs": {
+      "commit": "59e9d17446a248b21d86f078fcd0bd2d36db1ca4",
+      "computedHash": "6207998415eb3ca04a2b818d16cac626b67f1c3465fd906713b0fe46f619adb5",
+      "skillPath": "skills/writing-user-docs/SKILL.md",
+      "source": "callstackincubator/agent-skills",
       "sourceType": "github"
     }
   },

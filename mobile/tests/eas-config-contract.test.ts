@@ -120,6 +120,8 @@ describe("EAS configuration, archive hygiene & app.config.ts store contract", ()
 
     const requiredExclusions = [
       "../**",
+      "android/",
+      "ios/",
       ".env*",
       "*.p8",
       "*.p12",
@@ -136,6 +138,17 @@ describe("EAS configuration, archive hygiene & app.config.ts store contract", ()
     for (const pattern of requiredExclusions) {
       expect(rules).toContain(pattern);
     }
+
+    const gitIgnorePath = path.join(MOBILE_ROOT, ".gitignore");
+    expect(fs.existsSync(gitIgnorePath)).toBe(true);
+    const gitRules = fs
+      .readFileSync(gitIgnorePath, "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"));
+
+    expect(gitRules).toContain("/android");
+    expect(gitRules).toContain("/ios");
   });
 
   it("validates evaluated mobile/app.config.ts OTA, privacy, security flags, and zero invented projectId", () => {

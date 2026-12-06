@@ -181,6 +181,8 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
       ".expo/",
       "../**",
       "node_modules/",
+      "android/",
+      "ios/",
     ]) {
       expect(easIgnoreLines).toContain(requiredPattern);
     }
@@ -195,6 +197,8 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
 
     for (const requiredGitPattern of [
       "node_modules/",
+      "/android",
+      "/ios",
       ".expo/",
       "dist/",
       "web-build/",
@@ -223,14 +227,20 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
     const pkgPath = path.join(MOBILE_ROOT, "package.json");
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
       main?: string;
+      scripts?: Record<string, string>;
       dependencies?: Record<string, string>;
     };
 
     expect(pkg.main).toBe("expo-router/entry");
+    expect(pkg.scripts?.["export:web"]).toBe("expo export --platform web --clear");
     expect(pkg.dependencies?.expo).toMatch(/^~?53\./);
     expect(pkg.dependencies?.["react-native"]).toMatch(/^0\.79\./);
     expect(pkg.dependencies?.["react-native-reanimated"]).toMatch(/^~?3\.17\./);
+    expect(pkg.dependencies?.["react-native-web"]).toBe("~0.20.0");
     expect(pkg.dependencies?.["@gorhom/bottom-sheet"]).toBe("^5");
     expect(pkg.dependencies?.["@shopify/flash-list"]).toBe("^2");
+    expect(pkg.dependencies?.zod).toBeUndefined();
+    expect(pkg.dependencies?.["query-string"]).toBe("^7.1.3");
+    expect(pkg.dependencies?.["@tanstack/query-sync-storage-persister"]).toBeUndefined();
   });
 });
