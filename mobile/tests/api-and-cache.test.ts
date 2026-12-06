@@ -72,6 +72,7 @@ jest.mock("@react-native-community/netinfo", () => {
 type SqliteRow = { cache_key: string; payload: string; buster: string; updated_at: number };
 
 const mockSqliteStore = new Map<string, SqliteRow>();
+const mockSqliteWriteHistory: Array<{ payload: string; buster: string }> = [];
 
 jest.mock("expo-sqlite", () => ({
   openDatabaseAsync: jest.fn(async () => ({
@@ -84,6 +85,7 @@ jest.mock("expo-sqlite", () => ({
           string,
           number,
         ];
+        mockSqliteWriteHistory.push({ payload, buster });
         mockSqliteStore.set(cacheKey, {
           cache_key: cacheKey,
           payload,
@@ -557,11 +559,68 @@ describe("HTTP Client, Snapshot Pinning & Single-Flight Refresh", () => {
     expect(seenAuthHeaders.filter((h) => h === "Bearer stale-1")).toHaveLength(2);
     void storeToken;
   });
+
+  it("clears lastRefreshedToken on onAuthFailure so a delayed 401 never resurrects fresh-2, and isolates onTokensRotated errors", async () => {
+    let storeToken: string | null = "stale-1";
+    let refreshStep = 0;
+    const seenAuthHeaders: string[] = [];
+    const onAuthFailure = jest.fn(() => {
+      storeToken = null;
+    });
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
+      seenAuthHeaders.push(auth);
+
+      if (url.endsWith("/delayed-req") && auth === "Bearer stale-1") {
+        // Delay so epoch 0->1 refresh AND subsequent auth failure both finish first
+        await new Promise((r) => setTimeout(r, 45));
+        return makeJsonResponse(401, { detail: "Expired" });
+      }
+      if (url.endsWith("/fast-req") && auth === "Bearer fresh-2") {
+        return makeJsonResponse(200, { ok: true });
+      }
+      return makeJsonResponse(401, { detail: "Unauthorized" });
+    }) as typeof fetch;
+
+    configureApiAuthHandlers({
+      getAccessToken: () => storeToken,
+      refreshAccessToken: async () => {
+        refreshStep += 1;
+        if (refreshStep === 1) {
+          storeToken = "fresh-2";
+          return "fresh-2";
+        }
+        return null;
+      },
+      onTokensRotated: () => {
+        // Storage callback failure must NOT leave refreshEpoch broken or crash replay
+        throw new Error("Keychain write failed");
+      },
+      onAuthFailure,
+    });
+
+    // Launch delayed request at epoch 0 alongside fast request
+    const delayedPromise = apiRequest("/delayed-req");
+    await apiRequest("/fast-req");
+    // Now fast-req succeeded with fresh-2 despite onTokensRotated throwing.
+    // Next, fresh-2 fails 401 -> refresh returns null -> onAuthFailure clears storeToken to null.
+    await expect(apiRequest("/revoke-check")).rejects.toMatchObject({ status: 401 });
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(storeToken).toBeNull();
+
+    // Delayed 401 from epoch 0 finishes AFTER onAuthFailure -> MUST NOT replay "fresh-2"!
+    seenAuthHeaders.length = 0;
+    await expect(delayedPromise).rejects.toMatchObject({ status: 401 });
+    expect(seenAuthHeaders).not.toContain("Bearer fresh-2");
+  });
 });
 
 describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
   beforeEach(async () => {
     mockSqliteStore.clear();
+    mockSqliteWriteHistory.length = 0;
     resetSqlitePersisterForTests();
     await clearPersistedCacheStorage();
     await clearWebPersistedCacheStorage();
@@ -851,6 +910,8 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
       queryClient: qc,
       ...persister.persistOptions,
     });
+    // Drain TanStack notifyManager setup tick before mounting rollover subscriber
+    await new Promise((r) => setTimeout(r, 15));
     expect(mockSqliteStore.size).toBe(1);
     expect(persister.getLastRestoredSnapshotId()).toBe("snap-old");
 
@@ -858,6 +919,10 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
       queryClient: qc,
       ...persister.persistOptions,
     });
+
+    // Clear write log right before rollover so we assert 0 stale writes during reconcile
+    mockSqliteWriteHistory.length = 0;
+    const persistSpy = jest.spyOn(persister.persister, "persistClient");
 
     // Roll forward to snap-new while subscriber is mounted
     pinnedSnapshot = "snap-new";
@@ -869,14 +934,24 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
     expect(qc.getQueryState(["overview", "active"])?.isInvalidated).toBe(true);
     await new Promise((r) => setTimeout(r, 15));
     expect(mockSqliteStore.size).toBe(0);
+    expect(mockSqliteWriteHistory).toHaveLength(0);
+    for (const call of persistSpy.mock.calls) {
+      expect(call[0].clientState.queries).toHaveLength(0);
+    }
 
     // Once new snapshot data actually succeeds, it persists cleanly under snap-new
     resolveRefetch({ snapshot: "new-active" });
     await new Promise((r) => setTimeout(r, 15));
+    expect(mockSqliteWriteHistory).toHaveLength(1);
+    expect(mockSqliteWriteHistory[0]?.buster).toBe("snap-new");
+    expect(mockSqliteWriteHistory[0]?.payload).toContain("new-active");
+    expect(mockSqliteWriteHistory[0]?.payload).not.toContain("old-active");
     const newRow = Array.from(mockSqliteStore.values())[0];
     expect(newRow?.buster).toBe("snap-new");
     expect(newRow?.payload).toContain("new-active");
     expect(newRow?.payload).not.toContain("old-active");
+
+    persistSpy.mockRestore();
 
     // purgeAllClientCaches resets lastRestoredSnapshotId to null
     await purgeAllClientCaches(qc);

@@ -1,4 +1,9 @@
-import type { DehydrateOptions, Query, QueryClient } from "@tanstack/react-query";
+import {
+  type DehydrateOptions,
+  type Query,
+  type QueryClient,
+  notifyManager,
+} from "@tanstack/react-query";
 import type {
   PersistQueryClientOptions,
   PersistedClient,
@@ -66,6 +71,7 @@ export function buildPublicCachePersister(
   const storageKey = options?.key ?? PUBLIC_CACHE_STORAGE_KEY;
   let lastRestoredSnapshotId: string | null = null;
   let localPurgeGen = purgeGeneration;
+  let isReconcilingSnapshot = false;
 
   const syncPurgeGeneration = (): void => {
     if (localPurgeGen !== purgeGeneration) {
@@ -82,12 +88,16 @@ export function buildPublicCachePersister(
   const dehydrateOptions: DehydrateOptions = {
     shouldDehydrateMutation: () => false,
     shouldDehydrateQuery: (query: Query) =>
+      !isReconcilingSnapshot &&
       query.state.status === "success" &&
       !query.state.isInvalidated &&
       isPublicPersistableQueryKey(query.queryKey),
   };
 
   const persistClient = async (persistedClient: PersistedClient): Promise<void> => {
+    if (isReconcilingSnapshot) {
+      return;
+    }
     syncPurgeGeneration();
     const liveBuster = resolveBuster();
     const effectiveBuster =
@@ -175,14 +185,21 @@ export function buildPublicCachePersister(
     }
     if (lastRestoredSnapshotId && lastRestoredSnapshotId !== nextSnapshotId) {
       lastRestoredSnapshotId = nextSnapshotId;
+      isReconcilingSnapshot = true;
+      try {
+        notifyManager.batch(() => {
+          void queryClient.invalidateQueries({
+            predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
+          });
+          queryClient.removeQueries({
+            type: "inactive",
+            predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
+          });
+        });
+      } finally {
+        isReconcilingSnapshot = false;
+      }
       await adapter.removeItem(storageKey);
-      queryClient.removeQueries({
-        type: "inactive",
-        predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
-      });
-      void queryClient.invalidateQueries({
-        predicate: (query) => isPublicPersistableQueryKey(query.queryKey),
-      });
       return true;
     }
     lastRestoredSnapshotId = nextSnapshotId;

@@ -77,6 +77,7 @@ let lastRefreshedToken: { epoch: number; token: string } | null = null;
 
 export function configureApiAuthHandlers(handlers: ApiAuthHandlers): void {
   authHandlers = { ...handlers };
+  lastRefreshedToken = null;
 }
 
 export function getPinnedSnapshotId(): string | null {
@@ -211,6 +212,24 @@ async function defaultMobileRefreshRequest(
   }
 }
 
+async function notifyAuthFailure(): Promise<void> {
+  lastRefreshedToken = null;
+  await authHandlers.onAuthFailure?.();
+}
+
+async function recordRotatedToken(nextToken: string): Promise<string> {
+  const trimmedToken = nextToken.trim();
+  const nextEpoch = refreshEpoch + 1;
+  refreshEpoch = nextEpoch;
+  lastRefreshedToken = { epoch: nextEpoch, token: trimmedToken };
+  try {
+    await authHandlers.onTokensRotated?.(trimmedToken);
+  } catch {
+    // Best-effort rotation hook; never leave refreshEpoch half-mutated or abort valid replay.
+  }
+  return trimmedToken;
+}
+
 function runSingleFlightRefreshOutcome(
   failedToken?: string | null,
   explicitBaseUrl?: string,
@@ -221,12 +240,15 @@ function runSingleFlightRefreshOutcome(
   }
 
   const flight: Promise<RefreshOutcome> = (async (): Promise<RefreshOutcome> => {
+    const hasTokenGetter = typeof authHandlers.getAccessToken === "function";
     const latestToken = (await authHandlers.getAccessToken?.()) ?? null;
     if (epochAtRequestStart !== undefined && refreshEpoch > epochAtRequestStart) {
       if (latestToken && (!failedToken || latestToken !== failedToken)) {
         return { token: latestToken, authRejected: false, transientError: false };
       }
+      // Never resurrect lastRefreshedToken if getAccessToken() explicitly cleared to null.
       if (
+        (!hasTokenGetter || latestToken !== null) &&
         lastRefreshedToken &&
         lastRefreshedToken.epoch > epochAtRequestStart &&
         (!failedToken || lastRefreshedToken.token !== failedToken)
@@ -243,23 +265,20 @@ function runSingleFlightRefreshOutcome(
       try {
         const nextToken = await authHandlers.refreshAccessToken();
         if (typeof nextToken === "string" && nextToken.trim()) {
-          const trimmedToken = nextToken.trim();
-          refreshEpoch += 1;
-          lastRefreshedToken = { epoch: refreshEpoch, token: trimmedToken };
-          await authHandlers.onTokensRotated?.(trimmedToken);
+          const trimmedToken = await recordRotatedToken(nextToken);
           return {
             token: trimmedToken,
             authRejected: false,
             transientError: false,
           };
         }
-        await authHandlers.onAuthFailure?.();
+        await notifyAuthFailure();
         return { token: null, authRejected: true, transientError: false };
       } catch (err) {
         const isConfirmedAuthError =
           err instanceof ApiError && (err.status === 401 || err.status === 403);
         if (isConfirmedAuthError) {
-          await authHandlers.onAuthFailure?.();
+          await notifyAuthFailure();
           return { token: null, authRejected: true, transientError: false };
         }
         return { token: null, authRejected: false, transientError: true };
@@ -271,11 +290,15 @@ function runSingleFlightRefreshOutcome(
       explicitBaseUrl,
     );
     if (outcome.token) {
-      refreshEpoch += 1;
-      lastRefreshedToken = { epoch: refreshEpoch, token: outcome.token };
-      await authHandlers.onTokensRotated?.(outcome.token);
-    } else if (outcome.authRejected) {
-      await authHandlers.onAuthFailure?.();
+      const trimmedToken = await recordRotatedToken(outcome.token);
+      return {
+        token: trimmedToken,
+        authRejected: false,
+        transientError: false,
+      };
+    }
+    if (outcome.authRejected) {
+      await notifyAuthFailure();
     }
     return outcome;
   })().finally(() => {
