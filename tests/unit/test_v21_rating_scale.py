@@ -211,6 +211,12 @@ def test_evaluate_tier_occupancy_detects_empty_r1_and_handles_legacy_missing_per
         "2024": 0,
         "2025": 1100,
     }
+    assert audit_empty["per_year_r1_shares"] == {
+        "2022": pytest.approx(1200 / 2000),
+        "2023": pytest.approx(0.0),
+        "2024": pytest.approx(0.0),
+        "2025": pytest.approx(1100 / 2200),
+    }
     assert audit_empty["empty_tier_years"]["R1"] == ["2023", "2024"]
     assert audit_empty["evaluated_year_count"] == 4
 
@@ -227,9 +233,32 @@ def test_evaluate_tier_occupancy_detects_empty_r1_and_handles_legacy_missing_per
     assert audit_ok["all_years_r1_non_empty"] is True
     assert audit_ok["empty_r1_years"] == []
     assert audit_ok["min_r1_share_across_years"] == pytest.approx(0.45)
+    assert audit_ok["per_year_r1_counts"] == {"2022": 450, "2023": 520, "2024": 610}
+    assert audit_ok["per_year_r1_shares"] == {
+        "2022": pytest.approx(0.45),
+        "2023": pytest.approx(0.52),
+        "2024": pytest.approx(0.61),
+    }
     assert audit_ok["empty_tier_years"]["R1"] == []
     assert audit_ok["empty_tier_years"]["R5"] == ["2022"]
     assert audit_ok["evaluated_year_count"] == 3
+
+    # Fallback when tier dicts omit "share": computes cnt / total_count.
+    no_share_per_year = {
+        "2024": {
+            "test": {
+                "risk_tier_reliability": {
+                    "tiers": [
+                        {"risk_tier": "R1", "count": 30},
+                        {"risk_tier": "R2", "count": 70},
+                    ]
+                }
+            }
+        }
+    }
+    audit_no_share = evaluate_tier_occupancy_and_monotonicity(no_share_per_year, None)
+    assert audit_no_share["per_year_r1_counts"] == {"2024": 30}
+    assert audit_no_share["per_year_r1_shares"] == {"2024": pytest.approx(0.3)}
 
     legacy_per_year: dict[str, Any] = {
         "2022": {"test": {"models": {}}},
@@ -240,6 +269,7 @@ def test_evaluate_tier_occupancy_detects_empty_r1_and_handles_legacy_missing_per
     assert audit_legacy["all_years_r1_non_empty"] is None
     assert audit_legacy["min_r1_share_across_years"] is None
     assert audit_legacy["per_year_r1_counts"] == {}
+    assert audit_legacy["per_year_r1_shares"] == {}
     assert audit_legacy["empty_r1_years"] == []
     assert audit_legacy["evaluated_year_count"] == 0
 
@@ -494,4 +524,8 @@ def test_walk_forward_wires_tier_occupancy_audit(
     assert audit["all_years_r1_non_empty"] is False
     assert audit["empty_r1_years"] == ["2023"]
     assert audit["per_year_r1_counts"] == {"2022": 1, "2023": 0}
+    assert audit["per_year_r1_shares"] == {
+        "2022": pytest.approx(0.5),
+        "2023": pytest.approx(0.0),
+    }
     assert audit["pooled_is_monotone_non_decreasing"] is True

@@ -403,12 +403,12 @@ def build_distress_targets(
         & pl.col("fiscal_quarter").is_between(1, 4)
         & pl.col("_period_available_at").is_not_null()
     )
+    _effective_origin = effective_feature_available_at_expr(base.columns)
     if as_of is not None:
         # A point-in-time label build may only use observations already
         # available at the requested cut-off, including delayed filings.
         base = base.filter(
-            (pl.col("period_end_date") <= as_of)
-            & (pl.col("_period_available_at") <= as_of)
+            (pl.col("period_end_date") <= as_of) & (_effective_origin <= as_of)
         )
     if base.is_empty():
         empty_cols = [
@@ -435,17 +435,12 @@ def build_distress_targets(
     if resolved_mode == "REGULATORY_DISTRESS":
         assert reg_df is not None
         result = base.with_columns(
-            effective_feature_available_at_expr(base.columns).alias(
-                "_effective_origin"
-            ),
+            _effective_origin.alias("_effective_origin"),
             (
                 pl.col("fiscal_year").cast(pl.Int32) * 4
                 + pl.col("fiscal_quarter").cast(pl.Int32)
             ).alias("_quarter_index"),
-        )
-        if as_of is not None:
-            result = result.filter(pl.col("_effective_origin") <= as_of)
-        result = result.sort(["issuer_id", "statement_scope", "_quarter_index"])
+        ).sort(["issuer_id", "statement_scope", "_quarter_index"])
 
         reg_agg = (
             result.select(

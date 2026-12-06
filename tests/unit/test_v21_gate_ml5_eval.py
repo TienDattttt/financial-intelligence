@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -323,6 +324,88 @@ def test_gate_ml_5_passes_with_market_advisory_and_fails_on_empty_r1_or_drift_br
     assert a_none["pooled_monotone_ok"] is False
     assert a_none["tt99_psi_ok"] is False
     assert a_none["all_years_r1_non_empty"] is None
+
+
+def test_gate_ml_5_closes_np_bool_and_verdict_allowlist_fail_open_gaps() -> None:
+    """np.bool_(False) in tier_occupancy_audit and non-allowlisted TT99 verdicts fail GATE-ML-5 closed."""
+    ok_counts = {
+        "2022": {"R1": 500, "R2": 200, "R3": 100, "R4": 50, "R5": 30},
+        "2023": {"R1": 480, "R2": 210, "R3": 110, "R4": 55, "R5": 35},
+    }
+    wf_ex_np_false = _wf_payload(
+        ok_counts, monotone=True, include_precomputed_audit=True
+    )
+    wf_ex_np_false["tier_occupancy_audit"]["all_years_r1_non_empty"] = np.bool_(False)
+    wf_exp_ok = _wf_payload(ok_counts, monotone=True)
+    prod_oof_ok = _pooled_reliability(monotone=True)
+    psi_ready = _psi_payload(
+        mean_psi=0.04,
+        psi_gt_025=[],
+        feature_count=28,
+        tt99_mrm_gate=_ready_ga_advisory_gate(),
+    )
+
+    p_np_false, a_np_false = evaluate_gate_ml_5(
+        wf_ex_np_false, wf_exp_ok, prod_oof_ok, psi_ready
+    )
+    assert p_np_false is False
+    assert a_np_false["all_years_r1_non_empty"] is False
+    assert type(a_np_false["all_years_r1_non_empty"]) is bool
+
+    wf_ex_np_true = _wf_payload(
+        ok_counts, monotone=True, include_precomputed_audit=True
+    )
+    wf_ex_np_true["tier_occupancy_audit"]["all_years_r1_non_empty"] = np.bool_(True)
+    p_np_true, a_np_true = evaluate_gate_ml_5(
+        wf_ex_np_true, wf_exp_ok, prod_oof_ok, psi_ready
+    )
+    assert p_np_true is True
+    assert a_np_true["all_years_r1_non_empty"] is True
+    assert type(a_np_true["all_years_r1_non_empty"]) is bool
+
+    for bad_verdict in ("INSUFFICIENT_TT99_SAMPLES", "UNKNOWN_VERDICT", "PASS"):
+        gate_bad = {
+            **_ready_ga_advisory_gate(),
+            "verdict": bad_verdict,
+        }
+        p_ver, a_ver = evaluate_gate_ml_5(
+            wf_ex_np_true,
+            wf_exp_ok,
+            prod_oof_ok,
+            _psi_payload(mean_psi=0.01, psi_gt_025=[], tt99_mrm_gate=gate_bad),
+        )
+        assert p_ver is False
+        assert a_ver["tt99_psi_ok"] is False
+        assert a_ver["tt99_verdict"] == bad_verdict
+
+    gate_shadow = {
+        **_ready_ga_advisory_gate(),
+        "verdict": "SHADOW_MONITORING",
+        "shadow_mode_active": True,
+        "auto_promote_allowed": False,
+    }
+    p_shadow, a_shadow = evaluate_gate_ml_5(
+        wf_ex_np_true,
+        wf_exp_ok,
+        prod_oof_ok,
+        _psi_payload(mean_psi=0.04, psi_gt_025=[], tt99_mrm_gate=gate_shadow),
+    )
+    assert p_shadow is True
+    assert a_shadow["tt99_psi_ok"] is True
+    assert a_shadow["tt99_verdict"] == "SHADOW_MONITORING"
+
+    gate_shadow_breach = {
+        **gate_shadow,
+        "breached_psi_features": ["roa"],
+    }
+    p_shadow_bad, a_shadow_bad = evaluate_gate_ml_5(
+        wf_ex_np_true,
+        wf_exp_ok,
+        prod_oof_ok,
+        _psi_payload(mean_psi=0.04, psi_gt_025=[], tt99_mrm_gate=gate_shadow_breach),
+    )
+    assert p_shadow_bad is False
+    assert a_shadow_bad["tt99_psi_ok"] is False
 
 
 def test_compute_gate_ml_checks_delegates_to_v21_gate_ml_5() -> None:

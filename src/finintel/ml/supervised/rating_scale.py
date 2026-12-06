@@ -176,6 +176,7 @@ def evaluate_tier_occupancy_and_monotonicity(
         else False
     )
     per_year_r1_counts: dict[str, int] = {}
+    per_year_r1_shares: dict[str, float] = {}
     empty_r1_years: list[str] = []
     empty_tier_years: dict[str, list[str]] = {label: [] for label in RISK_TIER_LABELS}
     r1_shares: list[float] = []
@@ -235,6 +236,7 @@ def evaluate_tier_occupancy_and_monotonicity(
                     r1_share = float(share_raw)
                 else:
                     r1_share = float(cnt / total_count) if total_count > 0 else 0.0
+                per_year_r1_shares[year_str] = r1_share
                 r1_shares.append(r1_share)
 
     all_years_r1_non_empty: bool | None = (
@@ -246,6 +248,7 @@ def evaluate_tier_occupancy_and_monotonicity(
         "all_years_r1_non_empty": all_years_r1_non_empty,
         "min_r1_share_across_years": min_r1_share,
         "per_year_r1_counts": per_year_r1_counts,
+        "per_year_r1_shares": per_year_r1_shares,
         "empty_r1_years": empty_r1_years,
         "empty_tier_years": empty_tier_years,
         "evaluated_year_count": evaluated_year_count,
@@ -310,7 +313,7 @@ def evaluate_gate_ml_5(
 
     raw_r1_ok = tier_occupancy_audit.get("all_years_r1_non_empty")
     all_years_r1_non_empty: bool | None = (
-        raw_r1_ok if isinstance(raw_r1_ok, bool) else None
+        bool(raw_r1_ok) if isinstance(raw_r1_ok, (bool, np.bool_)) else None
     )
     r1_occupancy_ok = all_years_r1_non_empty is not False
 
@@ -339,7 +342,7 @@ def evaluate_gate_ml_5(
     ):
         tt99_verdict: str | None = raw_verdict
         tt99_psi_ok = (
-            tt99_verdict != "DRIFT_BREACH"
+            tt99_verdict in {"READY_FOR_GA", "SHADOW_MONITORING"}
             and len(gate.get("breached_psi_features") or ()) == 0
             and len(gate.get("breached_missing_features") or ()) == 0
             and len(gate.get("active_missing_psi_features") or ()) == 0

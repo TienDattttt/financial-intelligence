@@ -452,7 +452,8 @@ export function MethodologyModelsTab({
             </div>
           </div>
 
-          {tt99Gate?.market_regime_advisory === true ? (
+          {tt99Gate?.market_regime_advisory === true &&
+          tt99Gate?.verdict === "READY_FOR_GA" ? (
             <div
               role="status"
               aria-live="polite"

@@ -7,6 +7,8 @@ import MethodologyPage from "@/app/methodology/page";
 import { WALK_FORWARD_METRIC_META } from "@/components/charts/ModelCardCharts";
 import { MethodologyFormulaCards } from "@/components/financial/MethodologyFormulaCards";
 import { MethodologyModelsTab } from "@/components/methodology/MethodologyModelsTab";
+import { ManskiSurvivorshipCard } from "@/components/methodology/MethodologyV21Cards";
+import { resolveFeatureDriftBadge } from "@/lib/compliance";
 import { getMlFeatureLabel } from "@/lib/domain-labels";
 import type { ModelCardResponse } from "@/types/api";
 
@@ -733,5 +735,116 @@ describe("Task 7 V2.1 MethodologyModelsTab: MRM Advisory, Manski Survivorship, S
     expect(within(driftRegion).getByText("Ổn định")).toBeTruthy();
     expect(within(driftRegion).getAllByText("—").length).toBeGreaterThanOrEqual(2);
     expect(container.textContent).toContain("SHAP-weighted PSI");
+  });
+
+  it("hides 'Không chặn GA' advisory callout on DRIFT_BREACH even if persisted market_regime_advisory is true", () => {
+    const base = makeBaseModelCard();
+    const card = makeBaseModelCard({
+      taxonomy_drift_psi: {
+        ...base.taxonomy_drift_psi,
+        feature_drift: [
+          {
+            feature: "excess_return_12m",
+            psi: 0.3,
+            ref_missing_rate: 0.01,
+            tgt_missing_rate: 0.01,
+            missing_rate_delta: 0.0,
+            domain: "MARKET",
+          },
+          {
+            feature: "roa",
+            psi: 0.35,
+            ref_missing_rate: 0.0,
+            tgt_missing_rate: 0.0,
+            missing_rate_delta: 0.0,
+            domain: "VAS_ACCOUNTING",
+          },
+        ],
+      },
+      tt99_mrm_gate: {
+        ...base.tt99_mrm_gate!,
+        verdict: "DRIFT_BREACH",
+        shadow_mode_active: true,
+        auto_promote_allowed: false,
+        market_regime_advisory: true,
+        market_advisory_features: ["excess_return_12m"],
+        breached_psi_features: ["roa"],
+      },
+    });
+
+    const { container } = render(
+      <MethodologyModelsTab
+        modelCardQuery={makeModelCardQuery(card)}
+        scrollRegionClassName="overflow-x-auto"
+      />,
+    );
+
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(container.textContent).not.toContain("Không chặn GA");
+
+    const driftRegion = screen.getByRole("region", {
+      name: "Bảng độ ổn định PSI 2 biến đầu vào",
+    });
+    const excessRow = within(driftRegion)
+      .getByText(getMlFeatureLabel("excess_return_12m"))
+      .closest("tr");
+    expect(excessRow).toBeTruthy();
+    expect(within(excessRow!).getByText("Dịch chuyển cao")).toBeTruthy();
+    expect(within(excessRow!).queryByText("Cảnh báo thị trường (Advisory)")).toBeNull();
+  });
+
+  it("resolveFeatureDriftBadge returns amber advisory on SHADOW_MONITORING for MARKET/DISCLOSURE >= 0.25 and red on non-advisory verdicts", () => {
+    expect(resolveFeatureDriftBadge(0.3, "MARKET", "SHADOW_MONITORING")).toEqual({
+      tone: "mid",
+      label: "Cảnh báo thị trường (Advisory)",
+    });
+    expect(resolveFeatureDriftBadge(0.25, "DISCLOSURE", "SHADOW_MONITORING")).toEqual({
+      tone: "mid",
+      label: "Cảnh báo thị trường (Advisory)",
+    });
+    expect(resolveFeatureDriftBadge(0.3, "VAS_ACCOUNTING", "SHADOW_MONITORING")).toEqual({
+      tone: "high",
+      label: "Dịch chuyển cao",
+    });
+    expect(resolveFeatureDriftBadge(0.3, "MARKET", "INSUFFICIENT_TT99_SAMPLES")).toEqual({
+      tone: "high",
+      label: "Dịch chuyển cao",
+    });
+    expect(resolveFeatureDriftBadge(0.3, "MARKET", "DRIFT_BREACH")).toEqual({
+      tone: "high",
+      label: "Dịch chuyển cao",
+    });
+    expect(resolveFeatureDriftBadge(0.3, "MARKET", undefined)).toEqual({
+      tone: "high",
+      label: "Dịch chuyển cao",
+    });
+  });
+
+  it("ManskiSurvivorshipCard uses lg:grid-cols-3 when v3_onset_verified_count is null and lg:grid-cols-4 when present", () => {
+    const base = makeBaseModelCard();
+    const { container: nullContainer } = render(
+      <ManskiSurvivorshipCard
+        sensitivity={{
+          ...base.survivorship_sensitivity!,
+          v3_onset_verified_count: null,
+        }}
+      />,
+    );
+
+    const threeColGrid = nullContainer.querySelector(".lg\\:grid-cols-3");
+    expect(threeColGrid).toBeTruthy();
+    expect(nullContainer.querySelector(".lg\\:grid-cols-4")).toBeNull();
+    expect(threeColGrid!.children).toHaveLength(3);
+    expect(nullContainer.textContent).not.toContain("Đối chiếu khởi phát sổ V3");
+
+    cleanup();
+
+    const { container: fourColContainer } = render(
+      <ManskiSurvivorshipCard sensitivity={base.survivorship_sensitivity!} />,
+    );
+    const fourColGrid = fourColContainer.querySelector(".lg\\:grid-cols-4");
+    expect(fourColGrid).toBeTruthy();
+    expect(fourColContainer.querySelector(".lg\\:grid-cols-3")).toBeNull();
+    expect(fourColGrid!.children).toHaveLength(4);
   });
 });

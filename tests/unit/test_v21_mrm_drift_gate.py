@@ -197,6 +197,8 @@ def test_market_drift_escalates_to_breach_when_score_psi_or_shap_or_gain_breache
     assert score_breach.verdict == TT99GateVerdict.DRIFT_BREACH
     assert score_breach.shadow_mode_active is True
     assert score_breach.auto_promote_allowed is False
+    assert score_breach.market_regime_advisory is False
+    assert score_breach.market_advisory_features == ("excess_return_12m",)
     assert _FORBIDDEN_COMPLIANCE_WORDING_RE.search(score_breach.summary_vi) is None
 
     shap_breach = evaluate_tt99_mrm_gate(
@@ -209,6 +211,8 @@ def test_market_drift_escalates_to_breach_when_score_psi_or_shap_or_gain_breache
     )
     assert shap_breach.verdict == TT99GateVerdict.DRIFT_BREACH
     assert shap_breach.auto_promote_allowed is False
+    assert shap_breach.market_regime_advisory is False
+    assert shap_breach.market_advisory_features == ("excess_return_12m",)
 
     gain_fallback_breach = evaluate_tt99_mrm_gate(
         tt99_sample_count=1656,
@@ -220,6 +224,8 @@ def test_market_drift_escalates_to_breach_when_score_psi_or_shap_or_gain_breache
     )
     assert gain_fallback_breach.verdict == TT99GateVerdict.DRIFT_BREACH
     assert gain_fallback_breach.auto_promote_allowed is False
+    assert gain_fallback_breach.market_regime_advisory is False
+    assert gain_fallback_breach.market_advisory_features == ("excess_return_12m",)
 
     nan_score = evaluate_tt99_mrm_gate(
         tt99_sample_count=1656,
@@ -231,8 +237,52 @@ def test_market_drift_escalates_to_breach_when_score_psi_or_shap_or_gain_breache
     )
     assert nan_score.verdict == TT99GateVerdict.DRIFT_BREACH
     assert nan_score.shadow_mode_active is True
+    assert nan_score.market_regime_advisory is False
+    assert nan_score.market_advisory_features == ("excess_return_12m",)
     assert nan_score.score_psi is None
     json.dumps(nan_score.to_dict(), allow_nan=False)
+
+
+def test_market_regime_advisory_is_false_on_non_ga_verdicts() -> None:
+    """market_regime_advisory is True only for READY_FOR_GA while market_advisory_features keeps telemetry."""
+    base_psi = {"roa": 0.03, "excess_return_12m": 0.30}
+    base_miss = {"roa": 0.01, "excess_return_12m": 0.01}
+
+    breach_report = evaluate_tt99_mrm_gate(
+        tt99_sample_count=1656,
+        feature_psi={"roa": 0.35, "excess_return_12m": 0.30},
+        missing_rate_delta=base_miss,
+        score_psi=0.02,
+        shap_weighted_psi=0.02,
+        gain_weighted_psi=0.02,
+    )
+    assert breach_report.verdict == TT99GateVerdict.DRIFT_BREACH
+    assert breach_report.market_regime_advisory is False
+    assert breach_report.market_advisory_features == ("excess_return_12m",)
+
+    shadow_report = evaluate_tt99_mrm_gate(
+        tt99_sample_count=80,
+        feature_psi=base_psi,
+        missing_rate_delta=base_miss,
+        score_psi=0.02,
+        shap_weighted_psi=0.02,
+        gain_weighted_psi=0.02,
+    )
+    assert shadow_report.verdict == TT99GateVerdict.SHADOW_MONITORING
+    assert shadow_report.market_regime_advisory is False
+    assert shadow_report.market_advisory_features == ("excess_return_12m",)
+
+    insuff_report = evaluate_tt99_mrm_gate(
+        tt99_sample_count=10,
+        feature_psi=base_psi,
+        missing_rate_delta=base_miss,
+        score_psi=0.02,
+        shap_weighted_psi=0.02,
+        gain_weighted_psi=0.02,
+    )
+    assert insuff_report.verdict == TT99GateVerdict.INSUFFICIENT_TT99_SAMPLES
+    assert insuff_report.market_regime_advisory is False
+    assert insuff_report.market_advisory_features == ("excess_return_12m",)
 
 
 def test_active_non_vas_missing_psi_or_missing_jump_or_zero_blocking_fails_closed() -> (
@@ -500,6 +550,27 @@ def test_compute_model_weighted_psi_with_real_xgboost_booster_and_missing_active
     assert weighted_missing["shap_weighted_psi"] is None
     assert weighted_missing["gain_weighted_psi"] is None
     assert weighted_missing["active_feature_max_psi"] == pytest.approx(0.01)
+
+    # Omitting an active booster feature from feature_drift must also fail closed.
+    weighted_omitted = compute_model_weighted_psi(
+        {"roa": {"psi": 0.01, "missing_rate_delta": 0.0}},
+        result=training2,
+        reference_frame=active_ref_df,
+    )
+    assert weighted_omitted["active_missing_psi_features"] == ["merton_dtd"]
+    assert weighted_omitted["shap_weighted_psi"] is None
+    assert weighted_omitted["gain_weighted_psi"] is None
+    assert weighted_omitted["active_feature_max_psi"] == pytest.approx(0.01)
+
+    # Omitting an unused feature (zero gain/coverage/SHAP) does not trigger missing active PSI.
+    weighted_unused_omitted = compute_model_weighted_psi(
+        {"roa": {"psi": 0.02, "missing_rate_delta": 0.0}},
+        result=training,
+        reference_frame=ref_df,
+    )
+    assert weighted_unused_omitted["active_missing_psi_features"] == []
+    assert weighted_unused_omitted["shap_weighted_psi"] == pytest.approx(0.02, abs=1e-6)
+    assert weighted_unused_omitted["gain_weighted_psi"] == pytest.approx(0.02, abs=1e-6)
 
     # End-to-end check: sparse target (< 10 finite merton_dtd rows) with missing delta < 0.15
     # must fail closed to DRIFT_BREACH due to active_missing_psi_features.

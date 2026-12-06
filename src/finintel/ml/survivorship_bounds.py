@@ -49,7 +49,7 @@ def _up(col: str) -> pl.Expr:
 def _tks(raw: object) -> list[str]:
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return []
-    return [str(t).strip().upper() for t in raw if str(t).strip()]
+    return [str(t).strip().upper() for t in raw if t is not None and str(t).strip()]
 
 
 def _yr_lbl(years: Sequence[int]) -> str:
@@ -220,10 +220,12 @@ def load_survivorship_sensitivity_from_walk_forward(
             tst = yd.get("test") if isinstance(yd, Mapping) else None
             if not isinstance(tst, Mapping):
                 continue
-            sc = _oint(tst.get("sample_count")) or _oint(tst.get("common_sample_count"))
-            obs_r += (
-                sc if sc is not None else (_oint(tst.get("total_sample_count")) or 0)
-            )
+            sc = _oint(tst.get("sample_count"))
+            if sc is None:
+                sc = _oint(tst.get("common_sample_count"))
+            if sc is None:
+                sc = _oint(tst.get("total_sample_count"))
+            obs_r += sc if sc is not None else 0
             obs_p += _oint(tst.get("positive_count")) or 0
     return load_survivorship_sensitivity_for_card(
         audit_path,
@@ -318,11 +320,13 @@ def resolve_audit_path(ml_config: Any) -> Path | None:
     if exp is not None:
         return Path(exp)
     md = getattr(ml_config, "model_artifact_dir", None)
-    return (
-        md.parent.parent / "metadata" / "survivorship_audit_report.json"
-        if md is not None
-        else None
-    )
+    if md is None:
+        return None
+    md_path = Path(md).resolve()
+    sibling = md_path.parent / "survivorship_audit_report.json"
+    if sibling.is_file():
+        return sibling
+    return md_path.parent.parent / "metadata" / "survivorship_audit_report.json"
 
 
 def build_card_survivorship_and_limitations(

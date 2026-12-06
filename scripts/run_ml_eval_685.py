@@ -3588,8 +3588,8 @@ def _resolve_leading_disclosure_source_path(
 def _resolve_survivorship_audit_path(
     universe_dir: Path, publish_root: Path
 ) -> Path | None:
-    """Resolve survivorship audit JSON, preferring universe_dir.parent/metadata over sandbox publish_root."""
-    for root in (universe_dir.parent, publish_root):
+    """Resolve survivorship audit JSON, preferring universe_dir.resolve().parent/metadata over sandbox publish_root."""
+    for root in (universe_dir.resolve().parent, publish_root.resolve()):
         candidate = root / "metadata" / "survivorship_audit_report.json"
         if candidate.is_file():
             return candidate.resolve()

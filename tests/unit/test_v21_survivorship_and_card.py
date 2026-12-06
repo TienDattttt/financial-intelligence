@@ -1008,3 +1008,65 @@ def test_resolve_audit_path_and_build_model_card_payload_end_to_end(
     assert validated.taxonomy_drift_psi.feature_drift[0].domain == "VAS_ACCOUNTING"
     assert validated.tt99_mrm_gate is not None
     assert validated.tt99_mrm_gate.market_regime_advisory is True
+
+
+def test_survivorship_helpers_ignore_none_tickers_resolve_str_paths_and_preserve_zero_samples(
+    tmp_path: Path,
+) -> None:
+    """Pin _tks None guard, resolve_audit_path str + metadata_dir/ml_models layout, and sample_count == 0 preservation."""
+    from types import SimpleNamespace
+
+    from finintel.ml.survivorship_bounds import (
+        _tks,
+        load_survivorship_sensitivity_from_walk_forward,
+        resolve_audit_path,
+    )
+
+    assert _tks([None, "ROS", "  ", None, " art "]) == ["ROS", "ART"]
+    assert _tks(None) == []
+
+    # metadata_dir/ml_models layout (config.py:67) with string model_artifact_dir
+    meta_root = tmp_path / "custom_meta_dir"
+    ml_models_dir = meta_root / "ml_models"
+    ml_models_dir.mkdir(parents=True)
+    sibling_audit = meta_root / "survivorship_audit_report.json"
+    sibling_audit.write_text(json.dumps(_sample_audit_report()), encoding="utf-8")
+
+    cfg_str_meta = SimpleNamespace(
+        survivorship_audit_path=None,
+        model_artifact_dir=str(ml_models_dir),
+    )
+    assert resolve_audit_path(cfg_str_meta) == sibling_audit.resolve()
+
+    # Fallback data/models/... layout with string model_artifact_dir
+    cfg_str_models = SimpleNamespace(
+        survivorship_audit_path=None,
+        model_artifact_dir=str(tmp_path / "alt_data" / "models" / "v2"),
+    )
+    assert (
+        resolve_audit_path(cfg_str_models)
+        == (
+            tmp_path / "alt_data" / "metadata" / "survivorship_audit_report.json"
+        ).resolve()
+    )
+
+    # Explicit sample_count == 0 must not fall through to common_sample_count / total_sample_count
+    wf_zero_samples = {
+        "evaluated_years": [2024],
+        "per_year": {
+            "2024": {
+                "test": {
+                    "sample_count": 0,
+                    "common_sample_count": 1500,
+                    "total_sample_count": 2000,
+                    "positive_count": 0,
+                }
+            }
+        },
+    }
+    assert (
+        load_survivorship_sensitivity_from_walk_forward(
+            sibling_audit, wf_raw=wf_zero_samples, regulatory_events=None
+        )
+        is None
+    )

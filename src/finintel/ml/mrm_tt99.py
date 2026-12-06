@@ -262,7 +262,6 @@ def evaluate_tt99_mrm_gate(
             if domain_by_feat[k] != "VAS_ACCOUNTING" and v >= psi_breach_threshold
         )
     )
-    market_regime_advisory = bool(market_advisory_features)
     breached_missing = tuple(
         sorted(k for k, v in finite_deltas.items() if v >= missing_jump_threshold)
     )
@@ -327,7 +326,7 @@ def evaluate_tt99_mrm_gate(
         )
     else:
         verdict = TT99GateVerdict.READY_FOR_GA
-        if market_regime_advisory:
+        if market_advisory_features:
             advisory_list = ", ".join(market_advisory_features)
             summary_vi = (
                 f"Đạt chuẩn kiểm định MRM TT99/2025 ({tt99_sample_count} mẫu): "
@@ -342,6 +341,10 @@ def evaluate_tt99_mrm_gate(
                 f"max PSI < {psi_breach_threshold}, mức tăng thiếu hụt < {missing_jump_threshold}): "
                 "đủ điều kiện vận hành chính thức."
             )
+
+    market_regime_advisory = bool(market_advisory_features) and (
+        verdict == TT99GateVerdict.READY_FOR_GA
+    )
 
     return TT99MrmGateReport(
         verdict=verdict,

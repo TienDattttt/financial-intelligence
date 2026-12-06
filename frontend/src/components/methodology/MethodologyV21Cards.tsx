@@ -179,6 +179,9 @@ export function ManskiSurvivorshipCard({
   const midScen = sensitivity.scenarios?.mid;
   const highScen = sensitivity.scenarios?.high;
   const extTickers = sensitivity.external_forced_in_catalog_absent_from_v3_tickers ?? [];
+  const hasV3Onset =
+    sensitivity.v3_onset_verified_count !== null &&
+    sensitivity.v3_onset_verified_count !== undefined;
 
   return (
     <Card>
@@ -192,7 +195,11 @@ export function ManskiSurvivorshipCard({
           </p>
         </div>
       </CardHeader>
-      <CardContent className="grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      <CardContent
+        className={`grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2 ${
+          hasV3Onset ? "lg:grid-cols-4" : "lg:grid-cols-3"
+        }`}
+      >
         <div className="rounded border border-border bg-canvas p-2.5">
           <p className="text-[11px] text-ink-muted">Độ phủ hủy niêm yết ({fullWin})</p>
           <p className="num mt-0.5 text-sm font-semibold text-ink">
@@ -236,8 +243,7 @@ export function ManskiSurvivorshipCard({
           </p>
         </div>
 
-        {sensitivity.v3_onset_verified_count !== null &&
-        sensitivity.v3_onset_verified_count !== undefined ? (
+        {hasV3Onset ? (
           <div className="rounded border border-border bg-canvas p-2.5">
             <p className="text-[11px] text-ink-muted">Đối chiếu khởi phát sổ V3</p>
             <p className="num mt-0.5 text-sm font-semibold text-ink">

@@ -113,9 +113,9 @@ def compute_model_weighted_psi(
         if not isinstance(entry, Mapping):
             continue
         feat = entry.get("feature")
-        if not isinstance(feat, str) or feat not in feature_drift:
+        if not isinstance(feat, str) or not feat:
             continue
-        drift_row = feature_drift[feat]
+        drift_row = feature_drift.get(feat)
         psi = (
             finite_float_or_none(drift_row.get("psi"))
             if isinstance(drift_row, Mapping)

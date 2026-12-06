@@ -284,6 +284,58 @@ def test_build_distress_targets_uses_effective_origin_for_weekend_merton_filings
     assert only_weekend_excluded.height == 0
 
 
+def test_build_distress_targets_mode_a_respects_merton_effective_trade_date_as_of() -> (
+    None
+):
+    """Mode A (FUNDAMENTAL_DISTRESS) uses unified _effective_origin <= as_of PIT cutoff."""
+    sat_filing = date(2024, 4, 27)
+    mon_trade = date(2024, 4, 29)
+    fri_filing = date(2024, 4, 26)
+
+    mixed = pl.DataFrame(
+        [
+            _target_period_row(
+                "WKND",
+                avail=sat_filing,
+                merton_effective_trade_date=mon_trade,
+            ),
+            _target_period_row(
+                "CTRL_NULL",
+                avail=sat_filing,
+                merton_effective_trade_date=None,
+            ),
+            _target_period_row(
+                "FRI",
+                avail=fri_filing,
+                merton_effective_trade_date=fri_filing,
+            ),
+        ]
+    )
+
+    at_sunday = build_distress_targets(
+        mixed,
+        mode="FUNDAMENTAL_DISTRESS",
+        as_of=date(2024, 4, 28),
+    )
+    assert "_effective_origin" not in at_sunday.columns
+    assert sorted(at_sunday["issuer_id"].to_list()) == ["CTRL_NULL", "FRI"]
+
+    at_monday = build_distress_targets(
+        mixed,
+        mode="FUNDAMENTAL_DISTRESS",
+        as_of=date(2024, 4, 29),
+    )
+    assert sorted(at_monday["issuer_id"].to_list()) == ["CTRL_NULL", "FRI", "WKND"]
+
+    only_wknd = build_distress_targets(
+        mixed.filter(pl.col("issuer_id") == "WKND"),
+        mode="FUNDAMENTAL_DISTRESS",
+        as_of=date(2024, 4, 28),
+    )
+    assert only_wknd.height == 0
+    assert "distress_target" in only_wknd.columns
+
+
 def test_purged_splits_block_saturday_dec31_filing_with_monday_jan2_merton_price() -> (
     None
 ):

@@ -123,7 +123,7 @@ export function resolveFeatureDriftBadge(
   if (psi >= 0.25) {
     if (
       (domain === "MARKET" || domain === "DISCLOSURE") &&
-      gateVerdict === "READY_FOR_GA"
+      (gateVerdict === "READY_FOR_GA" || gateVerdict === "SHADOW_MONITORING")
     ) {
       return { tone: "mid", label: TT99_MARKET_ADVISORY_LABEL_VI };
     }
