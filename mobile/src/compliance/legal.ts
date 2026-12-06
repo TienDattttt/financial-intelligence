@@ -98,7 +98,7 @@ export function isTt99BridgeActive(
   return false;
 }
 
-const INTERNAL_LEAK_RE = new RegExp(
+export const INTERNAL_LEAK_RE = new RegExp(
   [
     "[A-Za-z]:\\\\[^\\s)]*",
     "\\\\\\\\[^\\s)]+",
@@ -114,7 +114,7 @@ const INTERNAL_LEAK_RE = new RegExp(
   "i",
 );
 
-const INTERNAL_CODE_CS_RE = new RegExp(
+export const INTERNAL_CODE_CS_RE = new RegExp(
   [
     "\\b(?:BS|IS|CF)_[A-Z0-9_]+\\b",
     "\\bRF_(?:0[1-9]|10)(?:_[A-Z0-9_]+)?\\b",
