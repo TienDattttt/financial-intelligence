@@ -384,6 +384,16 @@ def _resolve_poll_interval(explicit: int | None = None) -> int:
         return DEFAULT_POLL_INTERVAL_SECONDS
 
 
+def _resolve_vps_storage_backend(
+    runtime_backend: str, ducklake_pg_dsn: str | None
+) -> Literal["ducklake", "parquet"]:
+    if runtime_backend == "parquet":
+        return "parquet"
+    if runtime_backend == "auto":
+        return "ducklake" if ducklake_pg_dsn is not None else "parquet"
+    return "ducklake"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for the standalone VPS alert-dispatcher service."""
     parser = argparse.ArgumentParser(
@@ -411,8 +421,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "VPS alert-dispatcher requires FININTEL_APP_PG_DSN."
         )
     runtime_cfg = resolve_runtime_config()
-    backend = "parquet" if runtime_cfg.backend == "parquet" else "ducklake"
     ducklake_pg_dsn = os.getenv(runtime_cfg.postgres_dsn_env, "").strip() or None
+    backend = _resolve_vps_storage_backend(runtime_cfg.backend, ducklake_pg_dsn)
     interval_seconds = _resolve_poll_interval(args.poll_interval_seconds)
 
     if args.once:

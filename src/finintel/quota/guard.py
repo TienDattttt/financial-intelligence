@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import logging
 import os
 import threading
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from finintel.quota.policies import (
     get_role_quota_policy,
     seconds_until_reset,
 )
+
+logger = logging.getLogger("finintel.quota.guard")
 
 
 def hash_actor_subject(subject: str) -> str:
@@ -579,8 +582,14 @@ class ValkeyBackedQuotaStore:
                                 "reset_at": row[4].isoformat() if row[4] is not None else None,
                                 "updated_at": row[5].isoformat() if row[5] is not None else None,
                             }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "quota_pg_usage_list_failed",
+                    extra={
+                        "event": "quota_pg_usage_list_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
         client = self._get_redis()
         if client is not None:
             try:
@@ -605,8 +614,14 @@ class ValkeyBackedQuotaStore:
                             "meter": meter_part,
                             "used_count": used_val,
                         }
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "quota_valkey_usage_list_failed",
+                    extra={
+                        "event": "quota_valkey_usage_list_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
         rows = list(merged.values())
         rows.sort(key=lambda r: (str(r["quota_date"]), str(r["meter"])), reverse=True)
         return rows
@@ -618,8 +633,14 @@ class ValkeyBackedQuotaStore:
                 keys = list(client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*"))
                 if keys:
                     client.delete(*keys)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "quota_valkey_erase_failed",
+                    extra={
+                        "event": "quota_valkey_erase_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
         if self._resolve_pg_dsn():
             try:
                 with self._connect_pg() as conn:
@@ -629,8 +650,14 @@ class ValkeyBackedQuotaStore:
                             (user_id,),
                         )
                     conn.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(
+                    "quota_pg_erase_failed",
+                    extra={
+                        "event": "quota_pg_erase_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
 
 def build_user_quota_snapshot(

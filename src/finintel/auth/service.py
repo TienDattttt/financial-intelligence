@@ -510,11 +510,17 @@ class AuthService:
             self._store,
             raw_token=raw_token,
             client_ip=client_ip,
+            on_sessions_revoked=self._on_sessions_revoked,
         )
 
     def authenticate_session_token(self, raw_token: str) -> AuthenticatedUser | None:
         now = datetime.now(UTC)
-        sess = resolve_session_with_grace(self._store, raw_token, now=now)
+        sess = resolve_session_with_grace(
+            self._store,
+            raw_token,
+            now=now,
+            on_sessions_revoked=self._on_sessions_revoked,
+        )
         if sess is None:
             return None
         user = self._store.get_user_by_id(sess.user_id)

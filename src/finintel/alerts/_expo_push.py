@@ -29,6 +29,7 @@ EXPO_PUSH_MAX_BATCH_SIZE = 100
 DEFAULT_EXPO_PUSH_TIMEOUT_SECONDS = 10.0
 
 _RF_CODE_RE = re.compile(r"\bRF_(?:0[1-9]|10)(?:_[A-Z0-9_]+)?\b")
+_EXPO_TOKEN_RE = re.compile(r"Expo(?:nent)?PushToken\[[^\]]+\]")
 _TN_PAT = r"tín" + r"\s+" + r"nhiệm"
 _KN_PAT = r"khuyến" + r"\s+" + r"nghị"
 _CREDIT_WORDING_RE = re.compile(
@@ -345,13 +346,17 @@ def dispatch_expo_push_for_subscriber(
             sent_count += 1
         else:
             err_code = ticket.error_code or "EXPO_PUSH_ERROR"
+            safe_error = _EXPO_TOKEN_RE.sub(
+                "[REDACTED]",
+                ticket.message or "Expo Push delivery failed.",
+            )[:200]
             store.update_delivery_status(
                 delivery_id,
                 status="DEAD_LETTER",
                 attempts=1,
                 http_status=ticket.http_status,
                 error_code=err_code,
-                last_error=(ticket.message or "Expo Push delivery failed.")[:200],
+                last_error=safe_error,
             )
             if (
                 err_code == "DeviceNotRegistered"

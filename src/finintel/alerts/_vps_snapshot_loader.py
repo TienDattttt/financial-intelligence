@@ -18,7 +18,9 @@ from finintel.exceptions import ContractViolationError
 from finintel.storage.ducklake_store import (
     DEFAULT_POSTGRES_DSN_ENV,
     SNAPSHOT_AUDIT_TABLE,
+    PostgresActiveSnapshotPointer,
     ensure_ducklake_attached,
+    read_postgres_active_snapshot,
     validate_sql_identifier,
 )
 from finintel.storage.schemas import (
@@ -260,10 +262,40 @@ def list_parquet_snapshots(data_root: Path) -> list[CommittedSnapshot]:
     ]
 
 
+def _read_active_ducklake_pointer(
+    catalog_alias: str, *, ducklake_pg_dsn: str | None
+) -> PostgresActiveSnapshotPointer | None:
+    effective_dsn = (
+        ducklake_pg_dsn.strip()
+        if ducklake_pg_dsn is not None
+        else os.getenv(DEFAULT_POSTGRES_DSN_ENV, "").strip()
+    ) or None
+    if effective_dsn is None:
+        return None
+    prev_val = os.environ.get(DEFAULT_POSTGRES_DSN_ENV)
+    swapped = ducklake_pg_dsn is not None and bool(ducklake_pg_dsn.strip())
+    if swapped:
+        os.environ[DEFAULT_POSTGRES_DSN_ENV] = effective_dsn
+    try:
+        return read_postgres_active_snapshot(
+            postgres_dsn_env=DEFAULT_POSTGRES_DSN_ENV,
+            catalog_alias=catalog_alias,
+        )
+    finally:
+        if swapped:
+            if prev_val is None:
+                os.environ.pop(DEFAULT_POSTGRES_DSN_ENV, None)
+            else:
+                os.environ[DEFAULT_POSTGRES_DSN_ENV] = prev_val
+
+
 def list_ducklake_snapshots(
-    con: duckdb.DuckDBPyConnection, *, catalog_alias: str
+    con: duckdb.DuckDBPyConnection,
+    *,
+    catalog_alias: str,
+    ducklake_pg_dsn: str | None = None,
 ) -> list[CommittedSnapshot]:
-    """List live DuckLake snapshots by intersecting ``_snapshot_audit`` with ``ducklake_snapshots``."""
+    """List live DuckLake snapshots capped at ``public.finintel_active_snapshot`` when present."""
     alias = validate_sql_identifier(catalog_alias, label="catalog_alias")
     try:
         live_versions = {
@@ -279,12 +311,23 @@ def list_ducklake_snapshots(
     except duckdb.CatalogException:
         return []
 
+    active_pointer = _read_active_ducklake_pointer(
+        alias, ducklake_pg_dsn=ducklake_pg_dsn
+    )
     result: list[CommittedSnapshot] = []
     for row in rows:
         snap_id = str(row[0])
         ver_int = int(row[1])
         if ver_int not in live_versions:
             continue
+        if active_pointer is not None:
+            if ver_int > int(active_pointer.ducklake_version):
+                continue
+            if (
+                ver_int == int(active_pointer.ducklake_version)
+                and snap_id != active_pointer.snapshot_id
+            ):
+                continue
         if (
             not snap_id.startswith("snap_")
             or Path(snap_id).name != snap_id
@@ -330,7 +373,11 @@ def discover_committed_snapshots(
             ducklake_pg_dsn=ducklake_pg_dsn,
             catalog_alias=catalog_alias,
         )
-        return list_ducklake_snapshots(con, catalog_alias=catalog_alias)
+        return list_ducklake_snapshots(
+            con,
+            catalog_alias=catalog_alias,
+            ducklake_pg_dsn=ducklake_pg_dsn,
+        )
     finally:
         con.close()
         gc.collect()

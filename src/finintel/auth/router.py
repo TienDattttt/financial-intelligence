@@ -390,7 +390,18 @@ def create_auth_router(
             )
         limiter = getattr(request.app.state, "_export_rate_limiter", None)
         if limiter is None:
+            from finintel.config import resolve_runtime_config
+            from finintel.exceptions import ContractViolationError
+            from finintel.serving.cache import resolve_valkey_url
+
+            resolved_valkey = resolve_valkey_url()
+            if resolved_valkey is None:
+                try:
+                    resolved_valkey = resolve_runtime_config().valkey_url
+                except (ContractViolationError, OSError):
+                    resolved_valkey = None
             limiter = AuthRateLimiter(
+                valkey_url=resolved_valkey,
                 max_attempts=5,
                 window_seconds=3600,
                 key_prefix="finintel:auth:export",
@@ -600,6 +611,9 @@ def mount_identity_workspace_routers(
             hook = getattr(api.state, "_on_sessions_revoked", None)
             if callable(hook):
                 hook(user_id, session_ids)
+            for cb in getattr(api.state, "_on_sessions_revoked_callbacks", ()) or ():
+                if callable(cb):
+                    cb(user_id, session_ids)
 
         svc = AuthService(
             store,

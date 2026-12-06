@@ -803,7 +803,15 @@ def mount_ops_routers(api: FastAPI) -> None:
             api.state._ops_qa_store = pg_store
             return pg_store
 
+    def _erase_ops_for_user(user_id: UUID) -> None:
+        store = _resolve_qa_store()
+        if store is not None:
+            store.erase_for_user(user_id)
+
     api.state._resolve_ops_qa_store = _resolve_qa_store
+    callbacks = list(getattr(api.state, "_on_user_erased_callbacks", ()))
+    callbacks.append(_erase_ops_for_user)
+    api.state._on_user_erased_callbacks = callbacks
     api.include_router(create_analyst_depth_router())
     api.include_router(
         create_ops_router(

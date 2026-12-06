@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from finintel.auth._store import AppStoreProtocol, SessionRecord
 from finintel.auth.passwords import (
@@ -59,11 +60,12 @@ def resolve_session_with_grace(
     raw_token: str,
     *,
     now: datetime,
+    on_sessions_revoked: Callable[[UUID, Sequence[UUID] | None], object] | None = None,
 ) -> SessionRecord | None:
     """Resolve an active session by current or 60s-grace previous token hash.
 
     Enforces ``max_expires_at`` ceiling when present and revokes the entire session
-    if a rotated previous token is replayed after the 60-second grace window.
+    if a rotated previous token is replayed outside the ``[0, 60]`` second grace window.
     """
     if not raw_token or len(raw_token) > 256:
         return None
@@ -80,20 +82,23 @@ def resolve_session_with_grace(
     if sess.previous_token_sha256 is not None and constant_time_equals(
         sess.previous_token_sha256, token_hash
     ):
-        if (
-            sess.rotated_at is not None
-            and (now - sess.rotated_at).total_seconds() <= TOKEN_ROTATION_GRACE_SECONDS
-        ):
-            return sess
-        store.revoke_session(
+        if sess.rotated_at is not None:
+            delta_seconds = (now - sess.rotated_at).total_seconds()
+            if 0.0 <= delta_seconds <= TOKEN_ROTATION_GRACE_SECONDS:
+                return sess
+        revoked = store.revoke_session(
             user_id=sess.user_id,
             session_id=sess.session_id,
             revoked_at=now,
         )
+        if revoked and on_sessions_revoked is not None:
+            on_sessions_revoked(sess.user_id, [sess.session_id])
+        user = store.get_user_by_id(sess.user_id)
+        actor_role = user.role.value if user is not None else "USER"
         record_audit_event(
             store,
             actor_user_id=sess.user_id,
-            actor_role="USER",
+            actor_role=actor_role,
             action="AUTH_MOBILE_TOKEN_REUSE_REVOKED",
             resource_type="session",
             resource_id=str(sess.session_id),
@@ -168,12 +173,18 @@ def refresh_mobile_session(
     *,
     raw_token: str,
     client_ip: str,
+    on_sessions_revoked: Callable[[UUID, Sequence[UUID] | None], object] | None = None,
 ) -> MobileRefreshResult:
     """Rotate a mobile Bearer session token, extending ``expires_at`` up to ``max_expires_at``."""
     from finintel.auth.service import AuthError
 
     now = datetime.now(UTC)
-    sess = resolve_session_with_grace(store, raw_token, now=now)
+    sess = resolve_session_with_grace(
+        store,
+        raw_token,
+        now=now,
+        on_sessions_revoked=on_sessions_revoked,
+    )
     if sess is None or sess.max_expires_at is None or now >= sess.max_expires_at:
         raise AuthError(401, "Phiên đăng nhập di động không hợp lệ hoặc đã hết hạn.")
 

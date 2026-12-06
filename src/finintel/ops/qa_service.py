@@ -154,6 +154,7 @@ class OpsQaStoreProtocol(Protocol):
         status: str,
         notes_append: str | None = None,
     ) -> IssuerLifecycleEventRecord | None: ...
+    def erase_for_user(self, user_id: UUID | str) -> None: ...
 
 
 def _ticket_key(row: Mapping[str, object]) -> tuple[str, str, str, str, date, str, str]:
@@ -442,6 +443,53 @@ class InMemoryOpsQaStore:
                 self._lifecycle[idx] = updated
                 return updated
         return None
+
+    def erase_for_user(self, user_id: UUID | str) -> None:
+        """Scrub user_id-attributable actor references matching PostgreSQL ON DELETE SET NULL."""
+        try:
+            target_uid = user_id if isinstance(user_id, UUID) else UUID(str(user_id))
+        except ValueError:
+            return
+        with self._lock:
+            for tid, ticket in list(self._tickets.items()):
+                if (
+                    ticket.assigned_to_user_id == target_uid
+                    or ticket.resolved_by_user_id == target_uid
+                ):
+                    self._tickets[tid] = OpsTicketRecord(
+                        **{
+                            **ticket.__dict__,
+                            "assigned_to_user_id": None
+                            if ticket.assigned_to_user_id == target_uid
+                            else ticket.assigned_to_user_id,
+                            "resolved_by_user_id": None
+                            if ticket.resolved_by_user_id == target_uid
+                            else ticket.resolved_by_user_id,
+                        }
+                    )
+            for tid, revs in list(self._revisions.items()):
+                self._revisions[tid] = [
+                    OpsRevisionRecord(
+                        **{
+                            **rev.__dict__,
+                            "submitted_by_user_id": None,
+                        }
+                    )
+                    if rev.submitted_by_user_id == target_uid
+                    else rev
+                    for rev in revs
+                ]
+            self._lifecycle = [
+                IssuerLifecycleEventRecord(
+                    **{
+                        **ev.__dict__,
+                        "recorded_by_user_id": None,
+                    }
+                )
+                if ev.recorded_by_user_id == target_uid
+                else ev
+                for ev in self._lifecycle
+            ]
 
 
 class OpsQaService:
