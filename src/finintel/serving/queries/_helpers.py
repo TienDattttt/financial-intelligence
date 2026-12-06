@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import os
+import unicodedata
 from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
@@ -928,3 +929,55 @@ def resolve_benchmark_cohort_fallback(
             resolved[m_name] = row
         remaining = [m for m in remaining if m not in resolved]
     return resolved
+
+
+def normalize_issuer_search_text(text: str | None) -> str:
+    """Fold Vietnamese diacritics (including ``đ``/``Đ`` -> ``d``), case, and whitespace."""
+    if not text:
+        return ""
+    folded = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFD", folded)
+    without_marks = "".join(
+        ch for ch in decomposed if unicodedata.category(ch) != "Mn"
+    )
+    return " ".join(without_marks.lower().split())
+
+
+def filter_issuers_by_query(issuers: pl.DataFrame, q: str | None) -> pl.DataFrame:
+    """Filter and rank issuers by ``q`` (exact ticker -> prefix -> substring -> name/ICB)."""
+    needle = normalize_issuer_search_text(q)
+    if not needle or issuers.is_empty():
+        return issuers
+    search_cols = [
+        col
+        for col in ("ticker", "company_name_vn", "icb_name_level2", "icb_name_level3")
+        if col in issuers.columns
+    ]
+    if not search_cols:
+        return issuers.clear()
+    rows = issuers.to_dicts()
+    ranked_indices: list[tuple[int, str, int]] = []
+    for idx, row in enumerate(rows):
+        raw_ticker = str(row.get("ticker") or "")
+        norm_ticker = normalize_issuer_search_text(raw_ticker)
+        rank: int | None = None
+        if norm_ticker == needle:
+            rank = 0
+        elif norm_ticker.startswith(needle):
+            rank = 1
+        elif needle in norm_ticker:
+            rank = 2
+        else:
+            for col in search_cols:
+                if col == "ticker":
+                    continue
+                val = row.get(col)
+                if val is not None and needle in normalize_issuer_search_text(str(val)):
+                    rank = 3
+                    break
+        if rank is not None:
+            ranked_indices.append((rank, raw_ticker, idx))
+    if not ranked_indices:
+        return issuers.clear()
+    ranked_indices.sort(key=lambda item: (item[0], item[1]))
+    return issuers[[idx for _, _, idx in ranked_indices]]

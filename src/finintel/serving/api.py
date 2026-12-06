@@ -525,6 +525,7 @@ def create_app(
     def list_issuers(
         request: Request,
         response: Response,
+        q: str | None = Query(None, max_length=80),
         limit: int = Query(200, ge=1, le=200),
         offset: int = Query(0, ge=0),
         if_none_match: str | None = Header(default=None, alias="If-None-Match"),
@@ -532,6 +533,10 @@ def create_app(
         service: DashboardQueryService = Depends(get_query_service),
         cache: ValkeyResponseCache = Depends(get_response_cache),
     ) -> IssuersPageResponse | Response:
+        clean_q = q.strip() if q and q.strip() else None
+        cache_params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if clean_q is not None:
+            cache_params["q"] = clean_q
         with service.repository.snapshot_session(connection=cursor) as pinned:
             meta = pinned.get_snapshot_metadata(connection=cursor)
             _attach_lineage_state(request, meta)
@@ -544,15 +549,15 @@ def create_app(
                 cache,
                 snap_id,
                 "v1/issuers",
-                {"limit": limit, "offset": offset},
+                cache_params,
             )
             if hit is not None:
                 return hit
 
             pinned_svc = DashboardQueryService(pinned)
-            total = pinned_svc.count_issuers(connection=cursor)
+            total = pinned_svc.count_issuers(q=clean_q, connection=cursor)
             page_df = pinned_svc.list_issuers(
-                limit=limit, offset=offset, connection=cursor
+                limit=limit, offset=offset, q=clean_q, connection=cursor
             )
 
         items = [IssuerItem(**row) for row in _frame_to_records(page_df)]

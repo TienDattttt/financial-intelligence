@@ -53,6 +53,8 @@ from finintel.serving.queries._guards import (
 )
 from finintel.serving.queries._helpers import (
     empty_sector_risk_summary,
+    filter_issuers_by_query,
+    normalize_issuer_search_text,
     read_ml_scores_slice,
     read_red_flag_counts_for_period,
     resolve_filings_taxonomy_lookup,
@@ -128,9 +130,14 @@ class OverviewQueryMixin(_QueryServiceBase):
             return overview
 
     def count_issuers(
-        self, *, connection: duckdb.DuckDBPyConnection | None = None
+        self,
+        *,
+        q: str | None = None,
+        connection: duckdb.DuckDBPyConnection | None = None,
     ) -> int:
         """Return total issuer count in the active snapshot via DuckDB SQL."""
+        if normalize_issuer_search_text(q):
+            return self.list_issuers(q=q, connection=connection).height
         with self.repository.snapshot_session(connection=connection) as pinned:
             return _sql_count_rows(pinned, "issuers.parquet", connection=connection)
 
@@ -139,6 +146,7 @@ class OverviewQueryMixin(_QueryServiceBase):
         *,
         limit: int | None = None,
         offset: int = 0,
+        q: str | None = None,
         connection: duckdb.DuckDBPyConnection | None = None,
     ) -> pl.DataFrame:
         """List issuers sorted by ticker, with optional pagination."""
@@ -165,6 +173,7 @@ class OverviewQueryMixin(_QueryServiceBase):
                         ticker_col="ticker" if "ticker" in issuers.columns else None
                     )
                 )
+            issuers = filter_issuers_by_query(issuers, q)
             if offset > 0 or limit is not None:
                 return issuers.slice(offset, limit)
             return issuers
