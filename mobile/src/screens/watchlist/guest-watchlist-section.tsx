@@ -102,11 +102,14 @@ export function GuestWatchlistSection(): React.ReactElement {
         const updated = await removeGuestWatchlistTicker(ticker);
         setTickers(updated);
         void triggerDestructiveWarningHaptic();
+      } catch {
+        void triggerErrorHaptic();
+        showToast("Không thể xóa mã khỏi bộ nhớ thiết bị.", "error");
       } finally {
         setMutating(false);
       }
     },
-    [mutating],
+    [mutating, showToast],
   );
 
   const handleOpenCompany = useCallback(

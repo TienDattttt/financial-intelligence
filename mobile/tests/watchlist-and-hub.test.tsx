@@ -6,12 +6,18 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as SecureStore from "expo-secure-store";
 
-import { resetApiClientForTests } from "@/api/client";
+import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
+import {
+  MOBILE_CSRF_HEADER_NAME,
+  MOBILE_CSRF_HEADER_VALUE,
+  PIN_SNAPSHOT_HEADER_NAME,
+} from "@/api/config";
 import {
   WATCHLISTS_QUERY_KEY,
   SAVED_SCREENS_QUERY_KEY,
   buildNotesQueryKey,
   buildScreenerHrefFromSavedScreen,
+  summarizeSavedScreenFilters,
 } from "@/api/queries/workspace";
 import { SessionProvider } from "@/auth/session-provider";
 import {
@@ -330,6 +336,15 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     const href = buildScreenerHrefFromSavedScreen(SAMPLE_SAVED_SCREEN);
     expect(href).toContain("/(tabs)/screener");
     expect(href).toContain("sector=8600");
+    expect(summarizeSavedScreenFilters({ altman_zone: "DISTRESS_ZONE" })).toEqual([
+      "Altman: Nguy cơ",
+    ]);
+    expect(summarizeSavedScreenFilters({ altman_zone: "SAFE_ZONE" })).toEqual([
+      "Altman: An toàn",
+    ]);
+    expect(summarizeSavedScreenFilters({ altman_zone: "GREY_ZONE" })).toEqual([
+      "Altman: Vùng xám",
+    ]);
   });
 
   it("S16 Guest Mode: adds/removes tickers locally, validates format, routes to company, and shows Cloud sync CTA without calling /api/v3/workspace/*", async () => {
@@ -405,8 +420,8 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
 
       if (url.includes("/api/v3/workspace/")) {
         // Must skip snapshot pin on workspace endpoints
-        expect(headers.get("X-Snapshot-Id")).toBeNull();
-        expect(headers.get("X-FinIntel-Mobile-Client")).toBe("1");
+        expect(headers.get(PIN_SNAPSHOT_HEADER_NAME)).toBeNull();
+        expect(headers.get(MOBILE_CSRF_HEADER_NAME)).toBe(MOBILE_CSRF_HEADER_VALUE);
       }
 
       if (url.endsWith("/api/v3/auth/me")) {
@@ -524,15 +539,11 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     const qc = createTestQueryClient();
     const screen = renderWithAppProviders(<WatchlistScreen />, qc);
 
-    // Wait for locked state (since SecureStore has session on native Jest) and unlock via biometrics mock
+    // Wait explicitly for locked/loading skeleton state before asserting zero workspace calls
     await waitFor(() => {
-      expect(fetchSpy).toBeDefined();
+      expect(screen.getByTestId("s16-loading-skeleton")).toBeTruthy();
     });
 
-    // Note: SessionProvider boots into "locked" on non-web when SecureStore has a token.
-    // Let's simulate unlock by verifying whether WatchlistScreen waits cleanly in locked/loading,
-    // or let's render with an authenticated SessionConsumer trigger if locked.
-    // Wait: let's check if WatchlistScreen is rendered while SessionProvider is locked -> it shouldn't fire queries!
     const earlyCalls = fetchSpy.mock.calls.filter((call) =>
       String(call[0]).includes("/api/v3/workspace/"),
     );
@@ -557,9 +568,18 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
       return <WatchlistScreen />;
     }
 
+    // Pin a snapshot ID to verify workspace requests still strip X-Snapshot-Id via skipSnapshotPin: true
+    setPinnedSnapshotId("snap-pinned-test");
+
     fetchSpy.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
       const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v3/workspace/")) {
+        const headers = new Headers(init?.headers);
+        expect(headers.get(PIN_SNAPSHOT_HEADER_NAME)).toBeNull();
+        expect(headers.get(MOBILE_CSRF_HEADER_NAME)).toBe(MOBILE_CSRF_HEADER_VALUE);
+        expect(headers.get("Authorization")).toBe("Bearer tok-auth-1");
+      }
       if (url.endsWith("/api/v3/auth/mobile/login") && method === "POST") {
         return makeJsonResponse({
           session_token: "tok-auth-1",
@@ -758,9 +778,18 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
 
     let currentRole: Schemas["UserRole"] | "GUEST" = "USER";
 
+    // Pin a snapshot ID to verify workspace requests still strip X-Snapshot-Id via skipSnapshotPin: true
+    setPinnedSnapshotId("snap-pinned-test");
+
     fetchSpy.mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
       const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/api/v3/workspace/")) {
+        const headers = new Headers(init?.headers);
+        expect(headers.get(PIN_SNAPSHOT_HEADER_NAME)).toBeNull();
+        expect(headers.get(MOBILE_CSRF_HEADER_NAME)).toBe(MOBILE_CSRF_HEADER_VALUE);
+        expect(headers.get("Authorization")).toBe("Bearer tok-auth-1");
+      }
       if (url.endsWith("/api/v3/auth/mobile/login") && method === "POST") {
         const role: Schemas["UserRole"] =
           currentRole === "GUEST" ? "USER" : currentRole;

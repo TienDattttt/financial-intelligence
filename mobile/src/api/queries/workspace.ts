@@ -565,6 +565,12 @@ export function buildScreenerHrefFromSavedScreen(screen: SavedScreenItem): strin
   return qs ? `/(tabs)/screener?${qs}` : "/(tabs)/screener";
 }
 
+const ALTMAN_ZONE_LABELS_VI: Readonly<Record<string, string>> = {
+  SAFE_ZONE: "Altman: An toàn",
+  GREY_ZONE: "Altman: Vùng xám",
+  DISTRESS_ZONE: "Altman: Nguy cơ",
+};
+
 export function summarizeSavedScreenFilters(
   filters: Record<string, unknown>,
 ): string[] {
@@ -588,7 +594,10 @@ export function summarizeSavedScreenFilters(
   }
 
   const altmanZone = readStringFilter(filters, ["altman_zone", "altmanZone"]);
-  if (altmanZone) chips.push(altmanZone);
+  if (altmanZone) {
+    const normalizedZone = altmanZone.toUpperCase();
+    chips.push(ALTMAN_ZONE_LABELS_VI[normalizedZone] ?? altmanZone);
+  }
 
   const minFScore = filters.min_f_score ?? filters.minFScore;
   if (

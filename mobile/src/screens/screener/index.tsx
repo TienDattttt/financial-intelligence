@@ -18,6 +18,7 @@ import {
   useInfiniteScreenerQuery,
   useScreenerFilters,
   type ScreenerItem,
+  type ScreenerRouteFilterParams,
   type ScreenerSortBy,
 } from "@/api/queries/screener";
 import { sanitizeTextVi } from "@/compliance/legal";
@@ -79,7 +80,9 @@ const SORT_OPTIONS: readonly { readonly key: ScreenerSortBy; readonly label: str
 
 export interface ScreenerScreenProps {
   readonly initialSector?: string | null;
+  readonly initialRouteFilters?: ScreenerRouteFilterParams | null;
   readonly onClearSectorParam?: () => void;
+  readonly onClearRouteParams?: () => void;
 }
 
 function ScreenerLoadingSkeleton({ gutter }: { readonly gutter: number }): React.ReactElement {
@@ -95,7 +98,9 @@ function ScreenerLoadingSkeleton({ gutter }: { readonly gutter: number }): React
 
 export function ScreenerScreen({
   initialSector = null,
+  initialRouteFilters = null,
   onClearSectorParam,
+  onClearRouteParams,
 }: ScreenerScreenProps): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
@@ -107,6 +112,14 @@ export function ScreenerScreen({
   const [viewMode, setViewMode] = useState<ScreenerViewMode>("cards");
   const [selectedTickers, setSelectedTickers] = useState<string[]>([]);
 
+  const resolvedRouteParams = useMemo<string | null | ScreenerRouteFilterParams>(() => {
+    if (!initialRouteFilters) return initialSector;
+    return {
+      ...initialRouteFilters,
+      sector: initialRouteFilters.sector ?? initialSector,
+    };
+  }, [initialRouteFilters, initialSector]);
+
   const {
     filters,
     setSearchQuery,
@@ -114,7 +127,7 @@ export function ScreenerScreen({
     resetFilters,
     clearSector,
     setSort,
-  } = useScreenerFilters(initialSector, onClearSectorParam);
+  } = useScreenerFilters(resolvedRouteParams, onClearSectorParam, onClearRouteParams);
 
   const metaQuery = useMetaPeriodsQuery();
   const screenerQuery = useInfiniteScreenerQuery({

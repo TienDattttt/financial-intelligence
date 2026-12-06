@@ -45,7 +45,15 @@ const mockRouter = {
   setParams: jest.fn(),
 };
 
-let mockSearchParams: { sector?: string | string[] } = {};
+let mockSearchParams: {
+  sector?: string | string[];
+  exchange?: string | string[];
+  q?: string | string[];
+  altman_zone?: string | string[];
+  beneish_flag?: string | string[];
+  min_f_score?: string | string[];
+  risk_tiers?: string | string[];
+} = {};
 
 jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
@@ -818,6 +826,42 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
 
     fireEvent.press(screen.getByTestId("s06-active-sector-chip"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({ sector: undefined });
+  });
+
+  it("hydrates all Saved Screen URL query params into GET /api/v1/screener and clears them on reset", async () => {
+    mockSearchParams = {
+      sector: "8600",
+      exchange: "HOSE",
+      risk_tiers: "R4,R5",
+      min_f_score: "6",
+    };
+    const screen = renderWithProviders(<ScreenerTabScreen />);
+
+    await waitFor(() => {
+      const hydratedCall = fetchSpy.mock.calls
+        .map((call) => String(call[0]))
+        .find(
+          (url) =>
+            url.includes("/api/v1/screener") &&
+            url.includes("icb_code_level2=8600") &&
+            url.includes("exchange=HOSE") &&
+            url.includes("risk_tiers=R4%2CR5") &&
+            url.includes("min_f_score=6"),
+        );
+      expect(hydratedCall).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByTestId("s06-filter-btn"));
+    fireEvent.press(screen.getByTestId("s07-reset-btn"));
+    expect(mockRouter.setParams).toHaveBeenCalledWith({
+      sector: undefined,
+      exchange: undefined,
+      q: undefined,
+      altman_zone: undefined,
+      beneish_flag: undefined,
+      min_f_score: undefined,
+      risk_tiers: undefined,
+    });
   });
 
   it("opens S07 Multi-Filter Sheet and applies risk tier, exchange, and F-Score filters", async () => {

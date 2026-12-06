@@ -398,6 +398,7 @@ export function NotesAndScreensSection({
                             onChangeText={setEditTitleDraft}
                             placeholder="Tiêu đề ghi chú"
                             placeholderTextColor={colors.ink.subtle}
+                            maxLength={120}
                             style={[
                               styles.singleLineEditInput,
                               {

@@ -24,6 +24,16 @@ export type ScreenerBeneishFlag = NonNullable<ScreenerQueryParams["beneish_flag"
 export type ScreenerSortBy = NonNullable<ScreenerQueryParams["sort_by"]>;
 export type ScreenerSortDir = NonNullable<ScreenerQueryParams["sort_dir"]>;
 
+export interface ScreenerRouteFilterParams {
+  readonly sector?: string | null;
+  readonly exchange?: string | null;
+  readonly q?: string | null;
+  readonly altmanZone?: string | null;
+  readonly beneishFlag?: string | null;
+  readonly minFScore?: string | number | null;
+  readonly riskTiers?: string | readonly string[] | null;
+}
+
 export const SCREENER_PAGE_LIMIT = 100;
 export const SCREENER_MAX_BACKEND_LIMIT = 200;
 export const SCREENER_SEARCH_MAX_LENGTH = 80;
@@ -78,12 +88,135 @@ function normalizeRiskTiers(
   return Array.from(unique).sort();
 }
 
+const VALID_EXCHANGES = new Set<ScreenerExchange>(["HOSE", "HNX", "UPCOM"]);
+const VALID_ALTMAN_ZONES = new Set<ScreenerAltmanZone>([
+  "SAFE_ZONE",
+  "GREY_ZONE",
+  "DISTRESS_ZONE",
+]);
+const VALID_BENEISH_FLAGS = new Set<ScreenerBeneishFlag>([
+  "VALID",
+  "HIGH_MANIPULATION_RISK_SCREEN",
+  "MIXED_TAXONOMY",
+  "MISSING_PRIOR_YEAR_BASE",
+  "MISSING_DEPRECIATION_DIRECT_CF",
+  "MISSING_OR_INVALID_INPUT",
+]);
+
+function parseRouteExchange(raw: string | null | undefined): ScreenerExchange | null {
+  if (typeof raw !== "string") return null;
+  const upper = raw.trim().toUpperCase() as ScreenerExchange;
+  return VALID_EXCHANGES.has(upper) ? upper : null;
+}
+
+function parseRouteAltmanZone(raw: string | null | undefined): ScreenerAltmanZone | null {
+  if (typeof raw !== "string") return null;
+  const upper = raw.trim().toUpperCase() as ScreenerAltmanZone;
+  return VALID_ALTMAN_ZONES.has(upper) ? upper : null;
+}
+
+function parseRouteBeneishFlag(raw: string | null | undefined): ScreenerBeneishFlag | null {
+  if (typeof raw !== "string") return null;
+  const upper = raw.trim().toUpperCase() as ScreenerBeneishFlag;
+  return VALID_BENEISH_FLAGS.has(upper) ? upper : null;
+}
+
+function parseRouteMinFScore(raw: string | number | null | undefined): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) ? Math.min(9, Math.max(0, Math.trunc(raw))) : null;
+  }
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? Math.min(9, Math.max(0, Math.trunc(parsed))) : null;
+}
+
+function parseRouteRiskTiers(
+  raw: string | readonly string[] | null | undefined,
+): ScreenerRiskTier[] {
+  if (!raw) return [];
+  const rawTokens = Array.isArray(raw) ? raw : String(raw).split(",");
+  const candidateTiers = rawTokens
+    .map((item) => (typeof item === "string" ? item.trim().toUpperCase() : ""))
+    .filter(Boolean) as ScreenerRiskTier[];
+  return normalizeRiskTiers(candidateTiers);
+}
+
+export interface ParsedRouteFilters {
+  readonly icbCodeLevel2: string | null;
+  readonly exchange: ScreenerExchange | null;
+  readonly q: string;
+  readonly altmanZone: ScreenerAltmanZone | null;
+  readonly beneishFlag: ScreenerBeneishFlag | null;
+  readonly minFScore: number | null;
+  readonly riskTiers: readonly ScreenerRiskTier[];
+}
+
+export function parseScreenerRouteFilters(
+  input?: string | null | ScreenerRouteFilterParams,
+): ParsedRouteFilters {
+  if (typeof input === "string" || input === null || input === undefined) {
+    return {
+      icbCodeLevel2: normalizeSectorCode(input),
+      exchange: null,
+      q: "",
+      altmanZone: null,
+      beneishFlag: null,
+      minFScore: null,
+      riskTiers: [],
+    };
+  }
+
+  const rawQ = typeof input.q === "string" ? input.q.trim().slice(0, SCREENER_SEARCH_MAX_LENGTH) : "";
+  return {
+    icbCodeLevel2: normalizeSectorCode(input.sector),
+    exchange: parseRouteExchange(input.exchange),
+    q: rawQ,
+    altmanZone: parseRouteAltmanZone(input.altmanZone),
+    beneishFlag: parseRouteBeneishFlag(input.beneishFlag),
+    minFScore: parseRouteMinFScore(input.minFScore),
+    riskTiers: parseRouteRiskTiers(input.riskTiers),
+  };
+}
+
+function hasAnyParsedRouteFilter(parsed: ParsedRouteFilters): boolean {
+  return Boolean(
+    parsed.icbCodeLevel2 ||
+      parsed.exchange ||
+      parsed.q ||
+      parsed.altmanZone ||
+      parsed.beneishFlag ||
+      parsed.minFScore !== null ||
+      parsed.riskTiers.length > 0,
+  );
+}
+
+function getRouteFiltersSignature(parsed: ParsedRouteFilters): string {
+  return JSON.stringify({
+    icbCodeLevel2: parsed.icbCodeLevel2,
+    exchange: parsed.exchange,
+    q: parsed.q,
+    altmanZone: parsed.altmanZone,
+    beneishFlag: parsed.beneishFlag,
+    minFScore: parsed.minFScore,
+    riskTiers: parsed.riskTiers,
+  });
+}
+
 export function createInitialScreenerFilters(
-  initialSector?: string | null,
+  initialSectorOrParams?: string | null | ScreenerRouteFilterParams,
 ): ScreenerFiltersState {
+  const parsed = parseScreenerRouteFilters(initialSectorOrParams);
   return {
     ...DEFAULT_SCREENER_FILTERS,
-    icbCodeLevel2: normalizeSectorCode(initialSector),
+    icbCodeLevel2: parsed.icbCodeLevel2,
+    exchange: parsed.exchange,
+    q: parsed.q,
+    altmanZone: parsed.altmanZone,
+    beneishFlag: parsed.beneishFlag,
+    minFScore: parsed.minFScore,
+    riskTiers: [...parsed.riskTiers],
   };
 }
 
@@ -298,33 +431,71 @@ export interface UseScreenerFiltersResult {
 }
 
 export function useScreenerFilters(
-  initialSector?: string | null,
+  initialSectorOrParams?: string | null | ScreenerRouteFilterParams,
   onClearSectorParam?: () => void,
+  onClearRouteParams?: () => void,
 ): UseScreenerFiltersResult {
-  const normalizedInitialSector = normalizeSectorCode(initialSector);
+  const parsedRoute = parseScreenerRouteFilters(initialSectorOrParams);
+  const routeSignature = getRouteFiltersSignature(parsedRoute);
   const [filters, setFilters] = useState<ScreenerFiltersState>(() =>
-    createInitialScreenerFilters(normalizedInitialSector),
+    createInitialScreenerFilters(initialSectorOrParams),
   );
-  const prevSectorParamRef = useRef<string | null>(normalizedInitialSector);
+  const prevRouteRef = useRef<{ signature: string; parsed: ParsedRouteFilters }>({
+    signature: routeSignature,
+    parsed: parsedRoute,
+  });
 
   useEffect(() => {
-    const prevSector = prevSectorParamRef.current;
-    if (normalizedInitialSector !== prevSector) {
-      prevSectorParamRef.current = normalizedInitialSector;
-      if (normalizedInitialSector) {
-        setFilters((curr) => ({
-          ...curr,
-          icbCodeLevel2: normalizedInitialSector,
-        }));
-      } else {
-        setFilters((curr) =>
-          curr.icbCodeLevel2 === prevSector
-            ? { ...curr, icbCodeLevel2: null }
-            : curr,
-        );
-      }
+    if (routeSignature === prevRouteRef.current.signature) {
+      return;
     }
-  }, [normalizedInitialSector]);
+    const prevParsed = prevRouteRef.current.parsed;
+    prevRouteRef.current = { signature: routeSignature, parsed: parsedRoute };
+
+    if (hasAnyParsedRouteFilter(parsedRoute)) {
+      setFilters({
+        ...DEFAULT_SCREENER_FILTERS,
+        icbCodeLevel2: parsedRoute.icbCodeLevel2,
+        exchange: parsedRoute.exchange,
+        q: parsedRoute.q,
+        altmanZone: parsedRoute.altmanZone,
+        beneishFlag: parsedRoute.beneishFlag,
+        minFScore: parsedRoute.minFScore,
+        riskTiers: [...parsedRoute.riskTiers],
+      });
+      return;
+    }
+
+    setFilters((curr) => ({
+      ...curr,
+      icbCodeLevel2:
+        prevParsed.icbCodeLevel2 && curr.icbCodeLevel2 === prevParsed.icbCodeLevel2
+          ? null
+          : curr.icbCodeLevel2,
+      exchange:
+        prevParsed.exchange && curr.exchange === prevParsed.exchange
+          ? null
+          : curr.exchange,
+      q: prevParsed.q && curr.q === prevParsed.q ? "" : curr.q,
+      altmanZone:
+        prevParsed.altmanZone && curr.altmanZone === prevParsed.altmanZone
+          ? null
+          : curr.altmanZone,
+      beneishFlag:
+        prevParsed.beneishFlag && curr.beneishFlag === prevParsed.beneishFlag
+          ? null
+          : curr.beneishFlag,
+      minFScore:
+        prevParsed.minFScore !== null && curr.minFScore === prevParsed.minFScore
+          ? null
+          : curr.minFScore,
+      riskTiers:
+        prevParsed.riskTiers.length > 0 &&
+        curr.riskTiers.join(",") === prevParsed.riskTiers.join(",")
+          ? []
+          : curr.riskTiers,
+    }));
+  }, [parsedRoute, routeSignature]);
 
   const setSearchQuery = useCallback((q: string) => {
     const clamped = q.slice(0, SCREENER_SEARCH_MAX_LENGTH);
@@ -334,22 +505,39 @@ export function useScreenerFilters(
   const applyFilters = useCallback(
     (next: ScreenerFiltersState) => {
       const nextSector = normalizeSectorCode(next.icbCodeLevel2);
-      if (nextSector !== prevSectorParamRef.current) {
-        onClearSectorParam?.();
+      const nextRiskTiers = normalizeRiskTiers(next.riskTiers);
+      const prevParsed = prevRouteRef.current.parsed;
+      const routeChanged =
+        nextSector !== prevParsed.icbCodeLevel2 ||
+        next.exchange !== prevParsed.exchange ||
+        next.altmanZone !== prevParsed.altmanZone ||
+        next.beneishFlag !== prevParsed.beneishFlag ||
+        next.minFScore !== prevParsed.minFScore ||
+        nextRiskTiers.join(",") !== prevParsed.riskTiers.join(",");
+      if (routeChanged && hasAnyParsedRouteFilter(prevParsed)) {
+        if (onClearRouteParams) {
+          onClearRouteParams();
+        } else {
+          onClearSectorParam?.();
+        }
       }
       setFilters({
         ...next,
         icbCodeLevel2: nextSector,
-        riskTiers: normalizeRiskTiers(next.riskTiers),
+        riskTiers: nextRiskTiers,
       });
     },
-    [onClearSectorParam],
+    [onClearRouteParams, onClearSectorParam],
   );
 
   const resetFilters = useCallback(() => {
-    onClearSectorParam?.();
+    if (onClearRouteParams) {
+      onClearRouteParams();
+    } else {
+      onClearSectorParam?.();
+    }
     setFilters(DEFAULT_SCREENER_FILTERS);
-  }, [onClearSectorParam]);
+  }, [onClearRouteParams, onClearSectorParam]);
 
   const clearSector = useCallback(() => {
     onClearSectorParam?.();
