@@ -266,8 +266,22 @@ describe("Clean VN regulatory compliance module", () => {
     expect(isTt99BridgeActive([], [], "MIXED_TAXONOMY")).toBe(true);
   });
 
-  it("sanitizes internal leaks and restricted phrases in sanitizeTextVi", () => {
+  it("sanitizes internal leaks and restricted phrases without clobbering VN dates or laws", () => {
     expect(sanitizeTextVi("  Báo cáo   tài chính Q3/2025  ")).toBe("Báo cáo tài chính Q3/2025");
+    expect(sanitizeTextVi("Kỳ 31/12/2025 · Thông tư 99/2025/TT-BTC")).toBe(
+      "Kỳ 31/12/2025 · Thông tư 99/2025/TT-BTC",
+    );
+    expect(sanitizeTextVi(COMPLIANCE_DISCLAIMER_VI)).toBe(COMPLIANCE_DISCLAIMER_VI);
+    expect(sanitizeTextVi("Trạng thái is_active bình thường")).toBe(
+      "Trạng thái is_active bình thường",
+    );
+
+    expect(sanitizeTextVi("/Users/dev/finintel/snap.parquet")).toBe(
+      "Thông tin chỉ mang tính tham khảo phân tích định lượng.",
+    );
+    expect(sanitizeTextVi("Traceback /src/finintel/api.py")).toBe(
+      "Thông tin chỉ mang tính tham khảo phân tích định lượng.",
+    );
     expect(sanitizeTextVi("Traceback: C:\\finintel\\data\\snap.parquet", "Lỗi hệ thống")).toBe(
       "Lỗi hệ thống",
     );

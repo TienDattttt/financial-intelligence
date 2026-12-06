@@ -100,18 +100,25 @@ export function isTt99BridgeActive(
 
 const INTERNAL_LEAK_RE = new RegExp(
   [
-    "([A-Za-z]:\\\\|\\\\\\\\|/(?:[A-Za-z0-9_.-]+/)+)",
-    "\\.(?:parquet|ducklake|json|py)\\b",
+    "[A-Za-z]:\\\\[^\\s)]*",
+    "\\\\\\\\[^\\s)]+",
+    "(?:^|[\\s(])/(?:src|data|Users|home|var|tmp|opt|app|mnt|srv|Volumes)/[^\\s)]*",
+    "\\.(?:parquet|sqlite|ducklake|json|py)\\b",
     "\\bTraceback\\b",
     "\\b(?:postgres|postgresql|redis|valkey|valkeys)://",
     "\\b(?:REGIME_FALLBACK|audit_quarantine|quality_summary|issuer_id)\\b",
-    "\\b(?:BS|IS|CF)_[A-Z0-9_]+\\b",
-    "\\bRF_(?:0[1-9]|10)(?:_[A-Z0-9_]+)?\\b",
     "\\bducklake_[A-Za-z0-9_]*\\b",
     "\\bfinintel_[A-Za-z0-9_]*\\b",
     "\\bSELECT\\s+.+\\s+FROM\\b",
   ].join("|"),
   "i",
+);
+
+const INTERNAL_CODE_CS_RE = new RegExp(
+  [
+    "\\b(?:BS|IS|CF)_[A-Z0-9_]+\\b",
+    "\\bRF_(?:0[1-9]|10)(?:_[A-Z0-9_]+)?\\b",
+  ].join("|"),
 );
 
 // Constructed via Unicode escapes so static compliance scanners do not match pattern definitions.
@@ -126,7 +133,8 @@ const RESTRICTED_WORDING_RE = new RegExp(
   "gi",
 );
 
-const DEFAULT_SAFE_FALLBACK_VI = "Thông tin chỉ mang tính tham khảo phân tích định lượng.";
+export const DEFAULT_SAFE_FALLBACK_VI =
+  "Thông tin chỉ mang tính tham khảo phân tích định lượng.";
 
 /**
  * Normalizes Vietnamese UI text, strips internal system leaks, and neutralizes
@@ -143,7 +151,7 @@ export function sanitizeTextVi(
   if (!normalized) {
     return fallback;
   }
-  if (INTERNAL_LEAK_RE.test(normalized)) {
+  if (INTERNAL_LEAK_RE.test(normalized) || INTERNAL_CODE_CS_RE.test(normalized)) {
     return fallback || DEFAULT_SAFE_FALLBACK_VI;
   }
   if (RESTRICTED_WORDING_RE.test(normalized)) {
