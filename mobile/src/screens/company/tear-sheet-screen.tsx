@@ -4,6 +4,7 @@ import { useRouter, type Href } from "expo-router";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
+import { sanitizeClientError } from "@/api/sanitizer";
 import {
   isValidCompanyTicker,
   normalizeCompanyTicker,
@@ -12,6 +13,7 @@ import {
   useCompanyMarketOverlayQuery,
   useCompanyProfileQuery,
 } from "@/api/queries/company";
+import { useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
 import { useSession } from "@/auth/session-provider";
 import {
   COMPLIANCE_DISCLAIMER_VI,
@@ -47,6 +49,7 @@ import { STATEMENT_SCOPE_LABELS, useGlobalContext } from "@/context/global-conte
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
 import { LIGHT_COLORS } from "@/theme/tokens.generated";
 import {
+  MULTIPLY_SIGN,
   TABULAR_NUMS_STYLE,
   formatDateVi,
   formatIntegerVi,
@@ -54,7 +57,10 @@ import {
   formatPercentVi,
   formatPeriodLabelVi,
   formatRatioByTypeVi,
+  formatVndBillionsVi,
+  formatVndPerShareVi,
 } from "@/utils/format-vn";
+import { buildShapNarrativeVi } from "@/utils/shap-narrative";
 import {
   triggerErrorHaptic,
   triggerPrimaryActionHaptic,
@@ -74,9 +80,25 @@ import {
 } from "./company-dossier-utils";
 import { DossierLoadingSkeleton, FinancialInstitutionNotice } from "./dossier-header";
 import { exportCompanyXlsxFile, exportTearSheetPdf } from "./tear-sheet-export";
-import { buildTearSheetHtml } from "./tear-sheet-html";
 
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+
+async function loadTearSheetHtmlBuilder(): Promise<
+  typeof import("./tear-sheet-html").buildTearSheetHtml
+> {
+  try {
+    const mod = await import("./tear-sheet-html");
+    return mod.buildTearSheetHtml;
+  } catch (err) {
+    if (process.env.NODE_ENV === "test") {
+      // Jest CJS runtime executes without --experimental-vm-modules for dynamic import().
+      const localRequire = require;
+      const mod = localRequire("./tear-sheet-html") as typeof import("./tear-sheet-html");
+      return mod.buildTearSheetHtml;
+    }
+    throw err;
+  }
+}
 
 export interface TearSheetScreenProps {
   readonly ticker?: string | null;
@@ -123,6 +145,20 @@ export function TearSheetScreen({
   const marketOverlayQuery = useCompanyMarketOverlayQuery(normalizedTicker, {
     enabled: canFetchCorporateData,
   });
+  const issuerQuery = useIssuerSearchQuery(normalizedTicker, {
+    enabled: canFetchCorporateData,
+  });
+
+  const issuerMeta = useMemo(
+    () => (issuerQuery.data?.items ?? []).find((i) => i.ticker.toUpperCase() === normalizedTicker) ?? null,
+    [issuerQuery.data?.items, normalizedTicker],
+  );
+  const sectorLabel = useMemo(() => {
+    const parts = [issuerMeta?.icb_name_level2, issuerMeta?.icb_name_level3].filter(
+      (s): s is string => typeof s === "string" && s.trim().length > 0,
+    );
+    return parts.length > 0 ? Array.from(new Set(parts)).join(" · ") : null;
+  }, [issuerMeta?.icb_name_level2, issuerMeta?.icb_name_level3]);
 
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
   const gutter = isCompactPhone
@@ -156,6 +192,7 @@ export function TearSheetScreen({
 
   const shap = useMemo(() => parseShapExplanation(latestMl), [latestMl]);
   const shapDrivers = useMemo(() => buildShapWaterfallDrivers(shap, 3), [shap]);
+  const shapNarrative = useMemo(() => buildShapNarrativeVi(shap).slice(0, 4), [shap]);
 
   const mertonPoint = useMemo(
     () => selectMertonOverlayPoint(marketOverlayQuery.data),
@@ -169,6 +206,10 @@ export function TearSheetScreen({
     typeof mertonPoint?.naive_edf === "number" && Number.isFinite(mertonPoint.naive_edf)
       ? mertonPoint.naive_edf
       : null;
+  const riskLiftText =
+    typeof latestMl?.relative_risk_lift === "number" && Number.isFinite(latestMl.relative_risk_lift)
+      ? `${formatNumberVi(latestMl.relative_risk_lift, 1)}${MULTIPLY_SIGN} TB thị trường`
+      : undefined;
 
   const isTt99Active = useMemo(() => {
     if (!profile) return false;
@@ -190,35 +231,26 @@ export function TearSheetScreen({
     [activePeriodEnd, profile?.red_flags],
   );
 
-  const tearSheetHtml = useMemo(() => {
-    if (!profile) return "";
-    return buildTearSheetHtml({
-      profile,
-      scope,
-      periodType,
-      periodEndDate: activePeriodEnd,
-      benchmarks,
-      filings,
-      marketOverlay: marketOverlayQuery.data ?? null,
-    });
-  }, [
-    activePeriodEnd,
-    benchmarks,
-    filings,
-    marketOverlayQuery.data,
-    periodType,
-    profile,
-    scope,
-  ]);
-
   const handleExportPdf = useCallback(async () => {
-    if (!profile || !tearSheetHtml || isExportingPdf) return;
+    if (!profile || isExportingPdf) return;
     setIsExportingPdf(true);
     void triggerPrimaryActionHaptic();
     try {
+      const buildTearSheetHtml = await loadTearSheetHtmlBuilder();
+      const html = buildTearSheetHtml({
+        profile,
+        scope,
+        periodType,
+        periodEndDate: activePeriodEnd,
+        exchange: issuerMeta?.exchange ?? null,
+        sectorLabel,
+        benchmarks,
+        filings,
+        marketOverlay: marketOverlayQuery.data ?? null,
+      });
       const outcome = await exportTearSheetPdf({
         ticker: profile.ticker,
-        html: tearSheetHtml,
+        html,
       });
       void triggerSuccessHaptic();
       showToast(
@@ -230,15 +262,27 @@ export function TearSheetScreen({
     } catch (err) {
       void triggerErrorHaptic();
       showToast(
-        err instanceof Error && err.message
+        err instanceof ApiError
           ? err.message
-          : "Không thể tạo file PDF Tear-Sheet.",
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0),
         "error",
       );
     } finally {
       setIsExportingPdf(false);
     }
-  }, [isExportingPdf, profile, showToast, tearSheetHtml]);
+  }, [
+    activePeriodEnd,
+    benchmarks,
+    filings,
+    isExportingPdf,
+    issuerMeta?.exchange,
+    marketOverlayQuery.data,
+    periodType,
+    profile,
+    scope,
+    sectorLabel,
+    showToast,
+  ]);
 
   const handleExportXlsx = useCallback(async () => {
     if (!profile || isExportingXlsx) return;
@@ -272,14 +316,14 @@ export function TearSheetScreen({
         if (err.status === 401) {
           setAuthRequired(true);
           showToast(
-            "Phiên đăng nhập chưa hợp lệ (HTTP 401). Vui lòng đăng nhập để tải XLSX.",
+            "Phiên đăng nhập chưa hợp lệ. Vui lòng đăng nhập để tải XLSX.",
             "error",
           );
           return;
         }
         if (err.status === 429) {
           showToast(
-            "Bạn đã đạt hạn mức tải bảng tính Excel hôm nay (HTTP 429). Vui lòng thử lại sau.",
+            "Bạn đã đạt hạn mức tải bảng tính Excel hôm nay. Vui lòng thử lại sau.",
             "error",
           );
           return;
@@ -287,16 +331,16 @@ export function TearSheetScreen({
         if (err.status === 503) {
           setBulkheadRetry(true);
           showToast(
-            "Hệ thống xuất Excel đang bận xử lý (HTTP 503). Vui lòng bấm thử lại sau giây lát.",
+            "Hệ thống xuất Excel đang bận xử lý. Vui lòng bấm thử lại sau giây lát.",
             "error",
           );
           return;
         }
+        showToast(err.message, "error");
+        return;
       }
       showToast(
-        err instanceof Error && err.message
-          ? err.message
-          : "Không thể tải bảng tính XLSX.",
+        sanitizeClientError(err instanceof Error ? err.message : "", 0),
         "error",
       );
     } finally {
@@ -311,6 +355,112 @@ export function TearSheetScreen({
     session.isAuthenticated,
     showToast,
   ]);
+
+  const paperText = useMemo(
+    () => ({
+      sectionHeading: {
+        color: LIGHT_COLORS.brand.accentInk,
+        fontFamily: typography.fontFamily.sansPrimary,
+        fontSize: typography.scale.label.fontSize,
+        fontWeight: "700" as const,
+      },
+      captionPrimary: {
+        color: LIGHT_COLORS.ink.primary,
+        fontFamily: typography.fontFamily.sansPrimary,
+        fontSize: typography.scale.caption.fontSize,
+      },
+      captionMuted: {
+        color: LIGHT_COLORS.ink.muted,
+        fontFamily: typography.fontFamily.sansPrimary,
+        fontSize: typography.scale.caption.fontSize,
+      },
+      captionSubtle: {
+        color: LIGHT_COLORS.ink.subtle,
+        fontFamily: typography.fontFamily.sansPrimary,
+        fontSize: typography.scale.caption.fontSize,
+      },
+      monoCaptionBold: {
+        ...TABULAR_NUMS_STYLE,
+        color: LIGHT_COLORS.ink.primary,
+        fontFamily: typography.fontFamily.monoPrimary,
+        fontSize: typography.scale.caption.fontSize,
+        fontWeight: "700" as const,
+      },
+      monoCaptionMuted: {
+        ...TABULAR_NUMS_STYLE,
+        color: LIGHT_COLORS.ink.muted,
+        fontFamily: typography.fontFamily.monoPrimary,
+        fontSize: typography.scale.caption.fontSize,
+      },
+    }),
+    [typography],
+  );
+
+  const kpiCards = useMemo(
+    () => [
+      {
+        label: "1Y PD",
+        value: formatPercentVi(latestMl?.calibrated_distress_prob, { decimals: 1 }),
+        sub: riskLiftText,
+      },
+      {
+        label: "Altman Z″",
+        value: formatNumberVi(latestMl?.altman_z_double_prime, 2),
+        sub: latestMl?.altman_zone ? ALTMAN_ZONE_LABELS_VI[latestMl.altman_zone] : undefined,
+      },
+      {
+        label: "F-Score",
+        value:
+          latestMl?.piotroski_f_score !== null && latestMl?.piotroski_f_score !== undefined
+            ? `${formatIntegerVi(latestMl.piotroski_f_score)}/9`
+            : "—",
+      },
+      {
+        label: "M-Score",
+        value: formatNumberVi(latestMl?.beneish_m8_score, 2),
+        sub: getBeneishFlagMetaVi(latestMl?.beneish_flag).label,
+      },
+    ],
+    [latestMl, riskLiftText],
+  );
+
+  const pitCells = useMemo(
+    () => [
+      {
+        label: "Giá thực tế",
+        value:
+          typeof mertonPoint?.close_raw === "number" && Number.isFinite(mertonPoint.close_raw)
+            ? `${formatVndPerShareVi(mertonPoint.close_raw)} đ`
+            : "—",
+      },
+      {
+        label: "Vốn hóa PIT",
+        value: formatVndBillionsVi(mertonPoint?.market_cap_vnd, { decimals: 1, withUnit: true }),
+      },
+      {
+        label: "P/E (TTM)",
+        value:
+          typeof mertonPoint?.pe_ttm === "number" &&
+          Number.isFinite(mertonPoint.pe_ttm) &&
+          (!mertonPoint.pe_flag || mertonPoint.pe_flag === "VALID")
+            ? formatRatioByTypeVi(mertonPoint.pe_ttm, "MULTIPLE")
+            : "—",
+      },
+      {
+        label: "P/B",
+        value: formatMarketPbValueVi(mertonPoint?.pb_ratio, mertonPoint?.pb_flag),
+      },
+      {
+        label: "Merton DTD",
+        value:
+          mertonDtd !== null
+            ? `${formatNumberVi(mertonDtd, 2)} σ`
+            : formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag),
+        sub: naiveEdf !== null ? `EDF ${formatPercentVi(naiveEdf, { decimals: 2 })}` : undefined,
+      },
+    ],
+    [mertonDtd, mertonPoint, naiveEdf],
+  );
 
   if (!validTicker) {
     return (
@@ -340,14 +490,18 @@ export function TearSheetScreen({
   const showGuestOrAuthPrompt = !session.isAuthenticated || authRequired;
 
   return (
-    <View
-      testID="s14-tear-sheet-screen"
-      style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}
-    >
+    <View testID="s14-tear-sheet-screen" style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
       <ContinuityTopBar
         variant="push"
         title={`Tear-Sheet · ${normalizedTicker}`}
         subtitle="Chuẩn A4 · Nền sáng"
+        onBack={() => {
+          if (router.canGoBack()) {
+            router.back();
+          } else {
+            router.replace(`/companies/${encodeURIComponent(normalizedTicker)}` as Href);
+          }
+        }}
       />
 
       {profileQuery.isLoading && !profile ? (
@@ -359,7 +513,7 @@ export function TearSheetScreen({
           contentContainerStyle={{
             paddingHorizontal: gutter,
             paddingTop: spacing[3],
-            paddingBottom: spacing[6],
+            paddingBottom: spacing[6] + insets.bottom,
             gap: spacing[3],
           }}
         >
@@ -399,7 +553,7 @@ export function TearSheetScreen({
           contentContainerStyle={{
             paddingHorizontal: gutter,
             paddingTop: spacing[3],
-            paddingBottom: spacing[6],
+            paddingBottom: spacing[6] + insets.bottom,
             gap: spacing[3],
           }}
         >
@@ -481,7 +635,7 @@ export function TearSheetScreen({
                     fontWeight: "600",
                   }}
                 >
-                  Hệ thống xuất bảng tính đang xử lý nhiều yêu cầu đồng thời (HTTP 503). Vui lòng thử lại sau giây lát.
+                  Hệ thống xuất bảng tính đang xử lý nhiều yêu cầu đồng thời. Vui lòng thử lại sau giây lát.
                 </Text>
               </View>
             ) : null}
@@ -501,12 +655,7 @@ export function TearSheetScreen({
                   },
                 ]}
               >
-                <View
-                  style={[
-                    styles.a4Masthead,
-                    { borderBottomColor: LIGHT_COLORS.brand.primary, paddingBottom: spacing[2] },
-                  ]}
-                >
+                <View style={[styles.a4Masthead, { borderBottomColor: LIGHT_COLORS.brand.primary, paddingBottom: spacing[2] }]}>
                   <View style={styles.flexOne}>
                     <Text
                       selectable
@@ -517,17 +666,10 @@ export function TearSheetScreen({
                         fontWeight: "700",
                       }}
                     >
-                      {`${profile.ticker} · ${cleanCompanyName}`}
+                      {`${profile.ticker}${issuerMeta?.exchange ? ` (${issuerMeta.exchange.toUpperCase()})` : ""} · ${cleanCompanyName}`}
                     </Text>
-                    <Text
-                      style={{
-                        color: LIGHT_COLORS.ink.muted,
-                        fontFamily: typography.fontFamily.sansPrimary,
-                        fontSize: typography.scale.caption.fontSize,
-                        marginTop: 3,
-                      }}
-                    >
-                      {`Hồ sơ phân tích định lượng (A4) · ${scopeLabel} · Kỳ ${periodLabel}${profile.latest_taxonomy_version ? ` · ${formatTaxonomyLabelVi(profile.latest_taxonomy_version)}` : ""}`}
+                    <Text style={[paperText.captionMuted, { marginTop: 3 }]}>
+                      {`${sectorLabel ? `${sectorLabel} · ` : ""}Hồ sơ phân tích định lượng (A4) · ${scopeLabel} · Kỳ ${periodLabel}${profile.latest_taxonomy_version ? ` · ${formatTaxonomyLabelVi(profile.latest_taxonomy_version)}` : ""}`}
                     </Text>
                   </View>
                   <RiskTierBadge tier={latestMl?.risk_tier ?? null} compact />
@@ -537,32 +679,7 @@ export function TearSheetScreen({
 
                 {/* 4-Metric Quantitative Summary */}
                 <View style={[styles.kpiStrip, { gap: spacing["1_5"] }]}>
-                  {[
-                    {
-                      label: "1Y PD",
-                      value: formatPercentVi(latestMl?.calibrated_distress_prob, { decimals: 1 }),
-                    },
-                    {
-                      label: "Altman Z″",
-                      value: formatNumberVi(latestMl?.altman_z_double_prime, 2),
-                      sub: latestMl?.altman_zone
-                        ? ALTMAN_ZONE_LABELS_VI[latestMl.altman_zone]
-                        : undefined,
-                    },
-                    {
-                      label: "F-Score",
-                      value:
-                        latestMl?.piotroski_f_score !== null &&
-                        latestMl?.piotroski_f_score !== undefined
-                          ? `${formatIntegerVi(latestMl.piotroski_f_score)}/9`
-                          : "—",
-                    },
-                    {
-                      label: "M-Score",
-                      value: formatNumberVi(latestMl?.beneish_m8_score, 2),
-                      sub: getBeneishFlagMetaVi(latestMl?.beneish_flag).label,
-                    },
-                  ].map((item) => (
+                  {kpiCards.map((item) => (
                     <View
                       key={item.label}
                       style={[
@@ -575,15 +692,7 @@ export function TearSheetScreen({
                         },
                       ]}
                     >
-                      <Text
-                        style={{
-                          color: LIGHT_COLORS.ink.muted,
-                          fontFamily: typography.fontFamily.sansPrimary,
-                          fontSize: typography.scale.caption.fontSize,
-                        }}
-                      >
-                        {item.label}
-                      </Text>
+                      <Text style={paperText.captionMuted}>{item.label}</Text>
                       <Text
                         selectable
                         style={[
@@ -600,15 +709,7 @@ export function TearSheetScreen({
                         {item.value}
                       </Text>
                       {item.sub ? (
-                        <Text
-                          numberOfLines={2}
-                          style={{
-                            color: LIGHT_COLORS.ink.subtle,
-                            fontFamily: typography.fontFamily.sansPrimary,
-                            fontSize: typography.scale.caption.fontSize,
-                            marginTop: 2,
-                          }}
-                        >
+                        <Text numberOfLines={2} style={[paperText.captionSubtle, { marginTop: 2 }]}>
                           {item.sub}
                         </Text>
                       ) : null}
@@ -616,8 +717,9 @@ export function TearSheetScreen({
                   ))}
                 </View>
 
-                {/* Merton DTD Snapshot */}
+                {/* 5-Cell PIT Valuation & Merton DTD Strip */}
                 <View
+                  testID="s14-pit-valuation-strip"
                   style={[
                     styles.subSection,
                     {
@@ -625,96 +727,78 @@ export function TearSheetScreen({
                       borderColor: LIGHT_COLORS.border.default,
                       borderRadius: radius.md,
                       padding: spacing["2_5"],
-                      gap: 4,
+                      gap: spacing["1_5"],
                     },
                   ]}
                 >
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.brand.accentInk,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.label.fontSize,
-                      fontWeight: "700",
-                    }}
-                  >
-                    Đối chứng Thị trường · Merton DTD
-                  </Text>
-                  <Text
-                    style={[
-                      TABULAR_NUMS_STYLE,
-                      {
-                        color: LIGHT_COLORS.ink.primary,
-                        fontFamily: typography.fontFamily.sansPrimary,
-                        fontSize: typography.scale.caption.fontSize,
-                      },
-                    ]}
-                  >
-                    {`DTD: ${mertonDtd !== null ? `${formatNumberVi(mertonDtd, 2)} σ` : "—"} · EDF 1 năm: ${formatPercentVi(naiveEdf, { decimals: 2 })} · P/B: ${formatMarketPbValueVi(mertonPoint?.pb_ratio, mertonPoint?.pb_flag)} · ${formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag)}`}
-                  </Text>
+                  <Text style={paperText.sectionHeading}>Định giá Point-in-Time &amp; Merton DTD</Text>
+                  <View style={[styles.pitGrid, { gap: spacing["1_5"] }]}>
+                    {pitCells.map((cell) => (
+                      <View
+                        key={cell.label}
+                        style={[
+                          styles.pitCell,
+                          {
+                            backgroundColor: LIGHT_COLORS.surface.surface,
+                            borderColor: LIGHT_COLORS.border.default,
+                            borderRadius: radius.sm,
+                            paddingHorizontal: spacing[2],
+                            paddingVertical: spacing[1],
+                          },
+                        ]}
+                      >
+                        <Text numberOfLines={1} style={paperText.captionMuted}>
+                          {cell.label}
+                        </Text>
+                        <Text numberOfLines={1} style={paperText.monoCaptionBold}>
+                          {cell.value}
+                        </Text>
+                        {cell.sub ? (
+                          <Text numberOfLines={1} style={[TABULAR_NUMS_STYLE, paperText.captionSubtle]}>
+                            {cell.sub}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ))}
+                  </View>
                 </View>
 
-                {/* SHAP Waterfall Visual */}
+                {/* SHAP Waterfall Visual + Vietnamese Narrative */}
                 <View style={{ gap: spacing["1_5"] }}>
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.brand.accentInk,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.label.fontSize,
-                      fontWeight: "700",
-                    }}
-                  >
-                    Giải trình SHAP (Log-odds)
-                  </Text>
+                  <Text style={paperText.sectionHeading}>Giải trình SHAP (Log-odds)</Text>
                   <ShapWaterfallSvg
                     testID="s14-shap-preview"
                     drivers={shapDrivers}
                     baseValue={shap?.base_value}
                     predictionScore={shap?.prediction_score}
                   />
+                  {shapNarrative.length > 0 ? (
+                    <View testID="s14-shap-narrative" style={{ gap: 3 }}>
+                      {shapNarrative.map((sentence, idx) => (
+                        <Text
+                          key={idx}
+                          style={[paperText.captionMuted, { lineHeight: typography.scale.caption.lineHeight }]}
+                        >
+                          {`• ${sentence}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
                 </View>
 
                 {/* Top Ratios vs Sector */}
                 {benchmarks.length > 0 ? (
                   <View style={{ gap: spacing["1_5"] }}>
-                    <Text
-                      style={{
-                        color: LIGHT_COLORS.brand.accentInk,
-                        fontFamily: typography.fontFamily.sansPrimary,
-                        fontSize: typography.scale.label.fontSize,
-                        fontWeight: "700",
-                      }}
-                    >
-                      Tỷ số trọng yếu vs Trung vị ngành
-                    </Text>
+                    <Text style={paperText.sectionHeading}>Tỷ số trọng yếu vs Trung vị ngành</Text>
                     {benchmarks.slice(0, 4).map((item) => (
                       <View
                         key={item.metric_name}
-                        style={[
-                          styles.ratioPreviewRow,
-                          { borderBottomColor: LIGHT_COLORS.border.default },
-                        ]}
+                        style={[styles.ratioPreviewRow, { borderBottomColor: LIGHT_COLORS.border.default }]}
                       >
-                        <Text
-                          style={{
-                            color: LIGHT_COLORS.ink.primary,
-                            fontFamily: typography.fontFamily.sansPrimary,
-                            fontSize: typography.scale.caption.fontSize,
-                            flex: 1,
-                          }}
-                        >
+                        <Text style={[paperText.captionPrimary, styles.flexOne]}>
                           {sanitizeTextVi(item.display_name_vn, "Chỉ tiêu")}
                         </Text>
-                        <Text
-                          style={[
-                            TABULAR_NUMS_STYLE,
-                            {
-                              color: LIGHT_COLORS.ink.primary,
-                              fontFamily: typography.fontFamily.monoPrimary,
-                              fontSize: typography.scale.caption.fontSize,
-                              fontWeight: "700",
-                            },
-                          ]}
-                        >
+                        <Text style={paperText.monoCaptionBold}>
                           {formatBenchmarkCompanyValueVi(
                             item.metric_name,
                             item.company_value,
@@ -722,18 +806,7 @@ export function TearSheetScreen({
                             activeRatioRow,
                           )}
                         </Text>
-                        <Text
-                          style={[
-                            TABULAR_NUMS_STYLE,
-                            {
-                              color: LIGHT_COLORS.ink.muted,
-                              fontFamily: typography.fontFamily.monoPrimary,
-                              fontSize: typography.scale.caption.fontSize,
-                              minWidth: 56,
-                              textAlign: "right",
-                            },
-                          ]}
-                        >
+                        <Text style={[paperText.monoCaptionMuted, { minWidth: 56, textAlign: "right" }]}>
                           {`TV ${formatRatioByTypeVi(item.peer_median, item.format_type)}`}
                         </Text>
                       </View>
@@ -742,58 +815,70 @@ export function TearSheetScreen({
                 ) : null}
 
                 {/* Red Flags & Audit Footnote */}
-                <View style={{ gap: 4 }}>
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.brand.accentInk,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.label.fontSize,
-                      fontWeight: "700",
-                    }}
-                  >
-                    Cờ đỏ kế toán &amp; Kiểm chứng hồ sơ
-                  </Text>
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.ink.primary,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.caption.fontSize,
-                    }}
-                  >
-                    {activeRedFlags.length === 0
-                      ? "Không ghi nhận cảnh báo cờ đỏ kế toán trong kỳ."
-                      : activeRedFlags
-                          .slice(0, 3)
-                          .map((rf) =>
-                            `${formatRedFlagCodeLabelVi(rf.flag_code)}: ${sanitizeTextVi(rf.flag_title_vn, "Tín hiệu kế toán")}`,
-                          )
-                          .join(" · ")}
-                  </Text>
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.ink.muted,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.caption.fontSize,
-                    }}
-                  >
+                <View style={{ gap: spacing["1_5"] }}>
+                  <Text style={paperText.sectionHeading}>Cờ đỏ kế toán &amp; Kiểm chứng hồ sơ</Text>
+                  {activeRedFlags.length === 0 ? (
+                    <Text style={[paperText.captionMuted, { color: LIGHT_COLORS.risk.low, fontWeight: "600" }]}>
+                      Không ghi nhận cảnh báo cờ đỏ kế toán trong kỳ.
+                    </Text>
+                  ) : (
+                    <View testID="s14-red-flags-list" style={{ gap: spacing[1] }}>
+                      {activeRedFlags.slice(0, 3).map((rf, idx) => {
+                        const sev = rf.severity.toUpperCase();
+                        const sevLabel =
+                          sev === "CRITICAL" ? "Nghiêm trọng" : sev === "HIGH" ? "Mức cao" : sev === "MEDIUM" ? "Trung bình" : "Lưu ý";
+                        const isHigh = sev === "CRITICAL" || sev === "HIGH";
+                        const sevBg = isHigh
+                          ? LIGHT_COLORS.risk.highSoft
+                          : sev === "MEDIUM"
+                            ? LIGHT_COLORS.risk.midSoft
+                            : LIGHT_COLORS.surface.surfaceMuted;
+                        const sevFg = isHigh
+                          ? LIGHT_COLORS.risk.high
+                          : sev === "MEDIUM"
+                            ? LIGHT_COLORS.risk.mid
+                            : LIGHT_COLORS.ink.muted;
+                        return (
+                          <View
+                            key={`${rf.flag_code}-${idx}`}
+                            style={[
+                              styles.flagRowBox,
+                              {
+                                backgroundColor: LIGHT_COLORS.surface.canvas,
+                                borderColor: LIGHT_COLORS.border.default,
+                                borderRadius: radius.sm,
+                                paddingHorizontal: spacing[2],
+                                paddingVertical: spacing["1_5"],
+                              },
+                            ]}
+                          >
+                            <View style={styles.flagHeadRow}>
+                              <Text style={[paperText.captionPrimary, styles.flexOne, { fontWeight: "700" }]}>
+                                {`${formatRedFlagCodeLabelVi(rf.flag_code)} · ${sanitizeTextVi(rf.flag_title_vn, "Tín hiệu kế toán")}`}
+                              </Text>
+                              <View style={[styles.sevPill, { backgroundColor: sevBg, borderRadius: radius.sm }]}>
+                                <Text style={[paperText.captionMuted, { color: sevFg, fontWeight: "700" }]}>
+                                  {sevLabel}
+                                </Text>
+                              </View>
+                            </View>
+                            {rf.explanation_text_vn ? (
+                              <Text numberOfLines={2} style={[paperText.captionMuted, { marginTop: 2 }]}>
+                                {sanitizeTextVi(rf.explanation_text_vn, "")}
+                              </Text>
+                            ) : null}
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
+                  <Text style={paperText.captionMuted}>
                     {`Hồ sơ: ${sanitizeFilingReference(latestFiling?.filing_id, periodLabel)} · ${formatAuditStatusSummaryVi(formatAuditStatusLabelVi(latestFiling?.audit_status), formatAuditOpinionLabelVi(latestFiling?.audit_opinion), latestFiling?.audit_opinion)} · Công bố ${formatDateVi(latestFiling?.published_at ?? activePeriodEnd)}`}
                   </Text>
                 </View>
 
-                <View
-                  style={[
-                    styles.a4Footer,
-                    { borderTopColor: LIGHT_COLORS.border.strong, paddingTop: spacing[2] },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: LIGHT_COLORS.ink.subtle,
-                      fontFamily: typography.fontFamily.sansPrimary,
-                      fontSize: typography.scale.caption.fontSize,
-                      lineHeight: typography.scale.caption.lineHeight,
-                    }}
-                  >
+                <View style={[styles.a4Footer, { borderTopColor: LIGHT_COLORS.border.strong, paddingTop: spacing[2] }]}>
+                  <Text style={[paperText.captionSubtle, { lineHeight: typography.scale.caption.lineHeight }]}>
                     {`${COMPLIANCE_LAW_REFERENCES_VI.join(" · ")}. ${COMPLIANCE_DISCLAIMER_VI}`}
                   </Text>
                 </View>
@@ -845,14 +930,8 @@ export function TearSheetScreen({
 
 const styles = StyleSheet.create({
   flexOne: { flex: 1, minWidth: 0 },
-  noticeBox: {
-    borderWidth: 1,
-    borderCurve: "continuous",
-  },
-  a4Paper: {
-    borderWidth: 1,
-    borderCurve: "continuous",
-  },
+  noticeBox: { borderWidth: 1, borderCurve: "continuous" },
+  a4Paper: { borderWidth: 1, borderCurve: "continuous" },
   a4Masthead: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -860,20 +939,14 @@ const styles = StyleSheet.create({
     gap: 8,
     borderBottomWidth: 2,
   },
-  kpiStrip: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-  },
-  kpiBox: {
-    flex: 1,
-    minWidth: 72,
-    borderWidth: 1,
-    borderCurve: "continuous",
-  },
-  subSection: {
-    borderWidth: 1,
-    borderCurve: "continuous",
-  },
+  kpiStrip: { flexDirection: "row", flexWrap: "wrap" },
+  kpiBox: { flex: 1, minWidth: 72, borderWidth: 1, borderCurve: "continuous" },
+  subSection: { borderWidth: 1, borderCurve: "continuous" },
+  pitGrid: { flexDirection: "row", flexWrap: "wrap" },
+  pitCell: { minWidth: "30%", flex: 1, borderWidth: StyleSheet.hairlineWidth, borderCurve: "continuous", gap: 1 },
+  flagRowBox: { borderWidth: StyleSheet.hairlineWidth, borderCurve: "continuous" },
+  flagHeadRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 },
+  sevPill: { paddingHorizontal: 6, paddingVertical: 1, borderCurve: "continuous" },
   ratioPreviewRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -882,12 +955,6 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderBottomWidth: 1,
   },
-  a4Footer: {
-    borderTopWidth: 1,
-  },
-  actionBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderTopWidth: 1,
-  },
+  a4Footer: { borderTopWidth: 1 },
+  actionBar: { flexDirection: "row", alignItems: "center", borderTopWidth: 1 },
 });

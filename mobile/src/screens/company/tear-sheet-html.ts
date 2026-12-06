@@ -41,6 +41,7 @@ import { STATEMENT_SCOPE_LABELS, type PeriodType, type StatementScope } from "@/
 import { LIGHT_COLORS } from "@/theme/tokens.generated";
 import {
   MINUS_SIGN,
+  MULTIPLY_SIGN,
   formatDateVi,
   formatIntegerVi,
   formatNumberVi,
@@ -48,7 +49,9 @@ import {
   formatPeriodLabelVi,
   formatRatioByTypeVi,
   formatVndBillionsVi,
+  formatVndPerShareVi,
 } from "@/utils/format-vn";
+import { buildShapNarrativeVi } from "@/utils/shap-narrative";
 import {
   extractNonOriginalRevisionReason,
   formatAuditStatusSummaryVi,
@@ -74,6 +77,8 @@ export interface BuildTearSheetHtmlInput {
   readonly scope: StatementScope;
   readonly periodType: PeriodType;
   readonly periodEndDate?: string | null;
+  readonly exchange?: string | null;
+  readonly sectorLabel?: string | null;
   readonly benchmarks?: readonly BenchmarkSummaryItem[];
   readonly filings?: readonly CompanyFilingItem[];
   readonly marketOverlay?: CompanyMarketOverlayResponse | null;
@@ -211,6 +216,8 @@ export function buildTearSheetHtml({
   scope,
   periodType,
   periodEndDate = null,
+  exchange = null,
+  sectorLabel = null,
   benchmarks = [],
   filings = [],
   marketOverlay = null,
@@ -221,6 +228,8 @@ export function buildTearSheetHtml({
   const scopeLabel = STATEMENT_SCOPE_LABELS[scope] ?? scope;
   const companyName = safeHtmlText(profile.company_name_vn, profile.ticker);
   const tickerText = escapeHtml(profile.ticker.toUpperCase());
+  const cleanExchange = exchange?.trim().toUpperCase() || null;
+  const cleanSector = sectorLabel?.trim() ? safeHtmlText(sectorLabel, "") : "";
   const riskMeta = resolveRiskTierMeta(latestMl?.risk_tier ?? null);
 
   const toneColors =
@@ -233,6 +242,8 @@ export function buildTearSheetHtml({
           : { bg: LIGHT_PALETTE.surface.surfaceMuted, fg: LIGHT_PALETTE.ink.muted };
 
   const pdLabel = formatPercentVi(latestMl?.calibrated_distress_prob, { decimals: 1 });
+  const riskLift = finiteOrNull(latestMl?.relative_risk_lift);
+  const riskLiftText = riskLift !== null ? `${formatNumberVi(riskLift, 1)}${MULTIPLY_SIGN} TB thị trường` : null;
   const zLabel = formatNumberVi(latestMl?.altman_z_double_prime, 2);
   const altmanZone = latestMl?.altman_zone
     ? ALTMAN_ZONE_LABELS_VI[latestMl.altman_zone] ?? "Định lượng"
@@ -251,7 +262,13 @@ export function buildTearSheetHtml({
   const peTtm = finiteOrNull(mertonPoint?.pe_ttm);
   const pbRatio = finiteOrNull(mertonPoint?.pb_ratio);
   const mcapVnd = finiteOrNull(mertonPoint?.market_cap_vnd);
+  const closeRaw = finiteOrNull(mertonPoint?.close_raw);
   const dtdFlagText = formatMertonDtdFlagLabelVi(mertonPoint?.dtd_flag);
+  const shapNarrativeBullets = buildShapNarrativeVi(parseShapExplanation(latestMl)).slice(0, 4);
+  const shapNarrativeHtml =
+    shapNarrativeBullets.length > 0
+      ? `<ul class="shap-narrative">${shapNarrativeBullets.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul>`
+      : "";
 
   const latestFiling = selectActiveFiling(filings, latestMl?.filing_id, activePeriodEnd);
   const activeRatioRow = selectLatestRatioRow(profile.ratios_table, activePeriodEnd);
@@ -298,7 +315,22 @@ export function buildTearSheetHtml({
               formatRedFlagCodeLabelVi(rf.flag_code),
             );
             const desc = safeHtmlText(rf.explanation_text_vn, "");
-            return `<div class="flag-item"><strong>${escapeHtml(formatRedFlagCodeLabelVi(rf.flag_code))} · ${title}</strong>${desc ? `<div class="flag-desc">${desc}</div>` : ""}</div>`;
+            const sev = rf.severity.toUpperCase();
+            const sevLabel =
+              sev === "CRITICAL"
+                ? "Nghiêm trọng"
+                : sev === "HIGH"
+                  ? "Mức cao"
+                  : sev === "MEDIUM"
+                    ? "Trung bình"
+                    : "Lưu ý";
+            const sevClass =
+              sev === "CRITICAL" || sev === "HIGH"
+                ? "sev-high"
+                : sev === "MEDIUM"
+                  ? "sev-mid"
+                  : "sev-low";
+            return `<div class="flag-item"><div class="flag-head"><strong>${escapeHtml(formatRedFlagCodeLabelVi(rf.flag_code))} · ${title}</strong><span class="sev-badge ${sevClass}">${escapeHtml(sevLabel)}</span></div>${desc ? `<div class="flag-desc">${desc}</div>` : ""}</div>`;
           })
           .join("");
 
@@ -373,6 +405,14 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
 .muted-box { border: 1px solid ${LIGHT_PALETTE.border.default}; background: ${LIGHT_PALETTE.surface.surfaceMuted}; color: ${LIGHT_PALETTE.ink.muted}; border-radius: 5px; padding: 8px; font-size: 9.5px; }
 .muted-note { color: ${LIGHT_PALETTE.ink.muted}; font-size: 9.5px; margin-top: 4px; }
 .flag-item { border: 1px solid ${LIGHT_PALETTE.border.default}; border-radius: 4px; padding: 5px 7px; margin-bottom: 4px; background: ${LIGHT_PALETTE.surface.canvas}; font-size: 9.5px; }
+.flag-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.sev-badge { font-size: 8px; font-weight: 700; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.sev-high { background: ${LIGHT_PALETTE.risk.highSoft}; color: ${LIGHT_PALETTE.risk.high}; }
+.sev-mid { background: ${LIGHT_PALETTE.risk.midSoft}; color: ${LIGHT_PALETTE.risk.mid}; }
+.sev-low { background: ${LIGHT_PALETTE.surface.surfaceMuted}; color: ${LIGHT_PALETTE.ink.muted}; }
+.exchange-pill { border: 1px solid ${LIGHT_PALETTE.border.strong}; background: ${LIGHT_PALETTE.surface.surfaceMuted}; color: ${LIGHT_PALETTE.ink.muted}; padding: 1px 6px; border-radius: 4px; font-weight: 700; font-size: 10px; }
+.shap-narrative { margin: 6px 0 0 14px; padding: 0; font-size: 8.8px; color: ${LIGHT_PALETTE.ink.muted}; line-height: 1.4; }
+.shap-narrative li { margin-bottom: 2px; }
 .flag-desc { color: ${LIGHT_PALETTE.ink.muted}; font-size: 9px; margin-top: 2px; }
 .footer { border-top: 1px solid ${LIGHT_PALETTE.border.strong}; padding-top: 7px; margin-top: 10px; font-size: 8.8px; color: ${LIGHT_PALETTE.ink.muted}; }
 .footer-top { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
@@ -384,9 +424,10 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
     <div>
       <div class="title-row">
         <span class="ticker-pill mono">${tickerText}</span>
+        ${cleanExchange ? `<span class="exchange-pill mono">${escapeHtml(cleanExchange)}</span>` : ""}
         <h1 class="company-name">${companyName}</h1>
       </div>
-      <div class="sub-meta">Hồ sơ phân tích định lượng (A4) · ${escapeHtml(scopeLabel)} · Kỳ ${escapeHtml(periodLabel)}${profile.latest_taxonomy_version ? ` · ${escapeHtml(formatTaxonomyLabelVi(profile.latest_taxonomy_version))}` : ""}${profile.snapshot_id ? ` · Bản phát hành ${escapeHtml(profile.snapshot_id.slice(0, 12))}` : ""}</div>
+      <div class="sub-meta">${cleanSector ? `${cleanSector} · ` : ""}Hồ sơ phân tích định lượng (A4) · ${escapeHtml(scopeLabel)} · Kỳ ${escapeHtml(periodLabel)}${profile.latest_taxonomy_version ? ` · ${escapeHtml(formatTaxonomyLabelVi(profile.latest_taxonomy_version))}` : ""}${profile.snapshot_id ? ` · Bản phát hành ${escapeHtml(profile.snapshot_id.slice(0, 12))}` : ""}</div>
     </div>
     <div class="risk-box">
       <span class="risk-pill mono">${escapeHtml(riskMeta.code)} · ${escapeHtml(riskMeta.label)}</span>
@@ -400,7 +441,7 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
     <div class="kpi-card">
       <div class="kpi-label">Xác suất kiệt quệ 1Y PD</div>
       <div class="kpi-val mono">${escapeHtml(pdLabel)}</div>
-      <div class="kpi-sub">Phân vị ${escapeHtml(formatPercentVi(latestMl?.risk_market_percentile, { alreadyPercent: true, decimals: 0 }))}</div>
+      <div class="kpi-sub">Phân vị ${escapeHtml(formatPercentVi(latestMl?.risk_market_percentile, { alreadyPercent: true, decimals: 0 }))}${riskLiftText ? ` · ${escapeHtml(riskLiftText)}` : ""}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Altman Z″ (EM)</div>
@@ -424,7 +465,7 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
     <div class="merton-grid">
       <div class="merton-cell"><div class="kpi-label">Merton DTD</div><div class="kpi-val mono">${escapeHtml(mertonDtd !== null ? `${formatNumberVi(mertonDtd, 2)} σ` : "—")}</div><div class="kpi-sub">${escapeHtml(dtdFlagText)}</div></div>
       <div class="merton-cell"><div class="kpi-label">EDF 1 năm</div><div class="kpi-val mono">${escapeHtml(formatPercentVi(naiveEdf, { decimals: 2 }))}</div><div class="kpi-sub">Biến động ${escapeHtml(formatPercentVi(eqVol, { decimals: 1 }))}</div></div>
-      <div class="merton-cell"><div class="kpi-label">Vốn hóa PIT</div><div class="kpi-val mono">${escapeHtml(formatVndBillionsVi(mcapVnd, { withUnit: true }))}</div><div class="kpi-sub">${escapeHtml(formatDateVi(mertonPoint?.trade_date ?? marketOverlay?.as_of))}</div></div>
+      <div class="merton-cell"><div class="kpi-label">Vốn hóa PIT</div><div class="kpi-val mono">${escapeHtml(formatVndBillionsVi(mcapVnd, { withUnit: true }))}</div><div class="kpi-sub">${closeRaw !== null ? `Giá ${escapeHtml(formatVndPerShareVi(closeRaw))} · ` : ""}${escapeHtml(formatDateVi(mertonPoint?.trade_date ?? marketOverlay?.as_of))}</div></div>
       <div class="merton-cell"><div class="kpi-label">P/E (TTM)</div><div class="kpi-val mono">${escapeHtml(formatRatioByTypeVi(peTtm, "MULTIPLE"))}</div><div class="kpi-sub">Theo ngày công bố</div></div>
       <div class="merton-cell"><div class="kpi-label">P/B</div><div class="kpi-val mono">${escapeHtml(formatMarketPbValueVi(pbRatio, mertonPoint?.pb_flag))}</div><div class="kpi-sub">Giá EOD</div></div>
     </div>
@@ -434,6 +475,7 @@ td.muted { color: ${LIGHT_PALETTE.ink.muted}; }
     <div class="panel">
       <div class="section-title">2. Giải trình SHAP (Log-odds)</div>
       ${buildShapSvgHtml(profile, activePeriodEnd)}
+      ${shapNarrativeHtml}
     </div>
     <div class="panel">
       <div class="section-title">3. Radar 5 Trụ cột vs Ngành</div>

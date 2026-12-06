@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
-import Svg, { Circle, Line, Polygon, Text as SvgText } from "react-native-svg";
+import Svg, { Circle, Line, Polygon, Text as SvgText, TSpan } from "react-native-svg";
 
 import type { BenchmarkSummaryItem } from "@/api/queries/company";
 import { useTheme } from "@/theme/theme-context";
@@ -10,15 +10,16 @@ export type RadarPillarId =
   | "PROFITABILITY"
   | "LIQUIDITY"
   | "LEVERAGE"
-  | "EFFICIENCY"
-  | "CASH_FLOW";
+  | "EFFICIENCY_CF"
+  | "GROWTH_QUALITY";
+
+export type RadarQuintile = 1 | 2 | 3 | 4 | 5;
 
 export interface RadarPillarDef {
   readonly id: RadarPillarId;
   readonly label: string;
   readonly shortLabel: string;
   readonly categories: readonly BenchmarkSummaryItem["category"][];
-  readonly fallbackCategories?: readonly BenchmarkSummaryItem["category"][];
 }
 
 export const PENTAGON_PILLAR_DEFS: readonly RadarPillarDef[] = [
@@ -36,23 +37,21 @@ export const PENTAGON_PILLAR_DEFS: readonly RadarPillarDef[] = [
   },
   {
     id: "LEVERAGE",
-    label: "Đòn bẩy tài chính",
-    shortLabel: "Đòn bẩy",
+    label: "Đòn bẩy & An toàn nợ",
+    shortLabel: "An toàn nợ",
     categories: ["LEVERAGE"],
   },
   {
-    id: "EFFICIENCY",
-    label: "Hiệu quả hoạt động",
-    shortLabel: "Hiệu quả",
-    categories: ["EFFICIENCY"],
-    fallbackCategories: ["GROWTH"],
+    id: "EFFICIENCY_CF",
+    label: "Hiệu quả hoạt động & Dòng tiền",
+    shortLabel: "Hiệu quả & CF",
+    categories: ["EFFICIENCY", "CASH_FLOW"],
   },
   {
-    id: "CASH_FLOW",
-    label: "Dòng tiền",
-    shortLabel: "Dòng tiền",
-    categories: ["CASH_FLOW"],
-    fallbackCategories: ["FORENSIC"],
+    id: "GROWTH_QUALITY",
+    label: "Tăng trưởng & Chất lượng LN",
+    shortLabel: "Tăng trưởng & CL",
+    categories: ["GROWTH", "FORENSIC"],
   },
 ];
 
@@ -61,6 +60,7 @@ export interface RadarPillarScore {
   readonly label: string;
   readonly shortLabel: string;
   readonly score: number | null;
+  readonly quintile: RadarQuintile | null;
   readonly metricCount: number;
 }
 
@@ -81,9 +81,19 @@ export interface PentagonRadarSvgProps {
   readonly testID?: string;
 }
 
-const CHART_HEIGHT = 236;
+const CHART_HEIGHT = 244;
 const FALLBACK_WIDTH = 310;
 const RING_STEPS = [25, 50, 75, 100] as const;
+
+export function getRadarQuintile(score: number | null | undefined): RadarQuintile | null {
+  if (typeof score !== "number" || !Number.isFinite(score)) return null;
+  const clamped = Math.max(0, Math.min(100, score));
+  if (clamped >= 80) return 5;
+  if (clamped >= 60) return 4;
+  if (clamped >= 40) return 3;
+  if (clamped >= 20) return 2;
+  return 1;
+}
 
 export function normalizeRadarPercentile(
   percentileRank: number | null | undefined,
@@ -104,22 +114,14 @@ export function computePentagonPillarScores(
   items: readonly BenchmarkSummaryItem[],
 ): RadarPillarScore[] {
   return PENTAGON_PILLAR_DEFS.map((pillar) => {
-    const primarySet = new Set(pillar.categories);
-    const collect = (cats: Set<BenchmarkSummaryItem["category"]>): number[] => {
-      const scores: number[] = [];
-      for (const item of items) {
-        if (!cats.has(item.category)) continue;
-        const norm = normalizeRadarPercentile(item.percentile_rank, item.direction);
-        if (norm !== null && Number.isFinite(norm)) {
-          scores.push(norm);
-        }
+    const catSet = new Set(pillar.categories);
+    const scores: number[] = [];
+    for (const item of items) {
+      if (!catSet.has(item.category)) continue;
+      const norm = normalizeRadarPercentile(item.percentile_rank, item.direction);
+      if (norm !== null && Number.isFinite(norm)) {
+        scores.push(norm);
       }
-      return scores;
-    };
-
-    let scores = collect(primarySet);
-    if (scores.length === 0 && pillar.fallbackCategories) {
-      scores = collect(new Set(pillar.fallbackCategories));
     }
 
     if (scores.length === 0) {
@@ -128,17 +130,21 @@ export function computePentagonPillarScores(
         label: pillar.label,
         shortLabel: pillar.shortLabel,
         score: null,
+        quintile: null,
         metricCount: 0,
       };
     }
 
     const avg = scores.reduce((sum, v) => sum + v, 0) / scores.length;
-    const rounded = Number.isFinite(avg) ? Math.max(0, Math.min(100, Number(avg.toFixed(1)))) : null;
+    const rounded = Number.isFinite(avg)
+      ? Math.max(0, Math.min(100, Number(avg.toFixed(1))))
+      : null;
     return {
       id: pillar.id,
       label: pillar.label,
       shortLabel: pillar.shortLabel,
       score: rounded,
+      quintile: getRadarQuintile(rounded),
       metricCount: scores.length,
     };
   });
@@ -172,6 +178,14 @@ function pointsAttr(pts: readonly { readonly x: number; readonly y: number }[]):
   return pts.map((p) => `${p.x},${p.y}`).join(" ");
 }
 
+function splitVertexLabel(shortLabel: string): readonly string[] {
+  const ampIdx = shortLabel.indexOf(" & ");
+  if (ampIdx > 0) {
+    return [shortLabel.slice(0, ampIdx), shortLabel.slice(ampIdx + 1)];
+  }
+  return [shortLabel];
+}
+
 export function PentagonRadarSvg({
   series,
   pillars = PENTAGON_PILLAR_DEFS,
@@ -199,7 +213,13 @@ export function PentagonRadarSvg({
       colors.risk.high,
       colors.risk.mid,
     ],
-    [colors.brand.accentInk, colors.market.up, colors.quintile.q2, colors.risk.high, colors.risk.mid],
+    [
+      colors.brand.accentInk,
+      colors.market.up,
+      colors.quintile.q2,
+      colors.risk.high,
+      colors.risk.mid,
+    ],
   );
 
   const activeSeries = useMemo(
@@ -217,11 +237,35 @@ export function PentagonRadarSvg({
     [activeSeries],
   );
 
+  const singleInsight = useMemo(() => {
+    if (activeSeries.length !== 1) return null;
+    const primary = activeSeries[0];
+    if (!primary) return null;
+    const valid = pillars
+      .map((pillar, idx) => ({
+        pillar,
+        score: primary.clampedValues[idx] ?? null,
+      }))
+      .filter(
+        (entry): entry is { readonly pillar: RadarPillarDef; readonly score: number } =>
+          entry.score !== null,
+      )
+      .sort((a, b) => b.score - a.score);
+
+    if (valid.length === 0) return null;
+    const best = valid[0];
+    const worst = valid[valid.length - 1];
+    if (best && worst && best.pillar.id !== worst.pillar.id) {
+      return `Mạnh nhất: ${best.pillar.shortLabel} (${formatIntegerVi(best.score)}/100) · Yếu nhất: ${worst.pillar.shortLabel} (${formatIntegerVi(worst.score)}/100)`;
+    }
+    return `Điểm sức khỏe ${primary.label}: ${formatIntegerVi(best?.score)}/100`;
+  }, [activeSeries, pillars]);
+
   const safeWidth =
     Number.isFinite(canvasWidth) && canvasWidth > 0 ? canvasWidth : FALLBACK_WIDTH;
   const cx = Number((safeWidth / 2).toFixed(2));
   const cy = Number((CHART_HEIGHT / 2 + 4).toFixed(2));
-  const maxRadius = Math.max(48, Math.min(safeWidth * 0.3, CHART_HEIGHT * 0.34));
+  const maxRadius = Math.max(46, Math.min(safeWidth * 0.25, CHART_HEIGHT * 0.31));
   const axisCount = pillars.length;
 
   const medianPoints = useMemo(() => {
@@ -246,6 +290,19 @@ export function PentagonRadarSvg({
       .join(". ");
     return `Biểu đồ radar 5 trụ cột so sánh ${benchmarkLabel}: ${seriesSummary}.`;
   }, [activeSeries, benchmarkLabel, emptyLabel, hasAnyFiniteValue, pillars]);
+
+  const resolveQuintileBadgeStyle = (q: RadarQuintile | null) => {
+    if (q === 1) {
+      return { bg: colors.risk.highSoft, fg: colors.risk.high };
+    }
+    if (q === 2) {
+      return { bg: colors.risk.midSoft, fg: colors.risk.mid };
+    }
+    if (q === 4 || q === 5) {
+      return { bg: colors.risk.lowSoft, fg: colors.risk.low };
+    }
+    return { bg: colors.surface.surfaceMuted, fg: colors.ink.muted };
+  };
 
   if (!hasAnyFiniteValue || activeSeries.length === 0) {
     return (
@@ -280,6 +337,23 @@ export function PentagonRadarSvg({
 
   return (
     <View style={{ gap: spacing[2] }}>
+      {singleInsight ? (
+        <Text
+          testID={`${testID}-insight`}
+          style={[
+            TABULAR_NUMS_STYLE,
+            {
+              color: colors.ink.muted,
+              fontFamily: typography.fontFamily.sansPrimary,
+              fontSize: typography.scale.caption.fontSize,
+              lineHeight: typography.scale.caption.lineHeight,
+            },
+          ]}
+        >
+          {singleInsight}
+        </Text>
+      ) : null}
+
       <View
         testID={`${testID}-chart`}
         accessible
@@ -311,7 +385,7 @@ export function PentagonRadarSvg({
 
           {pillars.map((pillar, idx) => {
             const outer = vertexPoint(cx, cy, maxRadius, idx, axisCount, 100);
-            const labelRadius = maxRadius + 20;
+            const labelRadius = maxRadius + 16;
             const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, axisCount);
             const rawLx = cx + labelRadius * Math.cos(angle);
             const rawLy = cy + labelRadius * Math.sin(angle);
@@ -320,7 +394,8 @@ export function PentagonRadarSvg({
             const cos = Math.cos(angle);
             const textAnchor =
               Math.abs(cos) < 0.2 ? "middle" : cos > 0 ? "start" : "end";
-            const dy = idx === 0 ? -2 : Math.sin(angle) > 0.4 ? 8 : 3;
+            const baseDy = idx === 0 ? -4 : Math.sin(angle) > 0.4 ? 8 : 1;
+            const lines = splitVertexLabel(pillar.shortLabel);
 
             return (
               <React.Fragment key={pillar.id}>
@@ -334,13 +409,24 @@ export function PentagonRadarSvg({
                 />
                 <SvgText
                   x={lx}
-                  y={ly + dy}
+                  y={ly + baseDy}
                   fill={colors.ink.muted}
-                  fontSize={10.5}
+                  fontSize={10}
                   fontWeight="600"
                   textAnchor={textAnchor}
                 >
-                  {pillar.shortLabel}
+                  {lines.length === 1 ? (
+                    lines[0]
+                  ) : (
+                    <>
+                      <TSpan x={lx} dy={0}>
+                        {lines[0]}
+                      </TSpan>
+                      <TSpan x={lx} dy={12}>
+                        {lines[1]}
+                      </TSpan>
+                    </>
+                  )}
                 </SvgText>
               </React.Fragment>
             );
@@ -439,29 +525,44 @@ export function PentagonRadarSvg({
       </View>
 
       {activeSeries.length === 1 ? (
-        <View style={[styles.pillarPillsRow, { gap: spacing["1_5"] }]}>
+        <View
+          testID={`${testID}-quintiles`}
+          style={[
+            styles.pillarGroup,
+            {
+              backgroundColor: colors.surface.surfaceMuted,
+              borderRadius: radius.md,
+            },
+          ]}
+        >
           {pillars.map((p, idx) => {
             const val = activeSeries[0]?.clampedValues[idx] ?? null;
+            const quintile = getRadarQuintile(val);
+            const qColors = resolveQuintileBadgeStyle(quintile);
+            const isLast = idx === pillars.length - 1;
             return (
               <View
                 key={p.id}
+                testID={`${testID}-pillar-${p.id}`}
                 style={[
-                  styles.pillarPill,
+                  styles.pillarRow,
                   {
-                    backgroundColor: colors.surface.surfaceMuted,
-                    borderColor: colors.border.default,
-                    borderRadius: radius.md,
-                    paddingHorizontal: spacing[2],
-                    paddingVertical: 4,
+                    paddingHorizontal: spacing["2_5"],
+                    paddingVertical: spacing["1_5"],
+                    borderBottomColor: colors.border.default,
+                    borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
                   },
                 ]}
               >
                 <Text
                   maxFontSizeMultiplier={1.5}
                   style={{
-                    color: colors.ink.muted,
+                    color: colors.ink.primary,
                     fontFamily: typography.fontFamily.sansPrimary,
                     fontSize: typography.scale.caption.fontSize,
+                    fontWeight: "500",
+                    flex: 1,
+                    minWidth: 0,
                   }}
                 >
                   {p.shortLabel}
@@ -475,11 +576,39 @@ export function PentagonRadarSvg({
                       fontFamily: typography.fontFamily.monoPrimary,
                       fontSize: typography.scale.caption.fontSize,
                       fontWeight: "700",
+                      minWidth: 44,
+                      textAlign: "right",
                     },
                   ]}
                 >
                   {val !== null ? `${formatIntegerVi(val)}/100` : "—"}
                 </Text>
+                <View
+                  style={[
+                    styles.quintileBadge,
+                    {
+                      backgroundColor: qColors.bg,
+                      borderRadius: radius.pill,
+                      paddingHorizontal: spacing[2],
+                      paddingVertical: 2,
+                    },
+                  ]}
+                >
+                  <Text
+                    maxFontSizeMultiplier={1.4}
+                    style={[
+                      TABULAR_NUMS_STYLE,
+                      {
+                        color: qColors.fg,
+                        fontFamily: typography.fontFamily.sansPrimary,
+                        fontSize: typography.scale.caption.fontSize,
+                        fontWeight: "700",
+                      },
+                    ]}
+                  >
+                    {quintile ? `Mức ${quintile}/5` : "—"}
+                  </Text>
+                </View>
               </View>
             );
           })}
@@ -519,15 +648,18 @@ const styles = StyleSheet.create({
     borderTopWidth: 1.5,
     borderStyle: "dashed",
   },
-  pillarPillsRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
+  pillarGroup: {
+    borderCurve: "continuous",
+    overflow: "hidden",
   },
-  pillarPill: {
+  pillarRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    borderWidth: 1,
+    gap: 8,
+  },
+  quintileBadge: {
+    minWidth: 56,
+    alignItems: "center",
     borderCurve: "continuous",
   },
 });

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 
 import type { CompanyProfileResponse, SourceDrawerRequest } from "@/api/queries/company";
 import { formatNegativeEquityLabel } from "@/compliance/legal";
@@ -11,6 +12,7 @@ import { FileCheckIcon } from "@/components";
 import type { PeriodType } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
 import {
+  MULTIPLY_SIGN,
   TABULAR_NUMS_STYLE,
   formatMultipleVi,
   formatPercentVi,
@@ -18,6 +20,9 @@ import {
 } from "@/utils/format-vn";
 
 export type DuPontPoint = CompanyProfileResponse["dupont_series"][number];
+
+type DuPontViewMode = "tree" | "history";
+type PillarTone = "roe" | "profitability" | "turnover" | "leverage";
 
 export interface DuPontCardProps {
   readonly ticker: string;
@@ -49,6 +54,69 @@ function readRowString(
   return typeof val === "string" && val.trim().length > 0 ? val : null;
 }
 
+function TreeConnectorSvg({
+  variant,
+  strokeColor,
+  operatorBg,
+  operatorBorder,
+  operatorText,
+  pillRadius,
+  captionSize,
+  monoFont,
+}: {
+  readonly variant: "rootToTwo" | "leftToTwo" | "leftToThree";
+  readonly strokeColor: string;
+  readonly operatorBg: string;
+  readonly operatorBorder: string;
+  readonly operatorText: string;
+  readonly pillRadius: number;
+  readonly captionSize: number;
+  readonly monoFont: string;
+}): React.ReactElement {
+  const pathD =
+    variant === "rootToTwo"
+      ? "M 100 0 L 100 10 M 50 10 L 150 10 M 50 10 L 50 22 M 150 10 L 150 22"
+      : variant === "leftToTwo"
+        ? "M 50 0 L 50 22 M 50 10 L 150 10 L 150 22"
+        : "M 50 0 L 50 10 M 33 10 L 167 10 M 33 10 L 33 22 M 100 10 L 100 22 M 167 10 L 167 22";
+
+  return (
+    <View style={styles.connectorWrap} pointerEvents="none">
+      <Svg width="100%" height={22} viewBox="0 0 200 22" preserveAspectRatio="none">
+        <Path
+          d={pathD}
+          stroke={strokeColor}
+          strokeWidth={1.5}
+          fill="none"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+      <View
+        style={[
+          styles.operatorBadge,
+          {
+            backgroundColor: operatorBg,
+            borderColor: operatorBorder,
+            borderRadius: pillRadius,
+          },
+        ]}
+      >
+        <Text
+          style={{
+            color: operatorText,
+            fontFamily: monoFont,
+            fontSize: captionSize,
+            fontWeight: "700",
+          }}
+        >
+          {MULTIPLY_SIGN}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 export function DuPontCard({
   ticker,
   dupontSeries,
@@ -62,6 +130,7 @@ export function DuPontCard({
 }: DuPontCardProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const [selectedPeriod, setSelectedPeriod] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<DuPontViewMode>("tree");
 
   const sortedDupont = useMemo(
     () =>
@@ -80,6 +149,8 @@ export function DuPontCard({
     }
     return sortedDupont[0] ?? null;
   }, [periodEndDate, selectedPeriod, sortedDupont]);
+
+  const historyRows = useMemo(() => sortedDupont.slice(0, 12), [sortedDupont]);
 
   const openCatalogRatio = (
     ratioName: CatalogRatioName,
@@ -158,14 +229,120 @@ export function DuPontCard({
   const roaVal = readRowNumber(activeRatioRow, "roa");
   const netMarginVal = readRowNumber(activeRatioRow, "net_profit_margin");
 
-  const tileStyle = (pressed: boolean) => ({
-    backgroundColor: pressed
-      ? colors.surface.surfaceHover
-      : colors.surface.surfaceMuted,
-    borderColor: colors.border.default,
-    borderRadius: radius.md,
-    padding: spacing[2],
-  });
+  const getPillarColors = (tone: PillarTone) => {
+    switch (tone) {
+      case "roe":
+        return {
+          accent: colors.brand.accentInk,
+          bg: colors.brand.accentSoft,
+          border: colors.brand.accentInk,
+        };
+      case "profitability":
+        return {
+          accent: colors.risk.low,
+          bg: colors.risk.lowSoft,
+          border: colors.border.default,
+        };
+      case "turnover":
+        return {
+          accent: colors.risk.mid,
+          bg: colors.risk.midSoft,
+          border: colors.border.default,
+        };
+      case "leverage":
+      default:
+        return {
+          accent: colors.ink.muted,
+          bg: colors.surface.surfaceMuted,
+          border: colors.border.default,
+        };
+    }
+  };
+
+  const nodeStyle = (tone: PillarTone, pressed: boolean) => {
+    const palette = getPillarColors(tone);
+    return {
+      backgroundColor: pressed ? colors.surface.surfaceHover : palette.bg,
+      borderColor: palette.border,
+      borderLeftColor: palette.accent,
+      borderLeftWidth: 3,
+      borderRadius: radius.md,
+      paddingHorizontal: spacing[2],
+      paddingVertical: spacing[2],
+    };
+  };
+
+  const renderFactorTile = (opts: {
+    readonly testID: string;
+    readonly title: string;
+    readonly hint: string;
+    readonly valueText: string;
+    readonly tone: PillarTone;
+    readonly a11yLabel: string;
+    readonly layout: "half" | "third";
+    readonly onPress: () => void;
+  }) => {
+    const palette = getPillarColors(opts.tone);
+    return (
+      <Pressable
+        testID={opts.testID}
+        onPress={opts.onPress}
+        accessibilityRole="button"
+        accessibilityLabel={opts.a11yLabel}
+        style={({ pressed }) => [
+          opts.layout === "half" ? styles.dupontHalfTile : styles.dupontThirdTile,
+          nodeStyle(opts.tone, pressed),
+        ]}
+      >
+        <Text
+          maxFontSizeMultiplier={1.5}
+          style={{
+            color: palette.accent,
+            fontFamily: typography.fontFamily.sansPrimary,
+            fontSize: typography.scale.caption.fontSize,
+            fontWeight: "600",
+          }}
+        >
+          {opts.title}
+        </Text>
+        <Text
+          selectable
+          style={[
+            TABULAR_NUMS_STYLE,
+            {
+              color: colors.ink.primary,
+              fontFamily: typography.fontFamily.monoPrimary,
+              fontSize: typography.scale.monoCell.fontSize,
+              fontWeight: "700",
+            },
+          ]}
+        >
+          {opts.valueText}
+        </Text>
+        <Text
+          maxFontSizeMultiplier={1.4}
+          numberOfLines={1}
+          style={{
+            color: colors.ink.subtle,
+            fontFamily: typography.fontFamily.sansPrimary,
+            fontSize: typography.scale.caption.fontSize,
+          }}
+        >
+          {opts.hint}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  const connectorProps = {
+    strokeColor: colors.border.strong,
+    operatorBg: colors.surface.surface,
+    operatorBorder: colors.border.strong,
+    operatorText: colors.ink.muted,
+    pillRadius: radius.pill,
+    captionSize: typography.scale.caption.fontSize,
+    monoFont: typography.fontFamily.monoPrimary,
+  };
 
   return (
     <View
@@ -182,78 +359,105 @@ export function DuPontCard({
       ]}
     >
       <View style={[styles.sectionHeaderRow, { gap: spacing[2] }]}>
-        <Text
-          style={{
-            color: colors.ink.primary,
-            fontFamily: typography.fontFamily.sansPrimary,
-            fontSize: typography.scale.sectionTitle.fontSize,
-            fontWeight: "600",
-            flex: 1,
-          }}
-        >
-          Phân tách ROE DuPont (5 nhân tố)
-        </Text>
-        {activeDupont ? (
+        <View style={styles.flexOne}>
           <Text
-            maxFontSizeMultiplier={1.5}
             style={{
-              color: colors.ink.muted,
+              color: colors.ink.primary,
               fontFamily: typography.fontFamily.sansPrimary,
-              fontSize: typography.scale.caption.fontSize,
+              fontSize: typography.scale.sectionTitle.fontSize,
               fontWeight: "600",
             }}
           >
-            {formatPeriodLabelVi(activeDupont.period_end_date, periodType)}
+            Phân tách ROE DuPont (5 nhân tố)
           </Text>
+          {activeDupont && viewMode === "tree" ? (
+            <Text
+              maxFontSizeMultiplier={1.5}
+              style={{
+                color: colors.ink.muted,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.caption.fontSize,
+              }}
+            >
+              {`Kỳ ${formatPeriodLabelVi(activeDupont.period_end_date, periodType)} · Chạm từng nhánh để truy nguồn`}
+            </Text>
+          ) : null}
+        </View>
+
+        {sortedDupont.length > 0 ? (
+          <View
+            style={[
+              styles.modeToggleWrap,
+              {
+                backgroundColor: colors.surface.surfaceMuted,
+                borderColor: colors.border.default,
+                borderRadius: radius.md,
+              },
+            ]}
+          >
+            <Pressable
+              testID="s10-dupont-mode-tree"
+              onPress={() => setViewMode("tree")}
+              accessibilityRole="tab"
+              accessibilityLabel="Xem sơ đồ cây DuPont"
+              accessibilityState={{ selected: viewMode === "tree" }}
+              style={[
+                styles.modeBtn,
+                {
+                  backgroundColor:
+                    viewMode === "tree" ? colors.brand.primary : "transparent",
+                  borderRadius: radius.sm,
+                },
+              ]}
+            >
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={{
+                  color:
+                    viewMode === "tree"
+                      ? colors.brand.primaryForeground
+                      : colors.ink.muted,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                  fontWeight: "600",
+                }}
+              >
+                Sơ đồ cây
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="s10-dupont-mode-history"
+              onPress={() => setViewMode("history")}
+              accessibilityRole="tab"
+              accessibilityLabel={`Xem lịch sử DuPont ${historyRows.length} kỳ`}
+              accessibilityState={{ selected: viewMode === "history" }}
+              style={[
+                styles.modeBtn,
+                {
+                  backgroundColor:
+                    viewMode === "history" ? colors.brand.primary : "transparent",
+                  borderRadius: radius.sm,
+                },
+              ]}
+            >
+              <Text
+                maxFontSizeMultiplier={1.4}
+                style={{
+                  color:
+                    viewMode === "history"
+                      ? colors.brand.primaryForeground
+                      : colors.ink.muted,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                  fontWeight: "600",
+                }}
+              >
+                {`Lịch sử (${historyRows.length} kỳ)`}
+              </Text>
+            </Pressable>
+          </View>
         ) : null}
       </View>
-
-      {sortedDupont.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: spacing["1_5"] }}
-        >
-          {sortedDupont.slice(0, 6).map((dp) => {
-            const selected = dp.period_end_date === activeDupont?.period_end_date;
-            return (
-              <Pressable
-                key={dp.period_end_date}
-                onPress={() => setSelectedPeriod(dp.period_end_date)}
-                accessibilityRole="button"
-                accessibilityLabel={`Xem DuPont kỳ ${formatPeriodLabelVi(dp.period_end_date, periodType)}`}
-                accessibilityState={{ selected }}
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: selected
-                      ? colors.brand.accentSoft
-                      : colors.surface.surfaceMuted,
-                    borderColor: selected
-                      ? colors.brand.accentInk
-                      : colors.border.default,
-                    borderRadius: radius.pill,
-                    paddingHorizontal: spacing["2_5"],
-                    paddingVertical: 5,
-                  },
-                ]}
-              >
-                <Text
-                  maxFontSizeMultiplier={1.5}
-                  style={{
-                    color: selected ? colors.brand.accentInk : colors.ink.muted,
-                    fontFamily: typography.fontFamily.sansPrimary,
-                    fontSize: typography.scale.caption.fontSize,
-                    fontWeight: "600",
-                  }}
-                >
-                  {formatPeriodLabelVi(dp.period_end_date, periodType)}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-      ) : null}
 
       {!activeDupont ? (
         <Text
@@ -265,17 +469,155 @@ export function DuPontCard({
         >
           Chưa có dữ liệu phân tách DuPont cho phạm vi báo cáo này.
         </Text>
+      ) : viewMode === "history" ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          <View testID="s10-dupont-history-table" style={styles.historyTable}>
+            <View
+              style={[
+                styles.historyHeaderRow,
+                {
+                  backgroundColor: colors.surface.surfaceMuted,
+                  borderBottomColor: colors.border.default,
+                  borderRadius: radius.sm,
+                  paddingHorizontal: spacing[2],
+                  paddingVertical: spacing["1_5"],
+                },
+              ]}
+            >
+              <Text style={[styles.colPeriod, { color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                Kỳ
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.risk.low, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                Thuế
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.risk.low, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                Lãi vay
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.risk.low, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                Biên EBIT
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.risk.mid, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                VQ TS
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                Đòn bẩy
+              </Text>
+              <Text style={[styles.colMetric, { color: colors.brand.accentInk, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "700" }]}>
+                ROE tổng
+              </Text>
+            </View>
+            {historyRows.map((dp, idx) => {
+              const isSelected = dp.period_end_date === activeDupont.period_end_date;
+              const isLast = idx === historyRows.length - 1;
+              return (
+                <Pressable
+                  key={dp.period_end_date}
+                  testID={`s10-dupont-history-row-${idx}`}
+                  onPress={() => {
+                    setSelectedPeriod(dp.period_end_date);
+                    setViewMode("tree");
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Xem sơ đồ DuPont kỳ ${formatPeriodLabelVi(dp.period_end_date, periodType)}`}
+                  style={({ pressed }) => [
+                    styles.historyDataRow,
+                    {
+                      backgroundColor: pressed
+                        ? colors.surface.surfaceHover
+                        : isSelected
+                          ? colors.brand.accentSoft
+                          : "transparent",
+                      borderBottomColor: colors.border.default,
+                      borderBottomWidth: isLast ? 0 : StyleSheet.hairlineWidth,
+                      paddingHorizontal: spacing[2],
+                      paddingVertical: spacing[2],
+                    },
+                  ]}
+                >
+                  <Text style={[styles.colPeriod, { color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }]}>
+                    {formatPeriodLabelVi(dp.period_end_date, periodType)}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
+                    {formatPercentVi(dp.tax_burden, { decimals: 1 })}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
+                    {formatPercentVi(dp.interest_burden, { decimals: 1 })}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
+                    {formatPercentVi(dp.ebit_margin, { decimals: 1 })}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
+                    {formatMultipleVi(dp.asset_turnover, 2)}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
+                    {formatMultipleVi(dp.equity_multiplier_total, 2)}
+                  </Text>
+                  <Text style={[styles.colMetric, TABULAR_NUMS_STYLE, { color: colors.brand.accentInk, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "700" }]}>
+                    {formatPercentVi(dp.roe_total, { decimals: 1 })}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </ScrollView>
       ) : (
-        <View style={{ gap: spacing[2] }}>
+        <View style={{ gap: 2 }}>
+          {sortedDupont.length > 1 ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: spacing["1_5"], paddingBottom: spacing["1_5"] }}
+            >
+              {sortedDupont.slice(0, 8).map((dp) => {
+                const selected = dp.period_end_date === activeDupont.period_end_date;
+                return (
+                  <Pressable
+                    key={dp.period_end_date}
+                    onPress={() => setSelectedPeriod(dp.period_end_date)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Xem DuPont kỳ ${formatPeriodLabelVi(dp.period_end_date, periodType)}`}
+                    accessibilityState={{ selected }}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: selected
+                          ? colors.brand.accentSoft
+                          : colors.surface.surfaceMuted,
+                        borderColor: selected
+                          ? colors.brand.accentInk
+                          : colors.border.default,
+                        borderRadius: radius.pill,
+                        paddingHorizontal: spacing["2_5"],
+                        paddingVertical: 5,
+                      },
+                    ]}
+                  >
+                    <Text
+                      maxFontSizeMultiplier={1.5}
+                      style={{
+                        color: selected ? colors.brand.accentInk : colors.ink.muted,
+                        fontFamily: typography.fontFamily.sansPrimary,
+                        fontSize: typography.scale.caption.fontSize,
+                        fontWeight: "600",
+                      }}
+                    >
+                      {formatPeriodLabelVi(dp.period_end_date, periodType)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          ) : null}
+
           {activeDupont.dupont_valid_flag === false ? (
             <View
               style={[
                 styles.dupontNotice,
                 {
                   backgroundColor: colors.risk.midSoft,
-                  borderColor: colors.border.default,
                   borderRadius: radius.md,
                   padding: spacing[2],
+                  marginBottom: spacing[1],
                 },
               ]}
             >
@@ -292,6 +634,7 @@ export function DuPontCard({
             </View>
           ) : null}
 
+          {/* Level 1: ROE Tổng */}
           <Pressable
             testID="s10-dupont-roe"
             onPress={() =>
@@ -301,14 +644,8 @@ export function DuPontCard({
             accessibilityLabel={`ROE Tổng (VCSH bình quân): ${roeDupontDisplay}`}
             style={({ pressed }) => [
               styles.dupontNode,
-              {
-                backgroundColor: pressed
-                  ? colors.surface.surfaceHover
-                  : colors.brand.accentSoft,
-                borderColor: colors.brand.accentInk,
-                borderRadius: radius.md,
-                padding: spacing["2_5"],
-              },
+              nodeStyle("roe", pressed),
+              { padding: spacing["2_5"] },
             ]}
           >
             <View style={styles.flexOne}>
@@ -329,7 +666,7 @@ export function DuPontCard({
                   fontSize: typography.scale.caption.fontSize,
                 }}
               >
-                = Biên LN ròng × Vòng quay TS × Đòn bẩy
+                {`= ROA ${MULTIPLY_SIGN} Đòn bẩy tài chính`}
               </Text>
             </View>
             <View style={styles.dupontRight}>
@@ -351,51 +688,36 @@ export function DuPontCard({
             </View>
           </Pressable>
 
+          <TreeConnectorSvg variant="rootToTwo" {...connectorProps} />
+
+          {/* Level 2: ROA × Leverage */}
           <View style={[styles.twoColRow, { gap: spacing[2] }]}>
-            <Pressable
-              testID="s10-dupont-roa"
-              onPress={() =>
+            {renderFactorTile({
+              testID: "s10-dupont-roa",
+              title: "ROA",
+              hint: `= Biên LN ròng ${MULTIPLY_SIGN} VQ TS`,
+              valueText: formatPercentVi(roaVal, { decimals: 1 }),
+              tone: "profitability",
+              a11yLabel: `ROA: ${formatPercentVi(roaVal, { decimals: 1 })}`,
+              layout: "half",
+              onPress: () =>
                 openCatalogRatio(
                   "roa",
                   formatPercentVi(roaVal, { decimals: 1 }),
                   dupontDate,
                   "ROA",
                   "PERCENT",
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`ROA: ${formatPercentVi(roaVal, { decimals: 1 })}`}
-              style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                ROA
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatPercentVi(roaVal, { decimals: 1 })}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              testID="s10-dupont-leverage"
-              onPress={() =>
+                ),
+            })}
+            {renderFactorTile({
+              testID: "s10-dupont-leverage",
+              title: "Đòn bẩy (TS / VCSH)",
+              hint: "Tổng TS / VCSH BQ",
+              valueText: formatMultipleVi(activeDupont.equity_multiplier_total, 2),
+              tone: "leverage",
+              a11yLabel: `Đòn bẩy tài chính (TS/VCSH): ${formatMultipleVi(activeDupont.equity_multiplier_total, 2)}`,
+              layout: "half",
+              onPress: () =>
                 openDirectProvenance(
                   "Hệ số đòn bẩy tài chính (DuPont)",
                   "Tổng tài sản / VCSH bình quân",
@@ -403,127 +725,63 @@ export function DuPontCard({
                   "Tổng tài sản bình quân / Vốn chủ sở hữu bình quân",
                   dupontDate,
                   activeDupont.taxonomy_version,
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Đòn bẩy tài chính (TS/VCSH): ${formatMultipleVi(activeDupont.equity_multiplier_total, 2)}`}
-              style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Đòn bẩy (TS / VCSH)
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatMultipleVi(activeDupont.equity_multiplier_total, 2)}
-              </Text>
-            </Pressable>
+                ),
+            })}
           </View>
 
+          <TreeConnectorSvg variant="leftToTwo" {...connectorProps} />
+
+          {/* Level 3: Net Profit Margin × Asset Turnover */}
           <View style={[styles.twoColRow, { gap: spacing[2] }]}>
-            <Pressable
-              testID="s10-dupont-net-margin"
-              onPress={() =>
+            {renderFactorTile({
+              testID: "s10-dupont-net-margin",
+              title: "Biên lợi nhuận ròng",
+              hint: "Thuế × Lãi vay × EBIT",
+              valueText: formatPercentVi(netMarginVal, { decimals: 1 }),
+              tone: "profitability",
+              a11yLabel: `Biên lợi nhuận ròng: ${formatPercentVi(netMarginVal, { decimals: 1 })}`,
+              layout: "half",
+              onPress: () =>
                 openCatalogRatio(
                   "net_profit_margin",
                   formatPercentVi(netMarginVal, { decimals: 1 }),
                   dupontDate,
                   "Biên lợi nhuận ròng",
                   "PERCENT",
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Biên lợi nhuận ròng: ${formatPercentVi(netMarginVal, { decimals: 1 })}`}
-              style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Biên lợi nhuận ròng
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatPercentVi(netMarginVal, { decimals: 1 })}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              testID="s10-dupont-asset-turnover"
-              onPress={() =>
+                ),
+            })}
+            {renderFactorTile({
+              testID: "s10-dupont-asset-turnover",
+              title: "Vòng quay tài sản",
+              hint: "Doanh thu / TS BQ",
+              valueText: formatMultipleVi(activeDupont.asset_turnover, 2),
+              tone: "turnover",
+              a11yLabel: `Vòng quay tổng tài sản: ${formatMultipleVi(activeDupont.asset_turnover, 2)}`,
+              layout: "half",
+              onPress: () =>
                 openCatalogRatio(
                   "asset_turnover",
                   formatMultipleVi(activeDupont.asset_turnover, 2),
                   dupontDate,
                   "Vòng quay tổng tài sản",
                   "MULTIPLE",
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Vòng quay tổng tài sản: ${formatMultipleVi(activeDupont.asset_turnover, 2)}`}
-              style={({ pressed }) => [styles.dupontHalfTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Vòng quay tài sản
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatMultipleVi(activeDupont.asset_turnover, 2)}
-              </Text>
-            </Pressable>
+                ),
+            })}
           </View>
 
-          <View style={[styles.twoColRow, { gap: spacing[2] }]}>
-            <Pressable
-              testID="s10-dupont-tax-burden"
-              onPress={() =>
+          <TreeConnectorSvg variant="leftToThree" {...connectorProps} />
+
+          {/* Level 4: Tax Burden × Interest Burden × EBIT Margin */}
+          <View style={[styles.twoColRow, { gap: spacing["1_5"] }]}>
+            {renderFactorTile({
+              testID: "s10-dupont-tax-burden",
+              title: "Gánh nặng thuế",
+              hint: "LNST / LNTT",
+              valueText: formatPercentVi(activeDupont.tax_burden, { decimals: 1 }),
+              tone: "profitability",
+              a11yLabel: `Gánh nặng thuế: ${formatPercentVi(activeDupont.tax_burden, { decimals: 1 })}`,
+              layout: "third",
+              onPress: () =>
                 openDirectProvenance(
                   "Gánh nặng thuế (DuPont)",
                   "LNST / Lợi nhuận trước thuế",
@@ -531,41 +789,17 @@ export function DuPontCard({
                   "Lợi nhuận sau thuế TNDN / Tổng lợi nhuận kế toán trước thuế",
                   dupontDate,
                   activeDupont.taxonomy_version,
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Gánh nặng thuế: ${formatPercentVi(activeDupont.tax_burden, { decimals: 1 })}`}
-              style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Gánh nặng thuế
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatPercentVi(activeDupont.tax_burden, { decimals: 1 })}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              testID="s10-dupont-interest-burden"
-              onPress={() =>
+                ),
+            })}
+            {renderFactorTile({
+              testID: "s10-dupont-interest-burden",
+              title: "Gánh nặng lãi vay",
+              hint: "LNTT / EBIT",
+              valueText: formatPercentVi(activeDupont.interest_burden, { decimals: 1 }),
+              tone: "profitability",
+              a11yLabel: `Gánh nặng lãi vay: ${formatPercentVi(activeDupont.interest_burden, { decimals: 1 })}`,
+              layout: "third",
+              onPress: () =>
                 openDirectProvenance(
                   "Gánh nặng lãi vay (DuPont)",
                   "Lợi nhuận trước thuế / EBIT",
@@ -573,78 +807,25 @@ export function DuPontCard({
                   "Tổng lợi nhuận kế toán trước thuế / Lợi nhuận trước lãi vay và thuế",
                   dupontDate,
                   activeDupont.taxonomy_version,
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Gánh nặng lãi vay: ${formatPercentVi(activeDupont.interest_burden, { decimals: 1 })}`}
-              style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Gánh nặng lãi vay
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatPercentVi(activeDupont.interest_burden, { decimals: 1 })}
-              </Text>
-            </Pressable>
-
-            <Pressable
-              testID="s10-dupont-ebit-margin"
-              onPress={() =>
+                ),
+            })}
+            {renderFactorTile({
+              testID: "s10-dupont-ebit-margin",
+              title: "Biên EBIT",
+              hint: "EBIT / Doanh thu",
+              valueText: formatPercentVi(activeDupont.ebit_margin, { decimals: 1 }),
+              tone: "profitability",
+              a11yLabel: `Biên EBIT: ${formatPercentVi(activeDupont.ebit_margin, { decimals: 1 })}`,
+              layout: "third",
+              onPress: () =>
                 openCatalogRatio(
                   "ebit_margin",
                   formatPercentVi(activeDupont.ebit_margin, { decimals: 1 }),
                   dupontDate,
                   "Biên EBIT",
                   "PERCENT",
-                )
-              }
-              accessibilityRole="button"
-              accessibilityLabel={`Biên EBIT: ${formatPercentVi(activeDupont.ebit_margin, { decimals: 1 })}`}
-              style={({ pressed }) => [styles.dupontThirdTile, tileStyle(pressed)]}
-            >
-              <Text
-                maxFontSizeMultiplier={1.5}
-                style={{
-                  color: colors.ink.muted,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                }}
-              >
-                Biên EBIT
-              </Text>
-              <Text
-                selectable
-                style={[
-                  TABULAR_NUMS_STYLE,
-                  {
-                    color: colors.ink.primary,
-                    fontFamily: typography.fontFamily.monoPrimary,
-                    fontSize: typography.scale.monoCell.fontSize,
-                    fontWeight: "700",
-                  },
-                ]}
-              >
-                {formatPercentVi(activeDupont.ebit_margin, { decimals: 1 })}
-              </Text>
-            </Pressable>
+                ),
+            })}
           </View>
         </View>
       )}
@@ -664,13 +845,38 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     flexWrap: "wrap",
   },
+  modeToggleWrap: {
+    flexDirection: "row",
+    borderWidth: 1,
+    padding: 2,
+    gap: 2,
+    borderCurve: "continuous",
+  },
+  modeBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
   chip: {
     borderWidth: 1,
     borderCurve: "continuous",
   },
   dupontNotice: {
-    borderWidth: 1,
     borderCurve: "continuous",
+  },
+  connectorWrap: {
+    height: 22,
+    width: "100%",
+    position: "relative",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  operatorBadge: {
+    position: "absolute",
+    width: 18,
+    height: 18,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   dupontNode: {
     flexDirection: "row",
@@ -700,9 +906,23 @@ const styles = StyleSheet.create({
   dupontThirdTile: {
     flexGrow: 1,
     flexBasis: "30%",
-    minWidth: 96,
+    minWidth: 94,
     borderWidth: 1,
     borderCurve: "continuous",
     gap: 2,
   },
+  historyTable: {
+    minWidth: 440,
+  },
+  historyHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  historyDataRow: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  colPeriod: { width: 66 },
+  colMetric: { width: 62, textAlign: "right" },
 });

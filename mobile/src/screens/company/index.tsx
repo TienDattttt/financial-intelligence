@@ -1,21 +1,16 @@
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Platform, RefreshControl, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useRouter, type Href } from "expo-router";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
+import { sanitizeClientError } from "@/api/sanitizer";
 import {
   isValidCompanyTicker,
   normalizeCompanyTicker,
   selectActiveStatementPeriod,
   useCompanyAnomalyDriversQuery,
+  useCompanyBenchmarksQuery,
   useCompanyBenchmarksSummaryQuery,
   useCompanyBondSignalsQuery,
   useCompanyFilingsQuery,
@@ -24,17 +19,34 @@ import {
   useCompanyStatementsQuery,
   useUpdateWorkspaceHandoffMutation,
   type MLScoreItem,
+  type PeriodView,
   type RedFlagItem,
   type SourceDrawerRequest,
   type StatementRowItem,
   type StatementType,
 } from "@/api/queries/company";
+import { useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
+import { useMetaDictionaryQuery } from "@/api/queries/private-b2b-ops";
+import {
+  useAddWatchlistTickerMutation,
+  useCreateWatchlistMutation,
+  useRemoveWatchlistTickerMutation,
+  useWatchlistsQuery,
+} from "@/api/queries/workspace";
 import { useSession } from "@/auth/session-provider";
+import {
+  MAX_GUEST_WATCHLIST_ITEMS,
+  addGuestWatchlistTicker,
+  getGuestWatchlistTickers,
+  removeGuestWatchlistTicker,
+} from "@/cache/guest-watchlist-store";
 import { isTt99BridgeActive, sanitizeTextVi } from "@/compliance/legal";
 import {
   RATIO_LINEAGE_CATALOG_KEYS,
   formatRedFlagCodeLabelVi,
   formatRedFlagEvidenceEntriesVi,
+  isCatalogRatioName,
+  type CatalogRatioName,
 } from "@/compliance/ratio-lineage-catalog";
 import {
   ContinuityTopBar,
@@ -42,27 +54,15 @@ import {
   ErrorRetry,
   LegalFooter,
   TT99WarningBanner,
+  useToast,
   type TabOption,
 } from "@/components";
 import { STATEMENT_SCOPE_LABELS, useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
-import {
-  formatNumberVi,
-  formatPeriodLabelVi,
-  formatStatementMetricValueVi,
-} from "@/utils/format-vn";
-import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
-import {
-  deduplicateRedFlags,
-  isExcludedCorporateEntity,
-  selectLatestMlScore,
-  selectLatestRatioRow,
-} from "./company-dossier-utils";
-import {
-  DossierLoadingSkeleton,
-  DossierStickyHeader,
-  FinancialInstitutionNotice,
-} from "./dossier-header";
+import { formatNumberVi, formatPeriodLabelVi, formatStatementMetricValueVi } from "@/utils/format-vn";
+import { triggerErrorHaptic, triggerFilterToggleHaptic, triggerPrimaryActionHaptic, triggerSuccessHaptic } from "@/utils/haptics";
+import { deduplicateRedFlags, isExcludedCorporateEntity, selectLatestMlScore, selectLatestRatioRow } from "./company-dossier-utils";
+import { DossierLoadingSkeleton, DossierStickyHeader, FinancialInstitutionNotice } from "./dossier-header";
 import { SourceDrawer } from "./source-drawer";
 import { FilingsTab } from "./tabs/filings-tab";
 import { ModelTab } from "./tabs/model-tab";
@@ -71,13 +71,7 @@ import { QualityTab } from "./tabs/quality-tab";
 import { RatiosTab } from "./tabs/ratios-tab";
 import { StatementsTab } from "./tabs/statements-tab";
 
-export type CompanyDossierTab =
-  | "overview"
-  | "statements"
-  | "ratios"
-  | "quality"
-  | "model"
-  | "filings";
+export type CompanyDossierTab = "overview" | "statements" | "ratios" | "quality" | "model" | "filings";
 
 export const COMPANY_DOSSIER_TABS: readonly TabOption<CompanyDossierTab>[] = [
   { key: "overview", label: "Tổng quan", testID: "s08-tab-overview" },
@@ -94,12 +88,8 @@ export function parseCompanyDossierTab(raw: string | null | undefined): CompanyD
   if (cleaned === "lineage") return "filings";
   if (cleaned === "risk") return "model";
   if (
-    cleaned === "overview" ||
-    cleaned === "statements" ||
-    cleaned === "ratios" ||
-    cleaned === "quality" ||
-    cleaned === "model" ||
-    cleaned === "filings"
+    cleaned === "overview" || cleaned === "statements" || cleaned === "ratios" ||
+    cleaned === "quality" || cleaned === "model" || cleaned === "filings"
   ) {
     return cleaned;
   }
@@ -113,18 +103,16 @@ export interface SourceDrawerContextValue {
 }
 
 const SourceDrawerContext = createContext<SourceDrawerContextValue | null>(null);
-
 export function useOptionalSourceDrawer(): SourceDrawerContextValue | null {
   return useContext(SourceDrawerContext);
 }
-
 export function useSourceDrawer(): SourceDrawerContextValue {
   const ctx = useContext(SourceDrawerContext);
-  if (!ctx) {
-    throw new Error("useSourceDrawer must be used within CompanyDossierScreen");
-  }
+  if (!ctx) throw new Error("useSourceDrawer must be used within CompanyDossierScreen");
   return ctx;
 }
+
+const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
 export interface CompanyDossierScreenProps {
   readonly ticker?: string | null;
@@ -139,20 +127,17 @@ export function CompanyDossierScreen({
 }: CompanyDossierScreenProps): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
+  const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { colors, platform, spacing } = useTheme();
+  const { showToast } = useToast();
   const session = useSession();
   const { scope, periodType, periodEndDate, setLastTicker } = useGlobalContext();
+  const androidBottomInset = Platform.OS === "android" ? insets.bottom : 0;
 
-  const normalizedTicker = useMemo(
-    () => normalizeCompanyTicker(rawTickerProp),
-    [rawTickerProp],
-  );
+  const normalizedTicker = useMemo(() => normalizeCompanyTicker(rawTickerProp), [rawTickerProp]);
   const validTicker = isValidCompanyTicker(normalizedTicker);
 
-  const parsedInitialTab = useMemo(
-    () => parseCompanyDossierTab(initialTab),
-    [initialTab],
-  );
+  const parsedInitialTab = useMemo(() => parseCompanyDossierTab(initialTab), [initialTab]);
   const [activeTab, setActiveTab] = useState<CompanyDossierTab>(parsedInitialTab);
   const prevInitialTabRef = useRef<CompanyDossierTab>(parsedInitialTab);
   useEffect(() => {
@@ -163,6 +148,9 @@ export function CompanyDossierScreen({
   }, [parsedInitialTab]);
 
   const [statementType, setStatementType] = useState<StatementType>("INCOME_STATEMENT");
+  const [periodsLimit, setPeriodsLimit] = useState<8 | 12>(8);
+  const [growthPeriodView, setGrowthPeriodView] = useState<"TTM" | "Quarterly">("TTM");
+  const [selectedBenchmarkMetric, setSelectedBenchmarkMetric] = useState<CatalogRatioName>("roe_total");
   const [showAllRatios, setShowAllRatios] = useState(false);
   const [sourceRequest, setSourceRequest] = useState<SourceDrawerRequest | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -171,20 +159,10 @@ export function CompanyDossierScreen({
     void triggerFilterToggleHaptic();
     setSourceRequest(request);
   }, []);
+  const closeSourceDrawer = useCallback(() => setSourceRequest(null), []);
 
-  const closeSourceDrawer = useCallback(() => {
-    setSourceRequest(null);
-  }, []);
-
-  useEffect(() => {
-    setSourceRequest(null);
-  }, [normalizedTicker]);
-
-  useEffect(() => {
-    if (validTicker) {
-      setLastTicker(normalizedTicker);
-    }
-  }, [normalizedTicker, setLastTicker, validTicker]);
+  useEffect(() => { setSourceRequest(null); }, [normalizedTicker]);
+  useEffect(() => { if (validTicker) setLastTicker(normalizedTicker); }, [normalizedTicker, setLastTicker, validTicker]);
 
   const handoffMutation = useUpdateWorkspaceHandoffMutation();
   const handoffMutateRef = useRef(handoffMutation.mutate);
@@ -192,13 +170,9 @@ export function CompanyDossierScreen({
   const lastHandoffSigRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (session.status !== "authenticated" || !validTicker) {
-      return;
-    }
+    if (session.status !== "authenticated" || !validTicker) return;
     const sig = `${normalizedTicker}|${activeTab}|${scope}|${periodEndDate ?? ""}`;
-    if (lastHandoffSigRef.current === sig) {
-      return;
-    }
+    if (lastHandoffSigRef.current === sig) return;
     lastHandoffSigRef.current = sig;
     handoffMutateRef.current({
       route: `/companies/${normalizedTicker}`,
@@ -211,7 +185,6 @@ export function CompanyDossierScreen({
   }, [activeTab, normalizedTicker, periodEndDate, scope, session.status, validTicker]);
 
   const scrollRef = useRef<ScrollView | null>(null);
-
   const handleSelectTab = useCallback(
     (nextTab: CompanyDossierTab) => {
       setActiveTab(nextTab);
@@ -220,10 +193,7 @@ export function CompanyDossierScreen({
     },
     [onTabParamChange],
   );
-
-  useEffect(() => {
-    scrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [activeTab, normalizedTicker]);
+  useEffect(() => { scrollRef.current?.scrollTo({ y: 0, animated: false }); }, [activeTab, normalizedTicker]);
 
   const profileQuery = useCompanyProfileQuery(normalizedTicker, { enabled: validTicker });
   const profile = profileQuery.data;
@@ -231,48 +201,172 @@ export function CompanyDossierScreen({
     () => (validTicker ? isExcludedCorporateEntity(normalizedTicker, profile) : false),
     [normalizedTicker, profile, validTicker],
   );
-
   const canFetchCorporateData = validTicker && Boolean(profile) && !isExcludedEntity;
-  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, {
-    enabled: canFetchCorporateData,
+  const isAuthenticated = session.status === "authenticated";
+
+  const watchlistsQuery = useWatchlistsQuery({ enabled: isAuthenticated && canFetchCorporateData });
+  const addWatchlistTickerMutation = useAddWatchlistTickerMutation();
+  const removeWatchlistTickerMutation = useRemoveWatchlistTickerMutation();
+  const createWatchlistMutation = useCreateWatchlistMutation();
+  const [guestWatchlistTickers, setGuestWatchlistTickers] = useState<string[]>([]);
+  const [guestWatchlistBusy, setGuestWatchlistBusy] = useState(false);
+
+  useEffect(() => {
+    if (isAuthenticated || !canFetchCorporateData) return;
+    let active = true;
+    void (async () => {
+      try {
+        const stored = await getGuestWatchlistTickers();
+        if (active) setGuestWatchlistTickers(stored);
+      } catch {
+        // Ignore storage read failures when SQLite is unavailable in isolated tests.
+      }
+    })();
+    return () => { active = false; };
+  }, [canFetchCorporateData, isAuthenticated, normalizedTicker]);
+
+  const cloudWatchlists = useMemo(() => watchlistsQuery.data?.watchlists ?? [], [watchlistsQuery.data?.watchlists]);
+  const containingCloudWatchlist = useMemo(
+    () => cloudWatchlists.find((wl) => wl.items.includes(normalizedTicker)) ?? null,
+    [cloudWatchlists, normalizedTicker],
+  );
+  const primaryCloudWatchlist = useMemo(
+    () => cloudWatchlists.find((wl) => wl.is_default) ?? cloudWatchlists[0] ?? null,
+    [cloudWatchlists],
+  );
+  const isWatchlisted = isAuthenticated
+    ? Boolean(containingCloudWatchlist)
+    : guestWatchlistTickers.includes(normalizedTicker);
+  const isWatchlistBusy = isAuthenticated
+    ? addWatchlistTickerMutation.isPending || removeWatchlistTickerMutation.isPending || createWatchlistMutation.isPending
+    : guestWatchlistBusy;
+
+  const handleToggleWatchlist = useCallback(async () => {
+    if (!validTicker || isExcludedEntity || isWatchlistBusy) return;
+    if (!isAuthenticated) {
+      setGuestWatchlistBusy(true);
+      try {
+        if (guestWatchlistTickers.includes(normalizedTicker)) {
+          const updated = await removeGuestWatchlistTicker(normalizedTicker);
+          setGuestWatchlistTickers(updated);
+          void triggerFilterToggleHaptic();
+          showToast(`Đã bỏ theo dõi ${normalizedTicker}.`, "info");
+        } else {
+          if (guestWatchlistTickers.length >= MAX_GUEST_WATCHLIST_ITEMS) {
+            void triggerErrorHaptic();
+            showToast(`Đã đạt giới hạn tối đa ${MAX_GUEST_WATCHLIST_ITEMS} mã ở chế độ Khách.`, "error");
+            return;
+          }
+          const updated = await addGuestWatchlistTicker(normalizedTicker);
+          setGuestWatchlistTickers(updated);
+          void triggerSuccessHaptic();
+          showToast(`Đã thêm ${normalizedTicker} vào danh sách theo dõi cục bộ.`, "success");
+        }
+      } catch {
+        void triggerErrorHaptic();
+        showToast("Không thể cập nhật danh sách theo dõi trên thiết bị.", "error");
+      } finally {
+        setGuestWatchlistBusy(false);
+      }
+      return;
+    }
+
+    try {
+      if (containingCloudWatchlist) {
+        await removeWatchlistTickerMutation.mutateAsync({
+          watchlistId: containingCloudWatchlist.watchlist_id,
+          ticker: normalizedTicker,
+        });
+        void triggerFilterToggleHaptic();
+        showToast(`Đã bỏ theo dõi ${normalizedTicker}.`, "info");
+        return;
+      }
+      let targetWatchlist = primaryCloudWatchlist;
+      if (!targetWatchlist) {
+        const refreshed = await watchlistsQuery.refetch();
+        const list = refreshed.data?.watchlists ?? [];
+        targetWatchlist = list.find((wl) => wl.is_default) ?? list[0] ?? null;
+      }
+      if (!targetWatchlist) {
+        targetWatchlist = await createWatchlistMutation.mutateAsync({ name: "Danh sách theo dõi" });
+      }
+      await addWatchlistTickerMutation.mutateAsync({
+        watchlistId: targetWatchlist.watchlist_id,
+        ticker: normalizedTicker,
+      });
+      void triggerSuccessHaptic();
+      showToast(`Đã thêm ${normalizedTicker} vào ${sanitizeTextVi(targetWatchlist.name, "Danh sách theo dõi")}.`, "success");
+    } catch (err) {
+      void triggerErrorHaptic();
+      const message = err instanceof ApiError ? err.message : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+      showToast(message, "error");
+    }
+  }, [
+    addWatchlistTickerMutation, containingCloudWatchlist, createWatchlistMutation, guestWatchlistTickers,
+    isAuthenticated, isExcludedEntity, isWatchlistBusy, normalizedTicker, primaryCloudWatchlist,
+    removeWatchlistTickerMutation, showToast, validTicker, watchlistsQuery,
+  ]);
+
+  const filingsQuery = useCompanyFilingsQuery(normalizedTicker, { enabled: canFetchCorporateData });
+  const issuerQuery = useIssuerSearchQuery(normalizedTicker, { enabled: canFetchCorporateData });
+  const dictionaryQuery = useMetaDictionaryQuery({
+    enabled: canFetchCorporateData && (activeTab === "quality" || activeTab === "filings" || activeTab === "ratios"),
+  });
+  const growthQuarterlyProfileQuery = useCompanyProfileQuery(normalizedTicker, {
+    periodView: "Quarterly",
+    enabled: canFetchCorporateData && periodType === "QUARTER" && growthPeriodView === "Quarterly" && activeTab === "overview",
   });
   const bondSignalsQuery = useCompanyBondSignalsQuery(normalizedTicker, {
     enabled: canFetchCorporateData && activeTab === "overview",
   });
   const statementsQuery = useCompanyStatementsQuery(normalizedTicker, {
     statementType,
-    periodsLimit: 8,
+    periodsLimit,
     enabled: canFetchCorporateData && activeTab === "statements",
   });
   const benchmarksSummaryQuery = useCompanyBenchmarksSummaryQuery(normalizedTicker, {
     periodEndDate,
     metrics: showAllRatios ? RATIO_LINEAGE_CATALOG_KEYS : null,
+    enabled: canFetchCorporateData && (activeTab === "ratios" || activeTab === "filings"),
+  });
+  const benchmarksQuery = useCompanyBenchmarksQuery(normalizedTicker, {
+    metricName: selectedBenchmarkMetric,
+    periodEndDate,
+    includeHistory: true,
     enabled: canFetchCorporateData && activeTab === "ratios",
   });
-  const marketOverlayQuery = useCompanyMarketOverlayQuery(normalizedTicker, {
-    enabled: canFetchCorporateData && activeTab === "model",
-  });
+  const marketOverlayQuery = useCompanyMarketOverlayQuery(normalizedTicker, { enabled: canFetchCorporateData });
   const anomalyDriversQuery = useCompanyAnomalyDriversQuery(normalizedTicker, {
     topK: 5,
     enabled: canFetchCorporateData && activeTab === "model",
   });
 
+  const issuerMeta = useMemo(
+    () => (issuerQuery.data?.items ?? []).find((i) => i.ticker.toUpperCase() === normalizedTicker) ?? null,
+    [issuerQuery.data?.items, normalizedTicker],
+  );
+  const sectorLabel = useMemo(() => {
+    const parts = [issuerMeta?.icb_name_level2, issuerMeta?.icb_name_level3].filter(
+      (s): s is string => typeof s === "string" && s.trim().length > 0,
+    );
+    return parts.length > 0 ? Array.from(new Set(parts)).join(" · ") : null;
+  }, [issuerMeta?.icb_name_level2, issuerMeta?.icb_name_level3]);
+
+  const effectiveGrowthView: PeriodView = periodType === "ANNUAL" ? "Annual" : growthPeriodView;
+  const effectiveGrowthSeries =
+    periodType === "QUARTER" && growthPeriodView === "Quarterly"
+      ? (growthQuarterlyProfileQuery.data?.growth_series ?? profile?.growth_series ?? [])
+      : (profile?.growth_series ?? []);
+  const effectiveGrowthLoading =
+    periodType === "QUARTER" && growthPeriodView === "Quarterly" && growthQuarterlyProfileQuery.isLoading;
+
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
-  const gutter = isCompactPhone
-    ? spacing.semantic.gutterCompact375
-    : spacing.semantic.gutterStandard390;
+  const gutter = isCompactPhone ? spacing.semantic.gutterCompact375 : spacing.semantic.gutterStandard390;
 
   const filings = filingsQuery.data?.items ?? [];
   const latestFiling = filings[0] ?? null;
-
-  const latestMl = useMemo(
-    () => selectLatestMlScore(profile?.ml_scores, periodEndDate),
-    [periodEndDate, profile?.ml_scores],
-  );
-  const latestRatioRow = useMemo(
-    () => selectLatestRatioRow(profile?.ratios_table, periodEndDate),
-    [periodEndDate, profile?.ratios_table],
-  );
+  const latestMl = useMemo(() => selectLatestMlScore(profile?.ml_scores, periodEndDate), [periodEndDate, profile?.ml_scores]);
+  const latestRatioRow = useMemo(() => selectLatestRatioRow(profile?.ratios_table, periodEndDate), [periodEndDate, profile?.ratios_table]);
 
   const activeRedFlags = useMemo<readonly RedFlagItem[]>(() => {
     const flags = profile?.red_flags ?? [];
@@ -283,24 +377,12 @@ export function CompanyDossierScreen({
 
   const isTt99Active = useMemo(() => {
     const periods = [
-      ...(profile?.latest_taxonomy_version
-        ? [{ taxonomy_version: profile.latest_taxonomy_version }]
-        : []),
+      ...(profile?.latest_taxonomy_version ? [{ taxonomy_version: profile.latest_taxonomy_version }] : []),
       ...(profile?.growth_series ?? []),
       ...(statementsQuery.data?.periods ?? []),
     ];
-    return isTt99BridgeActive(
-      periods,
-      statementsQuery.data?.rows ?? null,
-      profile?.latest_quality_status ?? null,
-    );
-  }, [
-    profile?.growth_series,
-    profile?.latest_quality_status,
-    profile?.latest_taxonomy_version,
-    statementsQuery.data?.periods,
-    statementsQuery.data?.rows,
-  ]);
+    return isTt99BridgeActive(periods, statementsQuery.data?.rows ?? null, profile?.latest_quality_status ?? null);
+  }, [profile?.growth_series, profile?.latest_quality_status, profile?.latest_taxonomy_version, statementsQuery.data?.periods, statementsQuery.data?.rows]);
 
   const handlePullRefresh = useCallback(async () => {
     if (!validTicker) return;
@@ -308,13 +390,13 @@ export function CompanyDossierScreen({
     try {
       await Promise.all(
         canFetchCorporateData
-          ? [profileQuery.refetch(), filingsQuery.refetch()]
+          ? [profileQuery.refetch(), filingsQuery.refetch(), marketOverlayQuery.refetch()]
           : [profileQuery.refetch()],
       );
     } finally {
       setIsRefreshing(false);
     }
-  }, [canFetchCorporateData, filingsQuery, profileQuery, validTicker]);
+  }, [canFetchCorporateData, filingsQuery, marketOverlayQuery, profileQuery, validTicker]);
 
   const openModelSource = useCallback(
     (title: string, primaryLabel: string, primaryValue: string, ml: MLScoreItem) => {
@@ -330,12 +412,7 @@ export function CompanyDossierScreen({
           primaryLabel,
           primaryValue,
           statusLabel: ml.risk_tier ? `Nhóm ${ml.risk_tier}` : "Định lượng",
-          statusTone:
-            ml.risk_tier === "R4" || ml.risk_tier === "R5"
-              ? "high"
-              : ml.risk_tier === "R3"
-                ? "mid"
-                : "low",
+          statusTone: ml.risk_tier === "R4" || ml.risk_tier === "R5" ? "high" : ml.risk_tier === "R3" ? "mid" : "low",
           periodEndDate: ml.period_end_date,
           periodType: ml.period_type,
           statementScope: ml.statement_scope,
@@ -343,8 +420,7 @@ export function CompanyDossierScreen({
           filingId: ml.filing_id,
           modelVersion: ml.model_version ?? "calibrated_pd_v2",
           modelRole: ml.model_role ?? "CALIBRATED_PD_MODEL",
-          explanationVi:
-            "Đầu ra được tính trực tiếp từ hồ sơ tài chính chuẩn hóa và dữ liệu đã kiểm định theo ngày công bố thực tế.",
+          explanationVi: "Đầu ra được tính trực tiếp từ hồ sơ tài chính chuẩn hóa và dữ liệu đã kiểm định theo ngày công bố thực tế.",
           evidenceItems: shapDrivers.map((d) => ({
             label: sanitizeTextVi(d.display_name_vn, "Chỉ tiêu đóng góp"),
             value: formatNumberVi(d.shap_delta, 3),
@@ -359,20 +435,9 @@ export function CompanyDossierScreen({
   const openRedFlagSource = useCallback(
     (flag: RedFlagItem) => {
       const sevUpper = flag.severity.toUpperCase();
-      const tone =
-        sevUpper === "CRITICAL" || sevUpper === "HIGH"
-          ? "high"
-          : sevUpper === "MEDIUM"
-            ? "mid"
-            : "low";
+      const tone = sevUpper === "CRITICAL" || sevUpper === "HIGH" ? "high" : sevUpper === "MEDIUM" ? "mid" : "low";
       const severityLabelVi =
-        sevUpper === "CRITICAL"
-          ? "Nghiêm trọng"
-          : sevUpper === "HIGH"
-            ? "Mức cao"
-            : sevUpper === "MEDIUM"
-              ? "Trung bình"
-              : "Lưu ý";
+        sevUpper === "CRITICAL" ? "Nghiêm trọng" : sevUpper === "HIGH" ? "Mức cao" : sevUpper === "MEDIUM" ? "Trung bình" : "Lưu ý";
       openSourceDrawer({
         kind: "red_flag",
         title: sanitizeTextVi(flag.flag_title_vn, formatRedFlagCodeLabelVi(flag.flag_code)),
@@ -389,42 +454,26 @@ export function CompanyDossierScreen({
           filingId: flag.filing_id ?? latestFiling?.filing_id ?? null,
           flagCode: flag.flag_code,
           severity: flag.severity,
-          explanationVi: sanitizeTextVi(
-            flag.explanation_text_vn,
-            "Tín hiệu kiểm tra kế toán từ bộ chỉ tiêu chuẩn hóa BCTC.",
-          ),
+          explanationVi: sanitizeTextVi(flag.explanation_text_vn, "Tín hiệu kiểm tra kế toán từ bộ chỉ tiêu chuẩn hóa BCTC."),
           evidenceItems: formatRedFlagEvidenceEntriesVi(flag.evidence_json),
         },
       });
     },
-    [
-      latestFiling?.filing_id,
-      normalizedTicker,
-      openSourceDrawer,
-      periodType,
-      profile?.latest_taxonomy_version,
-      scope,
-    ],
+    [latestFiling?.filing_id, normalizedTicker, openSourceDrawer, periodType, profile?.latest_taxonomy_version, scope],
   );
 
   const openStatementRowSource = useCallback(
     (row: StatementRowItem) => {
-      const activePeriod = selectActiveStatementPeriod(
-        statementsQuery.data?.periods,
-        periodEndDate,
-      );
+      const activePeriod = selectActiveStatementPeriod(statementsQuery.data?.periods, periodEndDate);
       const val = activePeriod ? row.values[activePeriod.period_end_date] : null;
-      const formattedVal = formatStatementMetricValueVi(row.metric_id, val);
       openSourceDrawer({
         kind: "statement_row",
         title: sanitizeTextVi(row.display_name_vn, "Chỉ tiêu BCTC"),
         ticker: normalizedTicker,
         provenance: {
           primaryLabel: activePeriod?.label ?? "Kỳ gần nhất",
-          primaryValue: formattedVal,
-          statusLabel: row.comparable_across_taxonomy
-            ? "Nhất quán chuẩn mực"
-            : "Giao thời TT200 → TT99",
+          primaryValue: formatStatementMetricValueVi(row.metric_id, val),
+          statusLabel: row.comparable_across_taxonomy ? "Nhất quán chuẩn mực" : "Giao thời TT200 → TT99",
           statusTone: row.comparable_across_taxonomy ? "low" : "mid",
           periodEndDate: activePeriod?.period_end_date ?? null,
           periodType,
@@ -440,16 +489,7 @@ export function CompanyDossierScreen({
         },
       });
     },
-    [
-      latestFiling,
-      normalizedTicker,
-      openSourceDrawer,
-      periodEndDate,
-      periodType,
-      profile?.latest_taxonomy_version,
-      scope,
-      statementsQuery.data?.periods,
-    ],
+    [latestFiling, normalizedTicker, openSourceDrawer, periodEndDate, periodType, profile?.latest_taxonomy_version, scope, statementsQuery.data?.periods],
   );
 
   const handleOpenTearSheet = useCallback(() => {
@@ -459,21 +499,35 @@ export function CompanyDossierScreen({
     router.push(`/companies/${encodeURIComponent(targetTicker)}/tear-sheet` as Href);
   }, [normalizedTicker, profile?.ticker, router]);
 
+  const handleOpenCompare = useCallback(() => {
+    const targetTicker = profile?.ticker ?? normalizedTicker;
+    if (!targetTicker) return;
+    void triggerPrimaryActionHaptic();
+    router.push(`/compare?tickers=${encodeURIComponent(targetTicker)}` as Href);
+  }, [normalizedTicker, profile?.ticker, router]);
+
+  const handleSelectBenchmarkMetric = useCallback((metric: string) => {
+    if (isCatalogRatioName(metric)) {
+      setSelectedBenchmarkMetric(metric);
+    }
+  }, []);
+
+  const handleOpenPeerTicker = useCallback(
+    (peer: string) => {
+      const clean = normalizeCompanyTicker(peer);
+      if (isValidCompanyTicker(clean)) router.push(`/companies/${encodeURIComponent(clean)}` as Href);
+    },
+    [router],
+  );
+
   const sourceDrawerContextValue = useMemo<SourceDrawerContextValue>(
-    () => ({
-      openSourceDrawer,
-      closeSourceDrawer,
-      activeSourceRequest: sourceRequest,
-    }),
+    () => ({ openSourceDrawer, closeSourceDrawer, activeSourceRequest: sourceRequest }),
     [closeSourceDrawer, openSourceDrawer, sourceRequest],
   );
 
   if (!validTicker) {
     return (
-      <View
-        testID="s08-company-screen"
-        style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}
-      >
+      <View testID="s08-company-screen" style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
         <ContinuityTopBar variant="push" title="Hồ sơ doanh nghiệp" />
         <View style={{ paddingHorizontal: gutter, paddingTop: spacing[4], gap: spacing[4] }}>
           <EmptyState
@@ -491,26 +545,14 @@ export function CompanyDossierScreen({
 
   const cleanCompanyName = sanitizeTextVi(profile?.company_name_vn, normalizedTicker);
   const scopeLabel = STATEMENT_SCOPE_LABELS[scope];
-  const periodLabel = formatPeriodLabelVi(
-    latestMl?.period_end_date ?? periodEndDate,
-    periodType,
-  );
+  const periodLabel = formatPeriodLabelVi(latestMl?.period_end_date ?? periodEndDate, periodType);
   const is404Error =
-    profileQuery.isError &&
-    profileQuery.error instanceof ApiError &&
-    profileQuery.error.status === 404;
+    profileQuery.isError && profileQuery.error instanceof ApiError && profileQuery.error.status === 404;
 
   return (
     <SourceDrawerContext.Provider value={sourceDrawerContextValue}>
-      <View
-        testID="s08-company-screen"
-        style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}
-      >
-        <ContinuityTopBar
-          variant="push"
-          title={normalizedTicker}
-          subtitle={profile ? cleanCompanyName : undefined}
-        />
+      <View testID="s08-company-screen" style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
+        <ContinuityTopBar variant="push" title="Hồ sơ doanh nghiệp" />
 
         {profileQuery.isLoading && !profile ? (
           <DossierLoadingSkeleton gutter={gutter} />
@@ -518,12 +560,7 @@ export function CompanyDossierScreen({
           <ScrollView
             style={styles.flexOne}
             contentInsetAdjustmentBehavior="automatic"
-            contentContainerStyle={{
-              paddingHorizontal: gutter,
-              paddingTop: spacing[3],
-              paddingBottom: spacing[6],
-              gap: spacing[3],
-            }}
+            contentContainerStyle={{ paddingHorizontal: gutter, paddingTop: spacing[3], paddingBottom: spacing[6] + androidBottomInset, gap: spacing[3] }}
           >
             {is404Error && isExcludedEntity ? (
               <FinancialInstitutionNotice
@@ -544,9 +581,7 @@ export function CompanyDossierScreen({
                 testID="s08-error-retry"
                 title={`Không thể tải hồ sơ ${normalizedTicker}`}
                 message={profileQuery.error?.message ?? "Vui lòng thử lại."}
-                onRetry={() => {
-                  void profileQuery.refetch();
-                }}
+                onRetry={() => { void profileQuery.refetch(); }}
               />
             )}
             <LegalFooter showLaws />
@@ -557,9 +592,7 @@ export function CompanyDossierScreen({
               testID="s08-offline-retry"
               title="Đang ngoại tuyến · Chưa có dữ liệu lưu sẵn"
               message={`Thiết bị đang mất kết nối mạng và chưa có bản lưu hồ sơ doanh nghiệp ${normalizedTicker}.`}
-              onRetry={() => {
-                void profileQuery.refetch();
-              }}
+              onRetry={() => { void profileQuery.refetch(); }}
             />
             <LegalFooter />
           </View>
@@ -569,9 +602,7 @@ export function CompanyDossierScreen({
               testID="s08-empty-state"
               title={`Chưa có dữ liệu hồ sơ ${normalizedTicker}`}
               actionLabel="Tải lại"
-              onAction={() => {
-                void profileQuery.refetch();
-              }}
+              onAction={() => { void profileQuery.refetch(); }}
             />
             <LegalFooter />
           </View>
@@ -580,6 +611,8 @@ export function CompanyDossierScreen({
             <DossierStickyHeader
               ticker={profile.ticker}
               companyName={cleanCompanyName}
+              exchange={issuerMeta?.exchange ?? null}
+              sectorLabel={sectorLabel}
               riskTier={latestMl?.risk_tier ?? null}
               scopeLabel={scopeLabel}
               periodLabel={periodLabel}
@@ -589,26 +622,19 @@ export function CompanyDossierScreen({
               activeTab={activeTab}
               onSelectTab={handleSelectTab}
               onPressTearSheet={handleOpenTearSheet}
+              onPressCompare={!isExcludedEntity ? handleOpenCompare : undefined}
+              isWatchlisted={isWatchlisted}
+              isWatchlistBusy={isWatchlistBusy}
+              onToggleWatchlist={!isExcludedEntity ? () => { void handleToggleWatchlist(); } : undefined}
             />
 
             {!isExcludedEntity && activeTab === "statements" ? (
-              <View
-                style={[
-                  styles.flexOne,
-                  {
-                    paddingHorizontal: gutter,
-                    paddingTop: spacing[3],
-                    gap: spacing[2],
-                  },
-                ]}
-              >
+              <View style={[styles.flexOne, { paddingHorizontal: gutter, paddingTop: spacing[3], gap: spacing[2] }]}>
                 {profileQuery.isError ? (
                   <ErrorRetry
                     title="Không thể làm mới hồ sơ"
                     message={profileQuery.error?.message ?? "Đang hiển thị dữ liệu đã lưu."}
-                    onRetry={() => {
-                      void profileQuery.refetch();
-                    }}
+                    onRetry={() => { void profileQuery.refetch(); }}
                   />
                 ) : null}
                 <StatementsTab
@@ -618,16 +644,16 @@ export function CompanyDossierScreen({
                   periodLabel={periodLabel}
                   preferredPeriodEndDate={periodEndDate}
                   statusFlag={profile.latest_quality_status}
+                  periodsLimit={periodsLimit}
+                  onChangePeriodsLimit={setPeriodsLimit}
                   data={statementsQuery.data}
                   isLoading={statementsQuery.isLoading}
                   isError={statementsQuery.isError}
                   errorMessage={statementsQuery.error?.message}
-                  onRetry={() => {
-                    void statementsQuery.refetch();
-                  }}
+                  onRetry={() => { void statementsQuery.refetch(); }}
                   onOpenRowSource={openStatementRowSource}
                   footerComponent={
-                    <View style={{ paddingTop: spacing[3], paddingBottom: spacing[6] }}>
+                    <View style={{ paddingTop: spacing[3], paddingBottom: spacing[6] + androidBottomInset }}>
                       <LegalFooter showLaws />
                     </View>
                   }
@@ -641,16 +667,14 @@ export function CompanyDossierScreen({
                 refreshControl={
                   <RefreshControl
                     refreshing={isRefreshing}
-                    onRefresh={() => {
-                      void handlePullRefresh();
-                    }}
+                    onRefresh={() => { void handlePullRefresh(); }}
                     tintColor={colors.brand.accentInk}
                   />
                 }
                 contentContainerStyle={{
                   paddingHorizontal: gutter,
                   paddingTop: spacing[3],
-                  paddingBottom: spacing[6],
+                  paddingBottom: spacing[6] + androidBottomInset,
                   gap: spacing[3],
                 }}
               >
@@ -658,9 +682,7 @@ export function CompanyDossierScreen({
                   <ErrorRetry
                     title="Không thể làm mới hồ sơ"
                     message={profileQuery.error?.message ?? "Đang hiển thị dữ liệu đã lưu."}
-                    onRetry={() => {
-                      void profileQuery.refetch();
-                    }}
+                    onRetry={() => { void profileQuery.refetch(); }}
                   />
                 ) : null}
 
@@ -676,6 +698,8 @@ export function CompanyDossierScreen({
                   <OverviewTab
                     ticker={normalizedTicker}
                     periodLabel={periodLabel}
+                    periodType={periodType}
+                    exchange={issuerMeta?.exchange ?? null}
                     mlScores={profile.ml_scores ?? []}
                     latestMl={latestMl}
                     latestRatioRow={latestRatioRow}
@@ -684,10 +708,21 @@ export function CompanyDossierScreen({
                     bondSignalsLoading={bondSignalsQuery.isLoading}
                     bondSignalsError={bondSignalsQuery.isError}
                     bondSignalsErrorMessage={bondSignalsQuery.error?.message}
-                    onRetryBondSignals={() => {
-                      void bondSignalsQuery.refetch();
-                    }}
+                    onRetryBondSignals={() => { void bondSignalsQuery.refetch(); }}
+                    marketOverlay={marketOverlayQuery.data}
+                    marketOverlayLoading={marketOverlayQuery.isLoading}
+                    marketOverlayError={marketOverlayQuery.isError}
+                    marketOverlayErrorMessage={marketOverlayQuery.error?.message}
+                    onRetryMarketOverlay={() => { void marketOverlayQuery.refetch(); }}
+                    growthSeries={effectiveGrowthSeries}
+                    growthLoading={effectiveGrowthLoading}
+                    effectiveGrowthView={effectiveGrowthView}
+                    onChangeGrowthLocalView={setGrowthPeriodView}
+                    capitalStructureSeries={profile.capital_structure_series ?? []}
+                    latestFiling={latestFiling}
+                    filingsLoading={filingsQuery.isLoading}
                     onSelectQualityTab={() => handleSelectTab("quality")}
+                    onSelectFilingsTab={() => handleSelectTab("filings")}
                     onOpenTearSheet={handleOpenTearSheet}
                     onOpenSource={openSourceDrawer}
                     onOpenModelSource={openModelSource}
@@ -707,12 +742,15 @@ export function CompanyDossierScreen({
                     hideTt99Banner={isTt99Active}
                     showAllRatios={showAllRatios}
                     onChangeShowAllRatios={setShowAllRatios}
+                    benchmarksData={benchmarksQuery.data ?? null}
+                    benchmarksLoading={benchmarksQuery.isLoading}
+                    selectedBenchmarkMetric={selectedBenchmarkMetric}
+                    onSelectBenchmarkMetric={handleSelectBenchmarkMetric}
+                    onOpenPeerTicker={handleOpenPeerTicker}
                     isLoading={benchmarksSummaryQuery.isLoading}
                     isError={benchmarksSummaryQuery.isError}
                     errorMessage={benchmarksSummaryQuery.error?.message}
-                    onRetry={() => {
-                      void benchmarksSummaryQuery.refetch();
-                    }}
+                    onRetry={() => { void benchmarksSummaryQuery.refetch(); }}
                     onOpenSource={openSourceDrawer}
                   />
                 ) : activeTab === "quality" ? (
@@ -724,6 +762,8 @@ export function CompanyDossierScreen({
                     latestRatioRow={latestRatioRow}
                     latestMl={latestMl}
                     activeRedFlags={activeRedFlags}
+                    dictionaryRedFlags={dictionaryQuery.data?.red_flags}
+                    icbCodeLevel2={issuerMeta?.icb_code_level2 ?? null}
                     onOpenSource={openSourceDrawer}
                     onOpenModelSource={openModelSource}
                     onOpenRedFlagSource={openRedFlagSource}
@@ -732,21 +772,18 @@ export function CompanyDossierScreen({
                   <ModelTab
                     ticker={normalizedTicker}
                     periodType={periodType}
+                    mlScores={profile.ml_scores ?? []}
                     latestMl={latestMl}
                     anomalyDrivers={anomalyDriversQuery.data}
                     anomalyDriversLoading={anomalyDriversQuery.isLoading}
                     anomalyDriversError={anomalyDriversQuery.isError}
                     anomalyDriversErrorMessage={anomalyDriversQuery.error?.message}
-                    onRetryAnomalyDrivers={() => {
-                      void anomalyDriversQuery.refetch();
-                    }}
+                    onRetryAnomalyDrivers={() => { void anomalyDriversQuery.refetch(); }}
                     marketOverlay={marketOverlayQuery.data}
                     marketOverlayLoading={marketOverlayQuery.isLoading}
                     marketOverlayError={marketOverlayQuery.isError}
                     marketOverlayErrorMessage={marketOverlayQuery.error?.message}
-                    onRetryMarketOverlay={() => {
-                      void marketOverlayQuery.refetch();
-                    }}
+                    onRetryMarketOverlay={() => { void marketOverlayQuery.refetch(); }}
                     onOpenModelSource={openModelSource}
                     onOpenSource={openSourceDrawer}
                   />
@@ -755,12 +792,12 @@ export function CompanyDossierScreen({
                     ticker={normalizedTicker}
                     periodType={periodType}
                     filings={filings}
+                    dictionaryRatios={dictionaryQuery.data?.ratios}
+                    summaryItems={benchmarksSummaryQuery.data?.items}
                     isLoading={filingsQuery.isLoading}
                     isError={filingsQuery.isError}
                     errorMessage={filingsQuery.error?.message}
-                    onRetry={() => {
-                      void filingsQuery.refetch();
-                    }}
+                    onRetry={() => { void filingsQuery.refetch(); }}
                     onOpenSource={openSourceDrawer}
                   />
                 )}

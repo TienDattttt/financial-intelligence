@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -24,6 +24,10 @@ import { useReducedMotion, useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE } from "@/utils/format-vn";
 import { triggerFilterToggleHaptic } from "@/utils/haptics";
 import { Button } from "./button";
+import {
+  StatementTrendBarSvg,
+  type StatementTrendBarPoint,
+} from "./charts/statement-trend-bar-svg";
 import { CloseIcon } from "./icons";
 
 export const PINNED_LEFT_COLUMN_WIDTH = 138;
@@ -46,6 +50,8 @@ export interface PinnedTableColumn<T> {
   readonly sortable?: boolean;
   readonly renderCell: (row: T, index: number) => React.ReactNode;
   readonly formatDetailValue?: (row: T) => string;
+  readonly getNumericValue?: (row: T) => number | null | undefined;
+  readonly isTaxonomyBoundary?: boolean;
 }
 
 export interface PinnedDataTableProps<T> {
@@ -103,6 +109,24 @@ export function PinnedDataTable<T>({
 
   const [containerWidth, setContainerWidth] = useState<number>(351);
   const [detailRow, setDetailRow] = useState<T | null>(null);
+
+  const latestPropsRef = useRef({
+    keyExtractor,
+    getRowTitle,
+    getRowSubtitle,
+    renderPinnedCell,
+  });
+  latestPropsRef.current = {
+    keyExtractor,
+    getRowTitle,
+    getRowSubtitle,
+    renderPinnedCell,
+  };
+
+  const stableKeyExtractor = useCallback(
+    (row: T, index: number) => latestPropsRef.current.keyExtractor(row, index),
+    [],
+  );
 
   const resolvedColumns = useMemo<readonly ResolvedColumn<T>[]>(
     () =>
@@ -197,6 +221,41 @@ export function PinnedDataTable<T>({
   const handleCloseDetail = useCallback(() => {
     setDetailRow(null);
   }, []);
+
+  const detailTrendPoints = useMemo<readonly StatementTrendBarPoint[]>(() => {
+    if (!detailRow) return [];
+    const extracted = resolvedColumns
+      .map((col) => {
+        if (!col.getNumericValue) return null;
+        const rawNum = col.getNumericValue(detailRow);
+        const numeric =
+          typeof rawNum === "number" && Number.isFinite(rawNum) ? rawNum : null;
+        const formatted = col.formatDetailValue
+          ? col.formatDetailValue(detailRow)
+          : String(col.renderCell(detailRow, 0) ?? "—");
+        return {
+          key: col.key,
+          label: col.label,
+          value: numeric,
+          formattedValue: formatted,
+          isTaxonomyBoundary: col.isTaxonomyBoundary,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+    if (!extracted.some((item) => item.value !== null)) {
+      return [];
+    }
+    const isoRe = /^\d{4}-\d{2}-\d{2}/;
+    if (
+      extracted.length >= 2 &&
+      isoRe.test(extracted[0].key) &&
+      isoRe.test(extracted[extracted.length - 1].key) &&
+      extracted[0].key.localeCompare(extracted[extracted.length - 1].key) > 0
+    ) {
+      return [...extracted].reverse();
+    }
+    return extracted;
+  }, [detailRow, resolvedColumns]);
 
   const maxCellScale = Math.min(
     COMPACT_CELL_MAX_SCALE,
@@ -305,9 +364,31 @@ export function PinnedDataTable<T>({
                     width: col.resolvedWidth,
                     paddingHorizontal: spacing[2],
                   },
+                  col.isTaxonomyBoundary
+                    ? {
+                        borderLeftWidth: 2,
+                        borderLeftColor: colors.risk.mid,
+                      }
+                    : null,
                 ]}
               >
                 {headerContent}
+                {col.isTaxonomyBoundary ? (
+                  <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={maxCellScale}
+                    style={{
+                      color: colors.risk.mid,
+                      fontFamily: typography.fontFamily.sansPrimary,
+                      // optical: 9px taxonomy boundary tag under header period label
+                      fontSize: 9,
+                      fontWeight: "700",
+                      textAlign: col.align === "left" ? "left" : "right",
+                    }}
+                  >
+                    TT200→TT99
+                  </Text>
+                ) : null}
               </View>
             );
           })}
@@ -331,7 +412,13 @@ export function PinnedDataTable<T>({
 
   const renderRow = useCallback(
     ({ item, index }: { item: T; index: number }) => {
-      const rowKey = keyExtractor(item, index);
+      const {
+        keyExtractor: latestKeyExtractor,
+        getRowTitle: latestGetRowTitle,
+        renderPinnedCell: latestRenderPinnedCell,
+      } = latestPropsRef.current;
+      const rowKey = latestKeyExtractor(item, index);
+      const rowTitle = latestGetRowTitle(item);
       const isEven = index % 2 === 0;
       const rowBg = isEven ? colors.surface.surface : colors.surface.canvas;
 
@@ -350,7 +437,7 @@ export function PinnedDataTable<T>({
             testID={testID ? `${testID}-row-pin-${rowKey}` : undefined}
             onPress={() => handleOpenRowDetail(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Xem chi tiết đầy đủ ${getRowTitle(item)}`}
+            accessibilityLabel={`Xem chi tiết đầy đủ ${rowTitle}`}
             style={({ pressed }) => [
               styles.pinnedCell,
               {
@@ -362,13 +449,13 @@ export function PinnedDataTable<T>({
               },
             ]}
           >
-            {renderPinnedCell(item, index)}
+            {latestRenderPinnedCell(item, index)}
           </Pressable>
 
           <Pressable
             onPress={() => handleOpenRowDetail(item)}
             accessibilityRole="button"
-            accessibilityLabel={`Mở chi tiết dòng ${getRowTitle(item)}`}
+            accessibilityLabel={`Mở chi tiết dòng ${rowTitle}`}
             style={styles.rightViewport}
           >
             <Animated.View
@@ -393,6 +480,12 @@ export function PinnedDataTable<T>({
                         paddingHorizontal: spacing[2],
                         alignItems: col.align === "left" ? "flex-start" : "flex-end",
                       },
+                      col.isTaxonomyBoundary
+                        ? {
+                            borderLeftWidth: 2,
+                            borderLeftColor: colors.risk.mid,
+                          }
+                        : null,
                     ]}
                   >
                     {isPrimitive ? (
@@ -431,14 +524,12 @@ export function PinnedDataTable<T>({
       colors.border.default,
       colors.border.strong,
       colors.ink.primary,
+      colors.risk.mid,
       colors.surface.canvas,
       colors.surface.surface,
       colors.surface.surfaceHover,
-      getRowTitle,
       handleOpenRowDetail,
-      keyExtractor,
       maxCellScale,
-      renderPinnedCell,
       resolvedColumns,
       rightTrackAnimatedStyle,
       spacing,
@@ -566,7 +657,7 @@ export function PinnedDataTable<T>({
 
           <FlashList
             data={data}
-            keyExtractor={keyExtractor}
+            keyExtractor={stableKeyExtractor}
             renderItem={renderRow}
             ListHeaderComponent={ListHeaderComponent}
             ListFooterComponent={ListFooterComponent}
@@ -579,6 +670,8 @@ export function PinnedDataTable<T>({
 
       <Modal
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         visible={detailRow !== null}
         animationType={reducedMotion ? "none" : "fade"}
         onRequestClose={handleCloseDetail}
@@ -588,6 +681,13 @@ export function PinnedDataTable<T>({
           accessibilityViewIsModal
           style={[styles.modalOverlay, { backgroundColor: colors.surface.scrim }]}
         >
+          <Pressable
+            testID={testID ? `${testID}-detail-backdrop` : "pinned-table-detail-backdrop"}
+            onPress={handleCloseDetail}
+            accessibilityRole="button"
+            accessibilityLabel="Đóng chi tiết hàng"
+            style={StyleSheet.absoluteFill}
+          />
           <View
             style={[
               styles.modalCard,
@@ -611,9 +711,9 @@ export function PinnedDataTable<T>({
                     fontWeight: "700",
                   }}
                 >
-                  {detailRow ? getRowTitle(detailRow) : ""}
+                  {detailRow ? latestPropsRef.current.getRowTitle(detailRow) : ""}
                 </Text>
-                {detailRow && getRowSubtitle?.(detailRow) ? (
+                {detailRow && latestPropsRef.current.getRowSubtitle?.(detailRow) ? (
                   <Text
                     style={{
                       color: colors.ink.muted,
@@ -623,7 +723,7 @@ export function PinnedDataTable<T>({
                       marginTop: 2,
                     }}
                   >
-                    {getRowSubtitle(detailRow)}
+                    {latestPropsRef.current.getRowSubtitle(detailRow)}
                   </Text>
                 ) : null}
               </View>
@@ -646,6 +746,14 @@ export function PinnedDataTable<T>({
             </View>
 
             <ScrollView style={styles.modalScroll} contentContainerStyle={{ gap: spacing[2] }}>
+              {detailTrendPoints.length > 0 ? (
+                <StatementTrendBarSvg
+                  testID={
+                    testID ? `${testID}-detail-trend` : "pinned-table-detail-trend"
+                  }
+                  points={detailTrendPoints}
+                />
+              ) : null}
               {detailRow
                 ? resolvedColumns.map((col) => {
                     const valueText = col.formatDetailValue

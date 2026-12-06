@@ -628,7 +628,10 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     await waitFor(() => {
       expect(screen.getByTestId("s08-invalid-ticker-state")).toBeTruthy();
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const requestedUrls = fetchSpy.mock.calls.map((call) => String(call[0]));
+    expect(
+      requestedUrls.filter((u) => !u.includes("/api/v3/alerts/notifications")),
+    ).toEqual([]);
   });
 
   it("prioritizes live /lineage negative-equity formatting even when displayValue is omitted & sanitizes unknown enums", async () => {
@@ -836,7 +839,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       expect(dedupCheck.getByTestId("s08-quality-panel")).toBeTruthy();
     });
     expect(dedupCheck.getAllByTestId(/^s08-quality-flag-\d+$/)).toHaveLength(1);
-    expect(dedupCheck.getByText("1 cờ đỏ")).toBeTruthy();
+    expect(dedupCheck.getByText("1/10 cờ đỏ")).toBeTruthy();
     expect(requestedUrls[0]).toContain("/api/v1/companies/DGC/profile");
   });
 });

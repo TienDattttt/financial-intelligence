@@ -1,5 +1,12 @@
 import React, { useMemo, useState } from "react";
-import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Linking,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
 import Svg, { Line, Rect } from "react-native-svg";
 
 import type { CompanyBondSignalsResponse } from "@/api/queries/company";
@@ -89,6 +96,11 @@ export function BondWallSvg({
   const rawCashAndSt = toFiniteNonNegOrNull(
     bondSignals?.total_cash_and_st_investments_vnd,
   );
+  const safeSourceUrl = useMemo(() => {
+    const raw = bondSignals?.source_url?.trim();
+    if (!raw) return null;
+    return raw.startsWith("https://") ? raw : null;
+  }, [bondSignals?.source_url]);
   const hasDebt = Boolean(
     bondSignals?.has_outstanding_bonds && rawOutstanding !== null && rawOutstanding > 0,
   );
@@ -445,15 +457,40 @@ export function BondWallSvg({
                 {`Đáo hạn 12T / Tiền mặt: ${formatMultipleVi(bondSignals.bond_maturity_to_cash_ratio, 2)}`}
               </Text>
             ) : null}
-            <Text
-              style={{
-                color: colors.ink.subtle,
-                fontFamily: typography.fontFamily.sansPrimary,
-                fontSize: typography.scale.caption.fontSize,
-              }}
-            >
-              {`${formatSourceProviderLabelVi(bondSignals?.source_provider)}${bondSignals?.as_of_date ? ` · ${formatDateVi(bondSignals.as_of_date)}` : ""}`}
-            </Text>
+            {safeSourceUrl ? (
+              <Pressable
+                testID={`${testID}-source-link`}
+                onPress={() => {
+                  void Linking.openURL(safeSourceUrl);
+                }}
+                hitSlop={6}
+                accessibilityRole="link"
+                accessibilityLabel={`Mở nguồn công bố trái phiếu ${formatSourceProviderLabelVi(bondSignals?.source_provider)}`}
+                style={({ pressed }) => ({ opacity: pressed ? 0.65 : 1 })}
+              >
+                <Text
+                  style={{
+                    color: colors.brand.accentInk,
+                    fontFamily: typography.fontFamily.sansPrimary,
+                    fontSize: typography.scale.caption.fontSize,
+                    fontWeight: "600",
+                    textDecorationLine: "underline",
+                  }}
+                >
+                  {`${formatSourceProviderLabelVi(bondSignals?.source_provider)}${bondSignals?.as_of_date ? ` · ${formatDateVi(bondSignals.as_of_date)}` : ""} ↗`}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text
+                style={{
+                  color: colors.ink.subtle,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                }}
+              >
+                {`${formatSourceProviderLabelVi(bondSignals?.source_provider)}${bondSignals?.as_of_date ? ` · ${formatDateVi(bondSignals.as_of_date)}` : ""}`}
+              </Text>
+            )}
           </View>
         </>
       )}

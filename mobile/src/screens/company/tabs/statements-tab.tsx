@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import {
   selectActiveStatementPeriod,
@@ -18,6 +18,7 @@ import {
   EmptyState,
   ErrorRetry,
   PinnedDataTable,
+  ScrollablePillTabs,
   SegmentedTabs,
   SkeletonShimmer,
   TT99WarningBanner,
@@ -26,12 +27,14 @@ import {
 } from "@/components";
 import { useTheme } from "@/theme/theme-context";
 import {
+  TABULAR_NUMS_STYLE,
   formatPercentVi,
   formatPeriodLabelVi,
   formatStatementMetricValueVi,
 } from "@/utils/format-vn";
+import { triggerFilterToggleHaptic } from "@/utils/haptics";
 
-export type StatementDisplayMode = "value" | "pct";
+export type StatementDisplayMode = "value" | "common_size" | "yoy" | "qoq";
 
 const STATEMENT_TYPE_OPTIONS: readonly TabOption<StatementType>[] = [
   { key: "INCOME_STATEMENT", label: "KQKD", testID: "s09-stmt-income" },
@@ -39,9 +42,42 @@ const STATEMENT_TYPE_OPTIONS: readonly TabOption<StatementType>[] = [
   { key: "CASH_FLOW", label: "LCTT", testID: "s09-stmt-cashflow" },
 ];
 
-const DISPLAY_MODE_OPTIONS: readonly TabOption<StatementDisplayMode>[] = [
+const DISPLAY_MODE_OPTIONS_QUARTER: readonly TabOption<StatementDisplayMode>[] = [
   { key: "value", label: "Tỷ đồng", testID: "s09-mode-value" },
-  { key: "pct", label: "Biến động %", testID: "s09-mode-pct" },
+  {
+    key: "common_size",
+    label: "% Tỷ trọng",
+    accessibilityLabel: "Tỷ trọng phần trăm theo cơ cấu báo cáo",
+    testID: "s09-mode-common-size",
+  },
+  {
+    key: "yoy",
+    label: "% YoY",
+    accessibilityLabel: "Biến động phần trăm so với cùng kỳ năm trước",
+    testID: "s09-mode-yoy",
+  },
+  {
+    key: "qoq",
+    label: "% QoQ",
+    accessibilityLabel: "Biến động phần trăm so với kỳ trước",
+    testID: "s09-mode-pct",
+  },
+];
+
+const DISPLAY_MODE_OPTIONS_ANNUAL: readonly TabOption<StatementDisplayMode>[] = [
+  { key: "value", label: "Tỷ đồng", testID: "s09-mode-value" },
+  {
+    key: "common_size",
+    label: "% Tỷ trọng",
+    accessibilityLabel: "Tỷ trọng phần trăm theo cơ cấu báo cáo",
+    testID: "s09-mode-common-size",
+  },
+  {
+    key: "yoy",
+    label: "% YoY",
+    accessibilityLabel: "Biến động phần trăm so với cùng kỳ năm trước",
+    testID: "s09-mode-pct",
+  },
 ];
 
 const PERIOD_COL_MIN_WIDTH = 96;
@@ -53,6 +89,8 @@ export interface StatementsTabProps {
   readonly periodLabel: string;
   readonly preferredPeriodEndDate?: string | null;
   readonly statusFlag?: string | null;
+  readonly periodsLimit?: 8 | 12;
+  readonly onChangePeriodsLimit?: (next: 8 | 12) => void;
   readonly data?: CompanyStatementsResponse;
   readonly isLoading: boolean;
   readonly isError: boolean;
@@ -62,10 +100,7 @@ export interface StatementsTabProps {
   readonly footerComponent?: React.ReactElement | null;
 }
 
-function formatStatementPctCell(
-  row: StatementRowItem,
-  periodEndDate: string,
-): string {
+function formatStatementQoqCell(row: StatementRowItem, periodEndDate: string): string {
   const flag = row.qoq_flags?.[periodEndDate];
   const negLabel = formatNegativeEquityLabel(flag);
   if (negLabel) return negLabel;
@@ -77,15 +112,69 @@ function formatStatementPctCell(
   return "—";
 }
 
+function formatStatementCommonSizeCell(
+  row: StatementRowItem,
+  periodEndDate: string,
+  baseRow: StatementRowItem | undefined,
+): string {
+  if (row.unit === "VND_PER_SHARE" || !baseRow) return "—";
+  const val = row.values[periodEndDate];
+  const baseVal = baseRow.values[periodEndDate];
+  if (
+    typeof val === "number" &&
+    Number.isFinite(val) &&
+    typeof baseVal === "number" &&
+    Number.isFinite(baseVal) &&
+    Math.abs(baseVal) > 1e-6
+  ) {
+    return formatPercentVi(val / baseVal, { decimals: 1 });
+  }
+  return "—";
+}
+
+function formatStatementYoyCell(
+  row: StatementRowItem,
+  period: StatementPeriodItem,
+  priorPeriod: StatementPeriodItem | undefined,
+  isAnnual: boolean,
+): string {
+  if (priorPeriod) {
+    if (
+      !row.comparable_across_taxonomy &&
+      period.taxonomy_version &&
+      priorPeriod.taxonomy_version &&
+      period.taxonomy_version !== priorPeriod.taxonomy_version
+    ) {
+      return "Giao thời TT99";
+    }
+    const curVal = row.values[period.period_end_date];
+    const prevVal = row.values[priorPeriod.period_end_date];
+    if (
+      typeof curVal === "number" &&
+      Number.isFinite(curVal) &&
+      typeof prevVal === "number" &&
+      Number.isFinite(prevVal) &&
+      Math.abs(prevVal) > 1e-6
+    ) {
+      return formatPercentVi((curVal - prevVal) / Math.abs(prevVal), {
+        signed: true,
+        decimals: 1,
+      });
+    }
+    return "—";
+  }
+  if (isAnnual) {
+    return formatStatementQoqCell(row, period.period_end_date);
+  }
+  return "—";
+}
+
 function formatStatementDetailCell(
   row: StatementRowItem,
   periodEndDate: string,
 ): string {
-  const valueText = formatStatementMetricValueVi(
-    row.metric_id,
-    row.values[periodEndDate],
-  );
-  const pctText = formatStatementPctCell(row, periodEndDate);
+  const valueText = formatStatementMetricValueVi(row.metric_id, row.values[periodEndDate]);
+  const pctText = formatStatementQoqCell(row, periodEndDate);
   if (pctText !== "—") {
     return `${valueText} (${pctText})`;
   }
@@ -99,6 +188,8 @@ export function StatementsTab({
   periodLabel,
   preferredPeriodEndDate,
   statusFlag,
+  periodsLimit = 8,
+  onChangePeriodsLimit,
   data,
   isLoading,
   isError,
@@ -110,11 +201,13 @@ export function StatementsTab({
   const { colors, radius, spacing, typography } = useTheme();
   const [displayMode, setDisplayMode] = useState<StatementDisplayMode>("value");
 
+  const isAnnual = data?.period_type === "ANNUAL";
+  const effectiveDisplayMode: StatementDisplayMode =
+    isAnnual && displayMode === "qoq" ? "yoy" : displayMode;
+
   const descendingPeriods = useMemo<readonly StatementPeriodItem[]>(() => {
     const raw = data?.periods ?? [];
-    return [...raw].sort((a, b) =>
-      b.period_end_date.localeCompare(a.period_end_date),
-    );
+    return [...raw].sort((a, b) => b.period_end_date.localeCompare(a.period_end_date));
   }, [data?.periods]);
 
   const sortedRows = useMemo<readonly StatementRowItem[]>(() => {
@@ -122,12 +215,33 @@ export function StatementsTab({
     return [...raw].sort((a, b) => a.sort_order - b.sort_order);
   }, [data?.rows]);
 
+  const baseMetricId =
+    statementType === "BALANCE_SHEET" ? "BS_TOTAL_ASSETS" : "IS_NET_REVENUE";
+  const baseRow = useMemo(
+    () => sortedRows.find((r) => r.metric_id === baseMetricId),
+    [baseMetricId, sortedRows],
+  );
+
+  const priorYearPeriodMap = useMemo(() => {
+    const map = new Map<string, StatementPeriodItem>();
+    for (const p of descendingPeriods) {
+      const match = descendingPeriods.find((cand) => {
+        if (isAnnual) return (p.fiscal_year ?? 0) - (cand.fiscal_year ?? 0) === 1;
+        return (
+          (p.fiscal_year ?? 0) - (cand.fiscal_year ?? 0) === 1 &&
+          p.fiscal_quarter === cand.fiscal_quarter
+        );
+      });
+      if (match) map.set(p.period_end_date, match);
+    }
+    return map;
+  }, [descendingPeriods, isAnnual]);
+
   const activePeriod = useMemo(
     () => selectActiveStatementPeriod(descendingPeriods, preferredPeriodEndDate),
     [descendingPeriods, preferredPeriodEndDate],
   );
 
-  // Strictly metadata-driven TT99/2025 disclosure — never checks calendar year.
   const tt99BridgeActive = useMemo(
     () => isTt99BridgeActive(descendingPeriods, sortedRows, statusFlag ?? null),
     [descendingPeriods, sortedRows, statusFlag],
@@ -135,28 +249,47 @@ export function StatementsTab({
 
   const columns = useMemo<readonly PinnedTableColumn<StatementRowItem>[]>(
     () =>
-      descendingPeriods.map((period) => ({
-        key: period.period_end_date,
-        label:
-          period.label ||
-          formatPeriodLabelVi(period.period_end_date, data?.period_type),
-        minWidth: PERIOD_COL_MIN_WIDTH,
-        align: "right",
-        renderCell: (row) =>
-          displayMode === "value"
-            ? formatStatementMetricValueVi(row.metric_id, row.values[period.period_end_date])
-            : formatStatementPctCell(row, period.period_end_date),
-        formatDetailValue: (row) =>
-          formatStatementDetailCell(row, period.period_end_date),
-      })),
-    [data?.period_type, descendingPeriods, displayMode],
+      descendingPeriods.map((period, idx) => {
+        const prevCol = idx > 0 ? descendingPeriods[idx - 1] : null;
+        const isTaxonomyBoundary = Boolean(
+          prevCol?.taxonomy_version &&
+            period.taxonomy_version &&
+            prevCol.taxonomy_version !== period.taxonomy_version,
+        );
+        const priorPeriod = priorYearPeriodMap.get(period.period_end_date);
+        return {
+          key: period.period_end_date,
+          label: period.label || formatPeriodLabelVi(period.period_end_date, data?.period_type),
+          minWidth: PERIOD_COL_MIN_WIDTH,
+          align: "right",
+          isTaxonomyBoundary,
+          getNumericValue: (row) => row.values[period.period_end_date],
+          renderCell: (row) => {
+            if (effectiveDisplayMode === "value") {
+              return formatStatementMetricValueVi(row.metric_id, row.values[period.period_end_date]);
+            }
+            if (effectiveDisplayMode === "common_size") {
+              return formatStatementCommonSizeCell(row, period.period_end_date, baseRow);
+            }
+            if (effectiveDisplayMode === "yoy") {
+              return formatStatementYoyCell(row, period, priorPeriod, isAnnual);
+            }
+            return formatStatementQoqCell(row, period.period_end_date);
+          },
+          formatDetailValue: (row) => formatStatementDetailCell(row, period.period_end_date),
+        };
+      }),
+    [baseRow, data?.period_type, descendingPeriods, effectiveDisplayMode, isAnnual, priorYearPeriodMap],
   );
 
   const maxCellScale = typography.numericRules.dynamicType.tableCellMaxScale;
+  const displayModeOptions = isAnnual
+    ? DISPLAY_MODE_OPTIONS_ANNUAL
+    : DISPLAY_MODE_OPTIONS_QUARTER;
 
   return (
-    <View testID="s08-statements-panel" style={[styles.flexOne, { gap: spacing["2_5"] }]}>
-      <View style={{ gap: spacing[2] }}>
+    <View testID="s08-statements-panel" style={[styles.flexOne, { gap: spacing[2] }]}>
+      <View style={{ gap: spacing["1_5"] }}>
         <SegmentedTabs
           testID="s09-statement-type-tabs"
           options={STATEMENT_TYPE_OPTIONS}
@@ -164,8 +297,9 @@ export function StatementsTab({
           onChange={onChangeStatementType}
         />
 
-        <View style={[styles.modeRow, { gap: spacing[2] }]}>
+        <View style={[styles.metaRow, { gap: spacing[2] }]}>
           <Text
+            numberOfLines={1}
             style={{
               color: colors.ink.muted,
               fontFamily: typography.fontFamily.sansPrimary,
@@ -175,14 +309,68 @@ export function StatementsTab({
           >
             {`${STATEMENT_TYPE_LABELS_VI[statementType] ?? "BCTC"} · Kỳ ${activePeriod?.label ?? periodLabel}`}
           </Text>
-          <SegmentedTabs
-            testID="s09-display-mode-tabs"
-            options={DISPLAY_MODE_OPTIONS}
-            value={displayMode}
-            onChange={setDisplayMode}
-            style={styles.modeToggle}
-          />
+
+          {onChangePeriodsLimit ? (
+            <View
+              testID="s09-periods-limit-toggle"
+              style={[
+                styles.periodsWrap,
+                {
+                  backgroundColor: colors.surface.surfaceMuted,
+                  borderColor: colors.border.default,
+                  borderRadius: radius.md,
+                },
+              ]}
+            >
+              {([8, 12] as const).map((cnt) => {
+                const selected = periodsLimit === cnt;
+                return (
+                  <Pressable
+                    key={cnt}
+                    testID={`s09-periods-${cnt}`}
+                    onPress={() => {
+                      if (!selected) {
+                        void triggerFilterToggleHaptic();
+                        onChangePeriodsLimit(cnt);
+                      }
+                    }}
+                    accessibilityRole="tab"
+                    accessibilityLabel={`Hiển thị ${cnt} kỳ báo cáo gần nhất`}
+                    accessibilityState={{ selected }}
+                    style={[
+                      styles.periodsBtn,
+                      {
+                        backgroundColor: selected ? colors.brand.primary : "transparent",
+                        borderRadius: radius.sm,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        TABULAR_NUMS_STYLE,
+                        {
+                          color: selected ? colors.brand.primaryForeground : colors.ink.muted,
+                          fontFamily: typography.fontFamily.monoPrimary,
+                          fontSize: typography.scale.caption.fontSize,
+                          fontWeight: "600",
+                        },
+                      ]}
+                    >
+                      {`${cnt} kỳ`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
         </View>
+
+        <ScrollablePillTabs
+          testID="s09-display-mode-tabs"
+          options={displayModeOptions}
+          value={effectiveDisplayMode}
+          onChange={setDisplayMode}
+        />
       </View>
 
       <TT99WarningBanner testID="s09-tt99-warning-banner" visible={tt99BridgeActive} />
@@ -291,18 +479,9 @@ export function StatementsTab({
 }
 
 const styles = StyleSheet.create({
-  flexOne: {
-    flex: 1,
-  },
-  modeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  modeToggle: {
-    minWidth: 168,
-  },
-  nonComparablePill: {
-    alignSelf: "flex-start",
-  },
+  flexOne: { flex: 1 },
+  metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  periodsWrap: { flexDirection: "row", borderWidth: 1, padding: 2, gap: 2, borderCurve: "continuous" },
+  periodsBtn: { paddingHorizontal: 8, paddingVertical: 3 },
+  nonComparablePill: { alignSelf: "flex-start" },
 });

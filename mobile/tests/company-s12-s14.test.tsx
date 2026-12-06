@@ -538,10 +538,19 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
         ...SAMPLE_DGC_PROFILE,
         company_name_vn: 'CTCP Hóa chất <script>alert("xss")</script> Đức Giang',
         latest_quality_status: "MIXED_TAXONOMY",
+        ml_scores: [
+          {
+            ...SAMPLE_DGC_PROFILE.ml_scores[0],
+            relative_risk_lift: 2.4,
+          },
+          ...SAMPLE_DGC_PROFILE.ml_scores.slice(1),
+        ],
       },
       scope: "CONSOLIDATED",
       periodType: "QUARTER",
       periodEndDate: "2026-03-31",
+      exchange: "HOSE",
+      sectorLabel: "Hóa chất · Hóa chất cơ bản",
       benchmarks: SAMPLE_DGC_SUMMARY.items,
       filings: RICH_FILINGS.items,
       marketOverlay: RICH_OVERLAY,
@@ -552,6 +561,12 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(html).not.toMatch(/fonts\.googleapis\.com|fonts\.gstatic\.com|https?:\/\//i);
     expect(html).not.toContain('class="eyebrow"');
     expect(html).not.toContain("text-transform: uppercase");
+    expect(html).toContain('<span class="exchange-pill mono">HOSE</span>');
+    expect(html).toContain("Hóa chất · Hóa chất cơ bản");
+    expect(html).toContain("2,4× TB thị trường");
+    expect(html).toContain("shap-narrative");
+    expect(html).toContain("flag-item");
+    expect(html).toContain("Trung bình");
     expect(html).toContain(LIGHT_COLORS.surface.surface);
     expect(html).toContain(LIGHT_COLORS.brand.primary);
     expect(html).toContain(COMPLIANCE_DISCLAIMER_VI);
@@ -704,6 +719,20 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       if (url.includes("/api/v2/companies/DGC/market-overlay")) {
         return makeJsonResponse(200, RICH_OVERLAY);
       }
+      if (url.includes("/api/v1/issuers")) {
+        return makeJsonResponse(200, {
+          items: [
+            {
+              ticker: "DGC",
+              company_name_vn: "CTCP Tập đoàn Hóa chất Đức Giang",
+              exchange: "HOSE",
+              icb_name_level2: "Hóa chất",
+              icb_name_level3: "Hóa chất cơ bản",
+            },
+          ],
+          total: 1,
+        });
+      }
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
@@ -711,7 +740,15 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
 
     await waitFor(() => {
       expect(guestScreen.getByTestId("s14-tear-sheet-preview")).toBeTruthy();
+      expect(guestScreen.getByTestId("s14-pit-valuation-strip")).toBeTruthy();
+      expect(guestScreen.getByTestId("s14-shap-narrative")).toBeTruthy();
+      expect(guestScreen.getByTestId("s14-red-flags-list")).toBeTruthy();
     });
+    expect(guestScreen.getByText(/DGC \(HOSE\)/)).toBeTruthy();
+    expect(guestScreen.getByText(/Hóa chất · Hóa chất cơ bản/)).toBeTruthy();
+    expect(within(guestScreen.getByTestId("s14-pit-valuation-strip")).getByText("Giá thực tế")).toBeTruthy();
+    expect(within(guestScreen.getByTestId("s14-pit-valuation-strip")).getByText("Vốn hóa PIT")).toBeTruthy();
+    expect(within(guestScreen.getByTestId("s14-pit-valuation-strip")).getByText("Merton DTD")).toBeTruthy();
 
     // Forced-Light A4 paper surface even in dark mode
     const previewStyle = guestScreen.getByTestId("s14-a4-paper").props.style;
@@ -779,23 +816,31 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       expect(authScreen.getByTestId("s14-export-xlsx-btn")).toBeTruthy();
     });
 
-    // 429 Quota toast
+    // 429 Quota toast (no raw HTTP status leaks)
     fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
-      expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/429|hạn mức/i)).toBeTruthy();
+      expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/hạn mức/i)).toBeTruthy();
     });
+    expect(authScreen.queryByText(/HTTP 429/)).toBeNull();
 
-    // 503 Bulkhead toast
+    // 503 Bulkhead toast & banner (no raw HTTP status leaks)
     fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
-      expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/503|bận/i)).toBeTruthy();
+      expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/bận/i)).toBeTruthy();
     });
+    expect(authScreen.queryByText(/HTTP 503/)).toBeNull();
 
-    // 401 Auth CTA
+    // 401 Auth CTA (no raw HTTP status leaks)
     fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(authScreen.getByTestId("s14-xlsx-login-btn")).toBeTruthy();
     });
+    expect(authScreen.queryByText(/HTTP 401/)).toBeNull();
+
+    // Deep-linked Tear-Sheet back fallback replaces to /companies/DGC when !router.canGoBack()
+    mockRouter.canGoBack.mockReturnValueOnce(false);
+    fireEvent.press(authScreen.getByTestId("top-bar-back-btn"));
+    expect(mockRouter.replace).toHaveBeenCalledWith("/companies/DGC");
 
     // 200 Success
     fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));

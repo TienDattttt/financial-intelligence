@@ -1,20 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { AccessibilityInfo, Dimensions } from "react-native";
+import { AccessibilityInfo, Dimensions, Linking } from "react-native";
 import { fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { resetApiClientForTests } from "@/api/client";
 import type {
   CompanyBondSignalsResponse,
+  CompanyMarketOverlayResponse,
   CompanyStatementsResponse,
 } from "@/api/queries/company";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { ToastProvider } from "@/components";
 import { BondWallSvg } from "@/components/charts/bond-wall-svg";
+import { CapitalStructureSvg } from "@/components/charts/capital-structure-svg";
+import { GrowthComboSvg } from "@/components/charts/growth-combo-svg";
+import { PriceRiskOverlaySvg } from "@/components/charts/price-risk-overlay-svg";
 import { SparklineSvg } from "@/components/charts/sparkline-svg";
+import { StatementTrendBarSvg } from "@/components/charts/statement-trend-bar-svg";
 import { GlobalContextProvider } from "@/context/global-context";
 import { CompanyDossierScreen } from "@/screens/company";
 import { OverviewTab } from "@/screens/company/tabs/overview-tab";
@@ -547,11 +552,18 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       expect(statementUrls.some((u) => u.includes("statement_type=CASH_FLOW"))).toBe(true);
     });
 
-    // Enforce zero hardcoded hex across new files
+    // Enforce zero hardcoded hex across all Stream 2 source files
     const mobileRoot = path.resolve(__dirname, "..");
     const newFiles = [
       path.join(mobileRoot, "src", "components", "charts", "sparkline-svg.tsx"),
       path.join(mobileRoot, "src", "components", "charts", "bond-wall-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "price-risk-overlay-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "growth-combo-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "capital-structure-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "statement-trend-bar-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "pinned-data-table.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "dossier-header.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "index.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "overview-tab.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "statements-tab.tsx"),
     ];
@@ -645,5 +657,323 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       .getAllByText(/Q[14]\/202[56]/)
       .map((node) => node.props.children);
     expect(headerTexts).toEqual(["Q1/2026", "Q4/2025"]);
+    // Concise % QoQ / % YoY labels prevent truncation at 375px/390px
+    expect(within(compactStatements.getByTestId("s09-mode-pct")).getByText("% QoQ")).toBeTruthy();
+
+    const annualStatements = renderWithProviders(
+      <StatementsTab
+        statementType="INCOME_STATEMENT"
+        onChangeStatementType={jest.fn()}
+        scopeLabel="Hợp nhất"
+        periodLabel="Năm 2025"
+        data={{ ...STATEMENTS_2026_TT200_ONLY, period_type: "ANNUAL" }}
+        isLoading={false}
+        isError={false}
+        onRetry={jest.fn()}
+        onOpenRowSource={jest.fn()}
+      />,
+    );
+    expect(within(annualStatements.getByTestId("s09-mode-pct")).getByText("% YoY")).toBeTruthy();
+  });
+
+  it("toggles quick Watchlist button in Guest Dossier header and omits raw (CORPORATE) enum in excluded notice", async () => {
+    const guestStore = require("@/cache/guest-watchlist-store") as typeof import("@/cache/guest-watchlist-store");
+    let storedTickers: string[] = [];
+    jest.spyOn(guestStore, "getGuestWatchlistTickers").mockImplementation(async () => [...storedTickers]);
+    jest.spyOn(guestStore, "addGuestWatchlistTicker").mockImplementation(async (t) => {
+      storedTickers = [...storedTickers, t.trim().toUpperCase()];
+      return [...storedTickers];
+    });
+    jest.spyOn(guestStore, "removeGuestWatchlistTicker").mockImplementation(async (t) => {
+      storedTickers = storedTickers.filter((item) => item !== t.trim().toUpperCase());
+      return [...storedTickers];
+    });
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
+    const { fetchMock } = createDgcFetchMock();
+    global.fetch = fetchMock;
+
+    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("s08-watchlist-toggle-btn")).toBeTruthy();
+    });
+
+    const toggleBtn = screen.getByTestId("s08-watchlist-toggle-btn");
+    expect(toggleBtn.props.accessibilityState).toMatchObject({ selected: false });
+
+    fireEvent.press(toggleBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("s08-watchlist-toggle-btn").props.accessibilityState).toMatchObject({
+        selected: true,
+      });
+    });
+
+    fireEvent.press(screen.getByTestId("s08-watchlist-toggle-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("s08-watchlist-toggle-btn").props.accessibilityState).toMatchObject({
+        selected: false,
+      });
+    });
+
+    const { FinancialInstitutionNotice } = require("@/screens/company/dossier-header") as typeof import("@/screens/company/dossier-header");
+    const excludedNotice = renderWithProviders(
+      <FinancialInstitutionNotice
+        ticker="VCB"
+        onGoScreener={jest.fn()}
+        onGoOverview={jest.fn()}
+      />,
+    );
+    expect(excludedNotice.queryByText(/CORPORATE/)).toBeNull();
+  });
+
+  it("renders interactive PriceRiskOverlaySvg, GrowthComboSvg, CapitalStructureSvg, StatementTrendBarSvg, and BondWallSvg source link", () => {
+    const openUrlSpy = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
+    const makeWindow = (endDate: string, endClose: number, returnPct: number) => ({
+      start_trade_date: "2025-03-15",
+      end_trade_date: endDate,
+      target_end_date: endDate,
+      session_count: 60,
+      base_close_adj: 92_000,
+      peak_close_adj: Math.max(92_000, endClose),
+      peak_date: endDate,
+      trough_close_adj: Math.min(92_000, endClose),
+      trough_date: endDate,
+      end_close_adj: endClose,
+      return_pct: returnPct,
+      drawdown_from_marker_pct: Math.min(0, returnPct),
+      max_peak_to_trough_drawdown_pct: Math.min(0, returnPct),
+    });
+    const richOverlay: CompanyMarketOverlayResponse = {
+      snapshot_id: "snap-2026-q1",
+      issuer_id: "issuer-dgc",
+      ticker: "DGC",
+      as_of: "2026-04-20",
+      price_series: [
+        { trade_date: "2024-03-15", close_adj: 100_000, close_raw: 100_000, volume: 1_200_000, running_drawdown_pct: -2.0 },
+        { trade_date: "2024-09-15", close_adj: 118_000, close_raw: 118_000, volume: 1_800_000, running_drawdown_pct: 0.0 },
+        { trade_date: "2025-03-15", close_adj: 92_000, close_raw: 92_000, volume: 2_100_000, running_drawdown_pct: -22.0 },
+        { trade_date: "2025-10-15", close_adj: 105_000, close_raw: 105_000, volume: 1_500_000, running_drawdown_pct: -11.0 },
+        { trade_date: "2026-04-20", close_adj: 112_500, close_raw: 112_500, volume: 1_850_000, running_drawdown_pct: -4.7 },
+      ],
+      model_markers: [
+        {
+          marker_type: "MODEL_RISK_TIER",
+          marker_kind: "FIRST_R4_UPGRADE",
+          risk_tier: "R4",
+          is_first_r4_or_r5: true,
+          disclosure_date: "2025-03-15",
+          date_basis: "PIT_DISCLOSURE",
+          aligned_trade_date: "2025-03-15",
+          period_end_date: "2024-12-31",
+          close_adj_at_marker: 92_000,
+          calibrated_distress_prob: 0.24,
+        },
+      ],
+      regulatory_markers: [
+        {
+          marker_type: "REGULATORY_EVENT",
+          event_type: "EXCHANGE_WARNING",
+          event_stage: "ACTIVE",
+          event_date: "2025-10-15",
+          effective_from: "2025-10-15",
+          aligned_trade_date: "2025-10-15",
+          close_adj_at_marker: 105_000,
+          raw_headline: "Thông báo diện cảnh báo HOSE",
+          source_provider: "HOSE",
+          source_url: "https://hose.vn/dgc-warning",
+        },
+      ],
+      earliest_warning_summary: {
+        warning_source: "MODEL_RISK_TIER",
+        warning_label: "R4 · Cảnh báo mô hình",
+        warning_date: "2025-03-15",
+        aligned_trade_date: "2025-03-15",
+        base_close_adj: 92_000,
+        horizons: {
+          "T+90d": makeWindow("2025-06-13", 84_180, -8.5),
+          "T+365d": makeWindow("2026-03-16", 78_936, -14.2),
+        },
+        to_first_regulatory_event: makeWindow("2025-10-15", 86_388, -6.1),
+        to_current: makeWindow("2026-04-20", 112_500, 22.3),
+      },
+      latest_valuation: {
+        trade_date: "2026-04-20",
+        close_adj: 112_500,
+        close_raw: 112_500,
+        volume: 1_850_000,
+        running_drawdown_pct: -4.7,
+        market_cap_vnd: 42_725_000_000_000,
+        pe_ttm: 13.4,
+        pb_ratio: 3.1,
+        pe_flag: "VALID",
+        pb_flag: "VALID",
+        merton_dtd: 2.84,
+        naive_edf: 0.0023,
+        dtd_flag: "VALID",
+      },
+    };
+
+    const priceChart = renderWithProviders(
+      <PriceRiskOverlaySvg testID="price-overlay" ticker="DGC" overlay={richOverlay} />,
+    );
+    expect(priceChart.getByTestId("price-overlay-svg")).toBeTruthy();
+    expect(priceChart.getByTestId("price-overlay-warning-strip")).toBeTruthy();
+    expect(priceChart.getByText("T+90 ngày")).toBeTruthy();
+    expect(priceChart.getByText("→ Hiện tại")).toBeTruthy();
+    expect(JSON.stringify(priceChart.toJSON())).not.toContain("NaN");
+
+    // Timeframe switch & tap bucket inspection (aligned to 2025-03-15 R4 marker)
+    fireEvent.press(priceChart.getByTestId("price-overlay-tf-ALL"));
+    fireEvent.press(priceChart.getByTestId("price-overlay-bucket-2"));
+    expect(priceChart.getByTestId("price-overlay-marker-banner")).toBeTruthy();
+    expect(priceChart.getByTestId("price-overlay-reset-btn")).toBeTruthy();
+    fireEvent.press(priceChart.getByTestId("price-overlay-reset-btn"));
+
+    const emptyOverlay = renderWithProviders(
+      <PriceRiskOverlaySvg testID="price-overlay-none" ticker="DGC" overlay={{ ...richOverlay, price_series: [] }} />,
+    );
+    expect(emptyOverlay.getByTestId("price-overlay-none-empty")).toBeTruthy();
+
+    // GrowthComboSvg with TTM/Quarterly toggle + tap HUD
+    const onChangeView = jest.fn();
+    const growthScreen = renderWithProviders(
+      <GrowthComboSvg
+        testID="growth-combo"
+        ticker="DGC"
+        periodType="QUARTER"
+        localPeriodView="TTM"
+        onChangeLocalPeriodView={onChangeView}
+        points={[
+          { period_end_date: "2025-09-30", IS_NET_REVENUE: 9_800_000_000_000, IS_NET_INCOME: 3_100_000_000_000, CF_OPERATING_CASH_FLOW: 3_400_000_000_000 },
+          { period_end_date: "2025-12-31", IS_NET_REVENUE: 10_200_000_000_000, IS_NET_INCOME: 3_250_000_000_000, CF_OPERATING_CASH_FLOW: 3_600_000_000_000 },
+          { period_end_date: "2026-03-31", IS_NET_REVENUE: 10_900_000_000_000, IS_NET_INCOME: 3_500_000_000_000, CF_OPERATING_CASH_FLOW: 3_900_000_000_000 },
+        ]}
+      />,
+    );
+    expect(growthScreen.getByTestId("growth-combo-svg")).toBeTruthy();
+    expect(JSON.stringify(growthScreen.toJSON())).not.toContain("NaN");
+    fireEvent.press(growthScreen.getByTestId("growth-combo-view-quarterly"));
+    expect(onChangeView).toHaveBeenCalledWith("Quarterly");
+    fireEvent.press(growthScreen.getByTestId("growth-combo-col-0"));
+
+    // CapitalStructureSvg stacked bars + ratio + tap HUD
+    const capScreen = renderWithProviders(
+      <CapitalStructureSvg
+        testID="cap-struct"
+        ticker="DGC"
+        periodType="QUARTER"
+        points={[
+          { period_end_date: "2025-12-31", BS_TOTAL_ASSETS: 15_500_000_000_000, BS_TOTAL_LIABILITIES: 3_100_000_000_000, BS_TOTAL_EQUITY: 12_400_000_000_000, total_debt: 1_200_000_000_000 },
+          { period_end_date: "2026-03-31", BS_TOTAL_ASSETS: 16_200_000_000_000, BS_TOTAL_LIABILITIES: 3_240_000_000_000, BS_TOTAL_EQUITY: 12_960_000_000_000, total_debt: 1_100_000_000_000 },
+        ]}
+      />,
+    );
+    expect(capScreen.getByTestId("cap-struct-svg")).toBeTruthy();
+    expect(capScreen.getByText(/Nợ \/ Tổng TS/)).toBeTruthy();
+    fireEvent.press(capScreen.getByTestId("cap-struct-col-0"));
+    expect(JSON.stringify(capScreen.toJSON())).not.toContain("NaN");
+
+    // StatementTrendBarSvg positive/negative + TT99 boundary
+    const trendScreen = renderWithProviders(
+      <StatementTrendBarSvg
+        testID="stmt-trend"
+        unitLabel="Tỷ đồng"
+        points={[
+          { key: "2025-09-30", label: "Q3/25", value: -120_000_000_000, formattedValue: "-120,0 tỷ" },
+          { key: "2025-12-31", label: "Q4/25", value: 450_000_000_000, formattedValue: "450,0 tỷ" },
+          { key: "2026-03-31", label: "Q1/26", value: 610_000_000_000, formattedValue: "610,0 tỷ", isTaxonomyBoundary: true },
+        ]}
+      />,
+    );
+    expect(trendScreen.getByTestId("stmt-trend-svg")).toBeTruthy();
+    fireEvent.press(trendScreen.getByTestId("stmt-trend-col-0"));
+    expect(trendScreen.getByText("-120,0 tỷ")).toBeTruthy();
+    expect(JSON.stringify(trendScreen.toJSON())).not.toContain("NaN");
+
+    // BondWallSvg external https:// source link opens Linking.openURL
+    const bondWithLink = renderWithProviders(
+      <BondWallSvg
+        testID="bond-link"
+        bondSignals={{ ...BOND_WITH_DEBT, source_url: "https://cbonds.hnx.vn/dgc-2026" }}
+      />,
+    );
+    fireEvent.press(bondWithLink.getByTestId("bond-link-source-link"));
+    expect(openUrlSpy).toHaveBeenCalledWith("https://cbonds.hnx.vn/dgc-2026");
+
+    const bondBadLink = renderWithProviders(
+      <BondWallSvg
+        testID="bond-bad-link"
+        bondSignals={{ ...BOND_WITH_DEBT, source_url: "javascript:alert(1)" }}
+      />,
+    );
+    expect(bondBadLink.queryByTestId("bond-bad-link-source-link")).toBeNull();
+  });
+
+  it("supports Exchange/ICB header + Compare CTA, Overview storytelling + SHAP narrative, Statements 4 modes + 8/12 kỳ + row trend modal", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("guest"));
+    const statementUrls: string[] = [];
+    const { fetchMock } = createDgcFetchMock({
+      onRequest: (url) => {
+        if (url.includes("/api/v2/companies/DGC/statements")) statementUrls.push(url);
+      },
+    });
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/v1/issuers")) {
+        return makeJsonResponse(200, {
+          items: [
+            {
+              ticker: "DGC",
+              company_name_vn: "CTCP Tập đoàn Hóa chất Đức Giang",
+              exchange: "HOSE",
+              icb_name_level2: "Hóa chất",
+              icb_name_level3: "Hóa chất cơ bản",
+            },
+          ],
+          total: 1,
+        });
+      }
+      return fetchMock(input, init);
+    }) as typeof fetch;
+
+    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("s08-exchange-badge")).toBeTruthy();
+      expect(screen.getByTestId("s08-pit-valuation-grid")).toBeTruthy();
+      expect(screen.getByTestId("s08-fscore-dots")).toBeTruthy();
+    });
+
+    expect(within(screen.getByTestId("s08-exchange-badge")).getByText("HOSE")).toBeTruthy();
+    expect(screen.getByTestId("s08-icb-sector")).toBeTruthy();
+    expect(screen.getByTestId("s08-shap-narrative-card")).toBeTruthy();
+
+    // Compare quick action routes to /compare?tickers=DGC
+    fireEvent.press(screen.getByTestId("s08-compare-btn"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/compare?tickers=DGC");
+
+    // Storytelling switch: Growth -> Capital Structure
+    fireEvent.press(screen.getByTestId("s08-story-capital"));
+    expect(
+      screen.queryByTestId("s08-capital-structure") ?? screen.getByTestId("s08-capital-structure-empty"),
+    ).toBeTruthy();
+
+    // Statements tab: 4 modes + 8/12 kỳ toggle + row-detail StatementTrendBarSvg
+    fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    await waitFor(() => {
+      expect(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).toBeTruthy();
+    });
+    expect(screen.getByTestId("s09-mode-common-size")).toBeTruthy();
+    expect(screen.getByTestId("s09-mode-yoy")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s09-mode-common-size"));
+    fireEvent.press(screen.getByTestId("s09-mode-yoy"));
+    fireEvent.press(screen.getByTestId("s09-mode-value"));
+
+    fireEvent.press(screen.getByTestId("s09-periods-12"));
+    await waitFor(() => {
+      expect(statementUrls.some((u) => u.includes("periods_limit=12"))).toBe(true);
+    });
+
+    fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
+    expect(screen.getByTestId("s09-statements-table-detail-modal")).toBeTruthy();
+    expect(screen.getByTestId("s09-statements-table-detail-trend")).toBeTruthy();
   });
 });

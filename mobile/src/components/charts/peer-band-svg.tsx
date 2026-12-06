@@ -16,6 +16,7 @@ export interface PeerBandSvgProps {
   readonly direction?: "HIGHER_IS_BETTER" | "LOWER_IS_BETTER" | "NEUTRAL";
   readonly percentileRank?: number | null;
   readonly negativeEquityFlag?: string | null;
+  readonly width?: number;
   readonly testID?: string;
 }
 
@@ -37,9 +38,14 @@ export function PeerBandSvg({
   direction = "NEUTRAL",
   percentileRank,
   negativeEquityFlag,
+  width: explicitWidth,
   testID = "peer-band",
 }: PeerBandSvgProps): React.ReactElement {
   const { colors, radius, typography } = useTheme();
+  const hasExplicitWidth =
+    typeof explicitWidth === "number" &&
+    Number.isFinite(explicitWidth) &&
+    explicitWidth > PAD_X * 2;
   const [canvasWidth, setCanvasWidth] = useState<number>(FALLBACK_WIDTH);
 
   const handleLayout = (event: LayoutChangeEvent) => {
@@ -75,8 +81,9 @@ export function PeerBandSvg({
     return colors.risk.high;
   }, [colors.brand.accentInk, colors.risk.high, colors.risk.low, colors.risk.mid, direction, percentileRank]);
 
+  const resolvedWidth = hasExplicitWidth ? Math.floor(explicitWidth) : canvasWidth;
   const safeWidth =
-    Number.isFinite(canvasWidth) && canvasWidth > PAD_X * 2 ? canvasWidth : FALLBACK_WIDTH;
+    Number.isFinite(resolvedWidth) && resolvedWidth > PAD_X * 2 ? resolvedWidth : FALLBACK_WIDTH;
   const usableWidth = Math.max(40, safeWidth - PAD_X * 2);
 
   const positions = useMemo(() => {
@@ -163,7 +170,7 @@ export function PeerBandSvg({
       accessible
       accessibilityRole="image"
       accessibilityLabel={accessibilityLabel}
-      onLayout={handleLayout}
+      onLayout={hasExplicitWidth ? undefined : handleLayout}
       style={styles.trackWrap}
     >
       <Svg

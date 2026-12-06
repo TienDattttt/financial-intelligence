@@ -7,31 +7,43 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { resetApiClientForTests } from "@/api/client";
 import type {
+  CompanyBenchmarksResponse,
   CompanyBenchmarksSummaryResponse,
   CompanyProfileResponse,
+  MLScoreItem,
   RedFlagItem,
 } from "@/api/queries/company";
+import type { RatioDictionaryItem, RedFlagDictionaryItem } from "@/api/queries/private-b2b-ops";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { ToastProvider } from "@/components";
 import { RedFlagAccordionRow } from "@/components/red-flag-accordion-row";
+import { CoreEarningsTrendSvg } from "@/components/charts/core-earnings-trend-svg";
+import { MlHistorySvg } from "@/components/charts/ml-history-svg";
+import { PeerBandHistorySvg } from "@/components/charts/peer-band-history-svg";
 import {
   PentagonRadarSvg,
   computePentagonPillarScores,
   type RadarSeries,
 } from "@/components/charts/pentagon-radar-svg";
 import { PeerBandSvg } from "@/components/charts/peer-band-svg";
+import { SectorBoxPlotSvg, computeBoxPlotStats } from "@/components/charts/sector-boxplot-svg";
 import { GlobalContextProvider } from "@/context/global-context";
 import { CompanyDossierScreen } from "@/screens/company";
+import { FilingsTab } from "@/screens/company/tabs/filings-tab";
+import { ModelTab } from "@/screens/company/tabs/model-tab";
 import { QualityTab } from "@/screens/company/tabs/quality-tab";
 import { RatiosTab } from "@/screens/company/tabs/ratios-tab";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { ThemeProvider } from "@/theme/theme-context";
 
 import {
+  SAMPLE_DGC_FILINGS,
   SAMPLE_DGC_PROFILE,
   SAMPLE_DGC_SUMMARY,
+  SAMPLE_USER,
   createDgcFetchMock,
+  makeJsonResponse,
   makeSessionMock,
 } from "./fixtures/company-dossier-fixtures";
 
@@ -168,7 +180,11 @@ function renderWithProviders(
 const RICH_SUMMARY: CompanyBenchmarksSummaryResponse = {
   ...SAMPLE_DGC_SUMMARY,
   items: [
-    ...SAMPLE_DGC_SUMMARY.items,
+    ...SAMPLE_DGC_SUMMARY.items.map((item) =>
+      item.metric_name === "roe_total"
+        ? { ...item, sparkline: [0.18, 0.19, 0.2, 0.21, 0.22, 0.23, 0.24, 0.246] }
+        : item,
+    ),
     {
       metric_name: "current_ratio",
       display_name_vn: "Hệ số thanh toán hiện hành",
@@ -223,6 +239,20 @@ const RICH_SUMMARY: CompanyBenchmarksSummaryResponse = {
       peer_p25: 0.45,
       peer_p75: 1.28,
       percentile_rank: 71,
+      peer_count: 18,
+    },
+    {
+      metric_name: "revenue_growth_yoy",
+      display_name_vn: "Tăng trưởng doanh thu YoY",
+      category: "GROWTH",
+      unit: "%",
+      format_type: "PERCENT",
+      direction: "HIGHER_IS_BETTER",
+      company_value: 0.084,
+      peer_median: 0.052,
+      peer_p25: 0.01,
+      peer_p75: 0.12,
+      percentile_rank: 64,
       peer_count: 18,
     },
   ],
@@ -292,12 +322,31 @@ describe("S10 Ratios & S11 Quality Components", () => {
     jest.restoreAllMocks();
   });
 
-  it("renders PentagonRadarSvg for 1 to 5 compare series with Vietnamese accessibilityLabel and finite guards", () => {
+  it("renders PentagonRadarSvg with 1-to-1 Web 5-pillar parity, best/worst insight, quintile badges, and finite guards", () => {
     const scores = computePentagonPillarScores(RICH_SUMMARY.items);
-    expect(scores.map((s) => s.score)).toEqual([88, 84, 85, 68, 71]);
+    expect(scores.map((s) => s.id)).toEqual([
+      "PROFITABILITY",
+      "LIQUIDITY",
+      "LEVERAGE",
+      "EFFICIENCY_CF",
+      "GROWTH_QUALITY",
+    ]);
+    expect(scores.map((s) => s.score)).toEqual([88, 84, 85, 69.5, 64]);
+    expect(scores.map((s) => s.quintile)).toEqual([5, 5, 5, 4, 4]);
+
+    const singleScreen = renderWithProviders(
+      <PentagonRadarSvg
+        testID="radar-single"
+        series={[{ id: "DGC", label: "DGC", values: scores.map((s) => s.score) }]}
+      />,
+    );
+    expect(singleScreen.getByTestId("radar-single-insight").props.children).toContain("Sinh lời");
+    expect(singleScreen.getByTestId("radar-single-insight").props.children).toContain("Tăng trưởng & CL");
+    expect(singleScreen.getAllByText("Mức 5/5").length).toBeGreaterThanOrEqual(1);
+    expect(singleScreen.getAllByText("Mức 4/5").length).toBeGreaterThanOrEqual(1);
 
     const fiveSeries: RadarSeries[] = [
-      { id: "DGC", label: "DGC", values: [88, 84, 85, 68, 71] },
+      { id: "DGC", label: "DGC", values: [88, 84, 85, 69.5, 64] },
       { id: "HPG", label: "HPG", values: [62, 55, 48, 70, 66] },
       { id: "FPT", label: "FPT", values: [91, 78, 74, 86, 82] },
       { id: "VNM", label: "VNM", values: [79, 68, 88, 74, 77] },
@@ -314,7 +363,9 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(chart.props.accessibilityLabel).toContain("HPG");
     expect(chart.props.accessibilityLabel).toContain("MWG");
     expect(chart.props.accessibilityLabel).toContain("Sinh lời");
-    expect(chart.props.accessibilityLabel).toContain("Dòng tiền");
+    expect(chart.props.accessibilityLabel).toContain("An toàn nợ");
+    expect(chart.props.accessibilityLabel).toContain("Hiệu quả & CF");
+    expect(chart.props.accessibilityLabel).toContain("Tăng trưởng & CL");
     expect(screen.getByTestId("radar-compare-median-polygon")).toBeTruthy();
     expect(screen.getByTestId("radar-compare-series-0")).toBeTruthy();
     expect(screen.getByTestId("radar-compare-series-4")).toBeTruthy();
@@ -354,6 +405,21 @@ describe("S10 Ratios & S11 Quality Components", () => {
       />,
     );
     expect(allNull.getByText("Chưa đủ phân bố ngành")).toBeTruthy();
+
+    const fixedWidth = renderWithProviders(
+      <PeerBandSvg
+        testID="peer-band-fixed"
+        metricLabel="ROE Tổng"
+        companyValue={0.2}
+        peerP25={0.1}
+        peerMedian={0.15}
+        peerP75={0.25}
+        width={300}
+        formatType="PERCENT"
+      />,
+    );
+    expect(fixedWidth.getByTestId("peer-band-fixed-chart").props.onLayout).toBeUndefined();
+    expect(fixedWidth.getByTestId("peer-band-fixed-svg").props.width).toBe(300);
   });
 
   it("renders RedFlagAccordionRow with localized severity badges, zero raw RF_/BS_ codes, and SourceDrawer callback", () => {
@@ -610,10 +676,16 @@ describe("S10 Ratios & S11 Quality Components", () => {
     const checkedFiles = [
       path.join(mobileRoot, "src", "components", "charts", "pentagon-radar-svg.tsx"),
       path.join(mobileRoot, "src", "components", "charts", "peer-band-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "peer-band-history-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "sector-boxplot-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "ml-history-svg.tsx"),
+      path.join(mobileRoot, "src", "components", "charts", "core-earnings-trend-svg.tsx"),
       path.join(mobileRoot, "src", "components", "red-flag-accordion-row.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "dupont-card.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "ratios-tab.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "tabs", "quality-tab.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "tabs", "model-tab.tsx"),
+      path.join(mobileRoot, "src", "screens", "company", "tabs", "filings-tab.tsx"),
       path.join(mobileRoot, "src", "screens", "company", "index.tsx"),
     ];
     for (const filePath of checkedFiles) {
@@ -734,5 +806,168 @@ describe("S10 Ratios & S11 Quality Components", () => {
         periodEndDate: "2026-03-31",
       }),
     );
+  });
+
+  it("renders PeerBandHistorySvg, SectorBoxPlotSvg, DuPont history table, and RatiosTab benchmark card + search/sort", () => {
+    const sampleBenchmarks: CompanyBenchmarksResponse = {
+      snapshot_id: "snap-1", ticker: "DGC", issuer_id: "issuer-dgc", statement_scope: "CONSOLIDATED",
+      period_type: "QUARTER", period_end_date: "2026-03-31", metric_name: "roe_total",
+      peer_group_level: "ICB_LEVEL_3", peer_count: 18, company_value: 0.246,
+      peer_p25: 0.08, peer_median: 0.14, peer_p75: 0.21, percentile_rank: 88,
+      peer_ranking: [
+        { ticker: "DGC", company_name_vn: "Hóa chất Đức Giang", value: 0.246, percentile_rank: 88 },
+        { ticker: "CSV", company_name_vn: "Hóa chất Cơ bản Miền Nam", value: 0.185, percentile_rank: 72 },
+        { ticker: "DPM", company_name_vn: "Đạm Phú Mỹ", value: 0.14, percentile_rank: 50 },
+        { ticker: "DCM", company_name_vn: "Đạm Cà Mau", value: 0.09, percentile_rank: 28 },
+      ],
+      history: [
+        { period_end_date: "2025-09-30", value: 0.21, peer_p25: 0.07, peer_median: 0.13, peer_p75: 0.19, percentile_rank: 81, peer_group_level: "REGIME_FALLBACK", peer_count: 4 },
+        { period_end_date: "2025-12-31", value: 0.23, peer_p25: 0.08, peer_median: 0.135, peer_p75: 0.2, percentile_rank: 85, peer_group_level: "ICB_LEVEL_3", peer_count: 18 },
+        { period_end_date: "2026-03-31", value: 0.246, peer_p25: 0.08, peer_median: 0.14, peer_p75: 0.21, percentile_rank: 88, peer_group_level: "ICB_LEVEL_3", peer_count: 18 },
+      ],
+    };
+
+    const boxStats = computeBoxPlotStats(sampleBenchmarks.peer_ranking);
+    expect(boxStats?.sampleCount).toBe(4);
+
+    const onSelectMetric = jest.fn();
+    const onOpenPeer = jest.fn();
+    const screen = renderWithProviders(
+      <RatiosTab
+        ticker="DGC" data={RICH_SUMMARY} dupontSeries={RICH_PROFILE.dupont_series}
+        ratiosTable={RICH_PROFILE.ratios_table} latestRatioRow={RICH_PROFILE.ratios_table[0] ?? null}
+        periodType="QUARTER" periodEndDate="2026-03-31" benchmarksData={sampleBenchmarks}
+        selectedBenchmarkMetric="roe_total" onSelectBenchmarkMetric={onSelectMetric}
+        onOpenPeerTicker={onOpenPeer} isLoading={false} isError={false} onRetry={jest.fn()} onOpenSource={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("s10-benchmark-card")).toBeTruthy();
+    expect(screen.getByTestId("s10-peer-band-history-band")).toBeTruthy();
+    expect(screen.getByTestId("s10-peer-band-history-fallback-note")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s10-peer-band-history-point-0"));
+    expect(within(screen.getByTestId("s10-peer-band-history-hud")).getByText(/Q3\/2025/)).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId("s10-bench-mode-boxplot"));
+    expect(screen.getByTestId("s10-sector-boxplot-company-diamond")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s10-sector-boxplot-peer-CSV"));
+    expect(onOpenPeer).toHaveBeenCalledWith("CSV");
+
+    fireEvent.press(screen.getByTestId("s10-focus-metric-current_ratio"));
+    expect(onSelectMetric).toHaveBeenCalledWith("current_ratio");
+    expect(screen.getByTestId("s10-percentile-roe_total")).toBeTruthy();
+    expect(screen.getByTestId("s10-sparkline-roe_total")).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId("s10-dupont-mode-history"));
+    expect(screen.getByTestId("s10-dupont-history-table")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s10-dupont-mode-tree"));
+    expect(screen.getByTestId("s10-dupont-roe")).toBeTruthy();
+
+    fireEvent.changeText(screen.getByTestId("s10-ratio-search-input"), "thanh toán");
+    expect(screen.getByTestId("s08-ratio-row-current_ratio")).toBeTruthy();
+    expect(screen.queryByTestId("s08-ratio-row-roe_total")).toBeNull();
+    fireEvent.press(screen.getByTestId("s10-ratio-search-clear"));
+    fireEvent.press(screen.getByTestId("s10-sort-percentile"));
+    expect(screen.getByTestId("s08-ratio-row-roe_total")).toBeTruthy();
+
+    expect(renderWithProviders(<PeerBandHistorySvg ticker="DGC" metricLabel="ROE" periodType="QUARTER" history={[]} />).getByTestId("s10-peer-band-history-empty")).toBeTruthy();
+    expect(renderWithProviders(<SectorBoxPlotSvg ticker="DGC" metricLabel="ROE" peerRanking={[]} />).getByTestId("s10-sector-boxplot-empty")).toBeTruthy();
+  });
+
+  it("renders CoreEarningsTrendSvg, ScoreDots, passed rules checklist, and authenticated HITL feedback sheet in QualityTab", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeSessionMock("authenticated", SAMPLE_USER));
+    const hitlCalls: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v3/hitl/feedback")) {
+        hitlCalls.push(url);
+        return makeJsonResponse(200, {
+          feedback_id: "fb-1", ticker: "DGC", signal_code: "RF_02_AR_VS_REVENUE_DIVERGENCE",
+          verdict: "BENIGN_DOMAIN_EXCEPTION", reason_category: "SEASONAL_WORKING_CAPITAL", ml_training_labels_untouched: true,
+        });
+      }
+      return makeJsonResponse(200, {});
+    }) as typeof fetch;
+
+    const dictFlags: RedFlagDictionaryItem[] = [
+      { flag_code: "RF_02_AR_VS_REVENUE_DIVERGENCE", title_vn: "Khoản phải thu tăng nhanh", default_severity: "MEDIUM", methodology_ref: "M-8", description_vn: "Phải thu tăng nhanh hơn doanh thu." },
+      { flag_code: "RF_01_ACCRUAL_DIVERGENCE", title_vn: "Dồn tích bất thường", default_severity: "HIGH", methodology_ref: "Sloan 1996", description_vn: "Dòng tiền HĐKD thấp hơn nhiều lợi nhuận ròng." },
+    ];
+
+    const screen = renderWithProviders(
+      <QualityTab
+        ticker="DGC" periodType="QUARTER" periodEndDate="2026-03-31"
+        coreEarningsSeries={RICH_PROFILE.core_earnings_series} latestRatioRow={RICH_PROFILE.ratios_table[0] ?? null}
+        latestMl={RICH_PROFILE.ml_scores[0] ?? null} activeRedFlags={RICH_PROFILE.red_flags}
+        dictionaryRedFlags={dictFlags} icbCodeLevel2="1300"
+        onOpenSource={jest.fn()} onOpenModelSource={jest.fn()} onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId("s11-core-earnings-trend-svg")).toBeTruthy();
+    expect(screen.getByTestId("s11-piotroski-dots")).toBeTruthy();
+    expect(within(screen.getByTestId("s11-red-flags-count")).getByText("1/2 cờ đỏ")).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId("s11-passed-rules-toggle"));
+    expect(screen.getByTestId("s11-passed-rules-list")).toBeTruthy();
+    expect(screen.getByText(/Dồn tích bất thường/)).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId("s11-hitl-feedback-btn-0"));
+    expect(screen.getByTestId("s11-hitl-sheet")).toBeTruthy();
+    fireEvent.press(screen.getByTestId("s11-hitl-reason-SEASONAL_WORKING_CAPITAL"));
+    fireEvent.changeText(screen.getByTestId("s11-hitl-note-input"), "Đặc thù thu hồi công nợ mùa vụ Q1.");
+    fireEvent.press(screen.getByTestId("s11-hitl-submit-btn"));
+    await waitFor(() => { expect(hitlCalls.length).toBe(1); });
+
+    expect(renderWithProviders(<CoreEarningsTrendSvg series={[]} periodType="QUARTER" />).getByTestId("s11-core-earnings-trend-empty")).toBeTruthy();
+  });
+
+  it("renders MlHistorySvg with period cross-filtering + Vietnamese SHAP narrative in ModelTab, and 39-formula directory in FilingsTab", () => {
+    const mlOlder: MLScoreItem = {
+      ...SAMPLE_DGC_PROFILE.ml_scores[0], period_end_date: "2025-12-31", altman_z_double_prime: 2.15,
+      calibrated_distress_prob: 0.082, risk_tier: "R2", model_version: "xgb_mono_platt_v2.3",
+      cluster_archetype_name: "Cụm sản xuất ổn định Q4",
+    };
+    const mlLatest: MLScoreItem = {
+      ...SAMPLE_DGC_PROFILE.ml_scores[0], period_end_date: "2026-03-31", altman_z_double_prime: 5.12,
+      calibrated_distress_prob: 0.018, risk_tier: "R1", model_version: "xgb_mono_platt_v2.4",
+    };
+
+    const modelScreen = renderWithProviders(
+      <ModelTab ticker="DGC" periodType="QUARTER" mlScores={[mlOlder, mlLatest]} latestMl={mlLatest} onOpenModelSource={jest.fn()} onOpenSource={jest.fn()} />,
+    );
+    expect(modelScreen.getByTestId("s12-ml-history-threshold-distress")).toBeTruthy();
+    expect(modelScreen.getByTestId("s12-ml-history-threshold-safe")).toBeTruthy();
+    expect(modelScreen.getByTestId("s12-shap-narrative")).toBeTruthy();
+
+    fireEvent.press(modelScreen.getByTestId("s12-ml-history-mode-pd"));
+    expect(modelScreen.queryByTestId("s12-ml-history-threshold-distress")).toBeNull();
+    fireEvent.press(modelScreen.getByTestId("s12-ml-history-point-0"));
+    expect(modelScreen.getByTestId("s12-reset-period-btn")).toBeTruthy();
+    expect(within(modelScreen.getByTestId("s12-governance-card")).getByText("xgb_mono_platt_v2.3")).toBeTruthy();
+    fireEvent.press(modelScreen.getByTestId("s12-reset-period-btn"));
+    expect(modelScreen.queryByTestId("s12-reset-period-btn")).toBeNull();
+    expect(within(modelScreen.getByTestId("s12-governance-card")).getByText("xgb_mono_platt_v2.4")).toBeTruthy();
+    expect(renderWithProviders(<MlHistorySvg mlScores={[]} periodType="QUARTER" />).getByTestId("s12-ml-history-empty")).toBeTruthy();
+
+    const onOpenRatioSource = jest.fn();
+    const dictRatios: RatioDictionaryItem[] = [
+      { ratio_name: "roe_total", display_name_vn: "ROE Tổng (VCSH bình quân)", category: "PROFITABILITY", unit: "%", format_type: "PERCENT", direction: "HIGHER_IS_BETTER", formula_display: "IS_NET_INCOME / Avg(BS_TOTAL_EQUITY)", description_vn: "Tỷ suất sinh lời trên vốn chủ sở hữu.", is_overview_core: true },
+      { ratio_name: "current_ratio", display_name_vn: "Hệ số thanh toán hiện hành", category: "LIQUIDITY", unit: "x", format_type: "MULTIPLE", direction: "HIGHER_IS_BETTER", formula_display: "BS_CURRENT_ASSETS / BS_CURRENT_LIABILITIES", description_vn: "Khả năng chi trả nợ ngắn hạn.", is_overview_core: true },
+    ];
+    const filingsScreen = renderWithProviders(
+      <FilingsTab
+        ticker="DGC" periodType="QUARTER" filings={SAMPLE_DGC_FILINGS.items}
+        dictionaryRatios={dictRatios} summaryItems={RICH_SUMMARY.items} onOpenRatioSource={onOpenRatioSource}
+        isLoading={false} isError={false} onRetry={jest.fn()} onOpenSource={jest.fn()}
+      />,
+    );
+    fireEvent.press(filingsScreen.getByTestId("s13-mode-formulas"));
+    expect(filingsScreen.getByTestId("s13-formulas-card")).toBeTruthy();
+    fireEvent.changeText(filingsScreen.getByTestId("s13-formula-search-input"), "thanh toán");
+    expect(filingsScreen.getByTestId("s13-formula-row-current_ratio")).toBeTruthy();
+    expect(filingsScreen.queryByTestId("s13-formula-row-roe_total")).toBeNull();
+    fireEvent.press(filingsScreen.getByTestId("s13-formula-row-current_ratio"));
+    expect(onOpenRatioSource).toHaveBeenCalledWith("current_ratio", "Hệ số thanh toán hiện hành", 3.15);
   });
 });
