@@ -71,19 +71,22 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
       <StatusBar style={mode === "dark" ? "light" : "dark"} />
       <Stack screenOptions={{ headerShown: false }} />
 
-      <View
-        pointerEvents="box-none"
-        style={[
-          styles.offlineOverlay,
-          {
-            top: insets.top + platform.chrome.topBarHeight + spacing[1],
-            paddingHorizontal: spacing[3],
-            zIndex: zIndex.toast - 5,
-          },
-        ]}
-      >
-        <OfflineStaleBanner testID="root-offline-stale-banner" />
-      </View>
+      {session.status !== "locked" ? (
+        <View
+          testID="root-offline-overlay"
+          pointerEvents="box-none"
+          style={[
+            styles.offlineOverlay,
+            {
+              top: insets.top + platform.chrome.topBarHeight + spacing[1],
+              paddingHorizontal: spacing[3],
+              zIndex: zIndex.floatingCompareBar,
+            },
+          ]}
+        >
+          <OfflineStaleBanner testID="root-offline-stale-banner" />
+        </View>
+      ) : null}
 
       {session.status === "locked" ? (
         <View

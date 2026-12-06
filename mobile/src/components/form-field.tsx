@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -266,6 +266,7 @@ export function NumericDirectInput({
 }: NumericDirectInputProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const [draftText, setDraftText] = useState<string | null>(null);
+  const draftTextRef = useRef<string | null>(null);
 
   const clampValue = useCallback(
     (raw: number): number => {
@@ -279,17 +280,28 @@ export function NumericDirectInput({
 
   const ratio = max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0;
 
-  const commitDraft = useCallback(
-    (text: string) => {
-      const normalized = text.replace(",", ".").replace(/\u2212/g, "-").trim();
-      const parsed = Number(normalized);
-      if (Number.isFinite(parsed)) {
-        onChangeValue(clampValue(parsed));
-      }
-      setDraftText(null);
-    },
-    [clampValue, onChangeValue],
-  );
+  const handleChangeDraft = useCallback((nextText: string) => {
+    draftTextRef.current = nextText;
+    setDraftText(nextText);
+  }, []);
+
+  const commitDraft = useCallback(() => {
+    const rawDraft = draftTextRef.current;
+    if (rawDraft === null) {
+      return;
+    }
+    draftTextRef.current = null;
+    setDraftText(null);
+
+    const normalized = rawDraft.replace(",", ".").replace(/\u2212/g, "-").trim();
+    if (!normalized) {
+      return;
+    }
+    const parsed = Number(normalized);
+    if (Number.isFinite(parsed)) {
+      onChangeValue(clampValue(parsed));
+    }
+  }, [clampValue, onChangeValue]);
 
   const formattedDisplay = `${formatNumberVi(value, decimals)}${unit ? ` ${unit}` : ""}`;
 
@@ -407,17 +419,9 @@ export function NumericDirectInput({
           <TextInput
             testID={testID ? `${testID}-input` : undefined}
             value={draftText ?? String(value)}
-            onChangeText={setDraftText}
-            onEndEditing={() => {
-              if (draftText !== null) {
-                commitDraft(draftText);
-              }
-            }}
-            onBlur={() => {
-              if (draftText !== null) {
-                commitDraft(draftText);
-              }
-            }}
+            onChangeText={handleChangeDraft}
+            onEndEditing={commitDraft}
+            onBlur={commitDraft}
             keyboardType="numbers-and-punctuation"
             accessibilityLabel={`Nhập giá trị ${label}`}
             style={[

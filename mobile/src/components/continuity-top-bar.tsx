@@ -203,6 +203,7 @@ export function ContinuityTopBar({
             <Pressable
               testID="top-bar-search-btn"
               onPress={onPressSearch}
+              hitSlop={!isCompactPhone ? { top: 4, bottom: 4, left: 0, right: 0 } : undefined}
               accessibilityRole="button"
               accessibilityLabel="Tìm kiếm doanh nghiệp hoặc mở bảng lệnh"
               style={({ pressed }) => [
@@ -261,8 +262,8 @@ export function ContinuityTopBar({
                   style={[
                     styles.alertBadge,
                     {
-                      backgroundColor: colors.risk.high,
-                      borderColor: colors.surface.surface,
+                      backgroundColor: colors.risk.highSoft,
+                      borderColor: colors.risk.high,
                       borderRadius: radius.pill,
                     },
                   ]}
@@ -272,7 +273,7 @@ export function ContinuityTopBar({
                     style={[
                       TABULAR_NUMS_STYLE,
                       {
-                        color: colors.brand.primaryForeground,
+                        color: colors.risk.high,
                         fontFamily: typography.fontFamily.monoPrimary,
                         fontSize: 9.5,
                         lineHeight: 12,

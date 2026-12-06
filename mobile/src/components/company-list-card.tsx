@@ -72,95 +72,59 @@ export function CompanyListCard({
     { label: "F-Score", value: fScoreDisplay },
   ];
 
-  const cardInner = (
+  const identityContent = (
     <>
-      <View style={[styles.topRow, { gap: spacing[2] }]}>
-        <View style={styles.identityCol}>
-          <View style={[styles.tickerRow, { gap: spacing[2] }]}>
-            <Text
-              style={[
-                TABULAR_NUMS_STYLE,
-                {
-                  color: colors.ink.primary,
-                  fontFamily: typography.fontFamily.monoPrimary,
-                  fontSize: 16,
-                  lineHeight: 20,
-                  fontWeight: "700",
-                },
-              ]}
-            >
-              {ticker.toUpperCase()}
-            </Text>
-            {subMeta ? (
-              <Text
-                numberOfLines={1}
-                style={{
-                  color: colors.ink.subtle,
-                  fontFamily: typography.fontFamily.sansPrimary,
-                  fontSize: typography.scale.caption.fontSize,
-                  lineHeight: typography.scale.caption.lineHeight,
-                  flex: 1,
-                  flexShrink: 1,
-                }}
-              >
-                {subMeta}
-              </Text>
-            ) : null}
-          </View>
-          {companyName ? (
-            <Text
-              numberOfLines={1}
-              style={{
-                color: colors.ink.muted,
-                fontFamily: typography.fontFamily.sansPrimary,
-                fontSize: typography.scale.cardTitle.fontSize,
-                lineHeight: typography.scale.cardTitle.lineHeight,
-                fontWeight: "600",
-                marginTop: 2,
-              }}
-            >
-              {companyName}
-            </Text>
-          ) : null}
-        </View>
-
-        <View style={[styles.actionsCol, { gap: spacing[1] }]}>
-          <RiskTierBadge tier={riskTier} compact />
-          {onToggleCompare ? (
-            <Pressable
-              testID={testID ? `${testID}-compare` : undefined}
-              disabled={compareDisabled && !compareSelected}
-              onPress={onToggleCompare}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-              accessibilityRole="checkbox"
-              accessibilityLabel={`Chọn so sánh ${ticker.toUpperCase()}`}
-              accessibilityState={{
-                checked: compareSelected,
-                disabled: compareDisabled && !compareSelected,
-              }}
-              style={[
-                styles.compareBtn,
-                {
-                  backgroundColor: compareSelected
-                    ? colors.brand.primary
-                    : colors.surface.surfaceMuted,
-                  borderColor: compareSelected
-                    ? colors.brand.primary
-                    : colors.border.strong,
-                  borderRadius: radius.sm,
-                  opacity: compareDisabled && !compareSelected ? 0.45 : 1,
-                },
-              ]}
-            >
-              {compareSelected ? (
-                <CheckMarkIcon size={13} color={colors.brand.primaryForeground} />
-              ) : null}
-            </Pressable>
-          ) : null}
-          {rightSlot}
-        </View>
+      <View style={[styles.tickerRow, { gap: spacing[2] }]}>
+        <Text
+          style={[
+            TABULAR_NUMS_STYLE,
+            {
+              color: colors.ink.primary,
+              fontFamily: typography.fontFamily.monoPrimary,
+              fontSize: 16,
+              lineHeight: 20,
+              fontWeight: "700",
+            },
+          ]}
+        >
+          {ticker.toUpperCase()}
+        </Text>
+        {subMeta ? (
+          <Text
+            numberOfLines={1}
+            style={{
+              color: colors.ink.subtle,
+              fontFamily: typography.fontFamily.sansPrimary,
+              fontSize: typography.scale.caption.fontSize,
+              lineHeight: typography.scale.caption.lineHeight,
+              flex: 1,
+              flexShrink: 1,
+            }}
+          >
+            {subMeta}
+          </Text>
+        ) : null}
       </View>
+      {companyName ? (
+        <Text
+          numberOfLines={1}
+          style={{
+            color: colors.ink.muted,
+            fontFamily: typography.fontFamily.sansPrimary,
+            fontSize: typography.scale.cardTitle.fontSize,
+            lineHeight: typography.scale.cardTitle.lineHeight,
+            fontWeight: "600",
+            marginTop: 2,
+          }}
+        >
+          {companyName}
+        </Text>
+      ) : null}
+    </>
+  );
 
+  const metricsAndFooterContent = (
+    <>
       <View
         style={[
           styles.metricsStrip,
@@ -261,29 +225,6 @@ export function CompanyListCard({
     </>
   );
 
-  if (onPress) {
-    return (
-      <Pressable
-        testID={testID}
-        onPress={onPress}
-        accessibilityRole="button"
-        accessibilityLabel={`Hồ sơ doanh nghiệp ${ticker.toUpperCase()}${companyName ? ` ${companyName}` : ""}`}
-        style={({ pressed }) => [
-          styles.card,
-          {
-            backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surface,
-            borderColor: colors.border.default,
-            borderRadius: radius.lg,
-            padding: spacing.semantic.cardPadding,
-          },
-          style,
-        ]}
-      >
-        {cardInner}
-      </Pressable>
-    );
-  }
-
   return (
     <View
       testID={testID}
@@ -298,7 +239,76 @@ export function CompanyListCard({
         style,
       ]}
     >
-      {cardInner}
+      <View style={[styles.topRow, { gap: spacing[2] }]}>
+        {onPress ? (
+          <Pressable
+            testID={testID ? `${testID}-press` : undefined}
+            onPress={onPress}
+            accessibilityRole="button"
+            accessibilityLabel={`Hồ sơ doanh nghiệp ${ticker.toUpperCase()}${companyName ? ` ${companyName}` : ""}`}
+            style={({ pressed }) => [
+              styles.identityCol,
+              styles.identityPressable,
+              {
+                borderRadius: radius.sm,
+                backgroundColor: pressed ? colors.surface.surfaceHover : "transparent",
+              },
+            ]}
+          >
+            {identityContent}
+          </Pressable>
+        ) : (
+          <View style={styles.identityCol}>{identityContent}</View>
+        )}
+
+        <View style={[styles.actionsCol, { gap: spacing[1] }]}>
+          <RiskTierBadge tier={riskTier} compact />
+          {onToggleCompare ? (
+            <Pressable
+              testID={testID ? `${testID}-compare` : undefined}
+              disabled={compareDisabled && !compareSelected}
+              onPress={onToggleCompare}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="checkbox"
+              accessibilityLabel={`Chọn so sánh ${ticker.toUpperCase()}`}
+              accessibilityState={{
+                checked: compareSelected,
+                disabled: compareDisabled && !compareSelected,
+              }}
+              style={[
+                styles.compareBtn,
+                {
+                  backgroundColor: compareSelected
+                    ? colors.brand.primary
+                    : colors.surface.surfaceMuted,
+                  borderColor: compareSelected
+                    ? colors.brand.primary
+                    : colors.border.strong,
+                  borderRadius: radius.sm,
+                  opacity: compareDisabled && !compareSelected ? 0.45 : 1,
+                },
+              ]}
+            >
+              {compareSelected ? (
+                <CheckMarkIcon size={13} color={colors.brand.primaryForeground} />
+              ) : null}
+            </Pressable>
+          ) : null}
+          {rightSlot}
+        </View>
+      </View>
+
+      {onPress ? (
+        <Pressable
+          accessible={false}
+          onPress={onPress}
+          style={({ pressed }) => ({ opacity: pressed ? 0.85 : 1 })}
+        >
+          {metricsAndFooterContent}
+        </Pressable>
+      ) : (
+        metricsAndFooterContent
+      )}
     </View>
   );
 }
@@ -317,6 +327,11 @@ const styles = StyleSheet.create({
     flex: 1,
     flexShrink: 1,
     minWidth: 0,
+  },
+  identityPressable: {
+    minHeight: 44,
+    justifyContent: "center",
+    borderCurve: "continuous",
   },
   tickerRow: {
     flexDirection: "row",

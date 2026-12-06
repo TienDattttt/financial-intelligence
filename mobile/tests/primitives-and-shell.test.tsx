@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
-import { AccessibilityInfo, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Dimensions, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import NetInfo, { type NetInfoState, NetInfoStateType } from "@react-native-community/netinfo";
 import * as SplashScreen from "expo-splash-screen";
 import * as Haptics from "expo-haptics";
 
 import { COMPLIANCE_DISCLAIMER_VI, PDPL_PURPOSES_VI } from "@/compliance/legal";
+import { DARK_COLORS, LIGHT_COLORS, Z_INDEX } from "@/theme/tokens.generated";
 import { GlobalContextProvider } from "@/context/global-context";
 import { NetworkProvider } from "@/cache/network-context";
 import { ThemeProvider } from "@/theme/theme-context";
@@ -702,6 +703,21 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     fireEvent.press(screen.getByTestId("top-bar-back-btn"));
     expect(onBack).toHaveBeenCalledTimes(1);
 
+    // Fix 2 & 3: Search button touch target >= 44pt on standard/large phones, and alertBadge light/dark contrast
+    const searchBtn = screen.getAllByTestId("top-bar-search-btn")[0];
+    const searchBtnStyle = StyleSheet.flatten(
+      typeof searchBtn.props.style === "function"
+        ? searchBtn.props.style({ pressed: false })
+        : searchBtn.props.style,
+    );
+    const hitSlop = searchBtn.props.hitSlop ?? { top: 0, bottom: 0 };
+    const effectiveHeight = (Number(searchBtnStyle?.height) || 0) + (hitSlop.top ?? 0) + (hitSlop.bottom ?? 0);
+    expect(effectiveHeight).toBeGreaterThanOrEqual(44);
+
+    const lightBadge = screen.getByTestId("top-bar-alerts-badge");
+    const lightBadgeStyle = StyleSheet.flatten(lightBadge.props.style);
+    expect(lightBadgeStyle.backgroundColor).toBe(LIGHT_COLORS.risk.highSoft);
+
     fireEvent.press(screen.getByTestId("primary-btn"));
     expect(onButtonPress).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("loading-btn").props.accessibilityState).toMatchObject({
@@ -714,9 +730,22 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     fireEvent.press(screen.getByTestId("pwd-input-toggle-visibility"));
     expect(screen.getByTestId("pwd-input").props.secureTextEntry).toBe(false);
 
-    // Numeric direct-edit stepper
+    // Numeric direct-edit stepper & Fix 5: clearing to empty string does NOT commit 0, and blur+endEditing deduplicates
     fireEvent.press(screen.getByTestId("stress-shock-input-inc"));
     expect(onValueChange).toHaveBeenCalledWith(-10);
+    onValueChange.mockClear();
+    const numericInput = screen.getByTestId("stress-shock-input-input");
+    fireEvent.changeText(numericInput, "");
+    fireEvent(numericInput, "blur");
+    fireEvent(numericInput, "endEditing");
+    expect(onValueChange).not.toHaveBeenCalled();
+
+    // Valid edit firing both endEditing and blur commits once
+    fireEvent.changeText(numericInput, "25");
+    fireEvent(numericInput, "endEditing");
+    fireEvent(numericInput, "blur");
+    expect(onValueChange).toHaveBeenCalledTimes(1);
+    expect(onValueChange).toHaveBeenCalledWith(25);
 
     // Segmented tab change triggers callback + haptic
     fireEvent.press(screen.getByTestId("stmt-tabs-BS"));
@@ -745,6 +774,38 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       fireEvent.press(screen.getByTestId("confirm-dialog-confirm-btn"));
     });
     expect(onConfirmDestructive).toHaveBeenCalledWith("MyPass!2026");
+
+    // Verify alertBadge WCAG AA contrast in Dark Mode (highSoft fill + risk.high text)
+    screen.unmount();
+    const darkTopBar = await renderWithProvidersAsync(
+      <ContinuityTopBar variant="root" unreadAlertsCount={5} />,
+      { initialTheme: "dark" },
+    );
+    const darkBadge = darkTopBar.getByTestId("top-bar-alerts-badge");
+    const darkBadgeStyle = StyleSheet.flatten(darkBadge.props.style);
+    expect(darkBadgeStyle.backgroundColor).toBe(DARK_COLORS.risk.highSoft);
+    const darkBadgeTextStyle = StyleSheet.flatten(darkTopBar.getByText("5").props.style);
+    expect(darkBadgeTextStyle.color).toBe(DARK_COLORS.risk.high);
+    darkTopBar.unmount();
+
+    // Fix 4: CompanyListCard has no nested Pressable; pressing Compare does NOT fire card onPress
+    const onCardPress = jest.fn();
+    const onCompareCardOnly = jest.fn();
+    const cardView = await renderWithProvidersAsync(
+      <CompanyListCard
+        testID="card-fpt"
+        ticker="FPT"
+        companyName="CTCP FPT"
+        onPress={onCardPress}
+        onToggleCompare={onCompareCardOnly}
+      />,
+    );
+    fireEvent.press(cardView.getByTestId("card-fpt-compare"));
+    expect(onCompareCardOnly).toHaveBeenCalledTimes(1);
+    expect(onCardPress).not.toHaveBeenCalled();
+    fireEvent.press(cardView.getByTestId("card-fpt-press"));
+    expect(onCardPress).toHaveBeenCalledTimes(1);
+    cardView.unmount();
 
     // VN Formatters + Haptics
     expect(formatNumberVi(-1.42, 2)).toBe("−1,42");
@@ -779,8 +840,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
     loadingRoot.unmount();
 
-    // Case 2: Fonts loaded & session === "locked" -> SplashScreen hides and S01 UnlockScreen mounts
+    // Case 2: Fonts loaded & session === "locked" -> SplashScreen hides, S01 UnlockScreen mounts, and offline banner stays hidden
     mockFontsLoaded = true;
+    mockNetInfoState = {
+      type: NetInfoStateType.none,
+      isConnected: false,
+      isInternetReachable: false,
+      details: null,
+    };
     useSessionSpy.mockReturnValue(
       makeMockSession({
         status: "locked",
@@ -793,7 +860,41 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       expect(SplashScreen.hideAsync).toHaveBeenCalled();
     });
     expect(lockedRoot.getByTestId("s01-biometric-unlock-btn")).toBeTruthy();
+    expect(lockedRoot.queryByTestId("root-offline-stale-banner")).toBeNull();
     lockedRoot.unmount();
+
+    // Case 3: Offline + unlocked (guest/authenticated) -> OfflineStaleBanner renders at floatingCompareBar zIndex (45 < scrim 60 / sheet 70 / modal 80)
+    useSessionSpy.mockReturnValue(makeMockSession({ status: "guest" }));
+    const unlockedOfflineRoot = render(<RootLayout />);
+    await waitFor(() => {
+      expect(unlockedOfflineRoot.getByTestId("root-offline-stale-banner")).toBeTruthy();
+    });
+    const offlineWrap = unlockedOfflineRoot.getByTestId("root-offline-overlay");
+    const offlineWrapStyle = StyleSheet.flatten(offlineWrap.props.style);
+    expect(offlineWrapStyle.zIndex).toBe(Z_INDEX.floatingCompareBar);
+    expect(offlineWrapStyle.zIndex).toBeLessThan(Z_INDEX.scrim);
+    unlockedOfflineRoot.unmount();
+
+    // Verify compact 375px width keeps top-bar-search-btn 44x44
+    const origWindow = Dimensions.get("window");
+    try {
+      act(() => {
+        Dimensions.set({ window: { width: 375, height: 812, scale: 2, fontScale: 1 } });
+      });
+      const compactTopBar = await renderWithProvidersAsync(<ContinuityTopBar variant="root" />);
+      const compactSearchStyle = StyleSheet.flatten(
+        typeof compactTopBar.getByTestId("top-bar-search-btn").props.style === "function"
+          ? compactTopBar.getByTestId("top-bar-search-btn").props.style({ pressed: false })
+          : compactTopBar.getByTestId("top-bar-search-btn").props.style,
+      );
+      expect(compactSearchStyle.height).toBe(44);
+      expect(compactSearchStyle.width).toBe(44);
+      compactTopBar.unmount();
+    } finally {
+      act(() => {
+        Dimensions.set({ window: origWindow });
+      });
+    }
 
     // Static check: zero hardcoded hex colors, zero suppressions, zero requestPermissionsAsync, <= 1000 LOC
     const task5Files = [
