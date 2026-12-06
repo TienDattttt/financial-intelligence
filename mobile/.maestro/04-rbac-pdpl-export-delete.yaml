@@ -146,15 +146,30 @@ name: "04 - S26 Hub, RBAC PermissionGate, S24 PDPL Export & 2-Step Account Delet
       - tapOn:
           id: "Close"
           optional: true
-      - tapOn:
-          text: "Close"
-          optional: true
-      - tapOn:
-          text: "Cancel"
-          optional: true
-      - swipe:
-          direction: DOWN
-          duration: 400
+      - runFlow:
+          when:
+            notVisible:
+              id: "s24-pdpl-export-btn"
+          commands:
+            - tapOn:
+                text: "Close"
+                optional: true
+      - runFlow:
+          when:
+            notVisible:
+              id: "s24-pdpl-export-btn"
+          commands:
+            - tapOn:
+                text: "Cancel"
+                optional: true
+      - runFlow:
+          when:
+            notVisible:
+              id: "s24-pdpl-export-btn"
+          commands:
+            - swipe:
+                direction: DOWN
+                duration: 400
 
 - extendedWaitUntil:
     visible:

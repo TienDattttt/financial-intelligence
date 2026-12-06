@@ -48,10 +48,10 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
 
     expect(
       scrubUrlSensitiveParams(
-        "?access_token=abc&refresh_token=def&session_token=sess123&secret=ghi&secret_key=my_secret_val&tab=ratios",
+        "?access_token=abc&refresh_token=def&session_token=sess123&secret=ghi&secret_key=my_secret_val&x-api-key=k1&x_api_key=k2&secretkey=k3&tab=ratios",
       ),
     ).toBe(
-      "?access_token=[REDACTED]&refresh_token=[REDACTED]&session_token=[REDACTED]&secret=[REDACTED]&secret_key=[REDACTED]&tab=ratios",
+      "?access_token=[REDACTED]&refresh_token=[REDACTED]&session_token=[REDACTED]&secret=[REDACTED]&secret_key=[REDACTED]&x-api-key=[REDACTED]&x_api_key=[REDACTED]&secretkey=[REDACTED]&tab=ratios",
     );
 
     expect(scrubUrlSensitiveParams("token=tok_1&email=u@test.vn&page=2")).toBe(
@@ -124,6 +124,12 @@ describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
     expect(items[0]?.note).toBe(
       "Contact [REDACTED_EMAIL] with Bearer [REDACTED]",
     );
+
+    expect(
+      scrubSentryValue(
+        "Push failed for ExponentPushToken[abc123XYZ] and ExpoPushToken[def456]",
+      ),
+    ).toBe("Push failed for [REDACTED] and [REDACTED]");
 
     const scrubbedCircular = scrubbed.circular as Record<string, unknown>;
     expect(scrubbedCircular.ticker).toBe("DGC");

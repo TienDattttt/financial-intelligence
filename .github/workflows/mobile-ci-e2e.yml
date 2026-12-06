@@ -140,7 +140,15 @@ jobs:
             exit 1
           fi
 
+      - name: Log Android Release & 16 KB gate status when live E2E API URL is unset
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL == '' }}
+        run: |
+          echo "Android Release build and 16 KB page-size alignment (zipalign -c -P 16) PASSED."
+          echo "Skipping Android Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
+          echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
+
       - name: Run Android Maestro E2E on API 35 Emulator (Bundled Release APK)
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -164,11 +172,13 @@ jobs:
                 -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
                 -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
                 -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
+                -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
                 mobile/.maestro/
             else
               echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
               maestro test \
                 -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
+                -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
                 mobile/.maestro/02-screener-dossier-source-drawer.yaml \
                 mobile/.maestro/03-stress-test-universal-links-offline.yaml \
                 mobile/.maestro/04-rbac-pdpl-export-delete.yaml
@@ -219,7 +229,15 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
+      - name: Log iOS Release Simulator build status when live E2E API URL is unset
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL == '' }}
+        run: |
+          echo "iOS Release Simulator build PASSED."
+          echo "Skipping iOS Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
+          echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
+
       - name: Boot iOS Simulator & run Maestro E2E
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
         run: |
           curl -Ls "https://get.maestro.mobile.dev" | bash
           export PATH="$PATH:$HOME/.maestro/bin"
@@ -233,11 +251,13 @@ jobs:
               -e MAESTRO_TEST_EMAIL="${{ secrets.MAESTRO_TEST_EMAIL }}" \
               -e MAESTRO_TEST_PASSWORD="${{ secrets.MAESTRO_TEST_PASSWORD }}" \
               -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
+              -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
               mobile/.maestro/
           else
             echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
             maestro test \
               -e MAESTRO_UNIVERSAL_LINK="${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}" \
+              -e MAESTRO_UNIVERSAL_TICKER="${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}" \
               mobile/.maestro/02-screener-dossier-source-drawer.yaml \
               mobile/.maestro/03-stress-test-universal-links-offline.yaml \
               mobile/.maestro/04-rbac-pdpl-export-delete.yaml

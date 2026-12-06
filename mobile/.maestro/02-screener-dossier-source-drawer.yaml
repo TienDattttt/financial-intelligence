@@ -31,6 +31,11 @@ name: "02 - Screener Filters, Company Dossier S08/S09/S10 & S15 Source Drawer"
 - tapOn:
     id: "s07-apply-btn"
 
+- extendedWaitUntil:
+    notVisible:
+      id: "s07-filter-sheet"
+    timeout: 5000
+
 - tapOn:
     id: "s06-search-input"
 - inputText: "DGC"

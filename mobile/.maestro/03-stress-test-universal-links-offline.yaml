@@ -2,6 +2,7 @@ appId: vn.finintel.mobile
 name: "03 - Macro Stress-Test, Pin Scenario A, Universal Links & Offline Banner"
 env:
   MAESTRO_UNIVERSAL_LINK: finintel://companies/HPG
+  MAESTRO_UNIVERSAL_TICKER: HPG
 ---
 - launchApp:
     clearState: true
@@ -63,7 +64,7 @@ env:
     timeout: 15000
 
 - assertVisible:
-    text: "HPG"
+    text: "${MAESTRO_UNIVERSAL_TICKER}"
 
 - runFlow:
     when:
