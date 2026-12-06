@@ -2268,8 +2268,9 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
                 f"(`{g5_audit['features_psi_gt_0_25_count']}/{g5_audit['feature_count'] or 23}` > `0.25`, "
                 f"verdict=`{g5_audit['tt99_verdict'] or 'LEGACY_PSI'}`, `R4+R5` `{r4_r5_delta_str}` in 2026); "
                 f"PIT-cutoff OOS monotonicity: Branch 1=`{g5_audit['rel_b1_ok']}` ({b1_lift:.1f}×), "
-                f"Branch 2=`{g5_audit['rel_b2_ok']}` ({b2_lift:.1f}×), OOF=`{g5_audit['rel_oof_ok']}` ({oof_lift:.1f}×), "
-                f"R1 non-empty=`{g5_audit['all_years_r1_non_empty']}`."
+                f"Branch 2=`{'N/A' if g5_audit['rel_b2_ok'] is None else g5_audit['rel_b2_ok']}` ({b2_lift:.1f}×), "
+                f"OOF=`{'N/A' if g5_audit['rel_oof_ok'] is None else g5_audit['rel_oof_ok']}` ({oof_lift:.1f}×), "
+                f"R1 non-empty=`{'N/A' if g5_audit['all_years_r1_non_empty'] is None else g5_audit['all_years_r1_non_empty']}`."
             ),
             "passed": g5_pass,
         },
