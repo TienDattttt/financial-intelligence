@@ -29,6 +29,7 @@ import { authenticateWithBiometrics, type BiometricAuthResult } from "./biometri
 import {
   bootstrapTokenStorage,
   clearStoredSession,
+  isSessionExpired,
   isSessionExpiringSoon,
   writeStoredSession,
   type StoredSessionRecord,
@@ -126,6 +127,7 @@ export function SessionProvider({
   const [isPrivacyShieldVisible, setIsPrivacyShieldVisible] = useState<boolean>(false);
 
   const instanceIdRef = useRef<number>(0);
+  const sessionEpochRef = useRef<number>(0);
   const statusRef = useRef<SessionStatus>("loading");
   const tokenRef = useRef<string | null>(null);
   const expiresAtRef = useRef<string | null>(null);
@@ -144,6 +146,7 @@ export function SessionProvider({
   }, []);
 
   const clearLocalSessionState = useCallback(async () => {
+    sessionEpochRef.current += 1;
     tokenRef.current = null;
     expiresAtRef.current = null;
     maxExpiresAtRef.current = null;
@@ -193,9 +196,10 @@ export function SessionProvider({
         isSessionExpiringSoon(expiresAtRef.current, maxExpiresAtRef.current),
       refreshAccessToken: async () => {
         const currentToken = tokenRef.current;
-        if (!currentToken) {
+        if (!currentToken || statusRef.current === "guest") {
           return null;
         }
+        const epochAtStart = sessionEpochRef.current;
         const res = await apiRequest<MobileRefreshResponse>(
           "/api/v3/auth/mobile/refresh",
           {
@@ -206,10 +210,19 @@ export function SessionProvider({
           },
           { skipAuthRefresh: true, skipSnapshotPin: true },
         );
+        if (
+          sessionEpochRef.current !== epochAtStart ||
+          (statusRef.current as SessionStatus) === "guest"
+        ) {
+          return null;
+        }
         await persistCurrentEnvelope(res.session_token, res.expires_at);
         return res.session_token;
       },
       onTokensRotated: async (newToken: string) => {
+        if (statusRef.current === "guest" || !tokenRef.current) {
+          return;
+        }
         if (tokenRef.current !== newToken) {
           await persistCurrentEnvelope(newToken);
         }
@@ -409,6 +422,7 @@ export function SessionProvider({
         { skipAuthRefresh: true, skipSnapshotPin: true },
       );
 
+      sessionEpochRef.current += 1;
       tokenRef.current = res.session_token;
       expiresAtRef.current = res.expires_at;
       maxExpiresAtRef.current = res.max_expires_at;
@@ -468,6 +482,7 @@ export function SessionProvider({
 
   const signOut = useCallback(
     async (options?: { revokeRemote?: boolean }): Promise<void> => {
+      sessionEpochRef.current += 1;
       const currentToken = tokenRef.current;
       const shouldRevoke = options?.revokeRemote !== false;
       if (shouldRevoke && currentToken) {
@@ -492,16 +507,32 @@ export function SessionProvider({
   );
 
   const unlockWithBiometrics = useCallback(async (): Promise<BiometricAuthResult> => {
+    if (
+      !tokenRef.current ||
+      isSessionExpired(expiresAtRef.current, maxExpiresAtRef.current)
+    ) {
+      await clearLocalSessionState();
+      return { success: false, error: "session_expired" };
+    }
+
     const authResult = await authenticateWithBiometrics();
     if (!authResult.success) {
       return authResult;
     }
 
+    if (
+      !tokenRef.current ||
+      isSessionExpired(expiresAtRef.current, maxExpiresAtRef.current)
+    ) {
+      await clearLocalSessionState();
+      return { success: false, error: "session_expired" };
+    }
+
     setIsPrivacyShieldVisible(false);
     setSessionStatus("authenticated");
-    if (!user && userSummaryRef.current) {
-      setUser(fallbackProfileFromSummary(userSummaryRef.current));
-    }
+    setUser((prev) =>
+      prev ?? (userSummaryRef.current ? fallbackProfileFromSummary(userSummaryRef.current) : null),
+    );
 
     if (isSessionExpiringSoon(expiresAtRef.current, maxExpiresAtRef.current)) {
       void refreshAccessTokenSingleFlight();
@@ -509,7 +540,7 @@ export function SessionProvider({
     void fetchUserProfile();
 
     return authResult;
-  }, [fetchUserProfile, setSessionStatus, user]);
+  }, [clearLocalSessionState, fetchUserProfile, setSessionStatus]);
 
   const requestPasswordReset = useCallback(
     async (email: string): Promise<AuthActionMessageResponse> => {

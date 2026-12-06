@@ -8,6 +8,7 @@ import * as LocalAuthentication from "expo-local-authentication";
 import * as SecureStore from "expo-secure-store";
 import { openDatabaseAsync } from "expo-sqlite";
 
+import * as apiClientModule from "@/api/client";
 import { apiRequest, resetApiClientForTests } from "@/api/client";
 import { resetSqlitePersisterForTests } from "@/cache/sqlite-persister";
 import { ThemeProvider } from "@/theme/theme-context";
@@ -19,10 +20,12 @@ import {
   resetGuestWatchlistStoreForTests,
 } from "@/cache/guest-watchlist-store";
 import {
+  GUEST_WATCHLIST_STORAGE_KEY,
   getGuestWatchlistTickers as getWebGuestWatchlistTickers,
   addGuestWatchlistTicker as addWebGuestWatchlistTicker,
   removeGuestWatchlistTicker as removeWebGuestWatchlistTicker,
   clearGuestWatchlistTickers as clearWebGuestWatchlistTickers,
+  resetGuestWatchlistStoreForTests as resetWebGuestWatchlistStoreForTests,
 } from "@/cache/guest-watchlist-store.web";
 import {
   AUTH_SESSION_STORAGE_KEY,
@@ -32,6 +35,7 @@ import {
 } from "@/auth/token-storage";
 import {
   bootstrapTokenStorage as bootstrapWebTokenStorage,
+  readStoredSession as readWebStoredSession,
   writeStoredSession as writeWebStoredSession,
   clearStoredSession as clearWebStoredSession,
   resetTokenStorageForTests as resetWebTokenStorageForTests,
@@ -188,8 +192,15 @@ const SAMPLE_USER = {
   created_at: "2026-12-01T00:00:00Z",
 };
 
-function SessionProbe() {
+interface SessionProbeProps {
+  readonly sessionRef?: React.MutableRefObject<ReturnType<typeof useSession> | null>;
+}
+
+function SessionProbe({ sessionRef }: SessionProbeProps) {
   const session = useSession();
+  if (sessionRef) {
+    sessionRef.current = session;
+  }
   return React.createElement(
     React.Fragment,
     null,
@@ -222,6 +233,7 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
     resetTokenStorageForTests();
     resetWebTokenStorageForTests();
     resetGuestWatchlistStoreForTests();
+    resetWebGuestWatchlistStoreForTests();
 
     appStateListeners = [];
     Object.defineProperty(AppState, "currentState", {
@@ -856,6 +868,333 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
     expect(mockPublicCacheRows.size).toBe(0);
 
     queryClient.clear();
+  });
+
+  it("ignores in-flight refresh and onTokensRotated after signOut so guest state is never resurrected", async () => {
+    mockInstallRows.set("install_marker", {
+      marker_key: "install_marker",
+      marker_value: "1",
+      updated_at: Date.now(),
+    });
+
+    let capturedHandlers: apiClientModule.ApiAuthHandlers = {};
+    const origConfigure = apiClientModule.configureApiAuthHandlers;
+    jest
+      .spyOn(apiClientModule, "configureApiAuthHandlers")
+      .mockImplementation((handlers: apiClientModule.ApiAuthHandlers) => {
+        capturedHandlers = handlers;
+        origConfigure(handlers);
+      });
+
+    let resolveRefresh: ((res: Response) => void) | null = null;
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v3/auth/mobile/login")) {
+        return makeJsonResponse(200, {
+          session_token: "token-before-signout",
+          token_type: "Bearer",
+          expires_at: futureIso(120),
+          max_expires_at: futureIso(600),
+          device_label: "FinIntel iOS",
+          user: SAMPLE_USER,
+        });
+      }
+      if (url.endsWith("/api/v3/workspace/watchlists")) {
+        return makeJsonResponse(401, { detail: "Token expired" });
+      }
+      if (url.endsWith("/api/v3/auth/mobile/refresh")) {
+        return new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      if (url.endsWith("/api/v3/auth/mobile/logout")) {
+        return makeJsonResponse(200, { status: "OK", message: "Đã đăng xuất." });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const sessionRef: React.MutableRefObject<ReturnType<typeof useSession> | null> = {
+      current: null,
+    };
+
+    const { getByTestId } = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(
+          SessionProvider,
+          null,
+          React.createElement(LoginScreen),
+          React.createElement(SessionProbe, { sessionRef }),
+        ),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(getByTestId("session-status").props.children).toBe("guest");
+    });
+
+    fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
+    fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
+    await act(async () => {
+      fireEvent.press(getByTestId("s02-submit-btn"));
+    });
+
+    await waitFor(() => {
+      expect(getByTestId("session-status").props.children).toBe("authenticated");
+    });
+    expect(mockSecureStore.get(AUTH_SESSION_STORAGE_KEY)?.value).toContain("token-before-signout");
+
+    // Start API call that triggers 401 -> single-flight refresh (held pending)
+    let inFlightRequest!: Promise<unknown>;
+    act(() => {
+      inFlightRequest = apiRequest("/api/v3/workspace/watchlists").catch((err) => err);
+    });
+
+    await waitFor(() => {
+      expect(resolveRefresh).not.toBeNull();
+    });
+
+    // Sign out while refresh is in-flight
+    await act(async () => {
+      await sessionRef.current?.signOut();
+    });
+    expect(getByTestId("session-status").props.children).toBe("guest");
+    expect(mockSecureStore.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+
+    // Resolve the stale in-flight refresh AFTER signOut completed
+    await act(async () => {
+      resolveRefresh?.(
+        makeJsonResponse(200, {
+          session_token: "resurrected-token-must-not-persist",
+          token_type: "Bearer",
+          expires_at: futureIso(168),
+        }),
+      );
+      await inFlightRequest;
+    });
+
+    expect(getByTestId("session-status").props.children).toBe("guest");
+    expect(mockSecureStore.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+
+    // Calling onTokensRotated directly while guest must also be ignored
+    await act(async () => {
+      await capturedHandlers.onTokensRotated?.("rogue-rotated-token-while-guest");
+    });
+    expect(getByTestId("session-status").props.children).toBe("guest");
+    expect(mockSecureStore.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+  });
+
+  it("covers web localStorage/sessionStorage branches and resets guest-watchlist.web on null or malformed JSON", async () => {
+    const createMockStorage = (backing: Map<string, string>): Storage => ({
+      get length() {
+        return backing.size;
+      },
+      clear: () => {
+        backing.clear();
+      },
+      getItem: (key: string) => (backing.has(key) ? backing.get(key)! : null),
+      key: (index: number) => Array.from(backing.keys())[index] ?? null,
+      removeItem: (key: string) => {
+        backing.delete(key);
+      },
+      setItem: (key: string, value: string) => {
+        backing.set(key, String(value));
+      },
+    });
+
+    const localMap = new Map<string, string>();
+    const sessionMap = new Map<string, string>();
+    const mockLocalStorage = createMockStorage(localMap);
+    const mockSessionStorage = createMockStorage(sessionMap);
+
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const targetWindow =
+      typeof (globalThis as { window?: unknown }).window === "object" &&
+      (globalThis as { window?: unknown }).window !== null
+        ? ((globalThis as unknown as { window: Record<string, unknown> }).window)
+        : ({} as Record<string, unknown>);
+
+    if (!origWindowDesc) {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: targetWindow,
+      });
+    }
+
+    const origLocalStorageDesc = Object.getOwnPropertyDescriptor(targetWindow, "localStorage");
+    const origSessionStorageDesc = Object.getOwnPropertyDescriptor(targetWindow, "sessionStorage");
+
+    Object.defineProperty(targetWindow, "localStorage", {
+      configurable: true,
+      writable: true,
+      value: mockLocalStorage,
+    });
+    Object.defineProperty(targetWindow, "sessionStorage", {
+      configurable: true,
+      writable: true,
+      value: mockSessionStorage,
+    });
+
+    try {
+      resetWebTokenStorageForTests();
+      resetWebGuestWatchlistStoreForTests();
+
+      // 1. guest-watchlist-store.web.ts with real localStorage mock
+      expect(await addWebGuestWatchlistTicker("DGC")).toEqual(["DGC"]);
+      expect(localMap.get(GUEST_WATCHLIST_STORAGE_KEY)).toBe('["DGC"]');
+
+      // External clear of localStorage (getItem -> null) must NOT return stale memoryTickers
+      localMap.delete(GUEST_WATCHLIST_STORAGE_KEY);
+      expect(await getWebGuestWatchlistTickers()).toEqual([]);
+      expect(await addWebGuestWatchlistTicker("FPT")).toEqual(["FPT"]);
+
+      // Malformed JSON in localStorage must clear memoryTickers, remove key, and return []
+      localMap.set(GUEST_WATCHLIST_STORAGE_KEY, "{not-valid-json");
+      expect(await getWebGuestWatchlistTickers()).toEqual([]);
+      expect(localMap.has(GUEST_WATCHLIST_STORAGE_KEY)).toBe(false);
+
+      // Non-array JSON in localStorage must clear memoryTickers, remove key, and return []
+      await addWebGuestWatchlistTicker("VCB");
+      localMap.set(GUEST_WATCHLIST_STORAGE_KEY, '{"ticker":"VCB"}');
+      expect(await getWebGuestWatchlistTickers()).toEqual([]);
+      expect(localMap.has(GUEST_WATCHLIST_STORAGE_KEY)).toBe(false);
+
+      // 2. token-storage.web.ts with localStorage (install_marker) + sessionStorage (session)
+      sessionMap.set(
+        AUTH_SESSION_STORAGE_KEY,
+        JSON.stringify({
+          sessionToken: "stale-web-session",
+          expiresAt: futureIso(72),
+          maxExpiresAt: futureIso(400),
+        }),
+      );
+      // Absent install_marker purges sessionStorage and writes install_marker to localStorage
+      expect(await bootstrapWebTokenStorage()).toBeNull();
+      expect(sessionMap.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+      expect(localMap.get("finintel_install_marker_v1")).toBe("1");
+
+      // Writing a valid session stores in sessionStorage (not localStorage)
+      await writeWebStoredSession({
+        sessionToken: "fresh-web-session",
+        expiresAt: futureIso(72),
+        maxExpiresAt: futureIso(400),
+        userSummary: {
+          user_id: SAMPLE_USER.user_id,
+          email: SAMPLE_USER.email,
+          display_name: SAMPLE_USER.display_name,
+          role: SAMPLE_USER.role,
+        },
+      });
+      expect(localMap.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+      expect(sessionMap.get(AUTH_SESSION_STORAGE_KEY)).toContain("fresh-web-session");
+      expect((await bootstrapWebTokenStorage())?.sessionToken).toBe("fresh-web-session");
+
+      // Malformed sessionStorage payload returns null cleanly
+      sessionMap.set(AUTH_SESSION_STORAGE_KEY, "corrupt-json");
+      expect(await readWebStoredSession()).toBeNull();
+
+      // Expired session in sessionStorage is purged by bootstrapWebTokenStorage
+      await writeWebStoredSession({
+        sessionToken: "expired-web-session",
+        expiresAt: futureIso(-1),
+        maxExpiresAt: futureIso(100),
+      });
+      expect(await bootstrapWebTokenStorage()).toBeNull();
+      expect(sessionMap.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+    } finally {
+      if (origLocalStorageDesc) {
+        Object.defineProperty(targetWindow, "localStorage", origLocalStorageDesc);
+      } else {
+        delete targetWindow.localStorage;
+      }
+      if (origSessionStorageDesc) {
+        Object.defineProperty(targetWindow, "sessionStorage", origSessionStorageDesc);
+      } else {
+        delete targetWindow.sessionStorage;
+      }
+      if (!origWindowDesc) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", origWindowDesc);
+      }
+      resetWebTokenStorageForTests();
+      resetWebGuestWatchlistStoreForTests();
+    }
+  });
+
+  it("unlockWithBiometrics rejects expired session on locked wake and wipes tokens and cache into guest", async () => {
+    mockInstallRows.set("install_marker", {
+      marker_key: "install_marker",
+      marker_value: "1",
+      updated_at: Date.now(),
+    });
+
+    let nowMs = 1_765_000_000_000;
+    const nowSpy = jest.spyOn(Date, "now").mockImplementation(() => nowMs);
+
+    // Valid at boot (expires in 2 hours) so SessionProvider enters "locked"
+    mockSecureStore.set(AUTH_SESSION_STORAGE_KEY, {
+      value: JSON.stringify({
+        sessionToken: "will-expire-while-locked",
+        expiresAt: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+        maxExpiresAt: new Date(nowMs + 100 * 60 * 60 * 1000).toISOString(),
+        userSummary: {
+          user_id: SAMPLE_USER.user_id,
+          email: SAMPLE_USER.email,
+          display_name: SAMPLE_USER.display_name,
+          role: SAMPLE_USER.role,
+        },
+      }),
+    });
+
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["overview", "latest"], { total_issuers: 685 });
+    mockPublicCacheRows.set("finintel_public_query_cache_v1", {
+      cache_key: "finintel_public_query_cache_v1",
+      payload: '{"overview":true}',
+      buster: "snap-1",
+      updated_at: nowMs,
+    });
+
+    const sessionRef: React.MutableRefObject<ReturnType<typeof useSession> | null> = {
+      current: null,
+    };
+
+    const { getByTestId } = render(
+      React.createElement(
+        ThemeProvider,
+        null,
+        React.createElement(
+          SessionProvider,
+          { queryClient },
+          React.createElement(UnlockScreen),
+          React.createElement(SessionProbe, { sessionRef }),
+        ),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(getByTestId("session-status").props.children).toBe("locked");
+    });
+
+    // Advance time past session expiry while locked
+    nowMs += 3 * 60 * 60 * 1000;
+
+    let unlockResult: Awaited<ReturnType<NonNullable<typeof sessionRef.current>["unlockWithBiometrics"]>> | undefined;
+    await act(async () => {
+      unlockResult = await sessionRef.current?.unlockWithBiometrics();
+    });
+
+    expect(unlockResult).toEqual({ success: false, error: "session_expired" });
+    expect(getByTestId("session-status").props.children).toBe("guest");
+    expect(mockSecureStore.has(AUTH_SESSION_STORAGE_KEY)).toBe(false);
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+    expect(mockPublicCacheRows.size).toBe(0);
+
+    queryClient.clear();
+    nowSpy.mockRestore();
   });
 
   it("contains zero hardcoded hex colors in mobile/src/auth and mobile/src/screens/auth", () => {

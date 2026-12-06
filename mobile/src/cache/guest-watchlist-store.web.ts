@@ -23,21 +23,39 @@ function getSafeLocalStorage(): Storage | null {
 function readStoredList(): string[] {
   const storage = getSafeLocalStorage();
   if (storage) {
+    let raw: string | null;
     try {
-      const raw = storage.getItem(GUEST_WATCHLIST_STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const normalized = normalizeGuestTickerList(
-            parsed.filter((item): item is string => typeof item === "string"),
-          );
-          memoryTickers = normalized;
-          return normalized;
-        }
+      raw = storage.getItem(GUEST_WATCHLIST_STORAGE_KEY);
+    } catch {
+      // Restricted browser storage falls back to in-memory array.
+      return [...memoryTickers];
+    }
+
+    if (raw === null || raw === "") {
+      memoryTickers = [];
+      return [];
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const normalized = normalizeGuestTickerList(
+          parsed.filter((item): item is string => typeof item === "string"),
+        );
+        memoryTickers = normalized;
+        return normalized;
       }
     } catch {
-      // Ignore malformed web storage and use memory fallback.
+      // Malformed JSON in web storage: clear memory fallback and remove corrupt key.
     }
+
+    memoryTickers = [];
+    try {
+      storage.removeItem(GUEST_WATCHLIST_STORAGE_KEY);
+    } catch {
+      // Ignore restricted web storage cleanup errors.
+    }
+    return [];
   }
   return [...memoryTickers];
 }

@@ -6,9 +6,20 @@ export interface BiometricAvailability {
   readonly supportedTypes: readonly number[];
 }
 
+export type BiometricAuthError =
+  | "session_expired"
+  | "not_available"
+  | "unavailable"
+  | "user_cancel"
+  | "system_cancel"
+  | "not_enrolled"
+  | "passcode_not_set"
+  | "lockout"
+  | (string & {});
+
 export interface BiometricAuthResult {
   readonly success: boolean;
-  readonly error?: string;
+  readonly error?: BiometricAuthError;
   readonly warning?: string;
 }
 

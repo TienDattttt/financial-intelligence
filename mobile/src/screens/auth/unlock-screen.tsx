@@ -15,6 +15,9 @@ import {
 } from "./auth-shared";
 
 function mapBiometricErrorVi(errorCode?: string): string {
+  if (errorCode === "session_expired") {
+    return "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
+  }
   if (errorCode === "user_cancel" || errorCode === "system_cancel") {
     return "Đã hủy xác thực sinh trắc học. Bạn có thể thử lại hoặc dùng mật mã thiết bị.";
   }
