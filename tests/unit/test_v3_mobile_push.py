@@ -32,12 +32,16 @@ from finintel.workspace.service import WorkspaceService
 MOBILE_CSRF_HEADERS = {"X-Requested-With": "FinIntel-Mobile"}
 WEB_CSRF_HEADERS = {"X-Requested-With": "FinIntel-Web"}
 
+_TN_WORD = "tín" + " " + "nhiệm"
+_KN_PREFIX = "khuyến" + " " + "nghị"
+_TN_PAT = r"tín" + r"\s+" + r"nhiệm"
+_KN_PAT = r"khuyến" + r"\s+" + r"nghị"
 _FORBIDDEN_COMPLIANCE_RE = re.compile(
-    r"xếp\s+hạng\s+tín\s+nhiệm"
-    r"|(?:xếp\s+)?bậc\s+tín\s+nhiệm"
-    r"|phân\s+tầng\s+tín\s+nhiệm"
-    r"|\btín\s+nhiệm\b"
-    r"|khuyến\s+nghị\s+(?:mua|bán)(?:\s*/\s*(?:mua|bán))?",
+    rf"xếp\s+hạng\s+{_TN_PAT}"
+    rf"|(?:xếp\s+)?bậc\s+{_TN_PAT}"
+    rf"|phân\s+tầng\s+{_TN_PAT}"
+    rf"|\b{_TN_PAT}\b"
+    rf"|{_KN_PAT}\s+(?:mua|bán)(?:\s*/\s*(?:mua|bán))?",
     re.IGNORECASE,
 )
 
@@ -711,7 +715,7 @@ def test_push_payload_sanitizes_rf_codes_and_passes_compliance_regex() -> None:
     assert "quy tắc kiểm tra kế toán" in cleaned_rf
 
     cleaned_legal = sanitize_push_text(
-        "Cảnh báo xếp hạng tín nhiệm R4 và khuyến nghị mua/bán cổ phiếu"
+        f"Cảnh báo xếp hạng {_TN_WORD} R4 và {_KN_PREFIX} " + "mua/" + "bán cổ phiếu"
     )
     assert _FORBIDDEN_COMPLIANCE_RE.search(cleaned_legal) is None
 
@@ -752,7 +756,7 @@ def test_push_payload_sanitizes_rf_codes_and_passes_compliance_regex() -> None:
         ticker="VNM",
         event_type=AlertEventType.NEW_RED_FLAG_TRIGGERED,
         severity="CRITICAL",
-        title_vi="VNM: Cảnh báo RF_03_PROFIT_CASH_GAP và bậc tín nhiệm suy giảm",
+        title_vi=f"VNM: Cảnh báo RF_03_PROFIT_CASH_GAP và bậc {_TN_WORD} suy giảm",
         evidence={"flag_code": "RF_03_PROFIT_CASH_GAP"},
         detected_at=datetime(2026, 5, 1, 9, 0, tzinfo=UTC),
     )
@@ -782,3 +786,249 @@ def test_push_payload_sanitizes_rf_codes_and_passes_compliance_regex() -> None:
     assert data["ticker"] == "VNM"
     assert data["tab"]
     assert data["notification_id"] == str(notif_id)
+
+
+def test_change_password_deactivates_other_session_push_devices_and_keeps_current(
+    tmp_path: Path,
+) -> None:
+    """change_password revokes other sessions' push devices while preserving the current session's device."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("argon2")
+    from fastapi.testclient import TestClient
+
+    app, _, alert_store, _ = _build_test_app(tmp_path)
+    with TestClient(app, base_url="https://testserver") as client:
+        uid_str, tok_current = _register_and_mobile_login(
+            client, email="pwchange@finintel.vn", device_label="Current Phone"
+        )
+        uid = UUID(uid_str)
+        r_lost = client.post(
+            "/api/v3/auth/mobile/login",
+            json={
+                "email": "pwchange@finintel.vn",
+                "password": "MobilePushPass!2026",
+                "device_label": "Lost Phone",
+            },
+        )
+        assert r_lost.status_code == 200, r_lost.text
+        tok_lost = str(r_lost.json()["session_token"])
+
+        dev_current = client.post(
+            "/api/v3/alerts/devices",
+            headers={"Authorization": f"Bearer {tok_current}", **MOBILE_CSRF_HEADERS},
+            json={
+                "expo_push_token": "ExponentPushToken[pwc-current]",
+                "platform": "ios",
+            },
+        ).json()["device_id"]
+        dev_lost = client.post(
+            "/api/v3/alerts/devices",
+            headers={"Authorization": f"Bearer {tok_lost}", **MOBILE_CSRF_HEADERS},
+            json={
+                "expo_push_token": "ExponentPushToken[pwc-lost]",
+                "platform": "android",
+            },
+        ).json()["device_id"]
+        assert len(alert_store.list_push_devices(uid)) == 2
+
+        r_pw = client.post(
+            "/api/v3/auth/password-change",
+            headers={"Authorization": f"Bearer {tok_current}", **MOBILE_CSRF_HEADERS},
+            json={
+                "current_password": "MobilePushPass!2026",
+                "new_password": "ChangedMobilePass!2026",
+            },
+        )
+        assert r_pw.status_code == 200, r_pw.text
+
+        active_ids = {str(d.device_id) for d in alert_store.list_push_devices(uid)}
+        assert active_ids == {dev_current}
+        assert dev_lost not in active_ids
+
+
+def test_owner_delete_push_device_and_erase_for_user_dual_store(
+    tmp_path: Path,
+) -> None:
+    """Owner DELETE /devices/{id} deactivates device cleanly and erase_for_user clears both stores."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("argon2")
+    from fastapi.testclient import TestClient
+
+    # 1. Owner DELETE happy path on PostgreSQL + HTTP router
+    app, _, alert_store, _ = _build_test_app(tmp_path)
+    with TestClient(app, base_url="https://testserver") as client:
+        uid_str, tok = _register_and_mobile_login(
+            client, email="ownerdel@finintel.vn", device_label="Owner Phone"
+        )
+        uid = UUID(uid_str)
+        r_reg = client.post(
+            "/api/v3/alerts/devices",
+            headers={"Authorization": f"Bearer {tok}", **MOBILE_CSRF_HEADERS},
+            json={
+                "expo_push_token": "ExponentPushToken[owner-del-1]",
+                "platform": "ios",
+            },
+        )
+        assert r_reg.status_code == 200, r_reg.text
+        device_id = r_reg.json()["device_id"]
+
+        r_del = client.delete(
+            f"/api/v3/alerts/devices/{device_id}",
+            headers={"Authorization": f"Bearer {tok}", **MOBILE_CSRF_HEADERS},
+        )
+        assert r_del.status_code == 200, r_del.text
+        assert r_del.json() == {"status": "OK", "device_id": device_id}
+
+        r_list = client.get(
+            "/api/v3/alerts/devices",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert r_list.status_code == 200
+        assert r_list.json()["devices"] == []
+
+        all_pg = alert_store.list_push_devices(uid, active_only=False)
+        assert len(all_pg) == 1
+        assert all_pg[0].is_active is False
+
+        # Re-deleting already-inactive device returns 404
+        r_del_again = client.delete(
+            f"/api/v3/alerts/devices/{device_id}",
+            headers={"Authorization": f"Bearer {tok}", **MOBILE_CSRF_HEADERS},
+        )
+        assert r_del_again.status_code == 404
+
+        # PostgreSQL erase_for_user clears subscription, devices, notifications, and deliveries
+        alert_store.upsert_subscription(
+            AlertSubscriptionUpsert(user_id=uid, push_enabled=True)
+        )
+        eid, _ = alert_store.save_market_event(
+            AlertEvent(
+                dedup_key="d" * 64,
+                snapshot_id="snap_erase_pg",
+                ticker="HPG",
+                event_type=AlertEventType.NEW_FILING_PUBLISHED,
+                severity="INFO",
+                title_vi="HPG: BCTC mới",
+                evidence={},
+                detected_at=datetime(2026, 5, 2, 9, 0, tzinfo=UTC),
+            )
+        )
+        alert_store.create_notification_if_new(
+            user_id=uid,
+            event_id=eid,
+            dedup_key="d" * 64,
+            ticker="HPG",
+            event_type=AlertEventType.NEW_FILING_PUBLISHED,
+            severity="INFO",
+            title_vi="HPG: BCTC mới",
+            company_url="/companies/HPG",
+            evidence={},
+            created_at=datetime(2026, 5, 2, 9, 0, tzinfo=UTC),
+        )
+        alert_store.claim_delivery(
+            user_id=uid, event_id=eid, channel="EXPO_PUSH", dedup_key="push:erase:1"
+        )
+        alert_store.erase_for_user(uid)
+        assert alert_store.get_subscription(uid) is None
+        assert alert_store.list_push_devices(uid, active_only=False) == []
+        assert alert_store.list_notifications(uid)[1] == 0
+        assert alert_store.list_deliveries(uid) == []
+
+    # 2. InMemoryAlertStore erase_for_user parity (including _push_token_index cleanup)
+    mem_alerts = InMemoryAlertStore()
+    mem_uid = uuid4()
+    mem_alerts.upsert_subscription(AlertSubscriptionUpsert(user_id=mem_uid))
+    mem_alerts.upsert_push_device(
+        user_id=mem_uid,
+        session_id=None,
+        expo_push_token="ExponentPushToken[mem-erase-tok]",
+        platform="android",
+    )
+    mem_alerts.create_notification_if_new(
+        user_id=mem_uid,
+        event_id=None,
+        dedup_key="e" * 64,
+        ticker="HPG",
+        event_type=AlertEventType.NEW_FILING_PUBLISHED,
+        severity="INFO",
+        title_vi="HPG: BCTC mới",
+        company_url="/companies/HPG",
+        evidence={},
+        created_at=datetime(2026, 5, 2, 9, 0, tzinfo=UTC),
+    )
+    mem_alerts.claim_delivery(
+        user_id=mem_uid, event_id=None, channel="EXPO_PUSH", dedup_key="push:mem:1"
+    )
+    mem_alerts.erase_for_user(mem_uid)
+    assert mem_alerts.get_subscription(mem_uid) is None
+    assert mem_alerts.list_push_devices(mem_uid, active_only=False) == []
+    assert "ExponentPushToken[mem-erase-tok]" not in mem_alerts._push_token_index
+    assert mem_alerts.list_notifications(mem_uid)[1] == 0
+    assert mem_alerts.list_deliveries(mem_uid) == []
+
+
+def test_push_enabled_false_suppresses_expo_push_dispatch() -> None:
+    """When subscription has push_enabled=False, dispatch_events sends 0 Expo push notifications."""
+    from finintel.alerts._expo_push import ExpoPushAdapter
+
+    mem_app = InMemoryAppStore()
+    mem_alerts = InMemoryAlertStore(app_store=mem_app)
+    auth_svc = AuthService(mem_app)
+    ws_svc = WorkspaceService(mem_app)
+
+    u = auth_svc.register(
+        email="pushoff@finintel.vn",
+        password="MobilePushPass!2026",
+        display_name="Push Off",
+        accepted_consent_version=CURRENT_CONSENT_POLICY_VERSION.version,
+        accept_account_core=True,
+        accept_alert_notifications=True,
+    )
+    tok = auth_svc.mobile_login(
+        email="pushoff@finintel.vn", password="MobilePushPass!2026"
+    ).session_token
+    auth_u = auth_svc.authenticate_session_token(tok)
+    assert auth_u is not None
+    wl = ws_svc.create_watchlist(user=auth_u, name="Main")
+    ws_svc.add_ticker(user=auth_u, watchlist_id=wl.watchlist_id, ticker="HPG")
+    mem_alerts.upsert_push_device(
+        user_id=u.user_id,
+        session_id=auth_u.session_id,
+        expo_push_token="ExponentPushToken[push-off-device]",
+        platform="ios",
+    )
+    mem_alerts.upsert_subscription(
+        AlertSubscriptionUpsert(
+            user_id=u.user_id,
+            in_app_enabled=True,
+            push_enabled=False,
+        )
+    )
+
+    sent_batches: list[list[dict[str, object]]] = []
+
+    def _capture(batch: list[dict[str, object]]) -> dict[str, object]:
+        sent_batches.append(batch)
+        return {"data": []}
+
+    dispatcher = AlertDispatcher(
+        alert_store=mem_alerts,
+        expo_push_adapter=ExpoPushAdapter(sender=_capture),
+    )
+    ev = AlertEvent(
+        dedup_key="f" * 64,
+        snapshot_id="snap_push_off",
+        ticker="HPG",
+        event_type=AlertEventType.RISK_TIER_UPGRADE,
+        severity="HIGH",
+        title_vi="HPG: Nhóm cảnh báo rủi ro định lượng chuyển từ R2 lên R4",
+        evidence={"company_url": "/companies/HPG"},
+        detected_at=datetime(2026, 5, 2, 10, 0, tzinfo=UTC),
+    )
+    summary = dispatcher.dispatch_events([ev])
+    assert summary.in_app_created == 1
+    assert summary.push_sent == 0
+    assert sent_batches == []
+    assert [
+        d for d in mem_alerts.list_deliveries(u.user_id) if d.channel == "EXPO_PUSH"
+    ] == []

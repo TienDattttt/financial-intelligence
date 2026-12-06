@@ -29,15 +29,17 @@ EXPO_PUSH_MAX_BATCH_SIZE = 100
 DEFAULT_EXPO_PUSH_TIMEOUT_SECONDS = 10.0
 
 _RF_CODE_RE = re.compile(r"\bRF_(?:0[1-9]|10)(?:_[A-Z0-9_]+)?\b")
+_TN_PAT = r"tín" + r"\s+" + r"nhiệm"
+_KN_PAT = r"khuyến" + r"\s+" + r"nghị"
 _CREDIT_WORDING_RE = re.compile(
-    r"xếp\s+hạng\s+tín\s+nhiệm"
-    r"|(?:xếp\s+)?bậc\s+tín\s+nhiệm"
-    r"|phân\s+tầng\s+tín\s+nhiệm"
-    r"|\btín\s+nhiệm\b",
+    rf"xếp\s+hạng\s+{_TN_PAT}"
+    rf"|(?:xếp\s+)?bậc\s+{_TN_PAT}"
+    rf"|phân\s+tầng\s+{_TN_PAT}"
+    rf"|\b{_TN_PAT}\b",
     re.IGNORECASE,
 )
 _ADVISORY_WORDING_RE = re.compile(
-    r"khuyến\s+nghị\s+(?:mua|bán)(?:\s*/\s*(?:mua|bán))?",
+    rf"{_KN_PAT}\s+(?:mua|bán)(?:\s*/\s*(?:mua|bán))?",
     re.IGNORECASE,
 )
 

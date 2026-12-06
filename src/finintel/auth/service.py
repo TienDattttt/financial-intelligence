@@ -725,14 +725,22 @@ class AuthService:
         except ValueError as exc:
             raise AuthError(422, str(exc)) from exc
 
+        now = datetime.now(UTC)
+        other_session_ids = [
+            s.session_id
+            for s in self._store.list_active_sessions(user.user_id, now)
+            if s.session_id != user.session_id
+        ]
         self._store.update_user_password(
             user_id=user.user_id, password_hash=hash_password(new_password)
         )
         revoked_others = self._store.revoke_all_sessions(
             user_id=user.user_id,
-            revoked_at=datetime.now(UTC),
+            revoked_at=now,
             exclude_session_id=user.session_id,
         )
+        if other_session_ids:
+            self._notify_sessions_revoked(user.user_id, other_session_ids)
         record_audit_event(
             self._store,
             actor_user_id=user.user_id,
