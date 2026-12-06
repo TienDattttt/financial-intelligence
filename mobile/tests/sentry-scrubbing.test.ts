@@ -1,0 +1,298 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Breadcrumb, Event } from "@sentry/react-native";
+
+const mockSentryInit = jest.fn();
+
+jest.mock("@sentry/react-native", () => ({
+  init: (...args: unknown[]) => mockSentryInit(...args),
+}));
+
+import {
+  initSentryTelemetry,
+  resetSentryTelemetryForTests,
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+  scrubSentryValue,
+  scrubUrlSensitiveParams,
+} from "@/telemetry/sentry";
+
+const MOBILE_ROOT = path.resolve(__dirname, "..");
+
+describe("PII-scrubbed Sentry telemetry & scrubbing helpers", () => {
+  const originalDsn = process.env.EXPO_PUBLIC_SENTRY_DSN;
+
+  beforeEach(() => {
+    mockSentryInit.mockClear();
+    resetSentryTelemetryForTests();
+    delete process.env.EXPO_PUBLIC_SENTRY_DSN;
+  });
+
+  afterAll(() => {
+    if (originalDsn === undefined) {
+      delete process.env.EXPO_PUBLIC_SENTRY_DSN;
+    } else {
+      process.env.EXPO_PUBLIC_SENTRY_DSN = originalDsn;
+    }
+  });
+
+  it("scrubUrlSensitiveParams redacts sensitive query parameters while preserving benign params", () => {
+    expect(
+      scrubUrlSensitiveParams(
+        "https://app.finintel.vn/auth/reset-password?token=secret-reset-123&email=analyst@finintel.vn&next=/companies/DGC",
+      ),
+    ).toBe(
+      "https://app.finintel.vn/auth/reset-password?token=[REDACTED]&email=[REDACTED]&next=/companies/DGC",
+    );
+
+    expect(
+      scrubUrlSensitiveParams(
+        "?access_token=abc&refresh_token=def&secret=ghi&tab=ratios",
+      ),
+    ).toBe("?access_token=[REDACTED]&refresh_token=[REDACTED]&secret=[REDACTED]&tab=ratios");
+
+    expect(scrubUrlSensitiveParams("token=tok_1&email=u@test.vn&page=2")).toBe(
+      "token=[REDACTED]&email=[REDACTED]&page=2",
+    );
+
+    expect(scrubUrlSensitiveParams("/companies/DGC?tab=ratios")).toBe(
+      "/companies/DGC?tab=ratios",
+    );
+  });
+
+  it("scrubSentryValue recursively redacts sensitive keys, inline emails, Bearer tokens, and circular refs", () => {
+    const circular: Record<string, unknown> = { ticker: "DGC" };
+    circular.self = circular;
+
+    const input = {
+      Authorization: "Bearer super.secret.jwt",
+      "X-Confirm-Password": "MyPassword!23",
+      Cookie: "finintel_refresh=abc123",
+      "Set-Cookie": "finintel_csrf=xyz",
+      nested: {
+        email: "user@finintel.vn",
+        expo_push_token: "ExponentPushToken[secret123]",
+        password: "p1",
+        confirm_password: "p1",
+        current_password: "p0",
+        new_password: "p2",
+        token: "tok_999",
+        access_token: "acc_999",
+        refresh_token: "ref_999",
+        plaintext_key: "fi_live_plaintext_secret",
+        secret: "s_1",
+        secret_hmac: "hmac_1",
+        webhook_secret: "whsec_1",
+        ip_address: "203.113.1.10",
+        items: [
+          {
+            note: "Contact admin@finintel.vn with Bearer abc.def.ghi",
+            ticker: "HPG",
+          },
+        ],
+      },
+      circular,
+    };
+
+    const scrubbed = scrubSentryValue(input) as Record<string, unknown>;
+    expect(scrubbed.Authorization).toBe("[REDACTED]");
+    expect(scrubbed["X-Confirm-Password"]).toBe("[REDACTED]");
+    expect(scrubbed.Cookie).toBe("[REDACTED]");
+    expect(scrubbed["Set-Cookie"]).toBe("[REDACTED]");
+
+    const nested = scrubbed.nested as Record<string, unknown>;
+    expect(nested.email).toBe("[REDACTED]");
+    expect(nested.expo_push_token).toBe("[REDACTED]");
+    expect(nested.password).toBe("[REDACTED]");
+    expect(nested.confirm_password).toBe("[REDACTED]");
+    expect(nested.current_password).toBe("[REDACTED]");
+    expect(nested.new_password).toBe("[REDACTED]");
+    expect(nested.token).toBe("[REDACTED]");
+    expect(nested.access_token).toBe("[REDACTED]");
+    expect(nested.refresh_token).toBe("[REDACTED]");
+    expect(nested.plaintext_key).toBe("[REDACTED]");
+    expect(nested.secret).toBe("[REDACTED]");
+    expect(nested.secret_hmac).toBe("[REDACTED]");
+    expect(nested.webhook_secret).toBe("[REDACTED]");
+    expect(nested.ip_address).toBe("[REDACTED]");
+
+    const items = nested.items as Array<Record<string, unknown>>;
+    expect(items[0]?.ticker).toBe("HPG");
+    expect(items[0]?.note).toBe(
+      "Contact [REDACTED_EMAIL] with Bearer [REDACTED]",
+    );
+
+    const scrubbedCircular = scrubbed.circular as Record<string, unknown>;
+    expect(scrubbedCircular.ticker).toBe("DGC");
+    expect(scrubbedCircular.self).toBe("[Circular]");
+  });
+
+  it("scrubSentryEvent strips user PII and scrubs request, extra, contexts, tags, and exceptions", () => {
+    const rawEvent: Event = {
+      message: "Request failed for user@finintel.vn with Bearer header.payload.sig",
+      user: {
+        id: "usr_42",
+        email: "analyst@finintel.vn",
+        username: "analyst_vn",
+        ip_address: "10.0.0.5",
+      },
+      request: {
+        url: "https://api.finintel.vn/api/v3/auth/login?token=abc&email=analyst@finintel.vn",
+        query_string: "token=abc&email=analyst@finintel.vn&scope=CONSOLIDATED",
+        headers: {
+          Authorization: "Bearer raw.jwt.token",
+          "X-Confirm-Password": "DeletePass99",
+          Cookie: "session=secret",
+          "X-Client-Platform": "mobile",
+        },
+        data: JSON.stringify({
+          email: "analyst@finintel.vn",
+          password: "SecretPassword",
+          plaintext_key: "fi_live_abc",
+          ticker: "DGC",
+        }),
+      },
+      extra: {
+        expo_push_token: "ExponentPushToken[xyz]",
+        webhook_secret: "whsec_secret",
+      },
+      contexts: {
+        device_push: {
+          expo_push_token: "ExponentPushToken[ctx]",
+        },
+      },
+      tags: {
+        email: "analyst@finintel.vn",
+        ticker: "DGC",
+      },
+      exception: {
+        values: [
+          {
+            type: "ApiError",
+            value:
+              "401 for https://api.finintel.vn/reset?token=secret_tok with Bearer jwt.1.2 by dev@finintel.vn",
+          },
+        ],
+      },
+    };
+
+    const scrubbed = scrubSentryEvent(rawEvent);
+    expect(scrubbed).not.toBeNull();
+    expect(scrubbed?.message).toBe(
+      "Request failed for [REDACTED_EMAIL] with Bearer [REDACTED]",
+    );
+
+    expect(scrubbed?.user).toEqual({ id: "usr_42" });
+    expect(scrubbed?.user?.email).toBeUndefined();
+    expect(scrubbed?.user?.username).toBeUndefined();
+    expect(scrubbed?.user?.ip_address).toBeUndefined();
+
+    expect(scrubbed?.request?.url).toBe(
+      "https://api.finintel.vn/api/v3/auth/login?token=[REDACTED]&email=[REDACTED]",
+    );
+    expect(scrubbed?.request?.query_string).toBe(
+      "token=[REDACTED]&email=[REDACTED]&scope=CONSOLIDATED",
+    );
+    expect(scrubbed?.request?.headers).toEqual({
+      Authorization: "[REDACTED]",
+      "X-Confirm-Password": "[REDACTED]",
+      Cookie: "[REDACTED]",
+      "X-Client-Platform": "mobile",
+    });
+
+    const parsedBody = JSON.parse(String(scrubbed?.request?.data)) as Record<
+      string,
+      unknown
+    >;
+    expect(parsedBody).toEqual({
+      email: "[REDACTED]",
+      password: "[REDACTED]",
+      plaintext_key: "[REDACTED]",
+      ticker: "DGC",
+    });
+
+    expect(scrubbed?.extra).toEqual({
+      expo_push_token: "[REDACTED]",
+      webhook_secret: "[REDACTED]",
+    });
+    expect(scrubbed?.contexts).toEqual({
+      device_push: {
+        expo_push_token: "[REDACTED]",
+      },
+    });
+    expect(scrubbed?.tags).toEqual({
+      email: "[REDACTED]",
+      ticker: "DGC",
+    });
+    expect(scrubbed?.exception?.values?.[0]?.value).toBe(
+      "401 for https://api.finintel.vn/reset?token=[REDACTED] with Bearer [REDACTED] by [REDACTED_EMAIL]",
+    );
+  });
+
+  it("scrubSentryBreadcrumb scrubs breadcrumb message and data fields", () => {
+    const rawCrumb: Breadcrumb = {
+      category: "http",
+      message: "POST /api/v3/devices?token=tok_abc by owner@finintel.vn",
+      data: {
+        url: "https://api.finintel.vn/api/v3/alerts/test?secret=123",
+        expo_push_token: "ExponentPushToken[12345]",
+        secret_hmac: "hmac_secret_value",
+        status_code: 200,
+      },
+    };
+
+    const scrubbed = scrubSentryBreadcrumb(rawCrumb);
+    expect(scrubbed).not.toBeNull();
+    expect(scrubbed?.message).toBe(
+      "POST /api/v3/devices?token=[REDACTED] by [REDACTED_EMAIL]",
+    );
+    expect(scrubbed?.data).toEqual({
+      url: "https://api.finintel.vn/api/v3/alerts/test?secret=[REDACTED]",
+      expo_push_token: "[REDACTED]",
+      secret_hmac: "[REDACTED]",
+      status_code: 200,
+    });
+  });
+
+  it("initSentryTelemetry skips Sentry.init when EXPO_PUBLIC_SENTRY_DSN is unset, empty, or invalid", () => {
+    expect(initSentryTelemetry()).toBe(false);
+    expect(mockSentryInit).not.toHaveBeenCalled();
+
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "   ";
+    expect(initSentryTelemetry()).toBe(false);
+    expect(mockSentryInit).not.toHaveBeenCalled();
+
+    process.env.EXPO_PUBLIC_SENTRY_DSN = "not-a-valid-dsn";
+    expect(initSentryTelemetry()).toBe(false);
+    expect(mockSentryInit).not.toHaveBeenCalled();
+  });
+
+  it("initSentryTelemetry initializes Sentry once with sendDefaultPii=false and scrubbing hooks when valid DSN is configured", () => {
+    process.env.EXPO_PUBLIC_SENTRY_DSN =
+      "https://publickey@o12345.ingest.sentry.io/67890";
+
+    expect(initSentryTelemetry()).toBe(true);
+    expect(mockSentryInit).toHaveBeenCalledTimes(1);
+    expect(mockSentryInit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dsn: "https://publickey@o12345.ingest.sentry.io/67890",
+        sendDefaultPii: false,
+        beforeSend: scrubSentryEvent,
+        beforeBreadcrumb: scrubSentryBreadcrumb,
+      }),
+    );
+
+    // Calling a second time is idempotent
+    expect(initSentryTelemetry()).toBe(false);
+    expect(mockSentryInit).toHaveBeenCalledTimes(1);
+  });
+
+  it("RootLayout wires initSentryTelemetry cleanly at startup", () => {
+    const rootLayoutSrc = fs.readFileSync(
+      path.join(MOBILE_ROOT, "app", "_layout.tsx"),
+      "utf8",
+    );
+    expect(rootLayoutSrc).toContain("initSentryTelemetry");
+    expect(rootLayoutSrc).toContain("@/telemetry/sentry");
+  });
+});

@@ -1,0 +1,63 @@
+appId: vn.finintel.mobile
+name: "03 - Macro Stress-Test, Pin Scenario A, Universal Links & Offline Banner"
+env:
+  MAESTRO_UNIVERSAL_LINK: https://app.finintel.vn/companies/HPG
+---
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "s05-goto-stress-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s20-stress-test-screen"
+    timeout: 12000
+
+- tapOn:
+    id: "s20-preset-rate-fx"
+
+- tapOn:
+    id: "s20-shock-revenue-dec"
+
+- extendedWaitUntil:
+    visible:
+      id: "s20-stress-summary"
+    timeout: 12000
+
+- tapOn:
+    id: "s20-pin-scenario-a-btn"
+
+- tapOn:
+    id: "s20-preset-severe"
+
+- extendedWaitUntil:
+    visible:
+      id: "s20-scenario-diff-card"
+    timeout: 12000
+
+- openLink: "${MAESTRO_UNIVERSAL_LINK}"
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-screen"
+    timeout: 15000
+
+- assertVisible:
+    text: "HPG"
+
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - setAirplaneMode: true
+      - extendedWaitUntil:
+          visible:
+            id: "root-offline-stale-banner"
+          timeout: 10000
+      - setAirplaneMode: false

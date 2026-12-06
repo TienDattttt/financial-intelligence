@@ -1,0 +1,137 @@
+appId: vn.finintel.mobile
+name: "04 - S26 Hub, RBAC PermissionGate, S24 PDPL Export & 2-Step Account Deletion"
+env:
+  MAESTRO_TEST_EMAIL: ${MAESTRO_TEST_EMAIL}
+  MAESTRO_TEST_PASSWORD: ${MAESTRO_TEST_PASSWORD}
+---
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-more"
+
+- extendedWaitUntil:
+    visible:
+      id: "s26-account-card"
+    timeout: 10000
+
+- tapOn:
+    id: "s26-login-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s02-email-input"
+    timeout: 10000
+
+- tapOn:
+    id: "s02-email-input"
+- inputText: "${MAESTRO_TEST_EMAIL}"
+- tapOn:
+    id: "s02-password-input"
+- inputText: "${MAESTRO_TEST_PASSWORD}"
+- hideKeyboard
+- tapOn:
+    id: "s02-submit-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-more"
+
+- extendedWaitUntil:
+    visible:
+      id: "s26-directory-list"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "s26-link-private-scoring"
+    direction: DOWN
+    timeout: 8000
+
+- tapOn:
+    id: "s26-link-private-scoring"
+
+- extendedWaitUntil:
+    visible:
+      id: "s21-private-scoring-screen"
+    timeout: 10000
+
+- extendedWaitUntil:
+    visible:
+      id: "permission-gate-denied"
+    timeout: 10000
+
+- tapOn:
+    id: "top-bar-back-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s26-directory-list"
+    timeout: 10000
+
+- scrollUntilVisible:
+    element:
+      id: "s26-link-profile"
+    direction: DOWN
+    timeout: 8000
+
+- tapOn:
+    id: "s26-link-profile"
+
+- extendedWaitUntil:
+    visible:
+      id: "s24-identity-card"
+    timeout: 12000
+
+- scrollUntilVisible:
+    element:
+      id: "s24-pdpl-actions-card"
+    direction: DOWN
+    timeout: 10000
+
+- tapOn:
+    id: "s24-pdpl-export-btn"
+
+- scrollUntilVisible:
+    element:
+      id: "s24-delete-account-btn"
+    direction: DOWN
+    timeout: 8000
+
+- tapOn:
+    id: "s24-delete-account-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s24-delete-dialog"
+    timeout: 8000
+
+- tapOn:
+    id: "s24-delete-dialog-step1-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s24-delete-dialog-password-input"
+    timeout: 8000
+
+- tapOn:
+    id: "s24-delete-dialog-password-input"
+- inputText: "${MAESTRO_TEST_PASSWORD}"
+- hideKeyboard
+
+- tapOn:
+    id: "s24-delete-dialog-confirm-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000

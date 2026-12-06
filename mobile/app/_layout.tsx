@@ -39,7 +39,10 @@ import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
 import { OverlayProvider, useOptionalOverlays } from "@/screens/overlays/overlay-provider";
+import { initSentryTelemetry } from "@/telemetry/sentry";
 import { ThemeProvider, useTheme } from "@/theme/theme-context";
+
+initSentryTelemetry();
 
 try {
   void SplashScreen.preventAutoHideAsync().catch(() => {
