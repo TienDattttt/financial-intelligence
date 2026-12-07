@@ -760,13 +760,16 @@ def _exec_market_prices_eod_asset(
             metadata={"status": "SKIPPED_OFFLINE", "rows": existing.height}
         )
     tickers, issuer_map, exchange_map = _load_corporate_issuer_maps(paths)
+    state_store = state.initialize()
     merged, refetched = sync_incremental_market_prices(
         existing,
         tickers=tickers,
         issuer_map=issuer_map,
         exchange_map=exchange_map,
         raw_dir=data_root / "market_prices" / "raw",
-        client=PoliteMarketPriceHttpClient(),
+        client=PoliteMarketPriceHttpClient(
+            state_store=state_store, failure_threshold=5
+        ),
     )
     with state.pipeline_write_lock(timeout=storage.resolve_lock_timeout()):
         _write_parquet_atomic(merged, out_path)
@@ -801,14 +804,16 @@ def _exec_regulatory_events_ledger_asset(
             metadata={"status": "SKIPPED_OFFLINE", "rows": existing_rows}
         )
     tickers, issuer_map, exchange_map = _load_corporate_issuer_maps(paths)
-    client = PoliteHostHttpClient()
+    state_store = state.initialize() if online else None
+    client = PoliteHostHttpClient(state_store=state_store, failure_threshold=5)
     all_cands = []
+    failed_tickers = 0
     ex_by_issuer: dict[str, str] = {}
     for tk in tickers:
         iid = issuer_map[tk]
         ex = exchange_map.get(tk, "UNKNOWN")
         ex_by_issuer[iid] = ex
-        cands, _ = collect_ticker_raw_candidates(
+        cands, outcome = collect_ticker_raw_candidates(
             ticker=tk,
             issuer_id=iid,
             current_exchange=ex,
@@ -818,7 +823,23 @@ def _exec_regulatory_events_ledger_asset(
             fetch_online=online,
             refresh_head_pages=2 if online else 0,
         )
+        if outcome.errors:
+            failed_tickers += 1
         all_cands.extend(cands)
+    existing_rows = (
+        validate_regulatory_events(pl.read_parquet(out_path)).height
+        if out_path.is_file()
+        else 0
+    )
+    if online and tickers and failed_tickers >= max(1, int(0.8 * len(tickers))):
+        raise TransientSourceError(
+            f"Regulatory events outage ({failed_tickers}/{len(tickers)} tickers failed); "
+            "refusing silent regulatory_events.parquet degradation."
+        )
+    if online and existing_rows > 0 and not all_cands:
+        raise TransientSourceError(
+            "Regulatory events refresh yielded 0 candidates against an existing non-empty ledger."
+        )
     reg_df = (
         build_regulatory_events_table(all_cands, exchange_by_issuer=ex_by_issuer)
         if all_cands

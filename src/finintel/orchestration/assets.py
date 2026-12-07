@@ -55,7 +55,7 @@ from finintel.orchestration.partitions import (
     CORPORATE_TICKERS,
     FHSC_API_POOL,
     PIPELINE_WRITE_POOL as PIPELINE_WRITE_POOL,
-    PUBLIC_DISCLOSURE_POOL,
+    PUBLIC_DISCLOSURE_POOL as PUBLIC_DISCLOSURE_POOL,
 )
 from finintel.orchestration.resources import (
     DisclosureFetcherResource,
@@ -1554,7 +1554,7 @@ def quarterly_ml_retrain_schedule(
 
 
 @dg.asset(
-    pool=PIPELINE_WRITE_POOL,
+    pool=PUBLIC_DISCLOSURE_POOL,
     group_name="extension_ports",
     description="Incremental Port 3 EOD prices with 5-session corporate-action split detection.",
 )
@@ -1574,7 +1574,7 @@ def market_prices_eod_asset(
 
 
 @dg.asset(
-    pool=PIPELINE_WRITE_POOL,
+    pool=PUBLIC_DISCLOSURE_POOL,
     group_name="extension_ports",
     description="Incremental Port 1 regulatory events ledger replay preserving state intervals.",
 )

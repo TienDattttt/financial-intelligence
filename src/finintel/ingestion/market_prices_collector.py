@@ -12,15 +12,12 @@ import hashlib
 import json
 import math
 import re
-import ssl
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,6 +30,11 @@ from finintel.exceptions import (
     ContractViolationError,
     RateLimitOrCircuitOpenError,
     TransientSourceError,
+)
+from finintel.ingestion.ssrf_guard import (
+    DisclosureCooldownStoreProtocol,
+    HostCircuitBreaker,
+    fetch_ssrf_safe_response_bytes,
 )
 from finintel.ports.market_prices import (
     MARKET_PRICES_KEY,
@@ -117,23 +119,6 @@ class TickerPriceCollectionOutcome:
     min_trade_date: str | None
     max_trade_date: str | None
     errors: tuple[str, ...]
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Disable HTTP redirects so SSRF host allowlist cannot be bypassed."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        raise ContractViolationError(
-            f"HTTP redirect ({code}) blocked by SSRF policy for {req.full_url!r}."
-        )
 
 
 class _RetryableHttpError(TransientSourceError):
@@ -239,39 +224,18 @@ def _default_urlopen_bytes(
     headers: Mapping[str, str],
 ) -> tuple[int, Mapping[str, str], bytes]:
     validated = validate_market_price_url(url)
-    request = urllib.request.Request(validated, headers=dict(headers), method="GET")
-    opener = urllib.request.build_opener(
-        _NoRedirectHandler(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    return fetch_ssrf_safe_response_bytes(
+        validated,
+        allowed_hosts=MARKET_PRICE_ALLOWED_HOSTS,
+        timeout_seconds=timeout_seconds,
+        max_bytes=max_bytes,
+        headers=headers,
+        payload_label="Market price payload",
     )
-    try:
-        with opener.open(request, timeout=timeout_seconds) as response:
-            status = int(getattr(response, "status", 200))
-            resp_headers = {
-                str(k): str(v) for k, v in getattr(response, "headers", {}).items()
-            }
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ContractViolationError(
-                        f"Market price payload exceeds {max_bytes} bytes for {validated}."
-                    )
-                chunks.append(chunk)
-            return status, resp_headers, b"".join(chunks)
-    except urllib.error.HTTPError as exc:
-        resp_headers = {
-            str(k): str(v) for k, v in (exc.headers.items() if exc.headers else ())
-        }
-        return int(exc.code), resp_headers, b""
 
 
 class PoliteMarketPriceHttpClient:
-    """Rate-limited, SSRF-safe HTTPS client with exponential backoff."""
+    """Rate-limited, SSRF-safe HTTPS client with circuit breaking & cooldowns."""
 
     def __init__(
         self,
@@ -282,6 +246,10 @@ class PoliteMarketPriceHttpClient:
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
+        state_store: DisclosureCooldownStoreProtocol | None = None,
+        failure_threshold: int = 5,
+        cooldown_seconds: float = 900.0,
+        now_fn: Callable[[], datetime] | None = None,
         transport: Callable[
             [str, float, int, Mapping[str, str]],
             tuple[int, Mapping[str, str], bytes],
@@ -300,10 +268,19 @@ class PoliteMarketPriceHttpClient:
         self._sleeper = sleeper if sleeper is not None else time.sleep
         self._clock = clock if clock is not None else time.monotonic
         self._last_host_call: dict[str, float] = {}
+        self._breaker = HostCircuitBreaker(
+            state_store=state_store,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+            backoff_max_seconds=self.backoff_max_seconds,
+            clock=self._clock,
+            now_fn=now_fn,
+        )
 
     def get_bytes(self, url: str) -> bytes:
         validated = validate_market_price_url(url)
         host = (urlsplit(validated).hostname or "").lower()
+        self._breaker.check_before_request(host)
         headers = {
             "User-Agent": DEFAULT_USER_AGENT,
             "Accept": "application/json, text/plain, */*",
@@ -357,8 +334,14 @@ class PoliteMarketPriceHttpClient:
             raise RuntimeError(f"Endpoint {validated} returned HTTP {status}.")
 
         try:
-            return retrying(_attempt)
+            payload = retrying(_attempt)
         except _RetryableHttpError as exc:
+            self._breaker.record_failure(
+                host,
+                retry_after_seconds=exc.retry_after_seconds,
+                http_status=exc.status_code,
+                error_type=type(exc).__name__,
+            )
             if exc.status_code == 429:
                 raise RateLimitOrCircuitOpenError(
                     f"HTTP 429 rate limit for {validated}."
@@ -366,10 +349,20 @@ class PoliteMarketPriceHttpClient:
             raise TransientSourceError(
                 f"HTTP {exc.status_code} transient failure for {validated}."
             ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            TransientSourceError,
+        ) as exc:
+            self._breaker.record_failure(host, error_type=type(exc).__name__)
+            if isinstance(exc, TransientSourceError):
+                raise
             raise TransientSourceError(
                 f"Network failure for {validated}: {exc}"
             ) from exc
+        self._breaker.record_success(host)
+        return payload
 
 
 def compute_payload_sha256(content: bytes) -> str:

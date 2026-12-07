@@ -35,7 +35,11 @@ from pydantic import PrivateAttr
 from finintel.config import resolve_runtime_config
 from finintel.exceptions import ContractViolationError
 from finintel.ingestion.issuer_bootstrap import bootstrap_issuer_reference
-from finintel.ingestion.ssrf_guard import MAX_HTML_JSON_BYTES
+from finintel.ingestion.ssrf_guard import (
+    MAX_HTML_JSON_BYTES,
+    assert_ssrf_safe_httpx_client,
+    build_ssrf_safe_httpx_client,
+)
 from finintel.pipeline.ingest import (
     DEFAULT_CAFEF_URL_TEMPLATE,
     DEFAULT_DISCLOSURE_BACKOFF_BASE_SECONDS,
@@ -492,15 +496,12 @@ class DisclosureFetcherResource(dg.ConfigurableResource["DisclosureFetcherResour
         return url
 
     def _create_http_client(self) -> httpx.Client:
-        """Create an ``httpx.Client`` with redirects disabled and bounded timeout.
+        """Create an SSRF-hardened ``httpx.Client`` with IP pinning and ``trust_env=False``.
 
         Tests may subclass ``DisclosureFetcherResource`` and override this method to
         inject ``httpx.MockTransport`` while keeping all security checks active.
         """
-        return httpx.Client(
-            follow_redirects=False,
-            timeout=httpx.Timeout(float(self.timeout_seconds)),
-        )
+        return build_ssrf_safe_httpx_client(timeout_seconds=float(self.timeout_seconds))
 
     def close(self) -> None:
         """Close any pooled HTTPX client held by the current session."""
@@ -534,19 +535,19 @@ class DisclosureFetcherResource(dg.ConfigurableResource["DisclosureFetcherResour
         if self._session_depth > 0:
             if self._client is None:
                 client = self._create_http_client()
-                if client.follow_redirects:
+                try:
+                    assert_ssrf_safe_httpx_client(client)
+                except Exception:
                     client.close()
-                    raise ContractViolationError(
-                        "Disclosure HTTP client must keep follow_redirects=False."
-                    )
+                    raise
                 self._client = client
             return self._client, False
         client = self._create_http_client()
-        if client.follow_redirects:
+        try:
+            assert_ssrf_safe_httpx_client(client)
+        except Exception:
             client.close()
-            raise ContractViolationError(
-                "Disclosure HTTP client must keep follow_redirects=False."
-            )
+            raise
         return client, True
 
     def read_local_confined(
