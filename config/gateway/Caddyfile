@@ -20,6 +20,13 @@ http://127.0.0.1:2020 {
 		-Server
 	}
 
+	@disallowed_method {
+		not method GET HEAD POST PUT PATCH DELETE OPTIONS
+	}
+	handle @disallowed_method {
+		respond 405
+	}
+
 	# Never expose Prometheus metrics or internal routes to external traffic.
 	@blocked_internal {
 		path /metrics /internal/*
@@ -55,7 +62,7 @@ http://127.0.0.1:2020 {
 	}
 
 	handle {
-		header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
+		header ?Content-Security-Policy "default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'"
 		request_body {
 			max_size 2MB
 		}

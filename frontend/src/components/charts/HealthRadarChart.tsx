@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import {
   formatNumber,
   getPercentileQuintile,
@@ -236,10 +236,10 @@ export function HealthRadarChart({
           const rows = pillars.map((p) => {
             const qLabel = p.quintile ? `Mức ${p.quintile}/5` : "-";
             const scoreStr = p.score !== null ? `${formatNumber(p.score, 0)}/100` : "-";
-            return `<div>${p.label}: <b>${scoreStr}</b> (${qLabel})</div>`;
+            return `<div>${escapeTooltipHtml(p.label)}: <b>${escapeTooltipHtml(scoreStr)}</b> (${escapeTooltipHtml(qLabel)})</div>`;
           });
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${ticker} vs Trung vị ngành (50/100)</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(ticker)} vs Trung vị ngành (50/100)</div>`,
             ...rows,
           ].join("");
         },

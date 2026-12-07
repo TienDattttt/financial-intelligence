@@ -2,7 +2,11 @@
 
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
-import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import {
   formatNumber,
   formatPercent,
@@ -21,14 +25,6 @@ interface MergedSectorRow {
   pctB: number;
   newlyA: number;
   newlyB: number;
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export function StressSectorBarChart({
@@ -165,19 +161,19 @@ export function StressSectorBarChart({
           if (isCompareMode) {
             const deltaPct = s.pctB - s.pctA;
             return [
-              `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(s.icb_name_level2)}</div>`,
-              `<div>Kịch bản A: <b style="color:${palette.company}">${formatPercent(s.pctA)}</b> (${s.newlyA} DN mới khó)</div>`,
-              `<div>Kịch bản B: <b style="color:${palette.riskHigh}">${formatPercent(s.pctB)}</b> (${s.newlyB} DN mới khó)</div>`,
-              `<div>Chênh lệch (B − A): <b>${formatPercentPoints(deltaPct, 1)}</b></div>`,
-              `<div>Tổng dư nợ ngành: <b>${formatVndBillions(s.total_debt_sum, { decimals: 0 })} tỷ</b></div>`,
+              `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(s.icb_name_level2)}</div>`,
+              `<div>Kịch bản A: <b style="color:${palette.company}">${escapeTooltipHtml(formatPercent(s.pctA))}</b> (${escapeTooltipHtml(s.newlyA)} DN mới khó)</div>`,
+              `<div>Kịch bản B: <b style="color:${palette.riskHigh}">${escapeTooltipHtml(formatPercent(s.pctB))}</b> (${escapeTooltipHtml(s.newlyB)} DN mới khó)</div>`,
+              `<div>Chênh lệch (B − A): <b>${escapeTooltipHtml(formatPercentPoints(deltaPct, 1))}</b></div>`,
+              `<div>Tổng dư nợ ngành: <b>${escapeTooltipHtml(formatVndBillions(s.total_debt_sum, { decimals: 0 }))} tỷ</b></div>`,
             ].join("");
           }
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(s.icb_name_level2)}</div>`,
-            `<div>Tỷ trọng nợ rủi ro cơ sở: <b>${formatPercent(s.pctA)}</b></div>`,
-            `<div>Tỷ trọng nợ rủi ro sau cú sốc: <b style="color:${palette.riskHigh}">${formatPercent(s.pctB)}</b></div>`,
-            `<div>DN mới chuyển sang ICR &lt; 1: <b>${s.newlyB}</b> / ${s.issuer_count} DN</div>`,
-            `<div>Tổng dư nợ ngành: <b>${formatVndBillions(s.total_debt_sum, { decimals: 0 })} tỷ</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(s.icb_name_level2)}</div>`,
+            `<div>Tỷ trọng nợ rủi ro cơ sở: <b>${escapeTooltipHtml(formatPercent(s.pctA))}</b></div>`,
+            `<div>Tỷ trọng nợ rủi ro sau cú sốc: <b style="color:${palette.riskHigh}">${escapeTooltipHtml(formatPercent(s.pctB))}</b></div>`,
+            `<div>DN mới chuyển sang ICR &lt; 1: <b>${escapeTooltipHtml(s.newlyB)}</b> / ${escapeTooltipHtml(s.issuer_count)} DN</div>`,
+            `<div>Tổng dư nợ ngành: <b>${escapeTooltipHtml(formatVndBillions(s.total_debt_sum, { decimals: 0 }))} tỷ</b></div>`,
           ].join("");
         },
       },

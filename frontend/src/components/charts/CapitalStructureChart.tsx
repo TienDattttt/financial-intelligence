@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPercent, formatPeriodLabel, formatVndBillions } from "@/lib/format";
 import type { CapitalStructurePoint, PeriodType } from "@/types/api";
 
@@ -122,11 +122,11 @@ export function CapitalStructureChart({
               ? `${formatNumber(row.debtRaw / row.equityRaw, 2)}x`
               : "-";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${ticker} · ${row.label}</div>`,
-            `<div>Tổng tài sản: <b>${formatVndBillions(row.assetsRaw)} tỷ</b></div>`,
-            `<div>Vốn chủ sở hữu: <b>${formatVndBillions(row.equityRaw, { accountingNegative: true })} tỷ</b></div>`,
-            `<div>Nợ phải trả: <b>${formatVndBillions(row.liabilitiesRaw)} tỷ</b></div>`,
-            `<div>Nợ vay tài chính: <b>${formatVndBillions(row.debtRaw)} tỷ</b> (Nợ vay/VCSH: ${debtToEquity})</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(ticker)} · ${escapeTooltipHtml(row.label)}</div>`,
+            `<div>Tổng tài sản: <b>${escapeTooltipHtml(formatVndBillions(row.assetsRaw))} tỷ</b></div>`,
+            `<div>Vốn chủ sở hữu: <b>${escapeTooltipHtml(formatVndBillions(row.equityRaw, { accountingNegative: true }))} tỷ</b></div>`,
+            `<div>Nợ phải trả: <b>${escapeTooltipHtml(formatVndBillions(row.liabilitiesRaw))} tỷ</b></div>`,
+            `<div>Nợ vay tài chính: <b>${escapeTooltipHtml(formatVndBillions(row.debtRaw))} tỷ</b> (Nợ vay/VCSH: ${escapeTooltipHtml(debtToEquity)})</div>`,
           ].join("");
         },
       },

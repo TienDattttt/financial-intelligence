@@ -4,7 +4,11 @@ import * as React from "react";
 import { RotateCcw } from "lucide-react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { Button } from "@/components/ui/button";
-import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import {
   formatNumber,
   formatPercent,
@@ -238,17 +242,17 @@ export function ExplainWaterfallChart({
           const step = steps[idx];
           if (!step) return "";
           const lines = [
-            `<div style="font-weight:600;margin-bottom:4px">${step.label}</div>`,
-            `<div>Đóng góp: <b>${formatSignedLogOdds(step.delta)} log-odds</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(step.label)}</div>`,
+            `<div>Đóng góp: <b>${escapeTooltipHtml(formatSignedLogOdds(step.delta))} log-odds</b></div>`,
           ];
           if (step.value !== null) {
             lines.push(
-              `<div>Giá trị DN: <b>${formatRatioByType(step.value, step.formatType)}</b></div>`,
+              `<div>Giá trị DN: <b>${escapeTooltipHtml(formatRatioByType(step.value, step.formatType))}</b></div>`,
             );
           }
           if (step.peerMedian !== null) {
             lines.push(
-              `<div>Trung vị ngành: <b>${formatRatioByType(step.peerMedian, step.formatType)}</b></div>`,
+              `<div>Trung vị ngành: <b>${escapeTooltipHtml(formatRatioByType(step.peerMedian, step.formatType))}</b></div>`,
             );
           }
           return lines.join("");

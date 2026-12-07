@@ -3,7 +3,7 @@
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { formatPeerGroupLabel } from "@/lib/domain-labels";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatRatioValue, type RatioFormatType } from "@/lib/format";
 import type { PeerRankingItem } from "@/types/api";
 
@@ -170,29 +170,29 @@ export function SectorBoxPlotChart({
           const item = raw as { seriesName?: string; data?: unknown } | undefined;
           if (item?.seriesName === ticker && hasCompanyVal) {
             return [
-              `<div style="font-weight:600;margin-bottom:4px">${ticker}</div>`,
-              `<div>Giá trị: <b>${formatRatioValue(companyValue, formatType)}</b></div>`,
-              `<div>Trung vị ngành: <b>${formatRatioValue(stats.fiveNumber[2], formatType)}</b></div>`,
+              `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(ticker)}</div>`,
+              `<div>Giá trị: <b>${escapeTooltipHtml(formatRatioValue(companyValue, formatType))}</b></div>`,
+              `<div>Trung vị ngành: <b>${escapeTooltipHtml(formatRatioValue(stats.fiveNumber[2], formatType))}</b></div>`,
             ].join("");
           }
           if (item?.seriesName === "Giá trị ngoại lai") {
             const d = item.data as { meta?: BoxPlotOutlier } | undefined;
             if (d?.meta) {
               return [
-                `<div style="font-weight:600;margin-bottom:4px">${d.meta.ticker}</div>`,
-                `<div>${d.meta.companyName ?? "Doanh nghiệp cùng ngành"}</div>`,
-                `<div>Giá trị: <b>${formatRatioValue(d.meta.value, formatType)}</b></div>`,
+                `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(d.meta.ticker)}</div>`,
+                `<div>${escapeTooltipHtml(d.meta.companyName ?? "Doanh nghiệp cùng ngành")}</div>`,
+                `<div>Giá trị: <b>${escapeTooltipHtml(formatRatioValue(d.meta.value, formatType))}</b></div>`,
               ].join("");
             }
           }
           const [low, q1, med, q3, high] = stats.fiveNumber;
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${metricLabel} (${stats.sampleCount} DN)</div>`,
-            `<div>Cận trên (Tukey): <b>${formatRatioValue(high, formatType)}</b></div>`,
-            `<div>P75: <b>${formatRatioValue(q3, formatType)}</b></div>`,
-            `<div>Trung vị (P50): <b>${formatRatioValue(med, formatType)}</b></div>`,
-            `<div>P25: <b>${formatRatioValue(q1, formatType)}</b></div>`,
-            `<div>Cận dưới (Tukey): <b>${formatRatioValue(low, formatType)}</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(metricLabel)} (${escapeTooltipHtml(stats.sampleCount)} DN)</div>`,
+            `<div>Cận trên (Tukey): <b>${escapeTooltipHtml(formatRatioValue(high, formatType))}</b></div>`,
+            `<div>P75: <b>${escapeTooltipHtml(formatRatioValue(q3, formatType))}</b></div>`,
+            `<div>Trung vị (P50): <b>${escapeTooltipHtml(formatRatioValue(med, formatType))}</b></div>`,
+            `<div>P25: <b>${escapeTooltipHtml(formatRatioValue(q1, formatType))}</b></div>`,
+            `<div>Cận dưới (Tukey): <b>${escapeTooltipHtml(formatRatioValue(low, formatType))}</b></div>`,
           ].join("");
         },
       },

@@ -9,7 +9,11 @@ import {
   getRiskTierMeta,
   RISK_TIER_ORDER,
 } from "@/lib/domain-labels";
-import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import { formatNumber, formatPercent } from "@/lib/format";
 import type {
   ModelMetricsItem,
@@ -339,13 +343,13 @@ export function WalkForwardCharts({
               ? `[${formatMetricValue(row.ciLow)} – ${formatMetricValue(row.ciHigh)}]`
               : "-";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${row.modelLabel}</div>`,
-            `<div>Ước lượng gộp ngoài mẫu: <b>${formatMetricValue(row.point)}</b></div>`,
-            `<div>Khoảng tin cậy Bootstrap 95%: <b>${ciText}</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(row.modelLabel)}</div>`,
+            `<div>Ước lượng gộp ngoài mẫu: <b>${escapeTooltipHtml(formatMetricValue(row.point))}</b></div>`,
+            `<div>Khoảng tin cậy Bootstrap 95%: <b>${escapeTooltipHtml(ciText)}</b></div>`,
             row.yearlyMean !== null
-              ? `<div>Trung bình theo năm: ${formatMetricValue(row.yearlyMean)}</div>`
+              ? `<div>Trung bình theo năm: ${escapeTooltipHtml(formatMetricValue(row.yearlyMean))}</div>`
               : "",
-            `<div>Số cụm doanh nghiệp: ${formatNumber(row.nClusters, 0)} DN</div>`,
+            `<div>Số cụm doanh nghiệp: ${escapeTooltipHtml(formatNumber(row.nClusters, 0))} DN</div>`,
           ]
             .filter(Boolean)
             .join("");
@@ -537,11 +541,19 @@ export function TierReliabilityChart({
           const first = list[0] as { dataIndex?: number } | undefined;
           const row = rows[first?.dataIndex ?? -1];
           if (!row) return "";
+          const empStr =
+            row.empiricalRatePct !== null
+              ? `${formatNumber(row.empiricalRatePct, 2)}%`
+              : "-";
+          const predStr =
+            row.predictedPdPct !== null
+              ? `${formatNumber(row.predictedPdPct, 2)}%`
+              : "-";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${row.tierLabel}</div>`,
-            `<div>Tỷ lệ biến cố thực tế: <b>${row.empiricalRatePct !== null ? formatNumber(row.empiricalRatePct, 2) + "%" : "-"}</b></div>`,
-            `<div>1Y PD dự báo trung bình: <b>${row.predictedPdPct !== null ? formatNumber(row.predictedPdPct, 2) + "%" : "-"}</b></div>`,
-            `<div>Số quan sát: ${formatNumber(row.count, 0)} (${formatNumber(row.positiveCount, 0)} biến cố)</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(row.tierLabel)}</div>`,
+            `<div>Tỷ lệ biến cố thực tế: <b>${escapeTooltipHtml(empStr)}</b></div>`,
+            `<div>1Y PD dự báo trung bình: <b>${escapeTooltipHtml(predStr)}</b></div>`,
+            `<div>Số quan sát: ${escapeTooltipHtml(formatNumber(row.count, 0))} (${escapeTooltipHtml(formatNumber(row.positiveCount, 0))} biến cố)</div>`,
           ].join("");
         },
       },
