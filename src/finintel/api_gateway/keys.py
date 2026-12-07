@@ -7,19 +7,21 @@ import hmac
 import secrets
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Literal, Protocol
 from uuid import UUID
 
 DEFAULT_RATE_LIMIT_PER_MIN = 30
 DEFAULT_DAILY_LIMIT = 1000
-VALID_API_SCOPES: frozenset[str] = frozenset(
+MAX_ACTIVE_API_KEYS_PER_USER = 5
+SELF_SERVICE_API_SCOPES: frozenset[str] = frozenset(
     {
         "read:derived_risk",
         "write:webhooks",
-        "read:raw_statements",
     }
 )
+PRIVILEGED_API_SCOPES: frozenset[str] = frozenset({"read:raw_statements"})
+VALID_API_SCOPES: frozenset[str] = SELF_SERVICE_API_SCOPES | PRIVILEGED_API_SCOPES
 
 
 def hash_api_key(plaintext_key: str) -> str:
@@ -165,7 +167,12 @@ class ApiGatewayStoreProtocol(Protocol):
     def get_api_key(self, user_id: UUID, key_id: UUID) -> ApiKeyRecord | None: ...
 
     def revoke_api_key(
-        self, user_id: UUID, key_id: UUID, *, revoked_at: datetime
+        self,
+        user_id: UUID,
+        key_id: UUID,
+        *,
+        revoked_at: datetime,
+        active_only: bool = False,
     ) -> ApiKeyRecord | None: ...
 
     def find_key_by_hash(self, key_hash: str) -> ApiKeyRecord | None: ...
@@ -229,23 +236,18 @@ def rotate_api_key_record(
     key_id: UUID,
     now: datetime | None = None,
 ) -> tuple[ApiKeyRecord, str, ApiKeyRecord] | None:
-    """Revoke ``key_id`` and issue a replacement key preserving name/scopes/limits."""
-    existing = store.get_api_key(user_id, key_id)
-    if existing is None:
-        return None
+    """Revoke usable ``key_id`` and issue a replacement key preserving exact expiry."""
     ts = now or datetime.now(UTC)
+    existing = store.get_api_key(user_id, key_id)
+    if existing is None or not existing.is_usable(now=ts):
+        return None
     prefix_mode: Literal["res", "live"] = (
         "live" if existing.key_prefix.startswith("fi_live_") else "res"
     )
     plaintext, new_prefix, new_hash = generate_api_key(prefix_mode=prefix_mode)
-    revoked = store.revoke_api_key(user_id, key_id, revoked_at=ts)
+    revoked = store.revoke_api_key(user_id, key_id, revoked_at=ts, active_only=True)
     if revoked is None:
         return None
-    remaining_exp: datetime | None = None
-    if existing.expires_at is not None and existing.expires_at > ts:
-        remaining_exp = ts + timedelta(
-            seconds=max(60, int((existing.expires_at - ts).total_seconds()))
-        )
     created = store.create_api_key(
         user_id=user_id,
         name=existing.name,
@@ -254,7 +256,7 @@ def rotate_api_key_record(
         scopes=existing.scopes,
         rate_limit_per_min=existing.rate_limit_per_min,
         daily_limit=existing.daily_limit,
-        expires_at=remaining_exp,
+        expires_at=existing.expires_at,
     )
     return created, plaintext, revoked
 
@@ -262,6 +264,9 @@ def rotate_api_key_record(
 __all__ = [
     "DEFAULT_DAILY_LIMIT",
     "DEFAULT_RATE_LIMIT_PER_MIN",
+    "MAX_ACTIVE_API_KEYS_PER_USER",
+    "PRIVILEGED_API_SCOPES",
+    "SELF_SERVICE_API_SCOPES",
     "VALID_API_SCOPES",
     "ApiGatewayStoreProtocol",
     "ApiKeyRecord",

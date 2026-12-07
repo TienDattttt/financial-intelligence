@@ -12,6 +12,8 @@ from finintel.api_gateway._webhooks_router import attach_b2b_webhook_routes
 from finintel.api_gateway.keys import (
     DEFAULT_DAILY_LIMIT,
     DEFAULT_RATE_LIMIT_PER_MIN,
+    MAX_ACTIVE_API_KEYS_PER_USER,
+    PRIVILEGED_API_SCOPES,
     ApiGatewayStoreProtocol,
     ApiKeyRecord,
     generate_api_key,
@@ -106,6 +108,22 @@ def create_b2b_management_router(
                 metadata=metadata,
             )
 
+    def _enforce_privileged_scopes(
+        user: AuthenticatedUser, scopes: tuple[str, ...]
+    ) -> None:
+        if any(s in PRIVILEGED_API_SCOPES for s in scopes):
+            if (
+                user.role != UserRole.INTERNAL_OPS
+                or not is_raw_redistribution_enabled()
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Phạm vi read:raw_statements chỉ được cấp cho INTERNAL_OPS "
+                        "khi FININTEL_ENABLE_RAW_REDISTRIBUTION được kích hoạt."
+                    ),
+                )
+
     @router.post("/keys", response_model=ApiKeyCreateResponse, status_code=201)
     def create_api_key(
         request: Request,
@@ -118,10 +136,24 @@ def create_b2b_management_router(
             scopes = normalize_scopes(body.scopes)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        _enforce_privileged_scopes(user, scopes)
+
+        now = datetime.now(UTC)
+        active_count = sum(
+            1 for k in store.list_api_keys(user.user_id) if k.is_usable(now=now)
+        )
+        if active_count >= MAX_ACTIVE_API_KEYS_PER_USER:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Đã đạt giới hạn tối đa {MAX_ACTIVE_API_KEYS_PER_USER} "
+                    "API Key đang hoạt động cho một tài khoản."
+                ),
+            )
 
         plaintext, prefix, key_hash = generate_api_key(prefix_mode=body.prefix_mode)
         expires_at = (
-            datetime.now(UTC) + timedelta(days=body.expires_in_days)
+            now + timedelta(days=body.expires_in_days)
             if body.expires_in_days is not None
             else None
         )
@@ -172,9 +204,19 @@ def create_b2b_management_router(
         _csrf: None = Depends(verify_csrf_request),
     ) -> ApiKeyCreateResponse:
         store = _require_store()
+        existing = store.get_api_key(user.user_id, key_id)
+        if existing is None or not existing.is_usable():
+            raise HTTPException(
+                status_code=404,
+                detail="Không tìm thấy API Key đang hoạt động.",
+            )
+        _enforce_privileged_scopes(user, existing.scopes)
         result = rotate_api_key_record(store, user_id=user.user_id, key_id=key_id)
         if result is None:
-            raise HTTPException(status_code=404, detail="Không tìm thấy API Key.")
+            raise HTTPException(
+                status_code=404,
+                detail="Không tìm thấy API Key đang hoạt động.",
+            )
         created, plaintext, revoked = result
         get_limiter().mark_key_revoked(revoked.key_hash)
         _audit(
@@ -292,7 +334,7 @@ def mount_api_gateway_router(
                 return cast(ApiGatewayStoreProtocol, existing)
             app_store = _resolve_app_store()
             if isinstance(app_store, InMemoryAppStore):
-                mem_store = InMemoryApiGatewayStore()
+                mem_store = InMemoryApiGatewayStore(app_store=app_store)
                 api.state._api_gateway_store = mem_store
                 return mem_store
             from finintel.auth._pg_store import resolve_app_pg_dsn
@@ -336,6 +378,7 @@ def mount_api_gateway_router(
             get_limiter=lambda: cast(
                 SlidingWindowRateLimiter, api.state._api_gateway_limiter
             ),
+            get_app_store=_resolve_app_store,
         )
     )
 

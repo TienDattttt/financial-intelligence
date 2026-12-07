@@ -12,6 +12,9 @@ from finintel.auth.dependencies import UserRole
 from finintel.auth.passwords import sha256_hex
 from finintel.domain.compliance import ConsentPurpose
 
+ERASED_AUDIT_SUBJECT = "erased_user"
+ERASED_AUDIT_SUBJECT_HASH = sha256_hex(ERASED_AUDIT_SUBJECT)
+
 
 class DuplicateResourceError(ValueError):
     """Raised when a unique constraint (email, watchlist name, screen name) collides."""
@@ -195,6 +198,12 @@ class AppStoreProtocol(Protocol):
     def create_reset_token(self, token: ResetTokenRecord) -> None: ...
     def get_reset_token_by_hash(self, token_sha256: str) -> ResetTokenRecord | None: ...
     def mark_reset_token_used(self, reset_id: UUID, used_at: datetime) -> None: ...
+    def invalidate_user_reset_tokens(
+        self, *, user_id: UUID, used_at: datetime
+    ) -> int: ...
+    def consume_reset_token_and_update_password(
+        self, *, token_sha256: str, password_hash: str, used_at: datetime
+    ) -> tuple[ResetTokenRecord, UserRecord] | None: ...
     def erase_user_and_anonymize_audit(
         self, *, user_id: UUID, erased_at: datetime
     ) -> None: ...
@@ -361,7 +370,7 @@ class InMemoryAppStore:
     def update_user_password(self, *, user_id: UUID, password_hash: str) -> None:
         with self._lock:
             user = self._users.get(user_id)
-            if user is not None:
+            if user is not None and user.is_active:
                 self._users[user_id] = UserRecord(
                     **{
                         **user.__dict__,
@@ -534,6 +543,11 @@ class InMemoryAppStore:
 
     def create_reset_token(self, token: ResetTokenRecord) -> None:
         with self._lock:
+            for rid, existing in list(self._reset_tokens.items()):
+                if existing.user_id == token.user_id and existing.used_at is None:
+                    self._reset_tokens[rid] = ResetTokenRecord(
+                        **{**existing.__dict__, "used_at": token.created_at}
+                    )
             self._reset_tokens[token.reset_id] = token
 
     def get_reset_token_by_hash(self, token_sha256: str) -> ResetTokenRecord | None:
@@ -551,13 +565,67 @@ class InMemoryAppStore:
                     **{**tok.__dict__, "used_at": used_at}
                 )
 
+    def invalidate_user_reset_tokens(self, *, user_id: UUID, used_at: datetime) -> int:
+        with self._lock:
+            count = 0
+            for rid, existing in list(self._reset_tokens.items()):
+                if existing.user_id == user_id and existing.used_at is None:
+                    self._reset_tokens[rid] = ResetTokenRecord(
+                        **{**existing.__dict__, "used_at": used_at}
+                    )
+                    count += 1
+            return count
+
+    def consume_reset_token_and_update_password(
+        self, *, token_sha256: str, password_hash: str, used_at: datetime
+    ) -> tuple[ResetTokenRecord, UserRecord] | None:
+        with self._lock:
+            matched = next(
+                (
+                    t
+                    for t in self._reset_tokens.values()
+                    if t.token_sha256 == token_sha256
+                ),
+                None,
+            )
+            if (
+                matched is None
+                or matched.used_at is not None
+                or matched.expires_at <= used_at
+            ):
+                return None
+            user = self._users.get(matched.user_id)
+            if user is None or not user.is_active:
+                return None
+            for rid, existing in list(self._reset_tokens.items()):
+                if existing.user_id == user.user_id and existing.used_at is None:
+                    self._reset_tokens[rid] = ResetTokenRecord(
+                        **{**existing.__dict__, "used_at": used_at}
+                    )
+            updated_user = UserRecord(
+                **{
+                    **user.__dict__,
+                    "password_hash": password_hash,
+                    "failed_login_attempts": 0,
+                    "locked_until": None,
+                    "updated_at": used_at,
+                }
+            )
+            self._users[user.user_id] = updated_user
+            for sid, sess in list(self._sessions.items()):
+                if sess.user_id == user.user_id and sess.revoked_at is None:
+                    self._sessions[sid] = SessionRecord(
+                        **{**sess.__dict__, "revoked_at": used_at}
+                    )
+            return self._reset_tokens[matched.reset_id], updated_user
+
     def erase_user_and_anonymize_audit(
         self, *, user_id: UUID, erased_at: datetime
     ) -> None:
         _ = erased_at
-        erased_hash = sha256_hex(f"erased:{user_id}")
         with self._lock:
-            self._users.pop(user_id, None)
+            erased_user = self._users.pop(user_id, None)
+            email_sha256 = erased_user.email_sha256 if erased_user is not None else None
             self._consents.pop(user_id, None)
             for sid in [k for k, v in self._sessions.items() if v.user_id == user_id]:
                 self._sessions.pop(sid, None)
@@ -576,15 +644,20 @@ class InMemoryAppStore:
                 self._saved_screens.pop(scid, None)
             self._handoffs.pop(user_id, None)
             for idx, entry in enumerate(self._audit_logs):
-                if entry.actor_user_id == user_id:
+                is_preauth_match = (
+                    email_sha256 is not None
+                    and entry.actor_user_id is None
+                    and entry.actor_subject_hash == email_sha256
+                )
+                if entry.actor_user_id == user_id or is_preauth_match:
                     self._audit_logs[idx] = AuditLogRecord(
                         audit_id=entry.audit_id,
                         actor_user_id=None,
-                        actor_subject_hash=erased_hash,
+                        actor_subject_hash=ERASED_AUDIT_SUBJECT_HASH,
                         actor_role="ERASED",
                         action=entry.action,
                         resource_type=entry.resource_type,
-                        resource_id=entry.resource_id,
+                        resource_id="",
                         outcome=entry.outcome,
                         ip_hash="",
                         metadata_json={"erased": True},
@@ -905,6 +978,8 @@ __all__ = [
     "AuditLogRecord",
     "ConsentDbRecord",
     "DuplicateResourceError",
+    "ERASED_AUDIT_SUBJECT",
+    "ERASED_AUDIT_SUBJECT_HASH",
     "HandoffSourceDevice",
     "InMemoryAppStore",
     "ResetTokenRecord",

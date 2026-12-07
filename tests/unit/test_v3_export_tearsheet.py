@@ -499,7 +499,9 @@ def test_screener_workbook_685_rows_perf_and_row_cap() -> None:
     assert len(ticker_rows) == MAX_SCREENER_EXPORT_ROWS
 
 
-def test_export_api_endpoints_headers_404_and_row_cap(tmp_path: Path) -> None:
+def test_export_api_endpoints_headers_404_and_row_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """FastAPI /api/v3/exports/* returns valid xlsx, X-Snapshot-ID, sanitized filename, and 404."""
     fastapi = pytest.importorskip("fastapi")
     _ = fastapi
@@ -564,7 +566,18 @@ def test_export_api_endpoints_headers_404_and_row_cap(tmp_path: Path) -> None:
         assert "finintel-FPT-" in cd and cd.endswith('.xlsx"')
 
         wb = openpyxl.load_workbook(io.BytesIO(resp.content), data_only=False)
-        assert tuple(wb.sheetnames) == COMPANY_SHEET_NAMES
+        assert tuple(wb.sheetnames) == (
+            COMPANY_SHEET_NAMES[0],
+            COMPANY_SHEET_NAMES[2],
+            COMPANY_SHEET_NAMES[3],
+        )
+
+        monkeypatch.setenv("FININTEL_ENABLE_RAW_REDISTRIBUTION", "true")
+        resp_raw = client.get("/api/v3/exports/companies/FPT.xlsx")
+        assert resp_raw.status_code == 200
+        wb_raw = openpyxl.load_workbook(io.BytesIO(resp_raw.content), data_only=False)
+        assert tuple(wb_raw.sheetnames) == COMPANY_SHEET_NAMES
+        monkeypatch.delenv("FININTEL_ENABLE_RAW_REDISTRIBUTION", raising=False)
 
         historic = client.get(
             "/api/v3/exports/companies/FPT.xlsx",

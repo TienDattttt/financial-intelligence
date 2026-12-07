@@ -3,6 +3,8 @@
 from collections.abc import Callable
 from datetime import date
 import hashlib
+import json
+import threading
 from typing import TYPE_CHECKING, Any
 
 from finintel.api_gateway.keys import ApiGatewayStoreProtocol
@@ -21,6 +23,8 @@ from finintel.domain.compliance import COMPLIANCE_DISCLAIMER_VI
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
+
+    from finintel.auth._store import AppStoreProtocol
 
 _TICKER_PATTERN = r"^[A-Za-z0-9]{1,10}$"
 
@@ -43,10 +47,19 @@ def create_open_research_router(
     *,
     get_store: Callable[[], ApiGatewayStoreProtocol | None],
     get_limiter: Callable[[], SlidingWindowRateLimiter],
+    get_app_store: Callable[[], "AppStoreProtocol | None"] | None = None,
 ) -> "APIRouter":
     """Build ``/api/v3/open/*`` router enforcing X-API-Key, rate limit, and raw data gate."""
     import polars as pl
-    from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+    from fastapi import (
+        APIRouter,
+        Depends,
+        Header,
+        HTTPException,
+        Query,
+        Request,
+        Response,
+    )
     from fastapi import Path as PathParam
 
     from finintel.analytics.stress_test import (
@@ -61,7 +74,13 @@ def create_open_research_router(
         OpenStressTestRequest,
         OpenStressTestResponse,
     )
-    from finintel.serving.dependencies import get_db_cursor, get_query_service
+    from finintel.serving.cache import ValkeyResponseCache, build_snapshot_cache_key
+    from finintel.serving.dependencies import (
+        get_db_cursor,
+        get_query_service,
+        get_response_cache,
+        get_stress_semaphore,
+    )
     from finintel.serving.queries import (
         DashboardQueryService,
         Exchange,
@@ -76,12 +95,14 @@ def create_open_research_router(
     require_derived_key = build_api_key_dependency(
         get_store=get_store,
         get_limiter=get_limiter,
+        get_app_store=get_app_store,
         required_scope=DERIVED_RISK_LICENSE_SCOPE,
         requires_raw_redistribution=False,
     )
     require_raw_key = build_api_key_dependency(
         get_store=get_store,
         get_limiter=get_limiter,
+        get_app_store=get_app_store,
         required_scope=RAW_REDISTRIBUTION_LICENSE_SCOPE,
         requires_raw_redistribution=True,
     )
@@ -225,80 +246,172 @@ def create_open_research_router(
 
     @router.post("/stress-test", response_model=OpenStressTestResponse)
     def post_open_stress_test(
+        request: Request,
         body: OpenStressTestRequest,
         response: Response,
+        if_none_match: str | None = Header(default=None, alias="If-None-Match"),
         ctx: ApiKeyContext = Depends(require_derived_key),
         cursor: Any = Depends(get_db_cursor),
         service: DashboardQueryService = Depends(get_query_service),
-    ) -> OpenStressTestResponse:
-        with service.repository.snapshot_session(connection=cursor) as pinned:
-            meta = pinned.get_snapshot_metadata(connection=cursor)
-            snap_id = _extract_snap_id(meta)
-            etag = _build_resource_etag(
-                snap_id,
-                f"stress:{body.scenario_name}:{body.statement_scope}:{body.period_type}",
+        sem_cfg: tuple[threading.Semaphore, float] = Depends(get_stress_semaphore),
+        cache: ValkeyResponseCache = Depends(get_response_cache),
+    ) -> OpenStressTestResponse | Response:
+        semaphore, sem_timeout = sem_cfg
+        already_held = bool(getattr(request.state, "_stress_permit_held", False))
+        if not already_held and not semaphore.acquire(timeout=sem_timeout):
+            raise HTTPException(
+                status_code=503,
+                detail="Stress-test simulator is busy; please retry shortly.",
+                headers={"Retry-After": "1"},
             )
-            inputs_df = DashboardQueryService(pinned).get_stress_test_snapshot_inputs(
-                statement_scope=body.statement_scope,
-                period_type=body.period_type,
-                period_end_date=body.period_end_date,
-                tickers=body.tickers,
-                connection=cursor,
+        try:
+            canon_params: dict[str, Any] = {
+                "scenario_name": body.scenario_name,
+                "statement_scope": body.statement_scope,
+                "period_type": body.period_type,
+                "period_end_date": (
+                    body.period_end_date.isoformat()
+                    if body.period_end_date is not None
+                    else None
+                ),
+                "tickers": (
+                    sorted({t.strip().upper() for t in body.tickers if t.strip()})
+                    if body.tickers
+                    else None
+                ),
+                "interest_rate_shock_bps": body.interest_rate_shock_bps,
+                "revenue_shock_pct": body.revenue_shock_pct,
+                "gross_margin_shock_pp": body.gross_margin_shock_pp,
+                "dso_shock_days": body.dso_shock_days,
+                "dio_shock_days": body.dio_shock_days,
+                "fx_depreciation_pct": body.fx_depreciation_pct,
+                "floating_debt_ratio": body.floating_debt_ratio,
+            }
+            canon_key_text = json.dumps(
+                canon_params, sort_keys=True, separators=(",", ":")
             )
+            with service.repository.snapshot_session(connection=cursor) as pinned:
+                meta = pinned.get_snapshot_metadata(connection=cursor)
+                snap_id = _extract_snap_id(meta)
+                etag = _build_resource_etag(snap_id, f"open_stress:{canon_key_text}")
+                if matches_if_none_match(if_none_match, etag):
+                    record_open_api_hit(
+                        get_store(),
+                        ctx,
+                        endpoint="/api/v3/open/stress-test",
+                        status_code=304,
+                        cache_hit=True,
+                    )
+                    return Response(
+                        status_code=304,
+                        headers={
+                            **ctx.headers(snapshot_id=snap_id, etag=etag),
+                            "Cache-Control": "private, no-store",
+                        },
+                    )
 
-        apply_api_headers(response, ctx, snapshot_id=snap_id, etag=etag)
-        scenario = StressScenario(
-            name=body.scenario_name,
-            interest_rate_shock_bps=body.interest_rate_shock_bps,
-            revenue_shock_pct=body.revenue_shock_pct,
-            gross_margin_shock_pp=body.gross_margin_shock_pp,
-            dso_shock_days=body.dso_shock_days,
-            dio_shock_days=body.dio_shock_days,
-            fx_depreciation_pct=body.fx_depreciation_pct,
-            floating_debt_ratio=body.floating_debt_ratio,
-        )
-        if inputs_df.is_empty():
+                cache_key = (
+                    build_snapshot_cache_key(
+                        snap_id, "v3/open/stress-test", canon_params
+                    )
+                    if cache.enabled and snap_id is not None
+                    else None
+                )
+                if cache_key is not None:
+                    cached_bytes = cache.get_bytes(cache_key)
+                    if cached_bytes is not None:
+                        record_open_api_hit(
+                            get_store(),
+                            ctx,
+                            endpoint="/api/v3/open/stress-test",
+                            status_code=200,
+                            cache_hit=True,
+                        )
+                        return Response(
+                            content=cached_bytes,
+                            media_type="application/json",
+                            headers={
+                                **ctx.headers(snapshot_id=snap_id, etag=etag),
+                                "Cache-Control": "private, no-store",
+                                "X-Cache": "HIT",
+                            },
+                        )
+
+                inputs_df = DashboardQueryService(
+                    pinned
+                ).get_stress_test_snapshot_inputs(
+                    statement_scope=body.statement_scope,
+                    period_type=body.period_type,
+                    period_end_date=body.period_end_date,
+                    tickers=body.tickers,
+                    connection=cursor,
+                )
+
+            apply_api_headers(response, ctx, snapshot_id=snap_id, etag=etag)
+            response.headers["Cache-Control"] = "private, no-store"
+            scenario = StressScenario(
+                name=body.scenario_name,
+                interest_rate_shock_bps=body.interest_rate_shock_bps,
+                revenue_shock_pct=body.revenue_shock_pct,
+                gross_margin_shock_pp=body.gross_margin_shock_pp,
+                dso_shock_days=body.dso_shock_days,
+                dio_shock_days=body.dio_shock_days,
+                fx_depreciation_pct=body.fx_depreciation_pct,
+                floating_debt_ratio=body.floating_debt_ratio,
+            )
+            if inputs_df.is_empty():
+                out_model = OpenStressTestResponse(
+                    snapshot_id=snap_id,
+                    license_scope=DERIVED_RISK_LICENSE_SCOPE,
+                    scenario_name=scenario.name,
+                    statement_scope=body.statement_scope,
+                    period_type=body.period_type,
+                    period_end_date=body.period_end_date,
+                    issuers_stressed=0,
+                    newly_distressed_count=0,
+                    sectors=[],
+                    issuers=[],
+                    disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
+                )
+            else:
+                stressed_df = simulate_financial_stress(inputs_df, scenario)
+                sector_df = summarize_stress_by_sector(stressed_df)
+                newly_distressed = int(
+                    stressed_df.filter(pl.col("newly_distressed_flag")).height
+                    if "newly_distressed_flag" in stressed_df.columns
+                    else 0
+                )
+                resolved_end = inputs_df["period_end_date"][0]
+                out_model = OpenStressTestResponse(
+                    snapshot_id=snap_id,
+                    license_scope=DERIVED_RISK_LICENSE_SCOPE,
+                    scenario_name=scenario.name,
+                    statement_scope=body.statement_scope,
+                    period_type=body.period_type,
+                    period_end_date=(
+                        resolved_end if isinstance(resolved_end, date) else None
+                    ),
+                    issuers_stressed=stressed_df.height,
+                    newly_distressed_count=newly_distressed,
+                    sectors=sector_df.to_dicts(),
+                    issuers=stressed_df.head(100).to_dicts(),
+                    disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
+                )
+
             record_open_api_hit(
                 get_store(), ctx, endpoint="/api/v3/open/stress-test", status_code=200
             )
-            return OpenStressTestResponse(
-                snapshot_id=snap_id,
-                license_scope=DERIVED_RISK_LICENSE_SCOPE,
-                scenario_name=scenario.name,
-                statement_scope=body.statement_scope,
-                period_type=body.period_type,
-                period_end_date=body.period_end_date,
-                issuers_stressed=0,
-                newly_distressed_count=0,
-                sectors=[],
-                issuers=[],
-                disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
-            )
-
-        stressed_df = simulate_financial_stress(inputs_df, scenario)
-        sector_df = summarize_stress_by_sector(stressed_df)
-        newly_distressed = int(
-            stressed_df.filter(pl.col("newly_distressed_flag")).height
-            if "newly_distressed_flag" in stressed_df.columns
-            else 0
-        )
-        resolved_end = inputs_df["period_end_date"][0]
-        record_open_api_hit(
-            get_store(), ctx, endpoint="/api/v3/open/stress-test", status_code=200
-        )
-        return OpenStressTestResponse(
-            snapshot_id=snap_id,
-            license_scope=DERIVED_RISK_LICENSE_SCOPE,
-            scenario_name=scenario.name,
-            statement_scope=body.statement_scope,
-            period_type=body.period_type,
-            period_end_date=resolved_end if isinstance(resolved_end, date) else None,
-            issuers_stressed=stressed_df.height,
-            newly_distressed_count=newly_distressed,
-            sectors=sector_df.to_dicts(),
-            issuers=stressed_df.head(100).to_dicts(),
-            disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
-        )
+            if cache_key is not None and cache.enabled:
+                try:
+                    raw = out_model.model_dump_json().encode("utf-8")
+                    cache.set_bytes(cache_key, raw)
+                    response.headers["X-Cache"] = "MISS"
+                except Exception:
+                    pass
+            return out_model
+        finally:
+            if not already_held:
+                semaphore.release()
 
     @router.get(
         "/companies/{ticker}/statements",

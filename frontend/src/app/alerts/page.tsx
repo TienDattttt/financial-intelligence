@@ -710,7 +710,7 @@ export default function AlertsCenterPage() {
                           HMAC Secret{" "}
                           {sub?.webhook_secret_configured
                             ? "(đã cấu hình — để trống nếu giữ nguyên)"
-                            : "(tùy chọn)"}
+                            : "(bắt buộc khi bật Webhook)"}
                         </span>
                         <Input
                           type="password"

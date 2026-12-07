@@ -633,6 +633,7 @@ class PostgresAlertStore:
         last_error: str | None = None,
         next_retry_at: datetime | None = None,
         delivered_at: datetime | None = None,
+        email_batch_id: UUID | None = None,
     ) -> None:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -646,6 +647,7 @@ class PostgresAlertStore:
                         last_error = %(last_error)s,
                         next_retry_at = %(next_retry_at)s,
                         delivered_at = %(delivered_at)s,
+                        email_batch_id = COALESCE(%(email_batch_id)s, email_batch_id),
                         updated_at = NOW()
                     WHERE delivery_id = %(delivery_id)s
                     """,
@@ -658,6 +660,7 @@ class PostgresAlertStore:
                         "last_error": last_error,
                         "next_retry_at": next_retry_at,
                         "delivered_at": delivered_at,
+                        "email_batch_id": email_batch_id,
                     },
                 )
             conn.commit()
@@ -667,10 +670,13 @@ class PostgresAlertStore:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT COUNT(DISTINCT CASE
-                        WHEN dedup_key LIKE 'digest:%%' THEN user_id::text || '|' || dedup_key
-                        ELSE delivery_id::text
-                    END)
+                    SELECT COUNT(DISTINCT COALESCE(
+                        'batch:' || email_batch_id::text,
+                        CASE
+                            WHEN dedup_key LIKE 'digest:%%' THEN user_id::text || '|' || dedup_key
+                            ELSE delivery_id::text
+                        END
+                    ))
                     FROM webhook_deliveries
                     WHERE channel = 'EMAIL_DIGEST'
                       AND status = 'SENT'
@@ -678,6 +684,30 @@ class PostgresAlertStore:
                       AND (delivered_at AT TIME ZONE 'UTC')::date = %(target_date)s
                     """,
                     {"target_date": target_date},
+                )
+                row = cur.fetchone()
+        return int(row[0]) if row else 0
+
+    def count_user_sent_emails_on_date(self, user_id: UUID, target_date: date) -> int:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COUNT(DISTINCT COALESCE(
+                        'batch:' || email_batch_id::text,
+                        CASE
+                            WHEN dedup_key LIKE 'digest:%%' THEN user_id::text || '|' || dedup_key
+                            ELSE delivery_id::text
+                        END
+                    ))
+                    FROM webhook_deliveries
+                    WHERE user_id = %(user_id)s
+                      AND channel = 'EMAIL_DIGEST'
+                      AND status = 'SENT'
+                      AND delivered_at IS NOT NULL
+                      AND (delivered_at AT TIME ZONE 'UTC')::date = %(target_date)s
+                    """,
+                    {"user_id": user_id, "target_date": target_date},
                 )
                 row = cur.fetchone()
         return int(row[0]) if row else 0
@@ -691,7 +721,7 @@ class PostgresAlertStore:
                     """
                     SELECT delivery_id, user_id, event_id, channel, dedup_key, status,
                            attempts, http_status, error_code, last_error, next_retry_at,
-                           delivered_at, created_at, updated_at
+                           delivered_at, created_at, updated_at, email_batch_id
                     FROM webhook_deliveries
                     WHERE user_id = %(user_id)s
                     ORDER BY created_at DESC
@@ -716,9 +746,116 @@ class PostgresAlertStore:
                 delivered_at=r[11],
                 created_at=r[12],
                 updated_at=r[13],
+                email_batch_id=UUID(str(r[14])) if r[14] is not None else None,
             )
             for r in rows
         ]
+
+    def upsert_push_device_with_displacement(
+        self,
+        *,
+        user_id: UUID,
+        session_id: UUID | None,
+        expo_push_token: str,
+        platform: PushPlatform,
+        device_label: str | None = None,
+    ) -> tuple[PushDeviceRecord, UUID | None]:
+        did = uuid4()
+        displaced_user_id: UUID | None = None
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT device_id, user_id, is_active
+                    FROM alert_push_devices
+                    WHERE expo_push_token = %(expo_push_token)s
+                    FOR UPDATE
+                    """,
+                    {"expo_push_token": expo_push_token},
+                )
+                prior = cur.fetchone()
+                if prior is None:
+                    cur.execute(
+                        """
+                        INSERT INTO alert_push_devices (
+                            device_id, user_id, session_id, expo_push_token,
+                            platform, device_label, is_active
+                        )
+                        VALUES (
+                            %(device_id)s, %(user_id)s, %(session_id)s, %(expo_push_token)s,
+                            %(platform)s, %(device_label)s, TRUE
+                        )
+                        RETURNING device_id, user_id, session_id, expo_push_token, platform,
+                                  device_label, is_active, created_at, updated_at
+                        """,
+                        {
+                            "device_id": did,
+                            "user_id": user_id,
+                            "session_id": session_id,
+                            "expo_push_token": expo_push_token,
+                            "platform": platform,
+                            "device_label": device_label,
+                        },
+                    )
+                else:
+                    prior_device_id = UUID(str(prior[0]))
+                    prior_user_id = UUID(str(prior[1]))
+                    prior_active = bool(prior[2])
+                    if prior_user_id != user_id:
+                        if prior_active:
+                            displaced_user_id = prior_user_id
+                        cur.execute(
+                            "DELETE FROM alert_push_devices WHERE device_id = %(prior_device_id)s",
+                            {"prior_device_id": prior_device_id},
+                        )
+                        cur.execute(
+                            """
+                            INSERT INTO alert_push_devices (
+                                device_id, user_id, session_id, expo_push_token,
+                                platform, device_label, is_active, created_at, updated_at
+                            )
+                            VALUES (
+                                %(device_id)s, %(user_id)s, %(session_id)s, %(expo_push_token)s,
+                                %(platform)s, %(device_label)s, TRUE, NOW(), NOW()
+                            )
+                            RETURNING device_id, user_id, session_id, expo_push_token, platform,
+                                      device_label, is_active, created_at, updated_at
+                            """,
+                            {
+                                "device_id": did,
+                                "user_id": user_id,
+                                "session_id": session_id,
+                                "expo_push_token": expo_push_token,
+                                "platform": platform,
+                                "device_label": device_label,
+                            },
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            UPDATE alert_push_devices
+                            SET session_id = %(session_id)s,
+                                platform = %(platform)s,
+                                device_label = %(device_label)s,
+                                is_active = TRUE,
+                                updated_at = NOW()
+                            WHERE device_id = %(prior_device_id)s
+                              AND user_id = %(user_id)s
+                            RETURNING device_id, user_id, session_id, expo_push_token, platform,
+                                      device_label, is_active, created_at, updated_at
+                            """,
+                            {
+                                "prior_device_id": prior_device_id,
+                                "user_id": user_id,
+                                "session_id": session_id,
+                                "platform": platform,
+                                "device_label": device_label,
+                            },
+                        )
+                row = cur.fetchone()
+            conn.commit()
+        assert row is not None
+        return self._row_to_push_device(row), displaced_user_id
 
     def upsert_push_device(
         self,
@@ -729,42 +866,14 @@ class PostgresAlertStore:
         platform: PushPlatform,
         device_label: str | None = None,
     ) -> PushDeviceRecord:
-        did = uuid4()
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO alert_push_devices (
-                        device_id, user_id, session_id, expo_push_token,
-                        platform, device_label, is_active
-                    )
-                    VALUES (
-                        %(device_id)s, %(user_id)s, %(session_id)s, %(expo_push_token)s,
-                        %(platform)s, %(device_label)s, TRUE
-                    )
-                    ON CONFLICT (expo_push_token) DO UPDATE SET
-                        user_id = EXCLUDED.user_id,
-                        session_id = EXCLUDED.session_id,
-                        platform = EXCLUDED.platform,
-                        device_label = EXCLUDED.device_label,
-                        is_active = TRUE,
-                        updated_at = NOW()
-                    RETURNING device_id, user_id, session_id, expo_push_token, platform,
-                              device_label, is_active, created_at, updated_at
-                    """,
-                    {
-                        "device_id": did,
-                        "user_id": user_id,
-                        "session_id": session_id,
-                        "expo_push_token": expo_push_token,
-                        "platform": platform,
-                        "device_label": device_label,
-                    },
-                )
-                row = cur.fetchone()
-            conn.commit()
-        assert row is not None
-        return self._row_to_push_device(row)
+        rec, _ = self.upsert_push_device_with_displacement(
+            user_id=user_id,
+            session_id=session_id,
+            expo_push_token=expo_push_token,
+            platform=platform,
+            device_label=device_label,
+        )
+        return rec
 
     def list_push_devices(
         self, user_id: UUID, *, active_only: bool = True

@@ -251,18 +251,22 @@ def test_pdpl_export_includes_all_user_tables_without_truncation_and_redacts_sec
             )
         )
         raw_push_token = "ExponentPushToken[SecretMobilePush998877]"
-        assert (
-            client.post(
-                "/api/v3/alerts/devices",
-                json={
-                    "expo_push_token": raw_push_token,
-                    "platform": "ios",
-                    "device_label": "iPhone 16 Pro",
-                },
-                headers=CSRF_HEADERS,
-            ).status_code
-            == 200
-        )
+        with TestClient(app, base_url="https://testserver") as mobile_client:
+            assert (
+                mobile_client.post(
+                    "/api/v3/alerts/devices",
+                    json={
+                        "expo_push_token": raw_push_token,
+                        "platform": "ios",
+                        "device_label": "iPhone 16 Pro",
+                    },
+                    headers={
+                        "Authorization": f"Bearer {mobile_token}",
+                        "X-Requested-With": "FinIntel-Mobile",
+                    },
+                ).status_code
+                == 200
+            )
         for i in range(55):
             alert_store.create_notification_if_new(
                 user_id=user_id,

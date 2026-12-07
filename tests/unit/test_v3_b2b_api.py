@@ -578,20 +578,6 @@ def test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit(
         assert usage_data["total_requests"] >= 5
         assert usage_data["total_cache_hits"] >= 1
 
-        for _ in range(24):
-            r = client.get(
-                "/api/v3/open/screener",
-                headers={"X-API-Key": plaintext},
-            )
-            assert r.status_code == 200
-        limited = client.get(
-            "/api/v3/open/screener",
-            headers={"X-API-Key": plaintext},
-        )
-        assert limited.status_code == 429
-        assert int(limited.headers["Retry-After"]) >= 1
-        assert limited.headers["X-RateLimit-Remaining"] == "0"
-
         # 8b. Rotate a key: old key immediately fails (401), new key succeeds (200)
         rot_resp = client.post(
             f"/api/v3/b2b/keys/{key_id}/rotate",
@@ -616,6 +602,21 @@ def test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit(
             ).status_code
             == 200
         )
+
+        # Exhaust shared per-user 30 req/min budget on rotated key -> 429
+        for _ in range(23):
+            r = client.get(
+                "/api/v3/open/screener",
+                headers={"X-API-Key": rotated_plaintext},
+            )
+            assert r.status_code == 200
+        limited = client.get(
+            "/api/v3/open/screener",
+            headers={"X-API-Key": rotated_plaintext},
+        )
+        assert limited.status_code == 429
+        assert int(limited.headers["Retry-After"]) >= 1
+        assert limited.headers["X-RateLimit-Remaining"] == "0"
 
         revoke_resp = client.delete(
             f"/api/v3/b2b/keys/{rotated_id}",
@@ -866,6 +867,11 @@ def test_b2b_webhooks_receive_live_alert_events_via_dispatcher() -> None:
     from finintel.alerts.detector import AlertEvent, AlertEventType
     from finintel.alerts.dispatcher import AlertDispatcher
     from finintel.auth._pg_store import PostgresAppStore
+    from finintel.auth._store import ConsentDbRecord
+    from finintel.domain.compliance import (
+        CURRENT_CONSENT_POLICY_VERSION,
+        ConsentPurpose,
+    )
     from finintel_sdk import verify_webhook_signature
 
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
@@ -881,7 +887,18 @@ def test_b2b_webhooks_receive_live_alert_events_via_dispatcher() -> None:
         display_name="Webhook Owner",
         password_hash=hash_password("WhOwnerPass!2026"),
         role=UserRole.RESEARCHER,
-        consents=[],
+        consents=[
+            ConsentDbRecord(
+                consent_id=uuid4(),
+                user_id=owner_id,
+                purpose=ConsentPurpose.ALERT_NOTIFICATIONS,
+                policy_version=CURRENT_CONSENT_POLICY_VERSION.version,
+                granted=True,
+                source_channel="WEB_REGISTER",
+                recorded_at=datetime.now(UTC),
+                withdrawn_at=None,
+            )
+        ],
     )
     secret_match = "whsec_b2b_match_secret_123456"
     ep_match = gw_store.create_webhook(

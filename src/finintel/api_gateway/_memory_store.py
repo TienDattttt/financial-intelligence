@@ -13,17 +13,41 @@ from finintel.api_gateway.keys import (
     ApiUsageRecord,
     B2BWebhookRecord,
 )
+from finintel.auth._store import AppStoreProtocol
+from finintel.auth.dependencies import UserRole
+from finintel.domain.compliance import ConsentPurpose
+
+B2B_WEBHOOK_CIRCUIT_BREAKER_THRESHOLD = 5
 
 
 class InMemoryApiGatewayStore:
     """Thread-safe offline store for API keys, usage, and B2B webhooks."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, app_store: AppStoreProtocol | None = None) -> None:
         self._lock = threading.Lock()
+        self._app_store = app_store
         self._keys: dict[UUID, ApiKeyRecord] = {}
         self._hash_index: dict[str, UUID] = {}
         self._usage: dict[tuple[date, UUID, str, str], ApiUsageRecord] = {}
         self._webhooks: dict[UUID, B2BWebhookRecord] = {}
+        self._webhook_failures: dict[UUID, int] = {}
+
+    def _has_active_b2b_webhook_entitlement(self, user_id: UUID) -> bool:
+        if self._app_store is None:
+            return False
+        user = self._app_store.get_user_by_id(user_id)
+        if (
+            user is None
+            or not user.is_active
+            or user.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+        ):
+            return False
+        return any(
+            c.purpose == ConsentPurpose.ALERT_NOTIFICATIONS
+            and c.granted
+            and c.withdrawn_at is None
+            for c in self._app_store.list_user_consents(user_id)
+        )
 
     def create_api_key(
         self,
@@ -70,11 +94,18 @@ class InMemoryApiGatewayStore:
             return rec if rec is not None and rec.user_id == user_id else None
 
     def revoke_api_key(
-        self, user_id: UUID, key_id: UUID, *, revoked_at: datetime
+        self,
+        user_id: UUID,
+        key_id: UUID,
+        *,
+        revoked_at: datetime,
+        active_only: bool = False,
     ) -> ApiKeyRecord | None:
         with self._lock:
             rec = self._keys.get(key_id)
             if rec is None or rec.user_id != user_id:
+                return None
+            if active_only and not rec.is_usable(now=revoked_at):
                 return None
             updated = ApiKeyRecord(
                 key_id=rec.key_id,
@@ -98,7 +129,16 @@ class InMemoryApiGatewayStore:
     def find_key_by_hash(self, key_hash: str) -> ApiKeyRecord | None:
         with self._lock:
             kid = self._hash_index.get(key_hash)
-            return self._keys.get(kid) if kid is not None else None
+            rec = self._keys.get(kid) if kid is not None else None
+        if rec is not None and self._app_store is not None:
+            owner = self._app_store.get_user_by_id(rec.user_id)
+            if (
+                owner is None
+                or not owner.is_active
+                or owner.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+            ):
+                return None
+        return rec
 
     def touch_key_last_used(self, key_id: UUID, *, used_at: datetime) -> None:
         with self._lock:
@@ -134,8 +174,9 @@ class InMemoryApiGatewayStore:
         now: datetime | None = None,
     ) -> None:
         ts = now or datetime.now(UTC)
+        clean_ep = endpoint[:128]
         status_class = f"{max(2, min(5, status_code // 100))}xx"
-        bucket = (usage_date, key_id, endpoint, status_class)
+        bucket = (usage_date, key_id, clean_ep, status_class)
         with self._lock:
             key_rec = self._keys.get(key_id)
             prefix = key_rec.key_prefix if key_rec is not None else "fi_res"
@@ -146,7 +187,7 @@ class InMemoryApiGatewayStore:
                     key_id=key_id,
                     key_prefix=prefix,
                     user_id=user_id,
-                    endpoint=endpoint,
+                    endpoint=clean_ep,
                     status_class=status_class,
                     request_count=1,
                     cache_hits=1 if cache_hit else 0,
@@ -186,22 +227,29 @@ class InMemoryApiGatewayStore:
         event_types: tuple[str, ...],
     ) -> B2BWebhookRecord:
         now = datetime.now(UTC)
-        rec = B2BWebhookRecord(
-            endpoint_id=uuid4(),
-            user_id=user_id,
-            label=label.strip(),
-            url=url.strip(),
-            secret_hmac=secret_hmac,
-            event_types=event_types,
-            is_active=True,
-            last_status=None,
-            last_error=None,
-            last_delivered_at=None,
-            created_at=now,
-            updated_at=now,
-        )
+        clean_url = url.strip()
         with self._lock:
+            if any(
+                w.user_id == user_id and w.url == clean_url
+                for w in self._webhooks.values()
+            ):
+                raise ValueError("Webhook URL này đã được đăng ký.")
+            rec = B2BWebhookRecord(
+                endpoint_id=uuid4(),
+                user_id=user_id,
+                label=label.strip(),
+                url=clean_url,
+                secret_hmac=secret_hmac,
+                event_types=event_types,
+                is_active=True,
+                last_status=None,
+                last_error=None,
+                last_delivered_at=None,
+                created_at=now,
+                updated_at=now,
+            )
             self._webhooks[rec.endpoint_id] = rec
+            self._webhook_failures[rec.endpoint_id] = 0
         return rec
 
     def list_webhooks(self, user_id: UUID) -> list[B2BWebhookRecord]:
@@ -211,11 +259,14 @@ class InMemoryApiGatewayStore:
 
     def list_active_webhooks_for_event(self, event_type: str) -> list[B2BWebhookRecord]:
         with self._lock:
-            items = [
+            candidates = [
                 w
                 for w in self._webhooks.values()
                 if w.is_active and (not w.event_types or event_type in w.event_types)
             ]
+        items = [
+            w for w in candidates if self._has_active_b2b_webhook_entitlement(w.user_id)
+        ]
         return sorted(items, key=lambda w: w.created_at)
 
     def get_webhook(self, user_id: UUID, endpoint_id: UUID) -> B2BWebhookRecord | None:
@@ -243,6 +294,19 @@ class InMemoryApiGatewayStore:
             rec = self._webhooks.get(endpoint_id)
             if rec is None:
                 return
+            if delivered_at is not None and error is None:
+                self._webhook_failures[endpoint_id] = 0
+                next_active = rec.is_active
+                next_delivered: datetime | None = delivered_at
+            else:
+                fails = self._webhook_failures.get(endpoint_id, 0) + 1
+                self._webhook_failures[endpoint_id] = fails
+                next_active = (
+                    False
+                    if fails >= B2B_WEBHOOK_CIRCUIT_BREAKER_THRESHOLD
+                    else rec.is_active
+                )
+                next_delivered = rec.last_delivered_at
             self._webhooks[endpoint_id] = B2BWebhookRecord(
                 endpoint_id=rec.endpoint_id,
                 user_id=rec.user_id,
@@ -250,10 +314,10 @@ class InMemoryApiGatewayStore:
                 url=rec.url,
                 secret_hmac=rec.secret_hmac,
                 event_types=rec.event_types,
-                is_active=rec.is_active,
+                is_active=next_active,
                 last_status=http_status,
                 last_error=error,
-                last_delivered_at=delivered_at,
+                last_delivered_at=next_delivered,
                 created_at=rec.created_at,
                 updated_at=datetime.now(UTC),
             )
@@ -274,6 +338,9 @@ class InMemoryApiGatewayStore:
                 self._usage.pop(bkey, None)
             for wid in [k for k, v in self._webhooks.items() if v.user_id == user_id]:
                 self._webhooks.pop(wid, None)
+
+    def close(self) -> None:
+        """No-op close hook matching ``PostgresApiGatewayStore.close()``."""
 
 
 __all__ = ["InMemoryApiGatewayStore"]

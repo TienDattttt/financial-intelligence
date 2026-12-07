@@ -19,10 +19,11 @@ import socket
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from finintel.alerts._expo_push import (
     ExpoPushAdapter,
@@ -31,6 +32,10 @@ from finintel.alerts._expo_push import (
 from finintel.alerts._store import (
     AlertStoreProtocol,
     MatchedSubscriber,
+)
+from finintel.alerts._webhook_transport import (
+    build_pinned_deadline_webhook_client,
+    resolve_host_bounded,
 )
 from finintel.alerts.detector import AlertEvent
 from finintel.auth.passwords import sha256_hex
@@ -76,6 +81,10 @@ DEFAULT_WEBHOOK_TIMEOUT_SECONDS = 5.0
 DEFAULT_MAX_WEBHOOK_ATTEMPTS = 3
 DEFAULT_BACKOFF_BASE_SECONDS = 0.5
 DEFAULT_MAX_DAILY_RESEND_EMAILS = 80
+DEFAULT_MAX_DAILY_USER_EMAILS = 10
+DEFAULT_WEBHOOK_DISPATCH_WORKERS = 4
+DEFAULT_TENANT_WEBHOOK_BUDGET_SECONDS = 15.0
+_GENERIC_WEBHOOK_SSRF_MESSAGE = "Webhook URL failed security validation."
 RESEND_API_URL = "https://api.resend.com/emails"
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
@@ -118,24 +127,19 @@ def validate_webhook_url(
     url: str,
     *,
     resolver: AddrInfoResolver | None = None,
+    dns_timeout_seconds: float = 2.0,
 ) -> tuple[str, tuple[str, ...]]:
-    """Enforce ``https://`` port 443, non-local host, and global-only DNS IP resolution."""
+    """Enforce ``https://`` port 443, FQDN host, and global-only DNS IP resolution."""
     if not isinstance(url, str) or not url.strip() or any(ch.isspace() for ch in url):
-        raise WebhookSSRFError(
-            "Webhook URL must be a non-empty HTTPS URL without spaces."
-        )
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
     parsed = urlsplit(url.strip())
     if parsed.scheme.lower() != "https":
-        raise WebhookSSRFError("Webhook URL must use the HTTPS scheme.")
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
     if parsed.username is not None or parsed.password is not None:
-        raise WebhookSSRFError("Webhook URL cannot contain embedded credentials.")
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
     host = parsed.hostname.lower() if parsed.hostname is not None else ""
-    if not host or host == "localhost" or host.endswith(_FORBIDDEN_HOST_SUFFIXES):
-        raise WebhookSSRFError(
-            "Webhook host cannot target localhost or internal domains."
-        )
-    if parsed.port not in (None, 443):
-        raise WebhookSSRFError("Webhook URL must use standard HTTPS port 443.")
+    if not host or parsed.port not in (None, 443):
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
 
     try:
         ip_literal = ipaddress.ip_address(host.split("%", 1)[0])
@@ -145,18 +149,29 @@ def validate_webhook_url(
         try:
             validate_global_ip(str(ip_literal))
         except ContractViolationError as exc:
-            raise WebhookSSRFError(str(exc)) from exc
+            raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE) from exc
         return url.strip(), (str(ip_literal),)
+
+    normalized_host = host.rstrip(".")
+    if (
+        not normalized_host
+        or host.endswith(".")
+        or "." not in normalized_host
+        or normalized_host == "localhost"
+        or normalized_host.endswith(_FORBIDDEN_HOST_SUFFIXES)
+    ):
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
 
     resolve_fn: AddrInfoResolver = (
         resolver if resolver is not None else socket.getaddrinfo
     )
-    try:
-        infos = resolve_fn(host, 443, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise WebhookSSRFError(
-            f"Unable to resolve webhook host {host!r} for SSRF check."
-        ) from exc
+    infos = resolve_host_bounded(
+        resolve_fn,
+        host,
+        timeout_seconds=dns_timeout_seconds,
+        error_factory=WebhookSSRFError,
+        generic_message=_GENERIC_WEBHOOK_SSRF_MESSAGE,
+    )
 
     resolved_ips: list[str] = []
     for entry in infos:
@@ -166,12 +181,12 @@ def validate_webhook_url(
         try:
             validate_global_ip(ip_str)
         except ContractViolationError as exc:
-            raise WebhookSSRFError(str(exc)) from exc
+            raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE) from exc
         if ip_str not in resolved_ips:
             resolved_ips.append(ip_str)
 
     if not resolved_ips:
-        raise WebhookSSRFError(f"Webhook host {host!r} resolved to zero IP addresses.")
+        raise WebhookSSRFError(_GENERIC_WEBHOOK_SSRF_MESSAGE)
     return url.strip(), tuple(resolved_ips)
 
 
@@ -205,20 +220,41 @@ def send_signed_webhook(
 
     if timeout_seconds <= 0.0 or timeout_seconds > DEFAULT_WEBHOOK_TIMEOUT_SECONDS:
         raise ContractViolationError("Webhook timeout_seconds must be in (0, 5.0].")
-    if not secret:
+    clean_secret = secret.strip() if isinstance(secret, str) else ""
+    if not clean_secret:
         raise ContractViolationError("Webhook HMAC secret must be non-empty.")
 
-    validated_url, _ = validate_webhook_url(url, resolver=resolver)
+    deadline = time.monotonic() + float(timeout_seconds)
+    validated_url, resolved_ips = validate_webhook_url(
+        url,
+        resolver=resolver,
+        dns_timeout_seconds=min(2.0, float(timeout_seconds)),
+    )
     raw_body = json.dumps(
         payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True, default=str
     ).encode("utf-8")
-    sig_header = sign_webhook_payload(raw_body, secret)
+    sig_header = sign_webhook_payload(raw_body, clean_secret)
 
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        return WebhookDeliveryResult(
+            delivered=False,
+            http_status=None,
+            attempts=1,
+            signature_header=sig_header,
+            error_code="TimeoutException",
+            error_detail="Webhook request failed.",
+        )
+
+    expected_host = (urlsplit(validated_url).hostname or "").lower()
     owns_client = client is None
     active_client = (
-        httpx_mod.Client(
-            follow_redirects=False,
-            timeout=httpx_mod.Timeout(float(timeout_seconds)),
+        build_pinned_deadline_webhook_client(
+            expected_host=expected_host,
+            pinned_ip=resolved_ips[0],
+            deadline=deadline,
+            timeout_seconds=remaining,
+            ssrf_error_cls=WebhookSSRFError,
         )
         if client is None
         else client
@@ -231,40 +267,41 @@ def send_signed_webhook(
         )
 
     try:
-        resp = active_client.post(
+        with active_client.stream(
+            "POST",
             validated_url,
             content=raw_body,
             headers={
                 "Content-Type": "application/json; charset=utf-8",
+                "Accept-Encoding": "identity",
                 "X-FinIntel-Signature": sig_header,
                 "User-Agent": "FinIntel-Alerts/3.0",
             },
-        )
-        if 300 <= resp.status_code < 400 or "location" in resp.headers:
-            raise WebhookSSRFError(
-                f"Blocked webhook HTTP redirect ({resp.status_code})."
+        ) as resp:
+            if 300 <= resp.status_code < 400 or "location" in resp.headers:
+                raise WebhookSSRFError("Webhook URL failed security validation.")
+            ok = 200 <= resp.status_code < 300
+            return WebhookDeliveryResult(
+                delivered=ok,
+                http_status=resp.status_code,
+                attempts=1,
+                signature_header=sig_header,
+                error_code=None if ok else f"HTTP_{resp.status_code}",
+                error_detail=None
+                if ok
+                else f"Remote endpoint returned HTTP {resp.status_code}.",
             )
-        ok = 200 <= resp.status_code < 300
-        return WebhookDeliveryResult(
-            delivered=ok,
-            http_status=resp.status_code,
-            attempts=1,
-            signature_header=sig_header,
-            error_code=None if ok else f"HTTP_{resp.status_code}",
-            error_detail=None
-            if ok
-            else f"Remote endpoint returned HTTP {resp.status_code}.",
-        )
     except WebhookSSRFError:
         raise
     except Exception as exc:
+        _ = httpx_mod
         return WebhookDeliveryResult(
             delivered=False,
             http_status=None,
             attempts=1,
             signature_header=sig_header,
             error_code=type(exc).__name__,
-            error_detail=f"Webhook request failed ({type(exc).__name__}).",
+            error_detail="Webhook request failed.",
         )
     finally:
         if owns_client:
@@ -316,6 +353,7 @@ class AlertDispatcher:
         max_webhook_attempts: int = DEFAULT_MAX_WEBHOOK_ATTEMPTS,
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         max_daily_emails: int = DEFAULT_MAX_DAILY_RESEND_EMAILS,
+        max_daily_emails_per_user: int = DEFAULT_MAX_DAILY_USER_EMAILS,
         sleep_fn: SleepFn | None = None,
         expo_push_adapter: ExpoPushAdapter | None = None,
     ) -> None:
@@ -355,6 +393,7 @@ class AlertDispatcher:
         self._max_webhook_attempts = max(1, min(max_webhook_attempts, 5))
         self._backoff_base_seconds = max(0.0, backoff_base_seconds)
         self._max_daily_emails = max(1, max_daily_emails)
+        self._max_daily_emails_per_user = max(1, max_daily_emails_per_user)
         self._sleep = sleep_fn or time.sleep
 
     def _send_telegram(self, chat_id: str, text: str) -> None:
@@ -421,6 +460,7 @@ class AlertDispatcher:
         secret: str,
         event: AlertEvent,
         event_id: UUID,
+        max_attempts: int | None = None,
     ) -> tuple[bool, bool, int | None, str | None, datetime | None]:
         payload: dict[str, Any] = {
             "event_id": str(event_id),
@@ -436,8 +476,9 @@ class AlertDispatcher:
         last_err: str | None = None
         last_code: str | None = None
         last_status: int | None = None
+        attempts_cap = max(1, max_attempts or self._max_webhook_attempts)
 
-        for attempt in range(1, self._max_webhook_attempts + 1):
+        for attempt in range(1, attempts_cap + 1):
             try:
                 res = send_signed_webhook(
                     url=url,
@@ -452,6 +493,15 @@ class AlertDispatcher:
                     status="DEAD_LETTER",
                     attempts=attempt,
                     error_code="SSRF_BLOCKED",
+                    last_error=str(exc),
+                )
+                return False, True, None, str(exc), None
+            except ContractViolationError as exc:
+                self._store.update_delivery_status(
+                    delivery_id,
+                    status="DEAD_LETTER",
+                    attempts=attempt,
+                    error_code="INVALID_WEBHOOK_CONFIG",
                     last_error=str(exc),
                 )
                 return False, True, None, str(exc), None
@@ -475,7 +525,7 @@ class AlertDispatcher:
                 or res.http_status >= 500
                 or res.http_status == 429
             )
-            if not retryable or attempt >= self._max_webhook_attempts:
+            if not retryable or attempt >= attempts_cap:
                 break
             delay = self._backoff_base_seconds * (2 ** (attempt - 1))
             self._store.update_delivery_status(
@@ -493,7 +543,7 @@ class AlertDispatcher:
         self._store.update_delivery_status(
             delivery_id,
             status="DEAD_LETTER",
-            attempts=self._max_webhook_attempts,
+            attempts=attempts_cap,
             http_status=last_status,
             error_code=last_code or "DELIVERY_FAILED",
             last_error=final_err,
@@ -517,7 +567,8 @@ class AlertDispatcher:
         event_id: UUID,
     ) -> tuple[bool, bool]:
         sub = subscriber.subscription
-        if not sub.webhook_enabled or not sub.webhook_url:
+        clean_secret = (sub.webhook_secret_hmac or "").strip()
+        if not sub.webhook_enabled or not sub.webhook_url or not clean_secret:
             return False, False
         delivery_id, claimed = self._store.claim_delivery(
             user_id=subscriber.user_id,
@@ -531,7 +582,7 @@ class AlertDispatcher:
             owner_user_id=subscriber.user_id,
             delivery_id=delivery_id,
             url=sub.webhook_url,
-            secret=sub.webhook_secret_hmac or "",
+            secret=clean_secret,
             event=event,
             event_id=event_id,
         )
@@ -543,15 +594,30 @@ class AlertDispatcher:
     ) -> tuple[int, int]:
         if self._b2b_webhook_store is None:
             return 0, 0
-        sent = 0
-        dead_letter = 0
+        b2b_store = self._b2b_webhook_store
+        per_tenant_jobs: dict[
+            UUID, list[tuple[B2BWebhookRecordLike, AlertEvent, UUID]]
+        ] = {}
         for ev, eid in persisted:
-            endpoints = self._b2b_webhook_store.list_active_webhooks_for_event(
-                ev.event_type.value
-            )
+            endpoints = b2b_store.list_active_webhooks_for_event(ev.event_type.value)
             for wh in endpoints:
-                if not wh.is_active or not wh.url or not wh.secret_hmac:
+                clean_secret = wh.secret_hmac.strip() if wh.secret_hmac else ""
+                if not wh.is_active or not wh.url or not clean_secret:
                     continue
+                per_tenant_jobs.setdefault(wh.user_id, []).append((wh, ev, eid))
+
+        if not per_tenant_jobs:
+            return 0, 0
+
+        def _run_tenant_b2b(
+            jobs: Sequence[tuple[B2BWebhookRecordLike, AlertEvent, UUID]],
+        ) -> tuple[int, int]:
+            t_sent = 0
+            t_dl = 0
+            tenant_deadline = time.monotonic() + DEFAULT_TENANT_WEBHOOK_BUDGET_SECONDS
+            for wh, ev, eid in jobs:
+                if time.monotonic() >= tenant_deadline:
+                    break
                 delivery_id, claimed = self._store.claim_delivery(
                     user_id=wh.user_id,
                     event_id=eid,
@@ -565,21 +631,40 @@ class AlertDispatcher:
                         owner_user_id=wh.user_id,
                         delivery_id=delivery_id,
                         url=wh.url,
-                        secret=wh.secret_hmac,
+                        secret=wh.secret_hmac.strip(),
                         event=ev,
                         event_id=eid,
+                        max_attempts=1,
                     )
                 )
-                self._b2b_webhook_store.update_webhook_delivery(
+                b2b_store.update_webhook_delivery(
                     wh.endpoint_id,
                     http_status=status,
                     error=err,
                     delivered_at=delivered_at,
                 )
                 if ok:
-                    sent += 1
+                    t_sent += 1
                 elif dl:
-                    dead_letter += 1
+                    t_dl += 1
+            return t_sent, t_dl
+
+        if len(per_tenant_jobs) == 1:
+            return _run_tenant_b2b(next(iter(per_tenant_jobs.values())))
+
+        sent = 0
+        dead_letter = 0
+        workers = min(DEFAULT_WEBHOOK_DISPATCH_WORKERS, len(per_tenant_jobs))
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="finintel-b2b-wh"
+        ) as pool:
+            futs = [
+                pool.submit(_run_tenant_b2b, jobs) for jobs in per_tenant_jobs.values()
+            ]
+            for fut in futs:
+                s_i, d_i = fut.result()
+                sent += s_i
+                dead_letter += d_i
         return sent, dead_letter
 
     def dispatch_events(
@@ -612,6 +697,9 @@ class AlertDispatcher:
         push_sent = 0
 
         digest_buckets: dict[
+            UUID, tuple[MatchedSubscriber, list[tuple[AlertEvent, UUID]]]
+        ] = {}
+        personal_webhook_buckets: dict[
             UUID, tuple[MatchedSubscriber, list[tuple[AlertEvent, UUID]]]
         ] = {}
 
@@ -708,13 +796,10 @@ class AlertDispatcher:
                         1
                     ].append((ev, eid))
 
-                ok_wh, dl_wh = self._deliver_webhook_with_retry(
-                    subscriber=sub_info, event=ev, event_id=eid
-                )
-                if ok_wh:
-                    webhooks_sent += 1
-                elif dl_wh:
-                    webhooks_dead_letter += 1
+                if sub.webhook_enabled and sub.webhook_url:
+                    personal_webhook_buckets.setdefault(
+                        sub_info.user_id, (sub_info, [])
+                    )[1].append((ev, eid))
 
             push_sent += dispatch_expo_push_for_subscriber(
                 self._store,
@@ -724,6 +809,51 @@ class AlertDispatcher:
                 notification_ids=notif_ids,
                 now_utc=now,
             )
+
+        if personal_webhook_buckets:
+
+            def _run_personal_webhooks(
+                pair: tuple[MatchedSubscriber, list[tuple[AlertEvent, UUID]]],
+            ) -> tuple[int, int]:
+                s_info, wh_events = pair
+                u_sent = 0
+                u_dl = 0
+                tenant_deadline = (
+                    time.monotonic() + DEFAULT_TENANT_WEBHOOK_BUDGET_SECONDS
+                )
+                for ev, eid in wh_events:
+                    if time.monotonic() >= tenant_deadline:
+                        break
+                    ok_wh, dl_wh = self._deliver_webhook_with_retry(
+                        subscriber=s_info, event=ev, event_id=eid
+                    )
+                    if ok_wh:
+                        u_sent += 1
+                    elif dl_wh:
+                        u_dl += 1
+                return u_sent, u_dl
+
+            if len(personal_webhook_buckets) == 1:
+                s_i, d_i = _run_personal_webhooks(
+                    next(iter(personal_webhook_buckets.values()))
+                )
+                webhooks_sent += s_i
+                webhooks_dead_letter += d_i
+            else:
+                wh_workers = min(
+                    DEFAULT_WEBHOOK_DISPATCH_WORKERS, len(personal_webhook_buckets)
+                )
+                with ThreadPoolExecutor(
+                    max_workers=wh_workers, thread_name_prefix="finintel-user-wh"
+                ) as pool:
+                    futs = [
+                        pool.submit(_run_personal_webhooks, pair)
+                        for pair in personal_webhook_buckets.values()
+                    ]
+                    for fut in futs:
+                        s_i, d_i = fut.result()
+                        webhooks_sent += s_i
+                        webhooks_dead_letter += d_i
 
         today_utc = now.date()
         today_str = today_utc.isoformat()
@@ -747,24 +877,40 @@ class AlertDispatcher:
                     claimed_events.append((ev, eid, did))
             if not claimed_events:
                 continue
-            if sent_today >= self._max_daily_emails:
+            user_sent_today = self._store.count_user_sent_emails_on_date(
+                sub_info.user_id, today_utc
+            )
+            if (
+                sent_today >= self._max_daily_emails
+                or user_sent_today >= self._max_daily_emails_per_user
+            ):
+                err_code = (
+                    "DAILY_EMAIL_CAP_REACHED"
+                    if sent_today >= self._max_daily_emails
+                    else "USER_DAILY_EMAIL_CAP_REACHED"
+                )
                 for _, _, did in claimed_events:
                     self._store.update_delivery_status(
                         did,
                         status="SKIPPED_QUOTA",
                         attempts=0,
-                        error_code="DAILY_EMAIL_CAP_REACHED",
+                        error_code=err_code,
                     )
                 email_skipped_quota += 1
                 continue
             subject, body_text = _format_digest_email(
                 [ev for ev, _, _ in claimed_events], self._app_public_url, today_str
             )
+            email_batch_id = uuid4()
             try:
                 self._send_resend_email(sub_info.email, subject, body_text)
                 for _, _, did in claimed_events:
                     self._store.update_delivery_status(
-                        did, status="SENT", attempts=1, delivered_at=now
+                        did,
+                        status="SENT",
+                        attempts=1,
+                        delivered_at=now,
+                        email_batch_id=email_batch_id,
                     )
                 sent_today += 1
                 email_digests_sent += 1
