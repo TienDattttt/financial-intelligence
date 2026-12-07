@@ -26,7 +26,10 @@ from finintel.normalization.supplement_merge import (
 )
 from finintel.ops.qa_service import OpsQaStoreProtocol
 from finintel.orchestration.assets import VN_TZ, downstream_publish_job
-from finintel.orchestration.partitions import PIPELINE_WRITE_POOL
+from finintel.orchestration.partitions import (
+    PIPELINE_WRITE_POOL,
+    PUBLIC_DISCLOSURE_POOL,
+)
 from finintel.orchestration.resources import (
     DisclosureFetcherResource,
     FinIntelPathsResource,
@@ -138,7 +141,7 @@ vietcap_supplement_schedule = dg.ScheduleDefinition(
 
 
 @dg.asset(
-    pool=PIPELINE_WRITE_POOL,
+    pool=PUBLIC_DISCLOSURE_POOL,
     group_name="extension_ports",
     description="Mon-Fri HNX CBonds Port 4 corporate bond risk signals collection.",
 )

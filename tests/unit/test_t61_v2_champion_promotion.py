@@ -282,8 +282,7 @@ def test_part1_feature_contract_and_fail_closed_validators() -> None:
     )
     assert finintel_ml.resolve_feature_set is resolve_feature_set
     assert (
-        finintel_ml.validate_prior_shift_calibration
-        is validate_prior_shift_calibration
+        finintel_ml.validate_prior_shift_calibration is validate_prior_shift_calibration
     )
 
     assert resolve_feature_set("sector_adjusted") == SECTOR_ADJUSTED_FEATURES
@@ -293,7 +292,15 @@ def test_part1_feature_contract_and_fail_closed_validators() -> None:
         == V2_PARSIMONIOUS_MULTIMODAL_FEATURES
     )
 
-    for bad_fs in ("", "unknown", "V2_PARSIMONIOUS_MULTIMODAL", None, 123, True, ["roa"]):
+    for bad_fs in (
+        "",
+        "unknown",
+        "V2_PARSIMONIOUS_MULTIMODAL",
+        None,
+        123,
+        True,
+        ["roa"],
+    ):
         with pytest.raises(ContractViolationError):
             resolve_feature_set(cast(Any, bad_fs))
 
@@ -459,7 +466,13 @@ def test_part3_saerens_prior_shift_ranking_anchoring_and_cutoffs() -> None:
     assert np.allclose(
         lifts, p_shifted / m_shifted.prior_shift_target_prior, rtol=1e-12, atol=1e-12
     )
-    if abs(m_shifted.prior_shift_target_prior - float(m_raw.calibration_prevalence or 0.0)) > 1e-6:
+    if (
+        abs(
+            m_shifted.prior_shift_target_prior
+            - float(m_raw.calibration_prevalence or 0.0)
+        )
+        > 1e-6
+    ):
         assert m_shifted.risk_tier_cutoffs != m_raw.risk_tier_cutoffs
         assert m_shifted.f2_thresholds["XGBoost"] != m_raw.f2_thresholds["XGBoost"]
 
@@ -1163,8 +1176,9 @@ def test_f1_base23_invariance_with_market_prices_and_upfront_fail_closed_guards(
     assert art_with_px.evaluation_report["platt_intercept"] == pytest.approx(
         art_no_px.evaluation_report["platt_intercept"], abs=1e-12
     )
-    assert art_with_px.evaluation_report["risk_tier_cutoffs"] == (
-        art_no_px.evaluation_report["risk_tier_cutoffs"]
+    assert (
+        art_with_px.evaluation_report["risk_tier_cutoffs"]
+        == (art_no_px.evaluation_report["risk_tier_cutoffs"])
     )
     s_no_px = art_no_px.scores_table.filter(
         pl.col("calibrated_distress_prob").is_not_null()
@@ -1758,16 +1772,18 @@ def test_f3_f7_legacy_pickle_hydration_calibrator_reset_sha_and_3way_cutoff(
     )
 
     # Blind spot #5: shifted vs unshifted artifact SHA-256 MUST differ
-    assert _compute_training_artifact_sha256(m_raw) != _compute_training_artifact_sha256(
-        m_shifted
-    )
+    assert _compute_training_artifact_sha256(
+        m_raw
+    ) != _compute_training_artifact_sha256(m_shifted)
 
     # Blind spot #8: calibration_cutoff=None auto-derives exact same recent-8Q window & prior as test_start
-    assert m_auto.prior_shift_recent_8q_window["quarters_count"] == (
-        m_shifted.prior_shift_recent_8q_window["quarters_count"]
+    assert (
+        m_auto.prior_shift_recent_8q_window["quarters_count"]
+        == (m_shifted.prior_shift_recent_8q_window["quarters_count"])
     )
-    assert m_auto.prior_shift_recent_8q_window["positive_count"] == (
-        m_shifted.prior_shift_recent_8q_window["positive_count"]
+    assert (
+        m_auto.prior_shift_recent_8q_window["positive_count"]
+        == (m_shifted.prior_shift_recent_8q_window["positive_count"])
     )
     assert m_auto.prior_shift_target_prior == pytest.approx(
         m_shifted.prior_shift_target_prior, abs=1e-12
@@ -1995,7 +2011,9 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
             copied += 1
     assert copied > 0
 
-    poisoned_cache = u_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    poisoned_cache = (
+        u_dir / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
+    )
     poisoned_cache.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA).write_parquet(poisoned_cache)
 
@@ -2019,9 +2037,7 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
 
     # Fallback when raw_regulatory does not exist
     u_fallback = tmp_path / "universe_fallback"
-    fb_path = (
-        u_fallback / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
-    )
+    fb_path = u_fallback / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
     fb_path.parent.mkdir(parents=True, exist_ok=True)
     leading_disclosures.head(7).write_parquet(fb_path)
     loaded_fb, _ = eval_mod._load_leading_disclosure_events_for_eval(
@@ -2082,7 +2098,11 @@ def test_f6_eval_script_source_priority_publish_only_schema_and_gate6_strings(
         leading_disclosure_events_source_path=same_lde_dest,
     )
     assert reg_out.is_file() and pl.read_parquet(reg_out).height == 2
-    assert lde_out is not None and lde_out.is_file() and pl.read_parquet(lde_out).height == 3
+    assert (
+        lde_out is not None
+        and lde_out.is_file()
+        and pl.read_parquet(lde_out).height == 3
+    )
 
     # 2. _run_publish_only_mode (--publish-only --skip-publish) writes full schema + metadata
     px_path = tmp_path / "market_prices.parquet"

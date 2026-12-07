@@ -6,7 +6,12 @@ import { ArrowLeftRight } from "lucide-react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { Button } from "@/components/ui/button";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
-import { type ChartPalette, formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  type ChartPalette,
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import {
   formatMultiple,
   formatNumber,
@@ -411,13 +416,13 @@ export function buildScreenerScatterOption(
             .filter(Boolean)
             .join(" · ");
     return [
-      `<div style="font-weight:600;margin-bottom:3px">${d.ticker} · ${d.companyName}</div>`,
-      `<div style="color:${palette.inkMuted};font-size:11px;margin-bottom:4px">${d.sector}</div>`,
-      `<div>X · ${xMetric.label}: <b>${formatScatterMetricValue(d.rawX, xMetric)}</b></div>`,
-      `<div>Y · ${yMetric.label}: <b>${formatScatterMetricValue(d.rawY, yMetric)}</b></div>`,
-      `<div>Nhóm rủi ro: <b>${tierBadge}</b></div>`,
-      `<div>Cờ đỏ kế toán: <b>${d.redFlags}</b></div>`,
-      `<div style="color:${palette.company};font-size:11px;margin-top:3px">Nhấp để mở hồ sơ ${d.ticker} →</div>`,
+      `<div style="font-weight:600;margin-bottom:3px">${escapeTooltipHtml(d.ticker)} · ${escapeTooltipHtml(d.companyName)}</div>`,
+      `<div style="color:${palette.inkMuted};font-size:11px;margin-bottom:4px">${escapeTooltipHtml(d.sector)}</div>`,
+      `<div>X · ${escapeTooltipHtml(xMetric.label)}: <b>${escapeTooltipHtml(formatScatterMetricValue(d.rawX, xMetric))}</b></div>`,
+      `<div>Y · ${escapeTooltipHtml(yMetric.label)}: <b>${escapeTooltipHtml(formatScatterMetricValue(d.rawY, yMetric))}</b></div>`,
+      `<div>Nhóm rủi ro: <b>${escapeTooltipHtml(tierBadge)}</b></div>`,
+      `<div>Cờ đỏ kế toán: <b>${escapeTooltipHtml(d.redFlags)}</b></div>`,
+      `<div style="color:${palette.company};font-size:11px;margin-top:3px">Nhấp để mở hồ sơ ${escapeTooltipHtml(d.ticker)} →</div>`,
     ].join("");
   };
 

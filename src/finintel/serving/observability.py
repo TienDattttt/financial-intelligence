@@ -73,6 +73,9 @@ VALID_FRESHNESS_PORTS: frozenset[str] = frozenset(
 VALID_WAP_OUTCOMES: frozenset[str] = frozenset(
     {"published", "quarantined", "skipped_unchanged", "error"}
 )
+VALID_HTTP_METHODS: frozenset[str] = frozenset(
+    {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+)
 
 _TELEMETRY_CONTEXT: contextvars.ContextVar[dict[str, str | None]] = (
     contextvars.ContextVar(
@@ -352,6 +355,12 @@ def _sanitize_header_token(raw: str | None, *, max_len: int = 64) -> str | None:
     return cleaned[:max_len] if cleaned else None
 
 
+def _normalize_metric_method(method: str) -> str:
+    """Bound HTTP method label cardinality to RFC 9110 standard verbs or ``OTHER``."""
+    cleaned = method.strip().upper()
+    return cleaned if cleaned in VALID_HTTP_METHODS else "OTHER"
+
+
 def _normalize_metric_path(path: str) -> str:
     """Collapse dynamic ticker segments to prevent Prometheus label cardinality explosion."""
     parts = path.split("/")
@@ -459,6 +468,7 @@ class RequestCorrelationMiddleware:
 
         path = str(scope.get("path", ""))
         method = str(scope.get("method", "GET"))
+        metric_method = _normalize_metric_method(method)
         if path.startswith("/api/"):
             from finintel.serving.freshness import has_forbidden_public_snapshot_query
 
@@ -525,7 +535,7 @@ class RequestCorrelationMiddleware:
                     trace_span(
                         SPAN_SERVING_QUERY,
                         {
-                            "http.method": method,
+                            "http.method": metric_method,
                             "http.route": _normalize_metric_path(path),
                         },
                     ),
@@ -549,11 +559,11 @@ class RequestCorrelationMiddleware:
                     handler = _normalize_metric_path(path)
                 if self._requests_total is not None:
                     self._requests_total.labels(
-                        method=method, handler=handler, status=str(status_code)
+                        method=metric_method, handler=handler, status=str(status_code)
                     ).inc()
                 if self._request_duration is not None:
                     self._request_duration.labels(
-                        method=method, handler=handler
+                        method=metric_method, handler=handler
                     ).observe(elapsed_s)
                 if cache_result is not None and self._cache_requests_total is not None:
                     self._cache_requests_total.labels(

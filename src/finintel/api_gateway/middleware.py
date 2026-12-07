@@ -1,5 +1,7 @@
 """Fail-closed license gate, X-API-Key authentication, and header enforcement (V3-25)."""
 
+from __future__ import annotations
+
 import logging
 import os
 from collections.abc import Callable
@@ -23,6 +25,8 @@ from finintel.quota.policies import current_quota_window
 
 if TYPE_CHECKING:
     from fastapi import Request, Response
+
+    from finintel.auth._store import AppStoreProtocol
 else:
     try:
         from fastapi import Request, Response
@@ -85,12 +89,21 @@ def apply_api_headers(
         response.headers[name] = value
 
 
+def _normalize_open_endpoint_label(request: Request) -> str:
+    matched_route = request.scope.get("route")
+    route_path = getattr(matched_route, "path", None)
+    if isinstance(route_path, str) and route_path.startswith("/"):
+        return route_path[:128]
+    return "/api/v3/open/_unmatched"
+
+
 def authenticate_api_key_request(
     *,
     raw_api_key: str | None,
     store: ApiGatewayStoreProtocol | None,
     rate_limiter: SlidingWindowRateLimiter,
     endpoint_label: str,
+    app_store: AppStoreProtocol | None = None,
 ) -> ApiKeyContext:
     """Validate ``X-API-Key``, enforce instant revocation, and apply sliding-window rate limit.
 
@@ -131,35 +144,40 @@ def authenticate_api_key_request(
         )
 
     now = datetime.now(UTC)
-    usage_date, _ = current_quota_window(now)
     if not record.is_usable(now=now):
         raise HTTPException(
             status_code=401,
             detail="API Key đã bị thu hồi hoặc đã hết hạn sử dụng.",
         )
 
+    if app_store is not None:
+        from finintel.auth.dependencies import UserRole
+
+        owner = app_store.get_user_by_id(record.user_id)
+        if (
+            owner is None
+            or not owner.is_active
+            or owner.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Tài khoản sở hữu API Key không còn quyền truy cập hợp lệ.",
+            )
+
     decision = rate_limiter.check_and_consume(
         key_id=record.key_id,
+        user_id=record.user_id,
         rate_limit_per_min=record.rate_limit_per_min,
         daily_limit=record.daily_limit,
     )
     if not decision.allowed:
         headers = rate_limit_headers(decision)
-        store.record_usage(
-            usage_date=usage_date,
-            key_id=record.key_id,
-            user_id=record.user_id,
-            endpoint=endpoint_label,
-            status_code=429,
-            cache_hit=False,
-            now=now,
-        )
         logger.info(
             "api_gateway_rate_limited",
             extra={
                 "event": "api_gateway_rate_limited",
                 "key_prefix": record.key_prefix,
-                "endpoint": endpoint_label,
+                "endpoint": endpoint_label[:128],
                 "reason": decision.reason,
             },
         )
@@ -180,6 +198,7 @@ def build_api_key_dependency(
     *,
     get_store: Callable[[], ApiGatewayStoreProtocol | None],
     get_limiter: Callable[[], SlidingWindowRateLimiter],
+    get_app_store: Callable[[], AppStoreProtocol | None] | None = None,
     required_scope: str = DERIVED_RISK_LICENSE_SCOPE,
     requires_raw_redistribution: bool = False,
 ) -> Callable[[Request], ApiKeyContext]:
@@ -189,12 +208,14 @@ def build_api_key_dependency(
         from fastapi import HTTPException
 
         raw_key = request.headers.get(API_KEY_HEADER_NAME)
-        endpoint_label = str(request.url.path)
+        endpoint_label = _normalize_open_endpoint_label(request)
+        app_store = get_app_store() if get_app_store is not None else None
         ctx = authenticate_api_key_request(
             raw_api_key=raw_key,
             store=get_store(),
             rate_limiter=get_limiter(),
             endpoint_label=endpoint_label,
+            app_store=app_store,
         )
         now = datetime.now(UTC)
         usage_date, _ = current_quota_window(now)
@@ -219,6 +240,26 @@ def build_api_key_dependency(
                 ),
                 headers=ctx.headers(license_scope=DERIVED_RISK_LICENSE_SCOPE),
             )
+
+        if requires_raw_redistribution and app_store is not None:
+            from finintel.auth.dependencies import UserRole
+
+            owner = app_store.get_user_by_id(ctx.key.user_id)
+            if owner is None or owner.role != UserRole.INTERNAL_OPS:
+                if store is not None:
+                    store.record_usage(
+                        usage_date=usage_date,
+                        key_id=ctx.key.key_id,
+                        user_id=ctx.key.user_id,
+                        endpoint=endpoint_label,
+                        status_code=403,
+                        now=now,
+                    )
+                raise HTTPException(
+                    status_code=403,
+                    detail="Phạm vi read:raw_statements chỉ dành cho INTERNAL_OPS.",
+                    headers=ctx.headers(license_scope=DERIVED_RISK_LICENSE_SCOPE),
+                )
 
         if required_scope not in ctx.key.scopes:
             if store is not None:

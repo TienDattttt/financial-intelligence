@@ -188,9 +188,7 @@ class InMemoryPrivateCreditStore:
 
     def erase_for_user(self, user_id: UUID) -> None:
         with self._lock:
-            for did in [
-                k for k, v in self._dossiers.items() if v.user_id == user_id
-            ]:
+            for did in [k for k, v in self._dossiers.items() if v.user_id == user_id]:
                 del self._dossiers[did]
 
     def purge_expired_dossiers(self, *, now: datetime | None = None) -> int:

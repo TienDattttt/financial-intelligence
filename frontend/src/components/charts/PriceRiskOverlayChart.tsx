@@ -18,7 +18,7 @@ import {
   getRiskTierMeta,
   getValuationFlagMeta,
 } from "@/lib/domain-labels";
-import { type ChartPalette } from "@/lib/echarts-theme";
+import { type ChartPalette, escapeTooltipHtml } from "@/lib/echarts-theme";
 import {
   formatDateVi,
   formatMultiple,
@@ -462,22 +462,26 @@ export function buildPriceOverlayOption(
         if (!pt) return "";
 
         const lines: string[] = [
-          `<div style="font-weight:600;margin-bottom:4px">Phiên ${formatDateVi(pt.trade_date)}</div>`,
-          `<div>Giá điều chỉnh (đồ thị): <b>${formatVndPerShare(pt.close_adj)} VND</b></div>`,
-          `<div>Giá tại ngày công bố: <b>${formatVndPerShare(pt.close_raw)} VND</b></div>`,
-          `<div>Drawdown từ đỉnh: <b>${formatPctFromPercentValue(pt.running_drawdown_pct)}</b></div>`,
+          `<div style="font-weight:600;margin-bottom:4px">Phiên ${escapeTooltipHtml(formatDateVi(pt.trade_date))}</div>`,
+          `<div>Giá điều chỉnh (đồ thị): <b>${escapeTooltipHtml(formatVndPerShare(pt.close_adj))} VND</b></div>`,
+          `<div>Giá tại ngày công bố: <b>${escapeTooltipHtml(formatVndPerShare(pt.close_raw))} VND</b></div>`,
+          `<div>Drawdown từ đỉnh: <b>${escapeTooltipHtml(formatPctFromPercentValue(pt.running_drawdown_pct))}</b></div>`,
         ];
 
         if (pt.market_cap_vnd !== null) {
           lines.push(
-            `<div>Vốn hóa (tại ngày công bố): <b>${formatVndBillions(pt.market_cap_vnd, { decimals: 1 })} tỷ</b></div>`,
+            `<div>Vốn hóa (tại ngày công bố): <b>${escapeTooltipHtml(formatVndBillions(pt.market_cap_vnd, { decimals: 1 }))} tỷ</b></div>`,
           );
         }
         if (pt.pe_ttm !== null && (pt.pe_flag === null || pt.pe_flag === "VALID")) {
-          lines.push(`<div>P/E (TTM): <b>${formatMultiple(pt.pe_ttm, 2)}</b></div>`);
+          lines.push(
+            `<div>P/E (TTM): <b>${escapeTooltipHtml(formatMultiple(pt.pe_ttm, 2))}</b></div>`,
+          );
         }
         if (pt.pb_ratio !== null && (pt.pb_flag === null || pt.pb_flag === "VALID")) {
-          lines.push(`<div>P/B: <b>${formatMultiple(pt.pb_ratio, 2)}</b></div>`);
+          lines.push(
+            `<div>P/B: <b>${escapeTooltipHtml(formatMultiple(pt.pb_ratio, 2))}</b></div>`,
+          );
         }
         if (
           typeof pt.merton_dtd === "number" &&
@@ -486,10 +490,10 @@ export function buildPriceOverlayOption(
         ) {
           const edfText =
             typeof pt.naive_edf === "number" && Number.isFinite(pt.naive_edf)
-              ? ` (EDF ${formatPercent(pt.naive_edf, { decimals: 2 })})`
+              ? ` (EDF ${escapeTooltipHtml(formatPercent(pt.naive_edf, { decimals: 2 }))})`
               : "";
           lines.push(
-            `<div>Merton DTD: <b>${formatNumber(pt.merton_dtd, 2)} σ</b>${edfText}</div>`,
+            `<div>Merton DTD: <b>${escapeTooltipHtml(formatNumber(pt.merton_dtd, 2))} σ</b>${edfText}</div>`,
           );
         }
 
@@ -505,15 +509,15 @@ export function buildPriceOverlayOption(
           const t365 = mm.drawdowns?.horizons?.["T+365d"]?.return_pct;
           lines.push(
             `<div style="margin-top:6px;padding-top:4px;border-top:1px solid ${palette.border}">` +
-              `<b style="color:${palette.riskHigh}">Mô hình nâng lên ${mm.risk_tier}</b> ` +
-              `(${formatDateBasisLabel(mm.date_basis)}: ${formatDateVi(mm.disclosure_date)})<br/>` +
-              `XS rủi ro 1 năm: <b>${trio.pdLabel}</b> · ${trio.topPercentLabel}` +
-              (trio.liftLabel ? ` · ${trio.liftLabel}` : "") +
+              `<b style="color:${palette.riskHigh}">Mô hình nâng lên ${escapeTooltipHtml(mm.risk_tier)}</b> ` +
+              `(${escapeTooltipHtml(formatDateBasisLabel(mm.date_basis))}: ${escapeTooltipHtml(formatDateVi(mm.disclosure_date))})<br/>` +
+              `XS rủi ro 1 năm: <b>${escapeTooltipHtml(trio.pdLabel)}</b> · ${escapeTooltipHtml(trio.topPercentLabel)}` +
+              (trio.liftLabel ? ` · ${escapeTooltipHtml(trio.liftLabel)}` : "") +
               (t90 !== null && t90 !== undefined
-                ? `<br/>T+90d: <b>${formatPctFromPercentValue(t90)}</b>`
+                ? `<br/>T+90d: <b>${escapeTooltipHtml(formatPctFromPercentValue(t90))}</b>`
                 : "") +
               (t365 !== null && t365 !== undefined
-                ? ` · T+365d: <b>${formatPctFromPercentValue(t365)}</b>`
+                ? ` · T+365d: <b>${escapeTooltipHtml(formatPctFromPercentValue(t365))}</b>`
                 : "") +
               `</div>`,
           );
@@ -526,10 +530,10 @@ export function buildPriceOverlayOption(
           const toCur = rm.drawdowns?.to_current?.return_pct;
           lines.push(
             `<div style="margin-top:6px;padding-top:4px;border-top:1px solid ${palette.border}">` +
-              `<b style="color:${palette.riskHigh}">${evMeta.label}</b> (${stageLabel})<br/>` +
-              `Ngày quyết định: ${formatDateVi(rm.event_date)}` +
+              `<b style="color:${palette.riskHigh}">${escapeTooltipHtml(evMeta.label)}</b> (${escapeTooltipHtml(stageLabel)})<br/>` +
+              `Ngày quyết định: ${escapeTooltipHtml(formatDateVi(rm.event_date))}` +
               (toCur !== null && toCur !== undefined
-                ? ` · Đến hiện tại: <b>${formatPctFromPercentValue(toCur)}</b>`
+                ? ` · Đến hiện tại: <b>${escapeTooltipHtml(formatPctFromPercentValue(toCur))}</b>`
                 : "") +
               `</div>`,
           );

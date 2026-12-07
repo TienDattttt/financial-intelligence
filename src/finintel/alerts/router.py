@@ -15,6 +15,11 @@ from finintel.alerts._store import (
     UserNotificationRecord,
     default_subscription_for_user,
 )
+from finintel.alerts._webhook_transport import (
+    WEBHOOK_TEST_BULKHEAD,
+    resolve_webhook_test_limiter,
+)
+from finintel.alerts.detector import AlertEventType
 from finintel.alerts.dispatcher import (
     WebhookSSRFError,
     send_signed_webhook,
@@ -28,8 +33,11 @@ from finintel.auth.dependencies import (
     require_authenticated_mutation,
     require_authenticated_user,
 )
+from finintel.auth.passwords import sha256_hex
 from finintel.domain.compliance import ConsentPurpose
 from finintel.workspace.audit import record_audit_event
+
+MAX_PUSH_DEVICES_PER_USER = 10
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, FastAPI
@@ -83,12 +91,17 @@ def _to_sub_response(
     )
 
 
+def _mask_push_token(token: str) -> str:
+    cleaned = token.strip()
+    return f"…{cleaned[-7:]}" if len(cleaned) >= 7 else "*" * len(cleaned)
+
+
 def _to_push_device_item(rec: PushDeviceRecord) -> "PushDeviceItem":
     from finintel.alerts.schemas import PushDeviceItem
 
     return PushDeviceItem(
         device_id=rec.device_id,
-        expo_push_token=rec.expo_push_token,
+        expo_push_token=_mask_push_token(rec.expo_push_token),
         platform=rec.platform,
         device_label=rec.device_label,
         is_active=rec.is_active,
@@ -218,7 +231,24 @@ def create_alerts_router(
                 status_code=422,
                 detail="Vui lòng nhập Telegram Chat ID khi bật kênh Telegram.",
             )
-        secret = body.webhook_secret_hmac.strip() if body.webhook_secret_hmac else None
+        raw_secret = (
+            body.webhook_secret_hmac.strip()
+            if body.webhook_secret_hmac is not None
+            else None
+        )
+        secret = raw_secret or None
+        if body.webhook_enabled:
+            existing_sub = store.get_subscription(user.user_id)
+            has_existing_secret = bool(
+                existing_sub
+                and existing_sub.webhook_secret_hmac
+                and existing_sub.webhook_secret_hmac.strip()
+            )
+            if not secret and not has_existing_secret:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Vui lòng nhập khóa bí mật HMAC không rỗng khi bật Webhook.",
+                )
         updated = store.upsert_subscription(
             AlertSubscriptionUpsert(
                 user_id=user.user_id,
@@ -265,21 +295,89 @@ def create_alerts_router(
         body: PushDeviceRegisterRequest,
         user: AuthenticatedUser = Depends(require_authenticated_mutation),
     ) -> PushDeviceItem:
+        if (
+            getattr(request.state, "_auth_transport", None) != "bearer"
+            or not user.is_mobile_session
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Đăng ký thiết bị thông báo đẩy chỉ hỗ trợ phiên ứng dụng di động.",
+            )
         if ConsentPurpose.ALERT_NOTIFICATIONS not in user.consents:
             raise HTTPException(
                 status_code=403,
                 detail="Bạn cần đồng ý nhận thông báo cảnh báo (Luật 91/2025/QH15) trước khi đăng ký thiết bị.",
             )
+        from finintel.auth.rate_limit import AuthRateLimiter
+        from finintel.serving.cache import resolve_valkey_url
+
+        dev_limiter = getattr(request.app.state, "_push_device_rate_limiter", None)
+        if dev_limiter is None:
+            dev_limiter = AuthRateLimiter(
+                valkey_url=resolve_valkey_url(),
+                max_attempts=15,
+                window_seconds=60,
+                key_prefix="finintel:alerts:push_device",
+            )
+            request.app.state._push_device_rate_limiter = dev_limiter
+        subj_hash = sha256_hex(str(user.user_id))
+        allowed_dev, retry_dev = dev_limiter.check_allowed("push_reg", subj_hash)
+        if not allowed_dev:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Vượt giới hạn đăng ký thiết bị. Vui lòng thử lại sau {retry_dev} giây.",
+                headers={"Retry-After": str(retry_dev)},
+            )
+        dev_limiter.record_failure("push_reg", subj_hash)
+
         store = _require_store()
+        active_devices = store.list_push_devices(user.user_id, active_only=True)
+        if len(active_devices) >= MAX_PUSH_DEVICES_PER_USER and not any(
+            d.expo_push_token == body.expo_push_token for d in active_devices
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Mỗi tài khoản chỉ được đăng ký tối đa {MAX_PUSH_DEVICES_PER_USER} thiết bị hoạt động.",
+            )
+
         clean_label = sanitize_device_label(body.device_label)
-        device = store.upsert_push_device(
+        device, displaced_user_id = store.upsert_push_device_with_displacement(
             user_id=user.user_id,
             session_id=user.session_id,
             expo_push_token=body.expo_push_token,
             platform=body.platform,
             device_label=clean_label,
         )
+        now_utc = datetime.now(UTC)
+        client_ip = extract_client_ip(request)
         app_store = get_app_store() if get_app_store is not None else None
+        if displaced_user_id is not None:
+            store.create_notification_if_new(
+                user_id=displaced_user_id,
+                event_id=None,
+                dedup_key=f"push_detached:{device.device_id}",
+                ticker="FININTEL",
+                event_type=AlertEventType.REGULATORY_EVENT_ISSUED,
+                severity="HIGH",
+                title_vi=(
+                    "Thiết bị nhận thông báo đẩy vừa được chuyển sang tài khoản khác "
+                    "sau khi đăng nhập mới trên cùng thiết bị."
+                ),
+                company_url="/alerts",
+                evidence={"reason": "shared_device_rebind"},
+                created_at=now_utc,
+            )
+            if app_store is not None:
+                record_audit_event(
+                    app_store,
+                    actor_user_id=displaced_user_id,
+                    actor_role="USER",
+                    action="ALERT_PUSH_DEVICE_DETACHED",
+                    resource_type="alert_push_device",
+                    resource_id="",
+                    client_ip="",
+                    metadata={"reason": "shared_device_rebind"},
+                )
         if app_store is not None:
             record_audit_event(
                 app_store,
@@ -288,10 +386,11 @@ def create_alerts_router(
                 action="ALERT_PUSH_DEVICE_REGISTERED",
                 resource_type="alert_push_device",
                 resource_id=str(device.device_id),
-                client_ip=extract_client_ip(request),
+                client_ip=client_ip,
                 metadata={
                     "platform": device.platform,
                     "has_device_label": device.device_label is not None,
+                    "detached_prior_owner": displaced_user_id is not None,
                 },
             )
         return _to_push_device_item(device)
@@ -339,6 +438,23 @@ def create_alerts_router(
         body: WebhookTestRequest = Body(default_factory=WebhookTestRequest),
         user: AuthenticatedUser = Depends(require_authenticated_mutation),
     ) -> WebhookTestResponse:
+        if ConsentPurpose.ALERT_NOTIFICATIONS not in user.consents:
+            raise HTTPException(
+                status_code=403,
+                detail="Bạn cần đồng ý nhận thông báo cảnh báo trước khi kiểm tra Webhook.",
+            )
+        limiter = resolve_webhook_test_limiter(request)
+        subject_hash = sha256_hex(str(user.user_id))
+        allowed, retry_after = limiter.check_allowed("user", subject_hash)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Bạn đã vượt quá giới hạn kiểm tra Webhook (tối đa 5 lần/phút). "
+                    f"Vui lòng thử lại sau {retry_after} giây."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
         store = _require_store()
         sub = store.get_subscription(user.user_id)
         target_url = (body.webhook_url.strip() if body.webhook_url else None) or (
@@ -349,10 +465,26 @@ def create_alerts_router(
                 status_code=422, detail="Chưa có Webhook URL để kiểm tra kết nối."
             )
         secret = (
-            (body.webhook_secret_hmac.strip() if body.webhook_secret_hmac else None)
-            or (sub.webhook_secret_hmac if sub else None)
-            or "finintel-webhook-test-secret"
+            body.webhook_secret_hmac.strip()
+            if body.webhook_secret_hmac and body.webhook_secret_hmac.strip()
+            else (
+                sub.webhook_secret_hmac.strip()
+                if sub and sub.webhook_secret_hmac and sub.webhook_secret_hmac.strip()
+                else None
+            )
         )
+        if not secret:
+            raise HTTPException(
+                status_code=422,
+                detail="Vui lòng cấu hình khóa bí mật HMAC trước khi gửi thử Webhook.",
+            )
+        limiter.record_failure("user", subject_hash)
+        if not WEBHOOK_TEST_BULKHEAD.acquire(blocking=False):
+            raise HTTPException(
+                status_code=503,
+                detail="Hệ thống kiểm tra Webhook đang bận; vui lòng thử lại sau.",
+                headers={"Retry-After": "2"},
+            )
         resolver = getattr(request.app.state, "_alerts_dns_resolver", None)
         http_client = getattr(request.app.state, "_alerts_http_client", None)
         payload: dict[str, Any] = {
@@ -372,6 +504,8 @@ def create_alerts_router(
             )
         except WebhookSSRFError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        finally:
+            WEBHOOK_TEST_BULKHEAD.release()
 
         sig_prefix = res.signature_header[:18] if res.signature_header else None
         return WebhookTestResponse(

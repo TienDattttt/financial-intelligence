@@ -5,7 +5,7 @@ import { AlertTriangle, ChevronDown, ChevronRight, LineChart, X } from "lucide-r
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { Button } from "@/components/ui/button";
 import { AUDIT_STATUS_LABELS, TAXONOMY_LABELS } from "@/lib/domain-labels";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import {
   formatNumber,
   formatPercent,
@@ -339,8 +339,8 @@ export function FinancialTable({
             ? formatVndPerShare(pt.rawValue)
             : `${formatVndBillions(pt.rawValue, { accountingNegative: true })} tỷ`;
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${pt.label}</div>`,
-            `<div>${selectedRow.display_name_vn}: <b>${valStr}</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(pt.label)}</div>`,
+            `<div>${escapeTooltipHtml(selectedRow.display_name_vn)}: <b>${escapeTooltipHtml(valStr)}</b></div>`,
           ].join("");
         },
       },

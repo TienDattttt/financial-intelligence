@@ -8,7 +8,12 @@ import {
   getSectorRiskColor,
 } from "@/components/charts/SectorTreemapChart";
 import { Select } from "@/components/ui/primitives";
-import { type ChartPalette, formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  type ChartPalette,
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import { formatNumber, formatPercent } from "@/lib/format";
 import type { SectorRiskItem } from "@/types/api";
 
@@ -124,11 +129,11 @@ export function SectorHeatmapChart({
           const zoneShare =
             s.issuer_count > 0 ? s.distress_zone_count / s.issuer_count : 0;
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${s.icb_name_level2}</div>`,
-            `<div>Số doanh nghiệp: <b>${s.issuer_count}</b></div>`,
-            `<div>Xác suất kiệt quệ (TV): <b>${formatPercent(s.median_distress_prob)}</b></div>`,
-            `<div>Tỷ lệ vùng nguy cơ (Z″ &lt; 1,10): <b>${formatPercent(zoneShare)}</b> (${s.distress_zone_count} DN)</div>`,
-            `<div>Cờ đỏ trung bình: <b>${formatNumber(s.avg_red_flags, 2)}</b> / DN</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(s.icb_name_level2)}</div>`,
+            `<div>Số doanh nghiệp: <b>${escapeTooltipHtml(s.issuer_count)}</b></div>`,
+            `<div>Xác suất kiệt quệ (TV): <b>${escapeTooltipHtml(formatPercent(s.median_distress_prob))}</b></div>`,
+            `<div>Tỷ lệ vùng nguy cơ (Z″ &lt; 1,10): <b>${escapeTooltipHtml(formatPercent(zoneShare))}</b> (${escapeTooltipHtml(s.distress_zone_count)} DN)</div>`,
+            `<div>Cờ đỏ trung bình: <b>${escapeTooltipHtml(formatNumber(s.avg_red_flags, 2))}</b> / DN</div>`,
             `<div style="color:${palette.company};font-size:11px;margin-top:4px">Nhấp để mở bộ lọc ngành này →</div>`,
           ].join("");
         },

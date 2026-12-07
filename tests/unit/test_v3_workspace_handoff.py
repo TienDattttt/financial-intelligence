@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import polars as pl
@@ -12,7 +13,11 @@ import psycopg
 import pytest
 
 from finintel.auth._pg_store import PostgresAppStore
-from finintel.auth._store import InMemoryAppStore, WorkspaceHandoffRecord
+from finintel.auth._store import (
+    AppStoreProtocol,
+    InMemoryAppStore,
+    WorkspaceHandoffRecord,
+)
 from finintel.auth.dependencies import UserRole
 from finintel.auth.email import InMemoryEmailOutbox
 from finintel.auth.passwords import hash_password, sha256_hex
@@ -55,7 +60,7 @@ def _publish_minimal_snapshot(tmp_path: Path) -> Path:
     return data_root
 
 
-def _build_test_app(tmp_path: Path) -> tuple[object, PostgresAppStore, str]:
+def _build_test_app(tmp_path: Path) -> tuple[Any, PostgresAppStore, str]:
     from finintel.serving.api import create_app
 
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
@@ -68,7 +73,7 @@ def _build_test_app(tmp_path: Path) -> tuple[object, PostgresAppStore, str]:
 
 
 def _register_user(
-    client: object,
+    client: Any,
     *,
     email: str,
     password: str = "HandoffPass!2026",
@@ -339,7 +344,7 @@ def test_handoff_dual_store_parity_and_erasure() -> None:
     """InMemoryAppStore and PostgresAppStore share identical handoff CRUD and erasure semantics."""
     pytest.importorskip("argon2")
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
-    stores = [InMemoryAppStore(), PostgresAppStore(app_dsn)]
+    stores: list[AppStoreProtocol] = [InMemoryAppStore(), PostgresAppStore(app_dsn)]
 
     for idx, store in enumerate(stores):
         uid = uuid4()

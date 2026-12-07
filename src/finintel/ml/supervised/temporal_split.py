@@ -872,7 +872,9 @@ def attach_pit_cluster_peer_features(
         cluster_ids: list[str | None] = [None] * cleaned.height
         if corp_indices:
             corp_slice = cleaned[corp_indices].select(_accounting_only_cols(cleaned))
-            assigned = archetypes.transform(corp_slice).get_column("cluster_id").to_list()
+            assigned = (
+                archetypes.transform(corp_slice).get_column("cluster_id").to_list()
+            )
             for row_i, cid in zip(corp_indices, assigned, strict=True):
                 cluster_ids[row_i] = f"cluster_{int(cid)}"
         return cleaned.with_columns(

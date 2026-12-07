@@ -796,12 +796,15 @@ def build_company_workbook_bytes(payload: CompanyExportPayload) -> bytes:
     try:
         formats = _create_formats(wb)
         ws_overview = wb.add_worksheet(COMPANY_SHEET_NAMES[0])
-        ws_statements = wb.add_worksheet(COMPANY_SHEET_NAMES[1])
+        ws_statements = (
+            wb.add_worksheet(COMPANY_SHEET_NAMES[1]) if payload.statements else None
+        )
         ws_ratios = wb.add_worksheet(COMPANY_SHEET_NAMES[2])
         ws_lineage = wb.add_worksheet(COMPANY_SHEET_NAMES[3])
 
         _write_overview_sheet(ws_overview, payload, formats)
-        _write_statements_sheet(ws_statements, payload, formats)
+        if ws_statements is not None:
+            _write_statements_sheet(ws_statements, payload, formats)
         _write_ratios_and_dupont_sheet(ws_ratios, payload, formats)
         _write_red_flags_and_lineage_sheet(ws_lineage, payload, formats)
     finally:

@@ -50,6 +50,22 @@ export function formatChartPercent(
   return `${absFormatted}%`;
 }
 
+/**
+ * Escapes &, <, >, ", and ' before interpolating dynamic strings into ECharts HTML tooltips
+ * (where TooltipHTMLContent assigns formatter strings to innerHTML).
+ */
+export function escapeTooltipHtml(
+  value: string | number | null | undefined,
+): string {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export interface ChartPalette {
   theme: ResolvedTheme;
   fontFamily: string;

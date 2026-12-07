@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -1197,7 +1199,7 @@ def _t13_ledger(rows: list[dict[str, object]]) -> pl.DataFrame:
     return pl.DataFrame(rows, schema=REGULATORY_EVENTS_SCHEMA)
 
 
-def _t13_audit_module() -> tuple[object, object, object]:
+def _t13_audit_module() -> tuple[Any, Any, Any]:
     from scripts.audit_regulatory_classifier import (
         audit_classified_ledger,
         evaluate_hand_labeled_csv,
@@ -1211,7 +1213,7 @@ def _t13_audit_module() -> tuple[object, object, object]:
     )
 
 
-def _t13_main() -> object:
+def _t13_main() -> Any:
     from scripts.audit_regulatory_classifier import main
 
     return main
@@ -1736,7 +1738,7 @@ def _t45_annotator_frame(
     return pl.DataFrame(rows, schema=_T45_ANNOTATOR_SCHEMA)
 
 
-def _t45_agreement_module() -> tuple[object, object]:
+def _t45_agreement_module() -> tuple[Any, Any]:
     from scripts.audit_regulatory_classifier import (
         compute_inter_annotator_agreement,
         export_blinded_annotator_frame,
@@ -1784,7 +1786,7 @@ def test_dual_annotator_cohen_kappa_and_disagreement_filter(tmp_path: Path) -> N
     df_b = _t45_annotator_frame(labels_b)
 
     # (a) Cohen's κ matches sklearn to 1e-9 on both dimensions.
-    from sklearn.metrics import cohen_kappa_score
+    cohen_kappa_score = importlib.import_module("sklearn.metrics").cohen_kappa_score
 
     kinds_a = [label[1] for label in labels_a]
     kinds_b = [label[1] for label in labels_b]
@@ -3017,7 +3019,9 @@ def test_audit_personal_ban_regex_imported_from_collector_no_drift() -> None:
         "Công ty liên quan cổ đông lớn bị phạt và đình chỉ giao dịch chứng khoán",
     )
     for headline in relative_headlines:
-        assert classify_regulatory_headline(headline, event_date=date(2025, 5, 1)) is None
+        assert (
+            classify_regulatory_headline(headline, event_date=date(2025, 5, 1)) is None
+        )
         assert _CEO_PERSONAL_BAN_RE.search(headline) is not None
 
     rows = [

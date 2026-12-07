@@ -1359,9 +1359,7 @@ def test_fix_round1_f2_warning_resolution_negation_proposal_and_maintenance() ->
         ),
     ]
     extracted = extract_leading_disclosure_events(cands)
-    res_rows = extracted.filter(
-        pl.col("signal_type") == "EXCHANGE_WARNING_RESOLUTION"
-    )
+    res_rows = extracted.filter(pl.col("signal_type") == "EXCHANGE_WARNING_RESOLUTION")
     assert res_rows.is_empty(), (
         f"False EXCHANGE_WARNING_RESOLUTION emitted: {res_rows.to_dicts()}"
     )
@@ -1410,7 +1408,9 @@ def test_fix_round1_f4_exec_turnover_and_filing_extension_fp_hardening() -> None
         _cand("PET", date(2024, 6, 18), "P. TGĐ PET xin từ nhiệm"),
         _cand("PET", date(2024, 6, 19), "P. Tổng Giám đốc PET xin từ nhiệm"),
         _cand("PET", date(2024, 6, 20), "P. Chủ tịch HĐQT PET xin từ nhiệm"),
-        _cand("AST", date(2020, 12, 31), "AST: Nghị quyết HĐQT về việc miễn nhiệm Phó.TGĐ"),
+        _cand(
+            "AST", date(2020, 12, 31), "AST: Nghị quyết HĐQT về việc miễn nhiệm Phó.TGĐ"
+        ),
         _cand(
             "SMC",
             date(2019, 9, 30),
@@ -1598,4 +1598,3 @@ def test_fix_round1_f3_run_ml_eval_685_in_universe_as_of_filter_and_heading() ->
 
     render_src = inspect.getsource(eval_mod.render_report_markdown)
     assert "DISCLOSURE-LEADING" in render_src
-

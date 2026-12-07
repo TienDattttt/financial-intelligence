@@ -1332,19 +1332,19 @@ def test_empirical_snapshot_partitions_publish_and_blocking_checks(
 def test_task06_extension_port_schedules_and_docker_daemon_readonly_webserver() -> None:
     """TASK-06: defs registers Port 1/3 assets + RUNNING UTC schedules, and Docker isolates daemon vs read-only UI."""
     from finintel.orchestration.assets import (
-        PIPELINE_WRITE_POOL,
         market_prices_eod_asset,
         market_prices_eod_schedule,
         regulatory_events_ledger_asset,
         regulatory_events_ledger_schedule,
     )
+    from finintel.orchestration.partitions import PUBLIC_DISCLOSURE_POOL
 
     dg.Definitions.validate_loadable(defs)
     for asset_def in (
         market_prices_eod_asset,
         regulatory_events_ledger_asset,
     ):
-        assert asset_def.op.pool == PIPELINE_WRITE_POOL
+        assert asset_def.op.pool == PUBLIC_DISCLOSURE_POOL
 
     sched_by_name = {s.name: s for s in (defs.schedules or [])}
     assert sched_by_name["market_prices_eod_schedule"] == market_prices_eod_schedule

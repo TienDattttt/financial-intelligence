@@ -183,9 +183,7 @@ def _resolve_booster_feature_keys(
     return tuple(model_features)
 
 
-def _extract_feature_tree_ids(
-    booster: Any, num_rounds: int
-) -> dict[str, set[int]]:
+def _extract_feature_tree_ids(booster: Any, num_rounds: int) -> dict[str, set[int]]:
     """Return unique tree IDs where each booster feature key appears in a split node."""
     if num_rounds <= 0:
         return {}

@@ -97,7 +97,9 @@ def _fact_row(
         if published_at is not None
         else (eff_avail if published_at_basis == "EXACT_FILING" else None)
     )
-    fid = filing_id or f"{issuer_id}_{period_type}_{fiscal_year}_{fq or 0}_r{revision_no}"
+    fid = (
+        filing_id or f"{issuer_id}_{period_type}_{fiscal_year}_{fq or 0}_r{revision_no}"
+    )
     return {
         "issuer_id": issuer_id,
         "statement_scope": statement_scope,
@@ -124,9 +126,7 @@ def _fact_row(
         "statement_type": (
             "BALANCE_SHEET"
             if metric_id.startswith("BS_")
-            else (
-                "CASH_FLOW" if metric_id.startswith("CF_") else "INCOME_STATEMENT"
-            )
+            else ("CASH_FLOW" if metric_id.startswith("CF_") else "INCOME_STATEMENT")
         ),
         "value_type": "STOCK" if metric_id.startswith("BS_") else "FLOW",
         "comparable_across_taxonomy": True,
@@ -584,9 +584,7 @@ def test_identify_annual_only_issuers_strict_pit_regime_scope_and_taxonomy() -> 
 
     # Fail-closed checks: datetime rejected for as_of; missing column rejected.
     with pytest.raises(ContractViolationError):
-        identify_annual_only_issuers(
-            facts, issuers, as_of=datetime(2023, 6, 30, 12, 0)
-        )
+        identify_annual_only_issuers(facts, issuers, as_of=datetime(2023, 6, 30, 12, 0))
     with pytest.raises(ContractViolationError):
         identify_annual_only_issuers(
             facts.drop("effective_available_at"), issuers, as_of=date(2023, 6, 30)
@@ -714,9 +712,9 @@ def test_build_annual_distress_targets_mode_b_semantics_and_fail_closed() -> Non
 
     by_id = {row["issuer_id"]: row for row in out.to_dicts()}
     assert by_id["POS_EXACT_365"]["distress_target"] == 1
-    assert by_id["POS_EXACT_365"]["label_available_at"] == date(2022, 3, 30) + timedelta(
-        days=365
-    )
+    assert by_id["POS_EXACT_365"]["label_available_at"] == date(
+        2022, 3, 30
+    ) + timedelta(days=365)
     assert by_id["POS_EXACT_365"]["already_distressed_at_t"] is False
     assert by_id["POS_EXACT_365"]["_label_exact_filing_basis"] is True
 
@@ -749,7 +747,9 @@ def test_build_annual_distress_targets_mode_b_semantics_and_fail_closed() -> Non
         )
 
 
-def test_build_annual_pit_splits_retains_annual_only_issuers_and_enforces_365d_purge() -> None:
+def test_build_annual_pit_splits_retains_annual_only_issuers_and_enforces_365d_purge() -> (
+    None
+):
     issuers = pl.DataFrame(
         {
             "issuer_id": [
@@ -965,7 +965,9 @@ def test_build_annual_pit_splits_retains_annual_only_issuers_and_enforces_365d_p
     qa_test = test_2022.filter(pl.col("issuer_id") == "QA_B06_RESTATE").row(
         0, named=True
     )
-    assert qa_test["roa"] > 0.0  # original healthy FY2022 filing, NOT restated negative NI!
+    assert (
+        qa_test["roa"] > 0.0
+    )  # original healthy FY2022 filing, NOT restated negative NI!
     assert qa_test["icb_code_level2"] is None
     assert qa_test["icb_code_level3"] is None
     assert qa_test["distress_target"] == 1
@@ -1080,7 +1082,9 @@ def test_evaluate_annual_walk_forward_reports_all_issuers_and_annual_only_slice_
             assert ece["ece_quantile"] is not None
         for pair in ("XGBoost_vs_Logit", "XGBoost_vs_AltmanZ", "Logit_vs_AltmanZ"):
             assert pair in sec["paired_oos_comparisons"]
-            assert sec["paired_oos_comparisons"][pair]["delta_point"]["pr_auc"] is not None
+            assert (
+                sec["paired_oos_comparisons"][pair]["delta_point"]["pr_auc"] is not None
+            )
 
     # Champion selection on all_issuers via select_champion_model.
     champ = all_sec["champion_selection"]
@@ -1125,7 +1129,10 @@ def test_evaluate_annual_walk_forward_empty_annual_only_slice_and_strict_years_e
     for model in _MODEL_NAMES:
         assert ao["pooled_oos"]["models"][model]["pr_auc"] is None
         assert ao["pooled_oos"]["calibration_ece"][model]["ece_uniform"] is None
-    assert ao["paired_oos_comparisons"]["XGBoost_vs_Logit"]["delta_point"]["pr_auc"] is None
+    assert (
+        ao["paired_oos_comparisons"]["XGBoost_vs_Logit"]["delta_point"]["pr_auc"]
+        is None
+    )
     assert ao["champion_selection"]["status"] == "INSUFFICIENT_EVIDENCE"
 
     # strict_years=True rejects test_start > as_of with ContractViolationError.
@@ -1416,10 +1423,18 @@ def test_fix_r1_i1_i2_m3_fail_closed_keys_empty_issuers_and_pit_parity() -> None
     )
 
     # I2(b): Non-String revision_reason fails closed with ContractViolationError (not Polars ComputeError).
-    bad_rev_facts = sample_facts.with_columns(pl.lit(123, dtype=pl.Int64).alias("revision_reason"))
+    bad_rev_facts = sample_facts.with_columns(
+        pl.lit(123, dtype=pl.Int64).alias("revision_reason")
+    )
     valid_issuers = pl.DataFrame(
         {
-            "issuer_id": ["A1", "A_EXACT_NULL", "A_DELAY", "A_RESTATE_RC", "A_FUT_PEND"],
+            "issuer_id": [
+                "A1",
+                "A_EXACT_NULL",
+                "A_DELAY",
+                "A_RESTATE_RC",
+                "A_FUT_PEND",
+            ],
             "ticker": ["A1", "AEN", "AD", "ARC", "AFP"],
             "accounting_regime": ["CORPORATE"] * 5,
             "exchange": ["UPCOM"] * 5,
@@ -1524,7 +1539,11 @@ def test_fix_r1_i1_i2_m3_fail_closed_keys_empty_issuers_and_pit_parity() -> None
     bad_years: Any = 2022
     with pytest.raises(ContractViolationError):
         build_annual_pit_splits(
-            sample_facts, valid_issuers, reg_pos, test_years=bad_years, as_of=date(2025, 1, 1)
+            sample_facts,
+            valid_issuers,
+            reg_pos,
+            test_years=bad_years,
+            as_of=date(2025, 1, 1),
         )
     bad_feats: Any = 123
     with pytest.raises(ContractViolationError):
@@ -1565,7 +1584,9 @@ def test_fix_r1_i1_i2_m3_fail_closed_keys_empty_issuers_and_pit_parity() -> None
         )
 
 
-def test_fix_r1_i5_mutation_killers_boundaries_continuation_b06_tight_and_r14_loop() -> None:
+def test_fix_r1_i5_mutation_killers_boundaries_continuation_b06_tight_and_r14_loop() -> (
+    None
+):
     """Fix Round 1 [I5]: kill M1 (event_date==a_t), M2 (CONTINUATION), M6 (B-06 120d vs 121d), M9 (R14 inside loop)."""
     # M1 & M2: FIRST_ENTRY at exact event_date == a_t + CONTINUATION (active and future).
     a_t = date(2022, 3, 30)
@@ -1725,7 +1746,9 @@ def test_fix_r1_i5_mutation_killers_boundaries_continuation_b06_tight_and_r14_lo
         )
 
 
-def test_fix_r1_i3_i4_ruling_r19_pit_graduation_and_missing_altman_unique_issuers() -> None:
+def test_fix_r1_i3_i4_ruling_r19_pit_graduation_and_missing_altman_unique_issuers() -> (
+    None
+):
     """Fix Round 1 [I3, I4 / Ruling R19]: PIT per-fold annual-only graduation + common-sample unique_issuers parity."""
     facts_base, issuers_base, reg_base = _build_walk_forward_panel(
         include_annual_only=True
@@ -1856,7 +1879,9 @@ def test_fix_r1_i3_i4_ruling_r19_pit_graduation_and_missing_altman_unique_issuer
     assert ao_2022["pit_annual_only_issuer_count"] == 11
     assert ao_2022["total_rows"] == 11
     assert ao_2022["n_rows"] == 9
-    assert ao_2022["unique_issuers"] == 9  # I3: common-sample unique_issuers <= n_rows (never 11!)
+    assert (
+        ao_2022["unique_issuers"] == 9
+    )  # I3: common-sample unique_issuers <= n_rows (never 11!)
     assert ao_2022["unique_issuers"] <= ao_2022["n_rows"]
     assert ao_2022["n_positives"] == 2  # AO07 + GRAD_AO
 
@@ -1878,5 +1903,3 @@ def test_fix_r1_i3_i4_ruling_r19_pit_graduation_and_missing_altman_unique_issuer
     assert all_2022["n_rows"] == 27
     assert all_2022["unique_issuers"] == 27
     assert all_2022["unique_issuers"] <= all_2022["n_rows"]
-
-

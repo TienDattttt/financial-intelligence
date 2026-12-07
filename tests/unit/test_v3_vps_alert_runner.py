@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
 import socket
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import httpx
 import polars as pl
 import psycopg
 import pytest
-import yaml
+
+yaml: Any = importlib.import_module("yaml")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_PATH = REPO_ROOT / "docker-compose.vps-api.yml"
@@ -242,6 +245,12 @@ def test_vps_runner_loads_all_six_tables_and_wires_b2b_and_expo_push(
         accept_account_core=True,
         accept_alert_notifications=True,
     )
+    with psycopg.connect(app_dsn) as conn:
+        conn.execute(
+            "UPDATE users SET role = 'RESEARCHER' WHERE user_id = %s",
+            (user.user_id,),
+        )
+        conn.commit()
     session = auth_svc.login(
         email="vps-subscriber@finintel.local", password="StrongPassword!123"
     )
@@ -486,7 +495,7 @@ def test_vps_runner_loads_all_six_tables_and_wires_b2b_and_expo_push(
         *,
         memory_limit: str = loader_mod.DEFAULT_DUCKDB_MEMORY_LIMIT,
         threads: int = loader_mod.DEFAULT_DUCKDB_THREADS,
-    ):
+    ) -> Any:
         assert memory_limit == "200MB"
         assert threads == 1
         con = real_open_duckdb(memory_limit=memory_limit, threads=threads)
@@ -982,6 +991,12 @@ def test_vps_runner_retry_after_mid_dispatch_crash_still_delivers_extension_port
         accept_account_core=True,
         accept_alert_notifications=True,
     )
+    with psycopg.connect(app_dsn) as conn:
+        conn.execute(
+            "UPDATE users SET role = 'RESEARCHER' WHERE user_id = %s",
+            (user.user_id,),
+        )
+        conn.commit()
     session = auth_svc.login(
         email="retry@finintel.local", password="StrongPassword!123"
     )

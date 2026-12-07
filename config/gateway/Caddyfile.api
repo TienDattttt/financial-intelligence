@@ -20,6 +20,13 @@ http://127.0.0.1:2020 {
 		-Server
 	}
 
+	@disallowed_method {
+		not method GET HEAD POST PUT PATCH DELETE OPTIONS
+	}
+	handle @disallowed_method {
+		respond 405
+	}
+
 	@blocked_internal {
 		path /metrics /internal/*
 	}

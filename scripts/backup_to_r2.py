@@ -2,30 +2,35 @@
 
 Verified Sources:
 - Cloudflare R2 Free Tier (10 GB storage, $0 egress): https://developers.cloudflare.com/r2/pricing/
+- Cloudflare R2 S3 SigV4 API: https://developers.cloudflare.com/r2/api/s3/api/
 - PostgreSQL ``pg_dump --format=custom``: https://www.postgresql.org/docs/16/app-pgdump.html
 
 Guardrails:
-- Lazy-imports ``boto3`` during live upload only so CI ``mvp-checks`` and ``--dry-run``
-  execute offline. Zero SQLite references; covers ``ducklake_catalog``, ``dagster_state``,
-  and ``finintel_app``.
+- Lazy-imports ``boto3`` during live upload when installed, falling back to a built-in
+  SigV4 S3/R2 client over locked ``httpx`` so CI and CD require zero unlocked PyPI fetches.
+- Strips database passwords from ``pg_dump`` CLI ``argv`` and passes ``PGPASSWORD`` via ``env``.
+- Zero SQLite references; covers ``ducklake_catalog``, ``dagster_state``, and ``finintel_app``.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import hmac
 import importlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from xml.etree import ElementTree
 
 from finintel.storage.object_store import ObjectStoreConfig
 
@@ -107,16 +112,353 @@ def plan_backup_retention(
     )
 
 
+def _s3_uri_encode(value: str, *, encode_slash: bool = True) -> str:
+    safe_chars = "-_.~" if encode_slash else "/-_.~"
+    return quote(value, safe=safe_chars)
+
+
+def _hmac_sha256(key: bytes, message: str) -> bytes:
+    return hmac.new(key, message.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_s3_xml(raw_xml: bytes) -> ElementTree.Element:
+    upper_xml = raw_xml.upper()
+    if b"<!DOCTYPE" in upper_xml or b"<!ENTITY" in upper_xml:
+        raise ValueError(
+            "Rejected S3 XML response containing DOCTYPE or ENTITY declaration."
+        )
+    return ElementTree.fromstring(raw_xml)
+
+
+class _ListObjectsV2Paginator:
+    """Boto3-compatible ``list_objects_v2`` paginator backed by ``_HttpxSigV4R2Client``."""
+
+    def __init__(self, client: _HttpxSigV4R2Client) -> None:
+        self._client = client
+
+    def paginate(self, *, Bucket: str, Prefix: str = "") -> Iterator[dict[str, Any]]:
+        seen_tokens: set[str] = set()
+        continuation_token: str | None = None
+        while True:
+            query: dict[str, str] = {"list-type": "2", "prefix": Prefix}
+            if continuation_token is not None:
+                query["continuation-token"] = continuation_token
+            raw_xml = self._client._request(
+                "GET",
+                bucket=Bucket,
+                key="",
+                query=query,
+            )
+            root = _parse_s3_xml(raw_xml)
+            contents: list[dict[str, Any]] = []
+            is_truncated = False
+            next_token: str | None = None
+            for child in root:
+                cname = _xml_local_name(child.tag)
+                if cname == "IsTruncated":
+                    is_truncated = (child.text or "").strip().lower() == "true"
+                elif cname == "NextContinuationToken" and child.text:
+                    next_token = child.text.strip()
+                elif cname == "Contents":
+                    obj_key: str | None = None
+                    obj_size = 0
+                    obj_modified: datetime | None = None
+                    for field in child:
+                        fname = _xml_local_name(field.tag)
+                        ftext = (field.text or "").strip()
+                        if fname == "Key":
+                            obj_key = ftext
+                        elif fname == "Size" and ftext:
+                            obj_size = int(ftext)
+                        elif fname == "LastModified" and ftext:
+                            obj_modified = datetime.fromisoformat(
+                                ftext.replace("Z", "+00:00")
+                            ).astimezone(UTC)
+                    if obj_key is not None and obj_modified is not None:
+                        contents.append(
+                            {
+                                "Key": obj_key,
+                                "Size": obj_size,
+                                "LastModified": obj_modified,
+                            }
+                        )
+            yield {"Contents": contents, "IsTruncated": is_truncated}
+            if not is_truncated:
+                break
+            if not next_token or next_token in seen_tokens:
+                raise RuntimeError(
+                    "R2 list_objects_v2 reported IsTruncated=true without a fresh NextContinuationToken."
+                )
+            seen_tokens.add(next_token)
+            continuation_token = next_token
+
+
+class _HttpxSigV4R2Client:
+    """Minimal SigV4 S3/R2 client over locked ``httpx`` requiring zero ``boto3`` install."""
+
+    def __init__(
+        self,
+        cfg: ObjectStoreConfig,
+        *,
+        access_key_id: str | None = None,
+        secret_access_key: str | None = None,
+        session_token: str | None = None,
+        transport: Any = None,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        if access_key_id is None or secret_access_key is None:
+            resolved_id, resolved_secret = cfg.resolve_credentials()
+            self._access_key_id = access_key_id or resolved_id
+            self._secret_access_key = secret_access_key or resolved_secret
+        else:
+            self._access_key_id = access_key_id
+            self._secret_access_key = secret_access_key
+        self._session_token = (
+            session_token if session_token is not None else cfg.resolve_session_token()
+        )
+        self._cfg = cfg
+        self._transport = transport
+        self._now_fn = now_fn or (lambda: datetime.now(UTC))
+
+    def _resolve_target(self, bucket: str, key: str) -> tuple[str, str, str]:
+        endpoint = (
+            self._cfg.endpoint_url or f"https://s3.{self._cfg.region}.amazonaws.com"
+        )
+        parsed = urlsplit(endpoint)
+        if not parsed.scheme or not parsed.netloc:
+            raise ValueError("Invalid object store endpoint URL.")
+        clean_key = key.lstrip("/")
+        if self._cfg.url_style == "vhost" and "." not in bucket:
+            host_header = f"{bucket}.{parsed.netloc}"
+            canonical_uri = (
+                f"/{_s3_uri_encode(clean_key, encode_slash=False)}"
+                if clean_key
+                else "/"
+            )
+        else:
+            host_header = parsed.netloc
+            enc_bucket = _s3_uri_encode(bucket)
+            canonical_uri = (
+                f"/{enc_bucket}/{_s3_uri_encode(clean_key, encode_slash=False)}"
+                if clean_key
+                else f"/{enc_bucket}"
+            )
+        return parsed.scheme, host_header, canonical_uri
+
+    def _request(
+        self,
+        method: str,
+        *,
+        bucket: str,
+        key: str,
+        query: Mapping[str, str] | None = None,
+        body: bytes | Iterator[bytes] = b"",
+        payload_sha256: str | None = None,
+        content_length: int | None = None,
+        content_type: str | None = None,
+        content_md5: str | None = None,
+    ) -> bytes:
+        httpx_mod: Any = importlib.import_module("httpx")
+        scheme, host_header, canonical_uri = self._resolve_target(bucket, key)
+        now = self._now_fn().astimezone(UTC)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+        region = self._cfg.region or "auto"
+
+        if payload_sha256 is None:
+            if not isinstance(body, bytes):
+                raise ValueError("payload_sha256 is required when streaming body.")
+            payload_sha256 = hashlib.sha256(body).hexdigest()
+
+        sorted_q = sorted(
+            (_s3_uri_encode(k), _s3_uri_encode(v)) for k, v in (query or {}).items()
+        )
+        canonical_qs = "&".join(f"{ek}={ev}" for ek, ev in sorted_q)
+
+        sign_headers: dict[str, str] = {
+            "host": host_header,
+            "x-amz-content-sha256": payload_sha256,
+            "x-amz-date": amz_date,
+        }
+        if content_md5 is not None:
+            sign_headers["content-md5"] = content_md5
+        if content_type is not None:
+            sign_headers["content-type"] = content_type
+        if self._session_token is not None:
+            sign_headers["x-amz-security-token"] = self._session_token
+
+        ordered_hdrs = sorted(sign_headers.items())
+        canonical_headers = "".join(f"{hk}:{hv.strip()}\n" for hk, hv in ordered_hdrs)
+        signed_headers = ";".join(hk for hk, _ in ordered_hdrs)
+        canonical_request = "\n".join(
+            [
+                method.upper(),
+                canonical_uri,
+                canonical_qs,
+                canonical_headers,
+                signed_headers,
+                payload_sha256,
+            ]
+        )
+        credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
+        string_to_sign = "\n".join(
+            [
+                "AWS4-HMAC-SHA256",
+                amz_date,
+                credential_scope,
+                hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+            ]
+        )
+        k_date = _hmac_sha256(
+            f"AWS4{self._secret_access_key}".encode("utf-8"), date_stamp
+        )
+        k_region = _hmac_sha256(k_date, region)
+        k_service = _hmac_sha256(k_region, "s3")
+        k_signing = _hmac_sha256(k_service, "aws4_request")
+        signature = hmac.new(
+            k_signing, string_to_sign.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        authorization = (
+            f"AWS4-HMAC-SHA256 Credential={self._access_key_id}/{credential_scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        )
+
+        wire_headers: dict[str, str] = {
+            "Host": host_header,
+            "x-amz-content-sha256": payload_sha256,
+            "x-amz-date": amz_date,
+            "Authorization": authorization,
+        }
+        if content_md5 is not None:
+            wire_headers["Content-MD5"] = content_md5
+        if content_type is not None:
+            wire_headers["Content-Type"] = content_type
+        if content_length is not None:
+            wire_headers["Content-Length"] = str(content_length)
+        if self._session_token is not None:
+            wire_headers["x-amz-security-token"] = self._session_token
+
+        url = f"{scheme}://{host_header}{canonical_uri}"
+        if canonical_qs:
+            url = f"{url}?{canonical_qs}"
+
+        client_kwargs: dict[str, Any] = {
+            "verify": self._cfg.use_ssl,
+            "follow_redirects": False,
+            "trust_env": False,
+            "timeout": httpx_mod.Timeout(60.0, connect=10.0),
+        }
+        if self._transport is not None:
+            client_kwargs["transport"] = self._transport
+        with httpx_mod.Client(**client_kwargs) as http_client:
+            resp = http_client.request(
+                method.upper(),
+                url,
+                headers=wire_headers,
+                content=body,
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"R2 S3 {method.upper()} request failed with HTTP {resp.status_code}."
+                )
+            return bytes(resp.content)
+
+    def upload_file(self, local_path: str | Path, bucket: str, key: str) -> None:
+        path = Path(local_path)
+        payload_hash = _sha256_file(path)
+        size_bytes = path.stat().st_size
+
+        def _stream_chunks() -> Iterator[bytes]:
+            with path.open("rb") as fh:
+                while chunk := fh.read(1024 * 1024):
+                    yield chunk
+
+        self._request(
+            "PUT",
+            bucket=bucket,
+            key=key,
+            body=_stream_chunks(),
+            payload_sha256=payload_hash,
+            content_length=size_bytes,
+            content_type="application/octet-stream",
+        )
+
+    def get_paginator(self, operation_name: str) -> _ListObjectsV2Paginator:
+        if operation_name != "list_objects_v2":
+            raise ValueError(f"Unsupported S3 paginator: {operation_name!r}")
+        return _ListObjectsV2Paginator(self)
+
+    def delete_objects(
+        self, *, Bucket: str, Delete: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        del_root = ElementTree.Element("Delete")
+        quiet_el = ElementTree.SubElement(del_root, "Quiet")
+        quiet_el.text = "false"
+        for item in Delete.get("Objects", []):
+            obj_el = ElementTree.SubElement(del_root, "Object")
+            key_el = ElementTree.SubElement(obj_el, "Key")
+            key_el.text = str(item["Key"])
+        xml_bytes = ElementTree.tostring(
+            del_root, encoding="utf-8", xml_declaration=True
+        )
+        content_md5 = base64.b64encode(
+            hashlib.md5(xml_bytes, usedforsecurity=False).digest()
+        ).decode("ascii")
+        resp_bytes = self._request(
+            "POST",
+            bucket=Bucket,
+            key="",
+            query={"delete": ""},
+            body=xml_bytes,
+            content_length=len(xml_bytes),
+            content_type="application/xml",
+            content_md5=content_md5,
+        )
+        deleted: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+        if resp_bytes.strip():
+            root = _parse_s3_xml(resp_bytes)
+            for child in root:
+                cname = _xml_local_name(child.tag)
+                if cname == "Deleted":
+                    for sub in child:
+                        if _xml_local_name(sub.tag) == "Key" and sub.text:
+                            deleted.append({"Key": sub.text})
+                elif cname == "Error":
+                    err_entry: dict[str, str] = {}
+                    for sub in child:
+                        sname = _xml_local_name(sub.tag)
+                        if sname in ("Key", "Code", "Message") and sub.text is not None:
+                            err_entry[sname] = sub.text
+                    errors.append(err_entry)
+        return {"Deleted": deleted, "Errors": errors}
+
+
 def _create_r2_client(cfg: ObjectStoreConfig) -> Any:
-    boto3_mod: Any = importlib.import_module("boto3")
     key_id, secret_key = cfg.resolve_credentials()
-    return boto3_mod.client(
-        "s3",
-        endpoint_url=cfg.endpoint_url,
-        region_name=cfg.region,
-        aws_access_key_id=key_id,
-        aws_secret_access_key=secret_key,
-    )
+    session_token = cfg.resolve_session_token()
+    try:
+        boto3_mod: Any = importlib.import_module("boto3")
+    except ModuleNotFoundError:
+        return _HttpxSigV4R2Client(
+            cfg,
+            access_key_id=key_id,
+            secret_access_key=secret_key,
+            session_token=session_token,
+        )
+    kwargs: dict[str, Any] = {
+        "endpoint_url": cfg.endpoint_url,
+        "region_name": cfg.region,
+        "aws_access_key_id": key_id,
+        "aws_secret_access_key": secret_key,
+    }
+    if session_token is not None:
+        kwargs["aws_session_token"] = session_token
+    return boto3_mod.client("s3", **kwargs)
 
 
 def _estimate_local_backup_bytes(data_root: Path) -> int:
@@ -195,9 +537,58 @@ def resolve_database_dsns(
         )
     for db_name in databases:
         resolved[db_name] = (
-            f"postgresql://{quote_plus(user)}:{quote_plus(password)}@{host}:{port}/{db_name}"
+            f"postgresql://{quote(user, safe='')}:{quote(password, safe='')}@{host}:{port}/{db_name}"
         )
     return resolved
+
+
+def split_dsn_password(dsn: str) -> tuple[str, str | None]:
+    """Validate a PostgreSQL connection URI and strip embedded userinfo/query passwords."""
+    cleaned = dsn.strip()
+    if not cleaned or any(ch in cleaned for ch in ("\x00", "\r", "\n")):
+        raise ValueError(
+            "Expected a valid postgresql:// or postgres:// DSN URI for pg_dump/pg_restore."
+        )
+    parsed = urlsplit(cleaned)
+    if parsed.scheme not in ("postgresql", "postgres") or not parsed.netloc:
+        raise ValueError(
+            "Expected a postgresql:// or postgres:// DSN URI for pg_dump/pg_restore."
+        )
+    userinfo, sep, hostport = parsed.netloc.rpartition("@")
+    if not hostport:
+        raise ValueError(
+            "Expected a non-empty host in PostgreSQL DSN URI for pg_dump/pg_restore."
+        )
+    password: str | None = None
+    if sep:
+        raw_user, pw_sep, raw_pw = userinfo.partition(":")
+        if pw_sep:
+            password = unquote(raw_pw)
+        clean_netloc = f"{raw_user}@{hostport}" if raw_user else hostport
+    else:
+        clean_netloc = parsed.netloc
+
+    clean_query_parts: list[str] = []
+    for part in parsed.query.split("&"):
+        if not part:
+            continue
+        key, eq_sep, raw_val = part.partition("=")
+        if unquote(key).strip().lower() == "password":
+            if eq_sep:
+                password = unquote(raw_val)
+            continue
+        clean_query_parts.append(part)
+
+    clean_dsn = urlunsplit(
+        (
+            parsed.scheme,
+            clean_netloc,
+            parsed.path,
+            "&".join(clean_query_parts),
+            parsed.fragment,
+        )
+    )
+    return clean_dsn, password
 
 
 def _sha256_file(path: Path) -> str:
@@ -209,18 +600,26 @@ def _sha256_file(path: Path) -> str:
 
 
 def _run_pg_dump(dsn: str, output_file: Path) -> None:
+    clean_dsn, password = split_dsn_password(dsn)
+    env = os.environ.copy()
+    if password is not None:
+        env["PGPASSWORD"] = password
+    elif "FININTEL_PG_PASSWORD" in env and not env.get("PGPASSWORD"):
+        env["PGPASSWORD"] = env["FININTEL_PG_PASSWORD"]
     cmd = [
         "pg_dump",
         "--format=custom",
         "--no-owner",
         "--no-privileges",
         f"--file={output_file}",
-        dsn,
+        clean_dsn,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         err_msg = (proc.stderr or "").strip().splitlines()
         hint = err_msg[-1][:200] if err_msg else "no stderr output"
+        if password:
+            hint = hint.replace(password, "***")
         raise RuntimeError(
             f"pg_dump failed for {output_file.name} with exit code {proc.returncode}: {hint}"
         )

@@ -48,9 +48,48 @@ log() {
   printf '[deploy_vps] %s\n' "$*"
 }
 
+if [[ ! "$MAX_P95_MS" =~ ^[0-9]{1,6}$ ]]; then
+  echo "ERROR: --max-p95-ms must be a non-negative integer up to 6 digits." >&2
+  exit 2
+fi
+
 if ! command -v docker >/dev/null 2>&1; then
-  log "Docker not found. Installing official Docker Engine + Compose plugin..."
-  curl -fsSL https://get.docker.com | sudo sh
+  log "Docker not found. Installing official Docker Engine + Compose plugin from signed APT repository..."
+  sudo apt-get update -y
+  sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg
+  sudo install -m 0755 -d /etc/apt/keyrings
+  TMP_KEY="$(mktemp)"
+  trap 'rm -f "$TMP_KEY"' EXIT
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o "$TMP_KEY"
+  if [[ -n "${FININTEL_DOCKER_APT_GPG_SHA256:-}" ]]; then
+    if [[ ! "$FININTEL_DOCKER_APT_GPG_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      echo "ERROR: FININTEL_DOCKER_APT_GPG_SHA256 must be a 64-character hex digest." >&2
+      exit 1
+    fi
+    printf '%s  %s\n' "${FININTEL_DOCKER_APT_GPG_SHA256,,}" "$TMP_KEY" | sha256sum -c -
+  fi
+  EXPECTED_DOCKER_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+  GPG_COLON_OUT="$(gpg --batch --with-colons --import-options show-only --import "$TMP_KEY")"
+  PUB_COUNT="$(printf '%s\n' "$GPG_COLON_OUT" | awk -F: '$1 == "pub" { c++ } END { print c+0 }')"
+  PRIMARY_FPR="$(printf '%s\n' "$GPG_COLON_OUT" | awk -F: '$1 == "pub" { want=1; next } want && $1 == "fpr" { print $10; exit }')"
+  if [[ "$PUB_COUNT" -ne 1 ]] || [[ "$PRIMARY_FPR" != "$EXPECTED_DOCKER_FPR" ]]; then
+    echo "ERROR: Docker APT GPG key fingerprint verification failed." >&2
+    exit 1
+  fi
+  sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg "$TMP_KEY"
+  sudo chmod a+r /etc/apt/keyrings/docker.gpg
+  rm -f "$TMP_KEY"
+  trap - EXIT
+  ARCH="$(dpkg --print-architecture)"
+  CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME}")"
+  if [[ ! "$ARCH" =~ ^[a-z0-9-]+$ ]] || [[ ! "$CODENAME" =~ ^[a-z0-9-]+$ ]]; then
+    echo "ERROR: Unable to determine safe Ubuntu architecture/codename for Docker APT repo." >&2
+    exit 1
+  fi
+  printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' \
+    "$ARCH" "$CODENAME" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+  sudo apt-get update -y
+  sudo apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
   sudo usermod -aG docker "$USER" || true
 fi
 

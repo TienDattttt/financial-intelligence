@@ -419,7 +419,9 @@ def create_auth_router(
                 headers={"Retry-After": str(retry_after)},
             )
         if app_store.get_user_by_id(user.user_id) is None:
-            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ người dùng.")
+            raise HTTPException(
+                status_code=404, detail="Không tìm thấy hồ sơ người dùng."
+            )
         limiter.record_failure("user", subject_hash)
         record_audit_event(
             app_store,

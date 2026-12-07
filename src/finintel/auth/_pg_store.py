@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from finintel.auth._store import (
+    ERASED_AUDIT_SUBJECT_HASH,
     AuditLogRecord,
     ConsentDbRecord,
     DuplicateResourceError,
@@ -20,7 +21,6 @@ from finintel.auth._store import (
     WorkspaceHandoffRecord,
 )
 from finintel.auth.dependencies import UserRole
-from finintel.auth.passwords import sha256_hex
 from finintel.domain.compliance import ConsentPurpose
 from finintel.workspace._pg_workspace import PostgresWorkspaceMixin
 
@@ -82,7 +82,7 @@ class PostgresAppStore(PostgresWorkspaceMixin):
             resource_type=str(row[5]),
             resource_id=str(row[6]),
             outcome=str(row[7]),
-            ip_hash=str(row[8]),
+            ip_hash=str(row[8]).strip(),
             metadata_json=dict(row[9]) if isinstance(row[9], dict) else {},
             created_at=row[10],
         )
@@ -233,6 +233,8 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                         locked_until = NULL,
                         updated_at = NOW()
                     WHERE user_id = %(user_id)s
+                      AND is_active = TRUE
+                      AND deleted_at IS NULL
                     """,
                     {"user_id": user_id, "password_hash": password_hash},
                 )
@@ -583,6 +585,14 @@ class PostgresAppStore(PostgresWorkspaceMixin):
             with conn.cursor() as cur:
                 cur.execute(
                     """
+                    UPDATE password_reset_tokens
+                    SET used_at = %(created_at)s
+                    WHERE user_id = %(user_id)s AND used_at IS NULL
+                    """,
+                    {"user_id": token.user_id, "created_at": token.created_at},
+                )
+                cur.execute(
+                    """
                     INSERT INTO password_reset_tokens (reset_id, user_id, token_sha256, expires_at, used_at, created_at)
                     VALUES (%(reset_id)s, %(user_id)s, %(token_sha256)s, %(expires_at)s, %(used_at)s, %(created_at)s)
                     """,
@@ -629,24 +639,129 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
             conn.commit()
 
+    def invalidate_user_reset_tokens(self, *, user_id: UUID, used_at: datetime) -> int:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE password_reset_tokens
+                    SET used_at = %(used_at)s
+                    WHERE user_id = %(user_id)s AND used_at IS NULL
+                    """,
+                    {"user_id": user_id, "used_at": used_at},
+                )
+                count = int(cur.rowcount or 0)
+            conn.commit()
+        return count
+
+    def consume_reset_token_and_update_password(
+        self,
+        *,
+        token_sha256: str,
+        password_hash: str,
+        used_at: datetime,
+    ) -> tuple[ResetTokenRecord, UserRecord] | None:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT prt.reset_id, prt.user_id, prt.token_sha256, prt.expires_at, prt.created_at
+                    FROM password_reset_tokens prt
+                    JOIN users u ON u.user_id = prt.user_id
+                    WHERE prt.token_sha256 = %(token_sha256)s
+                      AND prt.used_at IS NULL
+                      AND prt.expires_at > %(used_at)s
+                      AND u.is_active = TRUE
+                      AND u.deleted_at IS NULL
+                    FOR UPDATE OF prt, u
+                    """,
+                    {"token_sha256": token_sha256, "used_at": used_at},
+                )
+                tok_row = cur.fetchone()
+                if tok_row is None:
+                    conn.rollback()
+                    return None
+                target_uid = UUID(str(tok_row[1]))
+                cur.execute(
+                    """
+                    UPDATE password_reset_tokens
+                    SET used_at = %(used_at)s
+                    WHERE user_id = %(user_id)s AND used_at IS NULL
+                    """,
+                    {"user_id": target_uid, "used_at": used_at},
+                )
+                cur.execute(
+                    """
+                    UPDATE users
+                    SET password_hash = %(password_hash)s,
+                        failed_login_attempts = 0,
+                        locked_until = NULL,
+                        updated_at = NOW()
+                    WHERE user_id = %(user_id)s
+                      AND is_active = TRUE
+                      AND deleted_at IS NULL
+                    RETURNING user_id, email, email_sha256, display_name, password_hash, role,
+                              is_active, email_verified_at, failed_login_attempts, locked_until,
+                              created_at, updated_at
+                    """,
+                    {"user_id": target_uid, "password_hash": password_hash},
+                )
+                user_row = cur.fetchone()
+                if user_row is None:
+                    conn.rollback()
+                    return None
+                cur.execute(
+                    """
+                    UPDATE user_sessions
+                    SET revoked_at = %(used_at)s
+                    WHERE user_id = %(user_id)s AND revoked_at IS NULL
+                    """,
+                    {"user_id": target_uid, "used_at": used_at},
+                )
+            conn.commit()
+        consumed = ResetTokenRecord(
+            reset_id=UUID(str(tok_row[0])),
+            user_id=target_uid,
+            token_sha256=str(tok_row[2]),
+            expires_at=tok_row[3],
+            used_at=used_at,
+            created_at=tok_row[4],
+        )
+        return consumed, self._row_to_user(user_row)
+
     def erase_user_and_anonymize_audit(
         self, *, user_id: UUID, erased_at: datetime
     ) -> None:
         _ = erased_at
-        erased_hash = sha256_hex(f"erased:{user_id}")
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT email_sha256 FROM users WHERE user_id = %(user_id)s",
+                    {"user_id": user_id},
+                )
+                email_row = cur.fetchone()
+                email_sha256 = str(email_row[0]) if email_row and email_row[0] else None
                 cur.execute(
                     """
                     UPDATE user_audit_logs
                     SET actor_user_id = NULL,
                         actor_subject_hash = %(erased_hash)s,
                         actor_role = 'ERASED',
+                        resource_id = '',
                         ip_hash = '',
                         metadata_json = '{"erased": true}'::jsonb
                     WHERE actor_user_id = %(user_id)s
+                       OR (
+                           %(email_sha256)s::text IS NOT NULL
+                           AND actor_user_id IS NULL
+                           AND actor_subject_hash = %(email_sha256)s
+                       )
                     """,
-                    {"user_id": user_id, "erased_hash": erased_hash},
+                    {
+                        "user_id": user_id,
+                        "erased_hash": ERASED_AUDIT_SUBJECT_HASH,
+                        "email_sha256": email_sha256,
+                    },
                 )
                 cur.execute(
                     "DELETE FROM users WHERE user_id = %(user_id)s",

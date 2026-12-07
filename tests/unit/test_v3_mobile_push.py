@@ -7,6 +7,7 @@ import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -80,7 +81,7 @@ def _publish_minimal_snapshot(tmp_path: Path) -> Path:
 
 def _build_test_app(
     tmp_path: Path,
-) -> tuple[object, PostgresAppStore, PostgresAlertStore, InMemoryEmailOutbox]:
+) -> tuple[Any, PostgresAppStore, PostgresAlertStore, InMemoryEmailOutbox]:
     from finintel.serving.api import create_app
 
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
@@ -96,7 +97,7 @@ def _build_test_app(
 
 
 def _register_and_mobile_login(
-    client: object,
+    client: Any,
     *,
     email: str,
     accept_alert_notifications: bool = True,

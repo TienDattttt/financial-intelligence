@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import queue
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,23 +24,116 @@ _KEY_COLS = (
     "key_id, user_id, name, key_prefix, key_hash, scopes, rate_limit_per_min, "
     "daily_limit, is_active, last_used_at, expires_at, revoked_at, created_at, updated_at"
 )
+_KEY_COLS_K = (
+    "k.key_id, k.user_id, k.name, k.key_prefix, k.key_hash, k.scopes, "
+    "k.rate_limit_per_min, k.daily_limit, k.is_active, k.last_used_at, "
+    "k.expires_at, k.revoked_at, k.created_at, k.updated_at"
+)
 _WH_COLS = (
     "endpoint_id, user_id, label, url, secret_hmac, event_types, is_active, "
     "last_status, last_error, last_delivered_at, created_at, updated_at"
 )
+_WH_COLS_W = (
+    "w.endpoint_id, w.user_id, w.label, w.url, w.secret_hmac, w.event_types, w.is_active, "
+    "w.last_status, w.last_error, w.last_delivered_at, w.created_at, w.updated_at"
+)
+B2B_WEBHOOK_CIRCUIT_BREAKER_THRESHOLD = 5
 
 
 class PostgresApiGatewayStore:
     """PostgreSQL store for ``api_keys``, ``api_key_usage_daily``, ``b2b_webhook_endpoints``."""
 
-    def __init__(self, dsn: str) -> None:
+    def __init__(
+        self,
+        dsn: str,
+        *,
+        max_connections: int = 8,
+        pool_timeout: float = 5.0,
+    ) -> None:
         if not dsn or not dsn.strip():
             raise ValueError("FININTEL_APP_PG_DSN must be a non-empty PostgreSQL DSN.")
         self._dsn = dsn.strip()
+        self._max_connections = max(1, int(max_connections))
+        self._pool_timeout = max(0.2, float(pool_timeout))
+        self._pool_sem = threading.BoundedSemaphore(self._max_connections)
+        self._idle_conns: queue.LifoQueue[Any] = queue.LifoQueue(
+            maxsize=self._max_connections
+        )
+        self._closed = False
 
-    def _connect(self) -> Any:
+    def _new_conn(self) -> Any:
         psycopg_mod = importlib.import_module("psycopg")
         return psycopg_mod.connect(self._dsn)
+
+    @contextmanager
+    def _connect(self) -> Iterator[Any]:
+        if not self._pool_sem.acquire(timeout=self._pool_timeout):
+            raise TimeoutError("PostgresApiGatewayStore connection pool exhausted.")
+        conn: Any | None = None
+        try:
+            while True:
+                try:
+                    candidate = self._idle_conns.get_nowait()
+                except queue.Empty:
+                    break
+                if not getattr(candidate, "closed", True) and not getattr(
+                    candidate, "broken", False
+                ):
+                    conn = candidate
+                    break
+                try:
+                    candidate.close()
+                except Exception:
+                    pass
+            if conn is None:
+                conn = self._new_conn()
+            yield conn
+        except Exception:
+            if conn is not None and not getattr(conn, "closed", True):
+                try:
+                    conn.rollback()
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+            raise
+        finally:
+            if conn is not None:
+                if (
+                    self._closed
+                    or getattr(conn, "closed", True)
+                    or getattr(conn, "broken", False)
+                ):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        if getattr(conn.info, "transaction_status", 0) != 0:
+                            conn.rollback()
+                        self._idle_conns.put_nowait(conn)
+                    except Exception:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+            self._pool_sem.release()
+
+    def close(self) -> None:
+        """Close all pooled PostgreSQL connections."""
+        self._closed = True
+        while True:
+            try:
+                conn = self._idle_conns.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     @staticmethod
     def _row_to_key(row: tuple[Any, ...]) -> ApiKeyRecord:
@@ -132,22 +229,51 @@ class PostgresApiGatewayStore:
         return self._row_to_key(row) if row is not None else None
 
     def revoke_api_key(
-        self, user_id: UUID, key_id: UUID, *, revoked_at: datetime
+        self,
+        user_id: UUID,
+        key_id: UUID,
+        *,
+        revoked_at: datetime,
+        active_only: bool = False,
     ) -> ApiKeyRecord | None:
-        sql = (
-            f"UPDATE api_keys SET is_active = FALSE, "
-            f"revoked_at = COALESCE(revoked_at, %s), updated_at = %s "
-            f"WHERE user_id = %s AND key_id = %s RETURNING {_KEY_COLS}"
-        )
+        if active_only:
+            sql = (
+                f"UPDATE api_keys SET is_active = FALSE, "
+                f"revoked_at = COALESCE(revoked_at, %s), updated_at = %s "
+                f"WHERE user_id = %s AND key_id = %s "
+                f"AND is_active = TRUE AND revoked_at IS NULL "
+                f"AND (expires_at IS NULL OR expires_at > %s) "
+                f"RETURNING {_KEY_COLS}"
+            )
+            params: tuple[Any, ...] = (
+                revoked_at,
+                revoked_at,
+                str(user_id),
+                str(key_id),
+                revoked_at,
+            )
+        else:
+            sql = (
+                f"UPDATE api_keys SET is_active = FALSE, "
+                f"revoked_at = COALESCE(revoked_at, %s), updated_at = %s "
+                f"WHERE user_id = %s AND key_id = %s RETURNING {_KEY_COLS}"
+            )
+            params = (revoked_at, revoked_at, str(user_id), str(key_id))
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(sql, (revoked_at, revoked_at, str(user_id), str(key_id)))
+                cur.execute(sql, params)
                 row = cur.fetchone()
             conn.commit()
         return self._row_to_key(row) if row is not None else None
 
     def find_key_by_hash(self, key_hash: str) -> ApiKeyRecord | None:
-        sql = f"SELECT {_KEY_COLS} FROM api_keys WHERE key_hash = %s"
+        sql = (
+            f"SELECT {_KEY_COLS_K} FROM api_keys k "
+            f"JOIN users u ON u.user_id = k.user_id "
+            f"WHERE k.key_hash = %s "
+            f"AND u.is_active = TRUE AND u.deleted_at IS NULL "
+            f"AND u.role IN ('RESEARCHER', 'INTERNAL_OPS')"
+        )
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(sql, (key_hash,))
@@ -175,6 +301,7 @@ class PostgresApiGatewayStore:
         now: datetime | None = None,
     ) -> None:
         ts = now or datetime.now(UTC)
+        clean_ep = endpoint[:128]
         status_class = f"{max(2, min(5, status_code // 100))}xx"
         sql = """
             INSERT INTO api_key_usage_daily (
@@ -195,7 +322,7 @@ class PostgresApiGatewayStore:
                         usage_date,
                         str(key_id),
                         str(user_id),
-                        endpoint,
+                        clean_ep,
                         status_class,
                         1 if cache_hit else 0,
                         ts,
@@ -214,6 +341,7 @@ class PostgresApiGatewayStore:
             JOIN api_keys k ON k.key_id = u.key_id
             WHERE u.user_id = %s AND u.usage_date >= %s AND u.usage_date <= %s
             ORDER BY u.usage_date DESC, u.endpoint ASC
+            LIMIT 10000
         """
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -249,21 +377,25 @@ class PostgresApiGatewayStore:
             f"(endpoint_id, user_id, label, url, secret_hmac, event_types) "
             f"VALUES (%s, %s, %s, %s, %s, %s::jsonb) RETURNING {_WH_COLS}"
         )
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    sql,
-                    (
-                        str(eid),
-                        str(user_id),
-                        label.strip(),
-                        url.strip(),
-                        secret_hmac,
-                        json.dumps(list(event_types)),
-                    ),
-                )
-                row = cur.fetchone()
-            conn.commit()
+        psycopg_errors = importlib.import_module("psycopg.errors")
+        try:
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        sql,
+                        (
+                            str(eid),
+                            str(user_id),
+                            label.strip(),
+                            url.strip(),
+                            secret_hmac,
+                            json.dumps(list(event_types)),
+                        ),
+                    )
+                    row = cur.fetchone()
+                conn.commit()
+        except psycopg_errors.UniqueViolation as exc:
+            raise ValueError("Webhook URL này đã được đăng ký.") from exc
         assert row is not None
         return self._row_to_webhook(row)
 
@@ -277,9 +409,20 @@ class PostgresApiGatewayStore:
 
     def list_active_webhooks_for_event(self, event_type: str) -> list[B2BWebhookRecord]:
         sql = (
-            f"SELECT {_WH_COLS} FROM b2b_webhook_endpoints "
-            f"WHERE is_active = TRUE AND (jsonb_array_length(event_types) = 0 OR event_types ? %s) "
-            f"ORDER BY created_at ASC"
+            f"SELECT {_WH_COLS_W} FROM b2b_webhook_endpoints w "
+            f"JOIN users u ON u.user_id = w.user_id "
+            f"JOIN LATERAL ("
+            f"  SELECT (uc.granted AND uc.withdrawn_at IS NULL) AS has_consent "
+            f"  FROM user_consents uc "
+            f"  WHERE uc.user_id = u.user_id AND uc.purpose = 'ALERT_NOTIFICATIONS' "
+            f"  ORDER BY uc.recorded_at DESC LIMIT 1"
+            f") consent ON TRUE "
+            f"WHERE w.is_active = TRUE "
+            f"AND u.is_active = TRUE AND u.deleted_at IS NULL "
+            f"AND u.role IN ('RESEARCHER', 'INTERNAL_OPS') "
+            f"AND consent.has_consent IS TRUE "
+            f"AND (jsonb_array_length(w.event_types) = 0 OR w.event_types ? %s) "
+            f"ORDER BY w.created_at ASC"
         )
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -314,13 +457,29 @@ class PostgresApiGatewayStore:
         error: str | None,
         delivered_at: datetime | None,
     ) -> None:
-        sql = (
-            "UPDATE b2b_webhook_endpoints SET last_status = %s, last_error = %s, "
-            "last_delivered_at = %s, updated_at = NOW() WHERE endpoint_id = %s"
-        )
+        if delivered_at is not None and error is None:
+            sql = (
+                "UPDATE b2b_webhook_endpoints SET last_status = %s, last_error = NULL, "
+                "last_delivered_at = %s, consecutive_failures = 0, updated_at = NOW() "
+                "WHERE endpoint_id = %s"
+            )
+            params: tuple[Any, ...] = (http_status, delivered_at, str(endpoint_id))
+        else:
+            sql = (
+                "UPDATE b2b_webhook_endpoints SET last_status = %s, last_error = %s, "
+                "consecutive_failures = consecutive_failures + 1, "
+                "is_active = CASE WHEN consecutive_failures + 1 >= %s THEN FALSE ELSE is_active END, "
+                "updated_at = NOW() WHERE endpoint_id = %s"
+            )
+            params = (
+                http_status,
+                error,
+                B2B_WEBHOOK_CIRCUIT_BREAKER_THRESHOLD,
+                str(endpoint_id),
+            )
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(sql, (http_status, error, delivered_at, str(endpoint_id)))
+                cur.execute(sql, params)
             conn.commit()
 
     def erase_for_user(self, user_id: UUID) -> None:

@@ -27,7 +27,26 @@ from finintel.storage.schemas import ISSUERS_SCHEMA, canonicalize_table
 
 logger = logging.getLogger(__name__)
 _SECTOR_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_SAFE_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_SAFE_TICKER = re.compile(r"[A-Z0-9]{1,10}")
+_ASCII_CONTROL_TO_SPACE = re.compile(r"[\t\r\n]+")
+_ASCII_CONTROL_STRIP = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_HTML_TAG = re.compile(r"<[^<>]*>")
+_MULTI_SPACE = re.compile(r"\s{2,}")
 _EXCHANGES = {"HOSE": "HOSE", "HSX": "HOSE", "HNX": "HNX", "UPCOM": "UPCOM"}
+
+
+def sanitize_issuer_text(value: str) -> str:
+    """Strip HTML tags, angle brackets, and ASCII control chars from external metadata."""
+    cleaned = _ASCII_CONTROL_TO_SPACE.sub(" ", value)
+    cleaned = _ASCII_CONTROL_STRIP.sub("", cleaned)
+    while True:
+        next_cleaned = _HTML_TAG.sub("", cleaned)
+        if next_cleaned == cleaned:
+            break
+        cleaned = next_cleaned
+    cleaned = cleaned.replace("<", "").replace(">", "")
+    return _MULTI_SPACE.sub(" ", cleaned).strip()
 
 
 def _required_text(row: Mapping[str, object], *keys: str) -> str:
@@ -36,6 +55,18 @@ def _required_text(row: Mapping[str, object], *keys: str) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     raise ContractViolationError(f"FHSC issuer catalog is missing {keys[0]!r}.")
+
+
+def _sanitized_text(row: Mapping[str, object], *keys: str) -> str:
+    for key in keys:
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            cleaned = sanitize_issuer_text(value)
+            if cleaned:
+                return cleaned
+    raise ContractViolationError(
+        f"FHSC issuer catalog is missing or has invalid {keys[0]!r}."
+    )
 
 
 def _fhsc_items(body: object) -> tuple[list[Mapping[str, object]], int, int, int]:
@@ -147,11 +178,11 @@ def _download_catalog(
                     {
                         "ticker": ticker,
                         "exchange": _required_text(listing, "exchange"),
-                        "company_name_vn": _required_text(profile, "name_vn"),
+                        "company_name_vn": _sanitized_text(profile, "name_vn"),
                         "icb_code_level2": _required_text(profile_sector, "slug"),
-                        "icb_name_level2": _required_text(profile_sector, "name"),
+                        "icb_name_level2": _sanitized_text(profile_sector, "name"),
                         "icb_code_level3": _required_text(profile_group, "slug"),
-                        "icb_name_level3": _required_text(profile_group, "name"),
+                        "icb_name_level3": _sanitized_text(profile_group, "name"),
                     }
                 )
             return catalog
@@ -163,7 +194,7 @@ def _download_catalog(
                 )
             if sector_slug == "financials":
                 continue
-            sector_name = _required_text(sector, "name")
+            sector_name = _sanitized_text(sector, "name")
             groups = load_rows(
                 "sectors", level=3, parent=sector_slug, fields="sector,name"
             )
@@ -173,7 +204,7 @@ def _download_catalog(
                     raise ContractViolationError(
                         "FHSC issuer catalog returned an invalid industry slug."
                     )
-                group_name = _required_text(group, "name")
+                group_name = _sanitized_text(group, "name")
                 for stock in load_rows("sectors/{slug}/constituents", slug=group_slug):
                     ticker = _required_text(stock, "symbol", "ticker").upper()
                     if ticker in desired:
@@ -181,7 +212,7 @@ def _download_catalog(
                             {
                                 "ticker": ticker,
                                 "exchange": _required_text(stock, "exchange"),
-                                "company_name_vn": _required_text(
+                                "company_name_vn": _sanitized_text(
                                     stock, "name", "short_name", "company_name"
                                 ),
                                 "icb_code_level2": sector_slug,
@@ -242,7 +273,18 @@ def bootstrap_issuer_reference(
         ticker = _required_text(row, "ticker").upper()
         if ticker not in desired:
             continue
+        if not _SAFE_TICKER.fullmatch(ticker):
+            raise ContractViolationError(
+                f"FHSC issuer catalog returned an invalid ticker {ticker!r}."
+            )
         sector = _required_text(row, "icb_code_level2")
+        icb_code_level3 = _required_text(row, "icb_code_level3")
+        if not _SAFE_CODE.fullmatch(sector) or not _SAFE_CODE.fullmatch(
+            icb_code_level3
+        ):
+            raise ContractViolationError(
+                f"FHSC issuer catalog returned an invalid sector code for {ticker}."
+            )
         exchange = _EXCHANGES.get(_required_text(row, "exchange").upper())
         if sector == "financials" or exchange is None:
             continue
@@ -250,12 +292,12 @@ def bootstrap_issuer_reference(
             "issuer_id": ticker,
             "ticker": ticker,
             "exchange": exchange,
-            "company_name_vn": _required_text(row, "company_name_vn"),
+            "company_name_vn": _sanitized_text(row, "company_name_vn"),
             "accounting_regime": "CORPORATE",
             "icb_code_level2": sector,
-            "icb_name_level2": _required_text(row, "icb_name_level2"),
-            "icb_code_level3": _required_text(row, "icb_code_level3"),
-            "icb_name_level3": _required_text(row, "icb_name_level3"),
+            "icb_name_level2": _sanitized_text(row, "icb_name_level2"),
+            "icb_code_level3": icb_code_level3,
+            "icb_name_level3": _sanitized_text(row, "icb_name_level3"),
             "industry_snapshot_date": industry_date,
             "delisted_date": None,
         }

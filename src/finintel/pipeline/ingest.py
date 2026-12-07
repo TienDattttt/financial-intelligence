@@ -68,8 +68,12 @@ from finintel.ingestion.fhsc_oapi_adapter import FhscOapiAdapter
 from finintel.ingestion.file_adapter import FileAdapter
 from finintel.ingestion.ssrf_guard import (
     MAX_HTML_JSON_BYTES,
+    assert_ssrf_safe_httpx_client,
+    build_ssrf_safe_httpx_client,
+    read_bounded_raw_bytes,
     validate_https_allowlisted_url,
     validate_https_url_and_resolve_global_ips,
+    validate_identity_content_encoding,
 )
 from finintel.pipeline.fhsc_history import (
     history_stop_predicate,
@@ -319,16 +323,12 @@ def fetch_disclosure_bytes_with_retry(
     now_fn: Callable[[], datetime] | None = None,
 ) -> bytes:
     """Fetch a disclosure URL over a pooled ``httpx.Client`` with retry/jitter/cooldown."""
-    if isinstance(getattr(client, "_transport", None), httpx.MockTransport):
-        validated_url = _validate_disclosure_url(url)
-    else:
+    validated_url = _validate_disclosure_url(url)
+    if not isinstance(getattr(client, "_transport", None), httpx.MockTransport):
         validated_url, _ = validate_https_url_and_resolve_global_ips(
-            url, allowed_hosts=DISCLOSURE_ALLOWED_HOSTS
+            validated_url, allowed_hosts=DISCLOSURE_ALLOWED_HOSTS
         )
-    if client.follow_redirects:
-        raise ContractViolationError(
-            "Disclosure HTTP client must keep follow_redirects=False."
-        )
+    assert_ssrf_safe_httpx_client(client)
     current_now_fn: Callable[[], datetime] = (
         now_fn if now_fn is not None else (lambda: datetime.now(UTC))
     )
@@ -375,25 +375,24 @@ def fetch_disclosure_bytes_with_retry(
     )
 
     def _attempt() -> bytes:
-        chunks: list[bytes] = []
-        total = 0
         with client.stream(
             "GET", validated_url, headers={"Accept-Encoding": "identity"}
         ) as response:
+            if 300 <= response.status_code < 400:
+                raise RuntimeError(
+                    f"Disclosure endpoint returned HTTP {response.status_code}."
+                )
+            if "location" in response.headers:
+                raise ContractViolationError(
+                    f"Blocked HTTP redirect ({response.status_code}) from {validated_url!r}."
+                )
             if response.status_code == 200:
-                cl_raw = response.headers.get("content-length")
-                if cl_raw is not None and cl_raw.isdigit() and int(cl_raw) > max_bytes:
-                    raise ContractViolationError(
-                        "Remote disclosure response exceeds the configured size limit."
-                    )
-                for chunk in response.iter_bytes():
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise ContractViolationError(
-                            "Remote disclosure response exceeds the configured size limit."
-                        )
-                    chunks.append(chunk)
-                return b"".join(chunks)
+                validate_identity_content_encoding(response, validated_url)
+                return read_bounded_raw_bytes(
+                    response,
+                    max_bytes=max_bytes,
+                    error_message="Remote disclosure response exceeds the configured size limit.",
+                )
             if response.status_code in RETRYABLE_DISCLOSURE_HTTP_STATUSES:
                 retry_after = parse_retry_after(
                     response.headers.get("Retry-After"),
@@ -462,10 +461,7 @@ def _default_http_disclosure_fetcher(
             state_store=state_store,
             sleeper=sleeper,
         )
-    with httpx.Client(
-        follow_redirects=False,
-        timeout=httpx.Timeout(timeout_seconds),
-    ) as owned_client:
+    with build_ssrf_safe_httpx_client(timeout_seconds=timeout_seconds) as owned_client:
         return fetch_disclosure_bytes_with_retry(
             url,
             client=owned_client,
@@ -1328,10 +1324,7 @@ class IngestHandler:
             http_client: httpx.Client | None = None
             if self._disclosure_fetcher is None and cfg.fetch_online:
                 http_client = stack.enter_context(
-                    httpx.Client(
-                        follow_redirects=False,
-                        timeout=httpx.Timeout(cfg.timeout_seconds),
-                    )
+                    build_ssrf_safe_httpx_client(timeout_seconds=cfg.timeout_seconds)
                 )
 
             for ticker in target_tickers:

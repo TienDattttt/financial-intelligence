@@ -11,20 +11,16 @@ import hashlib
 import json
 import math
 import re
-import ssl
-import time
-import unicodedata
 import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from html import unescape
-from http.client import HTTPMessage
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlsplit
+
+import time
+import unicodedata
 
 import polars as pl
 from tenacity import RetryCallState, Retrying, retry_if_exception, stop_after_attempt
@@ -34,6 +30,23 @@ from finintel.exceptions import (
     ContractViolationError,
     RateLimitOrCircuitOpenError,
     TransientSourceError,
+)
+from finintel.ingestion._html_parsers import (
+    MAX_BODY_CHARS,
+    MAX_HEADLINE_CHARS,
+    NON_OVERLAPPING_TAG_RE,
+    SUSPENSION_RESOLUTION_EXCLUDE_RE,
+    extract_cafef_event_items,
+    has_nearby_upgrade_date,
+    normalize_bounded_text,
+    parse_iso_vn_date as _parse_iso_vn_date,
+    safe_calendar_date as _safe_date,
+    strip_html_tags_linear,
+)
+from finintel.ingestion.ssrf_guard import (
+    DisclosureCooldownStoreProtocol,
+    HostCircuitBreaker,
+    fetch_ssrf_safe_response_bytes,
 )
 from finintel.ports.regulatory import (
     REGULATORY_DELISTING_EXCHANGES,
@@ -75,19 +88,7 @@ DEFAULT_USER_AGENT = (
 
 _TICKER_RE = re.compile(r"^[A-Z0-9]{1,16}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_TAG_RE = re.compile(r"<[^>]+>")
-_CAFEF_LI_RE = re.compile(r"<li[^>]*>(.*?)</li>", flags=re.IGNORECASE | re.DOTALL)
-_CAFEF_TIME_RE = re.compile(
-    r'<span[^>]*class=["\'][^"\']*timeTitle[^"\']*["\'][^>]*>(.*?)</span>',
-    flags=re.IGNORECASE | re.DOTALL,
-)
-_CAFEF_LINK_RE = re.compile(
-    r'<a[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
-    flags=re.IGNORECASE | re.DOTALL,
-)
-_CAFEF_TITLE_ATTR_RE = re.compile(
-    r'title=["\']([^"\']+)["\']', flags=re.IGNORECASE | re.DOTALL
-)
+_TAG_RE = NON_OVERLAPPING_TAG_RE
 _CAFEF_DATE_TIME_RE = re.compile(r"^(\d{2})/(\d{2})/(\d{4})\s+(\d{2}):(\d{2})$")
 _DATE_DMY_FULL_RE = re.compile(
     r"(?:kể\s+từ(?:\s+ngày)?|từ(?:\s+ngày)?|ngày)\s+(\d{1,2})/(\d{1,2})/(\d{4})",
@@ -130,7 +131,7 @@ _EXECUTIVE_PERSONAL_BAN_RE: re.Pattern[str] = re.compile(
     r"|cổ\s+đông\s+lớn|người\s+nội\s+bộ|cá\s+nhân|người\s+nhà"
     r"|người\s+liên\s+quan|(?:công\s+ty|tổ\s+chức)\s+liên\s+quan"
     r"|vợ|chồng)"
-    r".*?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
+    r".{0,256}?(?:bị\s+phạt|đình\s+chỉ\s+giao\s+dịch)",
     flags=re.IGNORECASE,
 )
 
@@ -242,9 +243,7 @@ _RESOLUTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             # corpus match (AMV itself); zero full-word "hết đình chỉ
             # giao dịch" headlines exist.
             r"|hết\s+(?:tình\s+trạng\s+)?(?:bị\s+)?(?:đình\s+chỉ|tạm\s+ngừng)"
-            r"\s+(?:giao\s+dịch|\bgd\b))"
-            r"(?!.*(?:dưới\s+dạng\s+chứng\s+khoán\s+bị\s+kiểm\s+soát"
-            r"|hạn\s+chế\s+giao\s+dịch))",
+            r"\s+(?:giao\s+dịch|\bgd\b))",
             flags=re.IGNORECASE,
         ),
     ),
@@ -681,23 +680,6 @@ class TickerCollectionOutcome:
     errors: tuple[str, ...]
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Disable HTTP redirects so SSRF host allowlist cannot be bypassed."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        raise ContractViolationError(
-            f"HTTP redirect ({code}) blocked by SSRF policy for {req.full_url!r}."
-        )
-
-
 class _RetryableHttpError(TransientSourceError):
     """Internal marker for retryable HTTP 429/5xx responses."""
 
@@ -804,39 +786,18 @@ def _default_urlopen_bytes(
     headers: Mapping[str, str],
 ) -> tuple[int, Mapping[str, str], bytes]:
     validated = validate_regulatory_url(url)
-    request = urllib.request.Request(validated, headers=dict(headers), method="GET")
-    opener = urllib.request.build_opener(
-        _NoRedirectHandler(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    return fetch_ssrf_safe_response_bytes(
+        validated,
+        allowed_hosts=REGULATORY_ALLOWED_HOSTS,
+        timeout_seconds=timeout_seconds,
+        max_bytes=max_bytes,
+        headers=headers,
+        payload_label="Regulatory payload",
     )
-    try:
-        with opener.open(request, timeout=timeout_seconds) as response:
-            status = int(getattr(response, "status", 200))
-            resp_headers = {
-                str(k): str(v) for k, v in getattr(response, "headers", {}).items()
-            }
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ContractViolationError(
-                        f"Regulatory payload exceeds {max_bytes} bytes for {validated}."
-                    )
-                chunks.append(chunk)
-            return status, resp_headers, b"".join(chunks)
-    except urllib.error.HTTPError as exc:
-        resp_headers = {
-            str(k): str(v) for k, v in (exc.headers.items() if exc.headers else ())
-        }
-        return int(exc.code), resp_headers, b""
 
 
 class PoliteHostHttpClient:
-    """Rate-limited, SSRF-safe HTTPS client with exponential backoff & raw caching."""
+    """Rate-limited, SSRF-safe HTTPS client with circuit breaking & cooldowns."""
 
     def __init__(
         self,
@@ -847,6 +808,10 @@ class PoliteHostHttpClient:
         max_retries: int = DEFAULT_MAX_RETRIES,
         backoff_base_seconds: float = DEFAULT_BACKOFF_BASE_SECONDS,
         backoff_max_seconds: float = DEFAULT_BACKOFF_MAX_SECONDS,
+        state_store: DisclosureCooldownStoreProtocol | None = None,
+        failure_threshold: int = 5,
+        cooldown_seconds: float = 900.0,
+        now_fn: Callable[[], datetime] | None = None,
         transport: Callable[
             [str, float, int, Mapping[str, str]],
             tuple[int, Mapping[str, str], bytes],
@@ -865,10 +830,19 @@ class PoliteHostHttpClient:
         self._sleeper = sleeper if sleeper is not None else time.sleep
         self._clock = clock if clock is not None else time.monotonic
         self._last_host_call: dict[str, float] = {}
+        self._breaker = HostCircuitBreaker(
+            state_store=state_store,
+            failure_threshold=failure_threshold,
+            cooldown_seconds=cooldown_seconds,
+            backoff_max_seconds=self.backoff_max_seconds,
+            clock=self._clock,
+            now_fn=now_fn,
+        )
 
     def get_bytes(self, url: str) -> bytes:
         validated = validate_regulatory_url(url)
         host = (urlsplit(validated).hostname or "").lower()
+        self._breaker.check_before_request(host)
         headers = {
             "User-Agent": DEFAULT_USER_AGENT,
             "Accept": "application/json, text/html, */*;q=0.8",
@@ -876,12 +850,10 @@ class PoliteHostHttpClient:
 
         def _should_retry(exc: BaseException) -> bool:
             if isinstance(exc, _RetryableHttpError):
-                if (
-                    exc.retry_after_seconds is not None
-                    and exc.retry_after_seconds > self.backoff_max_seconds
-                ):
-                    return False
-                return True
+                return (
+                    exc.retry_after_seconds is None
+                    or exc.retry_after_seconds <= self.backoff_max_seconds
+                )
             return isinstance(
                 exc,
                 (urllib.error.URLError, TimeoutError, OSError, TransientSourceError),
@@ -924,8 +896,14 @@ class PoliteHostHttpClient:
             raise RuntimeError(f"Endpoint {validated} returned HTTP {status}.")
 
         try:
-            return retrying(_attempt)
+            payload = retrying(_attempt)
         except _RetryableHttpError as exc:
+            self._breaker.record_failure(
+                host,
+                retry_after_seconds=exc.retry_after_seconds,
+                http_status=exc.status_code,
+                error_type=type(exc).__name__,
+            )
             if exc.status_code == 429:
                 raise RateLimitOrCircuitOpenError(
                     f"HTTP 429 rate limit for {validated}."
@@ -933,10 +911,20 @@ class PoliteHostHttpClient:
             raise TransientSourceError(
                 f"HTTP {exc.status_code} transient failure for {validated}."
             ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError,
+            TransientSourceError,
+        ) as exc:
+            self._breaker.record_failure(host, error_type=type(exc).__name__)
+            if isinstance(exc, TransientSourceError):
+                raise
             raise TransientSourceError(
                 f"Network failure for {validated}: {exc}"
             ) from exc
+        self._breaker.record_success(host)
+        return payload
 
 
 def compute_payload_sha256(content: bytes) -> str:
@@ -969,32 +957,6 @@ def read_cached_raw_receipt(
         return None
     content = target.read_bytes()
     return content, compute_payload_sha256(content)
-
-
-def _safe_date(year: int, month: int, day: int) -> date | None:
-    try:
-        return date(year, month, day)
-    except ValueError:
-        return None
-
-
-def _parse_iso_vn_date(raw: object) -> date | None:
-    if not isinstance(raw, str) or len(raw) < 10:
-        return None
-    text = raw.strip()
-    if len(text) >= 19 and "T" in text:
-        try:
-            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            if dt.tzinfo is not None:
-                return dt.astimezone(VN_TZ).date()
-            return dt.date()
-        except ValueError:
-            pass
-    prefix = text[:10]
-    try:
-        return date.fromisoformat(prefix)
-    except ValueError:
-        return None
 
 
 def _extract_effective_date(headline: str, event_date: date) -> date:
@@ -1071,7 +1033,9 @@ def parse_vietcap_news_candidates(
     for item in entries:
         if not isinstance(item, dict):
             continue
-        title = _normalize_text(str(item.get("newsTitle") or ""))
+        title = normalize_bounded_text(
+            str(item.get("newsTitle") or ""), max_chars=MAX_HEADLINE_CHARS
+        )
         if not title:
             continue
         pub_date = _parse_iso_vn_date(item.get("publicDate")) or _parse_iso_vn_date(
@@ -1079,11 +1043,11 @@ def parse_vietcap_news_candidates(
         )
         if pub_date is None:
             continue
-        short_body = _normalize_text(
-            _TAG_RE.sub(" ", str(item.get("newsShortContent") or ""))
+        short_body = strip_html_tags_linear(
+            str(item.get("newsShortContent") or ""), max_chars=MAX_BODY_CHARS
         )
-        full_body = _normalize_text(
-            _TAG_RE.sub(" ", str(item.get("newsFullContent") or ""))
+        full_body = strip_html_tags_linear(
+            str(item.get("newsFullContent") or ""), max_chars=MAX_BODY_CHARS
         )
         body_text = full_body or short_body
         raw_link = item.get("newsSourceLink")
@@ -1126,24 +1090,18 @@ def parse_cafef_events_candidates(
     target_issuer = (issuer_id or clean_ticker).strip()
     candidates: list[RawHeadlineCandidate] = []
 
-    for li_match in _CAFEF_LI_RE.finditer(html):
-        li_html = li_match[1]
-        time_match = _CAFEF_TIME_RE.search(li_html)
-        link_match = _CAFEF_LINK_RE.search(li_html)
-        if time_match is None or link_match is None:
-            continue
-        time_text = _normalize_text(unescape(_TAG_RE.sub("", time_match[1])))
+    for ev_item in extract_cafef_event_items(html):
+        time_text = strip_html_tags_linear(ev_item.time_text, max_chars=64)
         dt_match = _CAFEF_DATE_TIME_RE.fullmatch(time_text)
         if dt_match is None:
             continue
         ev_date = _safe_date(int(dt_match[3]), int(dt_match[2]), int(dt_match[1]))
         if ev_date is None:
             continue
-
-        href = unescape(link_match[1]).strip()
-        title_attr = _CAFEF_TITLE_ATTR_RE.search(li_html)
-        raw_title = title_attr[1] if title_attr is not None else link_match[2]
-        headline = _normalize_text(unescape(_TAG_RE.sub("", raw_title)))
+        href = ev_item.href
+        headline = strip_html_tags_linear(
+            ev_item.raw_title, max_chars=MAX_HEADLINE_CHARS
+        )
         if not headline:
             continue
 
@@ -1241,7 +1199,7 @@ def _is_continuation(norm: str, event_type: str, has_port1_entry: bool) -> bool:
         return False
     state_pat = dict(_PORT1_STATE_RES)[event_type]
     onset = re.compile(
-        r"(?:duy\s+trì|giữ\s+nguyên)[^,]*cảnh\s+báo\s*,[^,]*\bbị\s+"
+        r"(?:duy\s+trì|giữ\s+nguyên)[^,]{0,160}cảnh\s+báo\s*,[^,]{0,160}\bbị\s+"
         + state_pat.pattern
         + r"\s+từ\s+\d",
         flags=re.IGNORECASE,
@@ -1258,25 +1216,19 @@ def classify_regulatory_headline(
     body_text: str = "",
 ) -> ClassifiedHeadline | None:
     """Classify a Vietnamese corporate/exchange headline into Port 1 event or resolution."""
-    norm = _normalize_text(headline)
+    norm = normalize_bounded_text(headline, max_chars=MAX_HEADLINE_CHARS)
     if not norm:
         return None
-    # Genuine Port-1 entry verb, computed once and reused by the
-    # remediation-plan exclusion (F4), the resolution loop (F2), and the
-    # continuation gate below.
     has_port1_entry = _NEW_ENTRY_VERB_RE.search(norm) is not None
     for pat in _EXCLUDE_PATTERNS:
         if pat.search(norm) is not None:
-            # F4: the remediation-plan exclusion yields to a genuine entry
-            # verb (entry-verb presence, not position): an entry-led
-            # announcement that merely mentions the plan (IDJ/LDP/QTC) is
-            # an EVENT, not plan commentary. Only this pattern is
-            # entry-aware; the other exclusions are untouched.
             if pat is _REMEDIATION_PLAN_EXCLUDE_RE and has_port1_entry:
                 continue
             return None
 
-    combined = f"{norm} {_normalize_text(body_text)}".strip()
+    combined = (
+        f"{norm} {normalize_bounded_text(body_text, max_chars=MAX_BODY_CHARS)}".strip()
+    )
     is_official = bool(
         re.search(
             r"\b(?:quyết\s+định|thông\s+báo)\b|^[A-Z0-9]{2,10}:",
@@ -1287,16 +1239,15 @@ def classify_regulatory_headline(
     exchange_hint = extract_exchange_from_text(combined)
     effective_from = _extract_effective_date(combined, event_date)
 
-    # Check explicit state resolution decisions before entry patterns,
-    # but a composite headline that also announces an entry into a
-    # different Port-1 state is an EVENT, not a pure RESOLUTION (F2):
-    # entry wins, and the ledger closes the old interval on the next
-    # resolution. Known single-return limitation (not covered): a headline
-    # that is a resolution of one state AND a pure continuation of another
-    # (e.g. "ra khỏi diện kiểm soát và duy trì diện hạn chế giao dịch")
-    # still returns the RESOLUTION.
     for resolved_type, res_pat in _RESOLUTION_PATTERNS:
-        if res_pat.search(norm) is not None and not has_port1_entry:
+        matches = list(res_pat.finditer(norm))
+        if matches and not has_port1_entry:
+            if (
+                resolved_type == "SUSPENSION"
+                and SUSPENSION_RESOLUTION_EXCLUDE_RE.search(norm[matches[-1].end() :])
+                is not None
+            ):
+                continue
             return ClassifiedHeadline(
                 kind="RESOLUTION",
                 event_type=resolved_type,
@@ -1400,7 +1351,7 @@ def extract_audit_opinion_records(
     records: list[AuditOpinionRecord] = []
     seen: set[tuple[str, date, str]] = set()
     for cand in candidates:
-        norm = _normalize_text(cand.raw_headline)
+        norm = normalize_bounded_text(cand.raw_headline, max_chars=MAX_HEADLINE_CHARS)
         if not norm:
             continue
         if any(p.search(norm) is not None for p in _EXCLUDE_PATTERNS):
@@ -1515,26 +1466,29 @@ def build_regulatory_events_table(
             ),
         )
 
+        upgrade_dates = sorted(
+            {
+                c.event_date
+                for c in issuer_cands
+                if not any(
+                    term in c.raw_headline[:MAX_HEADLINE_CHARS].lower()
+                    for term in ("đăng ký giao dịch", "upcom", "niêm yết bổ sung")
+                )
+                and _BOARD_TRANSFER_UPGRADE_RE.search(
+                    c.raw_headline[:MAX_HEADLINE_CHARS]
+                )
+                is not None
+            }
+        )
+
         def _is_board_transfer_delisting(
             cand: RawHeadlineCandidate, cls: ClassifiedHeadline
         ) -> bool:
-            if cls.event_type != "FORCED_DELISTING":
-                return False
-            if "bắt buộc" in cand.raw_headline.lower():
-                return False
-            for other in issuer_cands:
-                if abs((other.event_date - cand.event_date).days) > 60:
-                    continue
-                ol = other.raw_headline.lower()
-                if (
-                    "đăng ký giao dịch" in ol
-                    or "upcom" in ol
-                    or "niêm yết bổ sung" in ol
-                ):
-                    continue
-                if _BOARD_TRANSFER_UPGRADE_RE.search(other.raw_headline) is not None:
-                    return True
-            return False
+            return (
+                cls.event_type == "FORCED_DELISTING"
+                and "bắt buộc" not in cand.raw_headline[:MAX_HEADLINE_CHARS].lower()
+                and has_nearby_upgrade_date(upgrade_dates, cand.event_date)
+            )
 
         classified_items: list[tuple[RawHeadlineCandidate, ClassifiedHeadline]] = []
         for cand in issuer_cands:
@@ -1790,21 +1744,22 @@ def collect_ticker_raw_candidates(
     errors: list[str] = []
     vci_pages, cafef_pages = 0, 0
     seen_vci_pages: set[int] = set()
+    seen_cf_pages: set[int] = set()
 
-    def _get_receipt(
+    def _load_raw(
         rel_path: str, url: str, *, refresh: bool
-    ) -> tuple[bytes, str] | None:
+    ) -> tuple[bytes, str, bool] | None:
         cached = (
             read_cached_raw_receipt(raw_dir, rel_path)
             if (use_cache and not refresh)
             else None
         )
         if cached is not None:
-            return cached
+            return cached[0], cached[1], False
         if not fetch_online:
             return None
-        data = client.get_bytes(url)
-        return data, write_raw_receipt(raw_dir, rel_path, data)
+        raw = client.get_bytes(url)
+        return raw, compute_payload_sha256(raw), True
 
     for page in range(max_vietcap_pages):
         url = DEFAULT_VIETCAP_NEWS_URL_TEMPLATE.format(
@@ -1814,20 +1769,21 @@ def collect_ticker_raw_candidates(
             page=page,
             size=1000,
         )
+        rel_vci = f"vietcap_iq/{clean_ticker}_news_p{page}.json"
         refresh = fetch_online and refresh_head_pages > 0 and page < refresh_head_pages
         try:
-            got = _get_receipt(
-                f"vietcap_iq/{clean_ticker}_news_p{page}.json", url, refresh=refresh
-            )
-            if got is None:
+            loaded = _load_raw(rel_vci, url, refresh=refresh)
+            if loaded is None:
                 break
             page_cands, total_pages = parse_vietcap_news_candidates(
                 clean_ticker,
-                got[0],
+                loaded[0],
                 issuer_id=issuer_id,
                 source_url=url,
-                payload_sha256=got[1],
+                payload_sha256=loaded[1],
             )
+            if loaded[2]:
+                write_raw_receipt(raw_dir, rel_vci, loaded[0])
             candidates.extend(page_cands)
             seen_vci_pages.add(page)
             vci_pages += 1
@@ -1874,33 +1830,57 @@ def collect_ticker_raw_candidates(
         url = DEFAULT_CAFEF_EVENTS_URL_TEMPLATE.format(
             ticker=clean_ticker, page=cpage, page_size=30
         )
+        rel_cf = f"cafef_events/{clean_ticker}_events_p{cpage}.html"
         refresh_cf = (
-            fetch_online
-            and refresh_head_pages > 0
-            and cpage <= min(refresh_head_pages, 1)
+            fetch_online and refresh_head_pages > 0 and cpage <= refresh_head_pages
         )
         try:
-            got_cf = _get_receipt(
-                f"cafef_events/{clean_ticker}_events_p{cpage}.html",
-                url,
-                refresh=refresh_cf,
-            )
-            if got_cf is None:
+            loaded_cf = _load_raw(rel_cf, url, refresh=refresh_cf)
+            if loaded_cf is None:
                 break
             page_cands = parse_cafef_events_candidates(
                 clean_ticker,
-                got_cf[0],
+                loaded_cf[0],
                 issuer_id=issuer_id,
                 source_url=url,
-                payload_sha256=got_cf[1],
+                payload_sha256=loaded_cf[1],
             )
+            if loaded_cf[2]:
+                write_raw_receipt(raw_dir, rel_cf, loaded_cf[0])
             candidates.extend(page_cands)
+            seen_cf_pages.add(cpage)
             cafef_pages += 1
             if len(page_cands) < 30:
                 break
         except _REG_FETCH_ERRORS as exc:
             errors.append(f"cafef_events p{cpage}: {exc}")
             break
+
+    if use_cache and (raw_dir / "cafef_events").is_dir():
+        for extra_cf in sorted(
+            (raw_dir / "cafef_events").glob(f"{clean_ticker}_events_p*.html")
+        ):
+            m_cf = re.search(r"_events_p(\d+)\.html$", extra_cf.name)
+            if m_cf is None or int(m_cf[1]) in seen_cf_pages:
+                continue
+            cached_extra_cf = read_cached_raw_receipt(
+                raw_dir, f"cafef_events/{extra_cf.name}"
+            )
+            if cached_extra_cf is None:
+                continue
+            cf_url = DEFAULT_CAFEF_EVENTS_URL_TEMPLATE.format(
+                ticker=clean_ticker, page=int(m_cf[1]), page_size=30
+            )
+            candidates.extend(
+                parse_cafef_events_candidates(
+                    clean_ticker,
+                    cached_extra_cf[0],
+                    issuer_id=issuer_id,
+                    source_url=cf_url,
+                    payload_sha256=cached_extra_cf[1],
+                )
+            )
+            cafef_pages += 1
 
     return candidates, TickerCollectionOutcome(
         ticker=clean_ticker,

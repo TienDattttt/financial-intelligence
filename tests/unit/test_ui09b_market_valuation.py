@@ -537,6 +537,7 @@ def test_real_data_split_tickers_and_case_studies() -> None:
         assert earliest["close_raw"] / earliest["close_adj"] > 2.0
 
         # Compute PIT valuation with synthetic statement at earliest trade date
+        shares_val = float(earliest["shares_outstanding_market"] or 100_000_000.0)
         synthetic_periods = pl.DataFrame(
             {
                 "issuer_id": [earliest["issuer_id"]],
@@ -544,7 +545,7 @@ def test_real_data_split_tickers_and_case_studies() -> None:
                 "period_type": ["QUARTER"],
                 "period_end_date": [date(2017, 12, 31)],
                 "available_at": [earliest["trade_date"]],
-                "estimated_shares_outstanding": [earliest["shares_outstanding_market"]],
+                "estimated_shares_outstanding": [shares_val],
                 "IS_NET_INCOME_PARENT_TTM": [2_000_000_000_000.0],
                 "parent_equity": [10_000_000_000_000.0],
             }
@@ -554,12 +555,9 @@ def test_real_data_split_tickers_and_case_studies() -> None:
         )
         row0 = val.row(0, named=True)
         assert row0["market_cap_vnd"] == pytest.approx(
-            earliest["close_raw"] * earliest["shares_outstanding_market"]
+            earliest["close_raw"] * shares_val
         )
-        assert (
-            row0["market_cap_vnd"]
-            > earliest["close_adj"] * earliest["shares_outstanding_market"] * 2.0
-        )
+        assert row0["market_cap_vnd"] > earliest["close_adj"] * shares_val * 2.0
 
     # 2. Verify real case-study drawdown overlays for HBC, POM, HNG, DLG, SMC, QBS
     expected_min_drawdowns = {

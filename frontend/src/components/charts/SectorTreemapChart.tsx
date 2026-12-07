@@ -3,7 +3,11 @@
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { Select } from "@/components/ui/primitives";
-import { type ChartPalette, useChartTheme } from "@/lib/echarts-theme";
+import {
+  type ChartPalette,
+  escapeTooltipHtml,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import { formatNumber, formatPercent, formatVndBillions } from "@/lib/format";
 import type { SectorRiskItem } from "@/types/api";
 
@@ -241,12 +245,12 @@ export function SectorTreemapChart({
           const node = item?.data?.nodeMeta;
           if (!node) return "";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${node.name}</div>`,
-            `<div>Số doanh nghiệp (diện tích): <b>${node.value}</b></div>`,
-            `<div>Xác suất kiệt quệ (TV): <b>${formatPercent(node.medianDistressProb)}</b></div>`,
-            `<div>Vùng nguy cơ (Z″ &lt; 1,10): <b>${node.distressZoneCount} DN</b> (${formatPercent(node.distressShare)})</div>`,
-            `<div>Cờ đỏ trung bình: <b>${formatNumber(node.avgRedFlags, 2)}</b> / DN</div>`,
-            `<div>Tổng nợ vay ngành: <b>${formatVndBillions(node.totalDebtSum)} tỷ</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(node.name)}</div>`,
+            `<div>Số doanh nghiệp (diện tích): <b>${escapeTooltipHtml(node.value)}</b></div>`,
+            `<div>Xác suất kiệt quệ (TV): <b>${escapeTooltipHtml(formatPercent(node.medianDistressProb))}</b></div>`,
+            `<div>Vùng nguy cơ (Z″ &lt; 1,10): <b>${escapeTooltipHtml(node.distressZoneCount)} DN</b> (${escapeTooltipHtml(formatPercent(node.distressShare))})</div>`,
+            `<div>Cờ đỏ trung bình: <b>${escapeTooltipHtml(formatNumber(node.avgRedFlags, 2))}</b> / DN</div>`,
+            `<div>Tổng nợ vay ngành: <b>${escapeTooltipHtml(formatVndBillions(node.totalDebtSum))} tỷ</b></div>`,
             `<div style="color:${palette.company};font-size:11px;margin-top:4px">Nhấp vào ô ngành để sàng lọc doanh nghiệp →</div>`,
           ].join("");
         },

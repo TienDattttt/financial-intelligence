@@ -2643,9 +2643,9 @@ def test_preprocessor_peer_group_col_custom_blank_fallback_and_fail_closed() -> 
             "roa": [0.02, 0.04, 0.06, 0.30, 0.32, 0.34, 0.90, 0.92, 0.94],
         }
     )
-    float_prep = CrossSectionalPreprocessor(
-        ("roa",), peer_group_col="peer_float"
-    ).fit(float_train)
+    float_prep = CrossSectionalPreprocessor(("roa",), peer_group_col="peer_float").fit(
+        float_train
+    )
     assert float_prep._industry is not None
     assert float_prep._industry["peer_float"].to_list() == ["1.0", "2.0"]
     float_global_med = float_prep._medians["roa"]
@@ -2679,5 +2679,3 @@ def test_preprocessor_peer_group_col_custom_blank_fallback_and_fail_closed() -> 
             CrossSectionalPreprocessor(("roa",), peer_group_col="nested_peer").fit(
                 nested_df
             )
-
-

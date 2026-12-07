@@ -7,6 +7,7 @@ import json
 import shutil
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import polars as pl
@@ -458,7 +459,7 @@ def test_build_model_card_payload_requires_reference_frame_and_all_callers_pass_
     )
     training = train_distress_model(train, features=("roa", "interest_coverage"))
     empty = pl.DataFrame()
-    none_frame: object = None
+    none_frame: Any = None
     with pytest.raises(ContractViolationError, match="reference_frame"):
         build_model_card_payload(
             training=training,
@@ -508,9 +509,7 @@ def test_build_model_card_payload_requires_reference_frame_and_all_callers_pass_
         "scripts/run_ml_eval_685.py",
     }
     assert expected_callers <= set(call_sites)
-    missing_callers = [
-        rel for rel, flags in call_sites.items() if not all(flags)
-    ]
+    missing_callers = [rel for rel, flags in call_sites.items() if not all(flags)]
     assert missing_callers == [], (
         f"Call sites omitting reference_frame: {missing_callers}"
     )

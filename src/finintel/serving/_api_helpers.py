@@ -39,7 +39,112 @@ logger = logging.getLogger("finintel.serving.api")
 
 STRESS_CACHE_CONTROL_HEADER = "private, no-store"
 DEFAULT_PUBLIC_CACHE_CONTROL_HEADER = "private, max-age=0, must-revalidate"
+V2_STATEMENTS_MAX_UI_PERIODS = 8
+DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN = 30
+V2_STATEMENTS_WINDOW_SECONDS = 60
+_STRESS_BULKHEAD_PATHS: frozenset[str] = frozenset(
+    {"/api/v1/stress-test", "/api/v3/open/stress-test"}
+)
+_V2_STMT_LIMITER_LOCK = threading.Lock()
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> str:
+    """Enforce raw-redistribution window cap, per-IP rate limit, and private cache policy."""
+    from fastapi import HTTPException
+
+    from finintel.api_gateway.middleware import is_raw_redistribution_enabled
+    from finintel.auth.dependencies import extract_client_ip
+    from finintel.auth.passwords import sha256_hex
+    from finintel.auth.rate_limit import AuthRateLimiter
+
+    if not is_raw_redistribution_enabled():
+        if periods_limit > V2_STATEMENTS_MAX_UI_PERIODS:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Truy cập lịch sử BCTC vượt quá {V2_STATEMENTS_MAX_UI_PERIODS} kỳ "
+                    "bị khóa mặc định (FININTEL_ENABLE_RAW_REDISTRIBUTION=False)."
+                ),
+            )
+        app_state = getattr(request.app, "state", None)
+        limiter = (
+            getattr(app_state, "_v2_statements_ip_limiter", None)
+            if app_state is not None
+            else None
+        )
+        if not isinstance(limiter, AuthRateLimiter):
+            with _V2_STMT_LIMITER_LOCK:
+                limiter = (
+                    getattr(app_state, "_v2_statements_ip_limiter", None)
+                    if app_state is not None
+                    else None
+                )
+                if not isinstance(limiter, AuthRateLimiter):
+                    raw_limit = os.getenv(
+                        "FININTEL_V2_STATEMENTS_IP_LIMIT_PER_MIN", ""
+                    ).strip()
+                    try:
+                        max_ip_req = (
+                            max(1, int(raw_limit))
+                            if raw_limit
+                            else DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
+                        )
+                    except ValueError:
+                        max_ip_req = DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
+                    cache_obj = getattr(app_state, "response_cache", None)
+                    valkey_url = (
+                        getattr(cache_obj, "_valkey_url", None)
+                        if cache_obj is not None
+                        else None
+                    )
+                    limiter = AuthRateLimiter(
+                        valkey_url=valkey_url,
+                        max_attempts=max_ip_req,
+                        window_seconds=V2_STATEMENTS_WINDOW_SECONDS,
+                        key_prefix="finintel:v2:statements:ip",
+                    )
+                    if app_state is not None:
+                        app_state._v2_statements_ip_limiter = limiter
+        ip_hash = sha256_hex(extract_client_ip(request) or "unknown")
+        scope_hash = sha256_hex("v2_company_statements")
+        allowed, retry_after = limiter.check_allowed(ip_hash, scope_hash)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Vượt ngưỡng tần suất truy vấn BCTC trực tuyến. Vui lòng thử lại sau.",
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
+        limiter.record_failure(ip_hash, scope_hash)
+    return STRESS_CACHE_CONTROL_HEADER
+
+
+def build_conditional_not_modified(
+    if_none_match: str | None,
+    snapshot_id: str | None,
+    data_root: Any,
+    *,
+    cache_control: str | None = None,
+) -> Any | None:
+    """Return HTTP 304 response when ``If-None-Match`` matches the composite ETag."""
+    from fastapi import Response
+
+    from finintel.serving.freshness import format_composite_etag, if_none_match_matches
+
+    if snapshot_id is None:
+        return None
+    quoted_etag = format_composite_etag(snapshot_id, data_root)
+    if if_none_match_matches(if_none_match, quoted_etag):
+        eff_cc = (
+            cache_control
+            if cache_control is not None
+            else resolve_public_cache_control()
+        )
+        return Response(
+            status_code=304,
+            headers={"ETag": quoted_etag, "Cache-Control": eff_cc},
+        )
+    return None
 
 
 def resolve_public_cache_control() -> str:
@@ -211,7 +316,7 @@ class StressBulkheadMiddleware:
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            or scope.get("path") != "/api/v1/stress-test"
+            or (scope.get("path") or "").rstrip("/") not in _STRESS_BULKHEAD_PATHS
         ):
             await self.app(scope, receive, send)
             return

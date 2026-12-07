@@ -17,6 +17,7 @@ import duckdb
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 
+from finintel.api_gateway.middleware import is_raw_redistribution_enabled
 from finintel.auth.dependencies import AuthenticatedUser, require_authenticated_user
 from finintel.quota.guard import QuotaBackendUnavailableError, QuotaExceededError
 from finintel.quota.router import resolve_quota_guard_from_app
@@ -230,23 +231,26 @@ def create_exports_router() -> APIRouter:
                     )
 
                     statements: list[CompanyStatementExportSection] = []
-                    for stype in _STATEMENT_ORDER:
-                        _, periods_out, rows_out = pinned_svc.get_company_statements(
-                            clean_ticker,
-                            statement_type=stype,
-                            statement_scope=statement_scope,
-                            period_type=period_type,
-                            periods_limit=periods_limit,
-                            period_end_on_or_before=period_end_date,
-                            connection=cursor,
-                        )
-                        statements.append(
-                            CompanyStatementExportSection(
-                                statement_type=stype,
-                                periods=periods_out,
-                                rows=rows_out,
+                    if is_raw_redistribution_enabled():
+                        for stype in _STATEMENT_ORDER:
+                            _, periods_out, rows_out = (
+                                pinned_svc.get_company_statements(
+                                    clean_ticker,
+                                    statement_type=stype,
+                                    statement_scope=statement_scope,
+                                    period_type=period_type,
+                                    periods_limit=periods_limit,
+                                    period_end_on_or_before=period_end_date,
+                                    connection=cursor,
+                                )
                             )
-                        )
+                            statements.append(
+                                CompanyStatementExportSection(
+                                    statement_type=stype,
+                                    periods=periods_out,
+                                    rows=rows_out,
+                                )
+                            )
 
                     benchmarks_summary: list[dict[str, object]] = []
                     try:

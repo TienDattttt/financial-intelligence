@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,8 @@ def _sha256_file(path: Path) -> str:
 
 def _replace_dsn_dbname(base_dsn: str, db_name: str) -> str:
     parsed = urlsplit(base_dsn)
+    if parsed.scheme not in ("postgresql", "postgres") or not parsed.netloc:
+        raise ValueError("Expected a postgresql:// or postgres:// DSN URI.")
     return urlunsplit(
         (parsed.scheme, parsed.netloc, f"/{db_name}", parsed.query, parsed.fragment)
     )
@@ -111,18 +114,27 @@ def verify_backup_checksums(
 
 
 def _run_pg_restore(dump_file: Path, target_dsn: str) -> None:
+    backup_mod = _load_backup_module()
+    clean_dsn, password = backup_mod.split_dsn_password(target_dsn)
+    env = os.environ.copy()
+    if password is not None:
+        env["PGPASSWORD"] = password
+    elif "FININTEL_PG_PASSWORD" in env and not env.get("PGPASSWORD"):
+        env["PGPASSWORD"] = env["FININTEL_PG_PASSWORD"]
     cmd = [
         "pg_restore",
         "--no-owner",
         "--no-privileges",
         "--exit-on-error",
-        f"--dbname={target_dsn}",
+        f"--dbname={clean_dsn}",
         str(dump_file),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         err_msg = (proc.stderr or "").strip().splitlines()
         hint = err_msg[-1][:200] if err_msg else "no stderr output"
+        if password:
+            hint = hint.replace(password, "***")
         raise RuntimeError(
             f"pg_restore failed for {dump_file.name} with exit code {proc.returncode}: {hint}"
         )
@@ -329,12 +341,26 @@ def verify_restore_drill(
 
     checksums = verify_backup_checksums(backup_dir, databases=databases)
     expected_verification = _load_expected_verification(backup_dir)
+    backup_mod = _load_backup_module()
+    env_admin_dsn = os.environ.get("FININTEL_PG_ADMIN_DSN", "").strip()
     if admin_dsn:
+        backup_mod.split_dsn_password(admin_dsn)
         resolved_admin_dsn = admin_dsn
+    elif env_admin_dsn:
+        backup_mod.split_dsn_password(env_admin_dsn)
+        resolved_admin_dsn = env_admin_dsn
     else:
-        backup_mod = _load_backup_module()
         dsns = backup_mod.resolve_database_dsns(databases)
         resolved_admin_dsn = _replace_dsn_dbname(next(iter(dsns.values())), "postgres")
+
+    _, admin_pw = backup_mod.split_dsn_password(resolved_admin_dsn)
+    extra_conn_kwargs: dict[str, Any] = {}
+    if (
+        admin_pw is None
+        and not os.environ.get("PGPASSWORD", "").strip()
+        and os.environ.get("FININTEL_PG_PASSWORD", "").strip()
+    ):
+        extra_conn_kwargs["password"] = os.environ["FININTEL_PG_PASSWORD"].strip()
 
     suffix = uuid4().hex[:8]
     temp_dbs = {db_name: f"{db_name}_restore_verify_{suffix}" for db_name in databases}
@@ -342,7 +368,7 @@ def verify_restore_drill(
 
     try:
         with psycopg.connect(
-            resolved_admin_dsn, autocommit=True, connect_timeout=10
+            resolved_admin_dsn, autocommit=True, connect_timeout=10, **extra_conn_kwargs
         ) as admin_conn:
             for temp_db in temp_dbs.values():
                 admin_conn.execute(
@@ -352,7 +378,9 @@ def verify_restore_drill(
         for db_name, temp_db in temp_dbs.items():
             temp_dsn = _replace_dsn_dbname(resolved_admin_dsn, temp_db)
             _run_pg_restore(backup_dir / f"{db_name}.dump", temp_dsn)
-            with psycopg.connect(temp_dsn, connect_timeout=10) as verify_conn:
+            with psycopg.connect(
+                temp_dsn, connect_timeout=10, **extra_conn_kwargs
+            ) as verify_conn:
                 if db_name == "finintel_app":
                     db_reports[db_name] = _inspect_restored_finintel_app(verify_conn)
                 elif db_name == "ducklake_catalog":
@@ -369,7 +397,7 @@ def verify_restore_drill(
         )
     finally:
         with psycopg.connect(
-            resolved_admin_dsn, autocommit=True, connect_timeout=10
+            resolved_admin_dsn, autocommit=True, connect_timeout=10, **extra_conn_kwargs
         ) as admin_conn:
             for temp_db in temp_dbs.values():
                 admin_conn.execute(
@@ -412,7 +440,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--admin-dsn",
         default=None,
-        help="Optional postgres admin DSN used to create/drop temporary verification DBs.",
+        help=(
+            "Optional passwordless postgres:// admin DSN URI "
+            "(prefer FININTEL_PG_ADMIN_DSN + PGPASSWORD)."
+        ),
     )
     parser.add_argument(
         "--require-active-snapshot",
@@ -420,6 +451,23 @@ def main(argv: list[str] | None = None) -> int:
         help="Fail unless restored ducklake_catalog and finintel_app both hold a matching active snapshot.",
     )
     args = parser.parse_args(argv)
+
+    effective_admin_dsn: str | None = None
+    if args.admin_dsn is not None:
+        backup_mod = _load_backup_module()
+        try:
+            clean_cli_dsn, cli_password = backup_mod.split_dsn_password(args.admin_dsn)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if cli_password is not None:
+            parser.error(
+                "Do not pass passwords via --admin-dsn; set FININTEL_PG_ADMIN_DSN or PGPASSWORD instead."
+            )
+        effective_admin_dsn = clean_cli_dsn
+    else:
+        env_admin = os.environ.get("FININTEL_PG_ADMIN_DSN", "").strip()
+        if env_admin:
+            effective_admin_dsn = env_admin
 
     if args.run_fresh_backup:
         backup_mod = _load_backup_module()
@@ -435,13 +483,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             report = verify_restore_drill(
                 out_dir,
-                admin_dsn=args.admin_dsn,
+                admin_dsn=effective_admin_dsn,
                 require_active_snapshot=bool(args.require_active_snapshot),
             )
     elif args.backup_dir is not None:
         report = verify_restore_drill(
             args.backup_dir,
-            admin_dsn=args.admin_dsn,
+            admin_dsn=effective_admin_dsn,
             require_active_snapshot=bool(args.require_active_snapshot),
         )
     else:

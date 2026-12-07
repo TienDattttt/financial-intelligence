@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPercent, formatPeriodLabel, formatVndBillions } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { GrowthPoint, PeriodType, PeriodView } from "@/types/api";
@@ -150,22 +150,22 @@ export function GrowthComboChart({
           const first = list[0] as { dataIndex?: number } | undefined;
           const row = rows[first?.dataIndex ?? -1];
           if (!row) return "";
+          const qoqText =
+            row.revenueGrowthQoq !== null
+              ? formatPercent(row.revenueGrowthQoq, { signed: true, decimals: 1 })
+              : row.revenueGrowthQoqFlag === "MIXED_TAXONOMY"
+                ? "N/A (Chuyển TT200 → TT99)"
+                : "-";
           const qoqLine =
             localPeriodView === "Quarterly"
-              ? `<div>Tăng trưởng QoQ doanh thu: <b>${
-                  row.revenueGrowthQoq !== null
-                    ? formatPercent(row.revenueGrowthQoq, { signed: true, decimals: 1 })
-                    : row.revenueGrowthQoqFlag === "MIXED_TAXONOMY"
-                      ? "N/A (Chuyển TT200 → TT99)"
-                      : "-"
-                }</b></div>`
+              ? `<div>Tăng trưởng QoQ doanh thu: <b>${escapeTooltipHtml(qoqText)}</b></div>`
               : "";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${ticker} · ${row.label}</div>`,
-            `<div>Doanh thu thuần: <b>${formatVndBillions(row.revenueRaw)} tỷ</b></div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(ticker)} · ${escapeTooltipHtml(row.label)}</div>`,
+            `<div>Doanh thu thuần: <b>${escapeTooltipHtml(formatVndBillions(row.revenueRaw))} tỷ</b></div>`,
             qoqLine,
-            `<div>Lợi nhuận sau thuế: <b>${formatVndBillions(row.netIncomeRaw, { accountingNegative: true })} tỷ</b></div>`,
-            `<div>Dòng tiền KD (CFO): <b>${formatVndBillions(row.cfoRaw, { accountingNegative: true })} tỷ</b></div>`,
+            `<div>Lợi nhuận sau thuế: <b>${escapeTooltipHtml(formatVndBillions(row.netIncomeRaw, { accountingNegative: true }))} tỷ</b></div>`,
+            `<div>Dòng tiền KD (CFO): <b>${escapeTooltipHtml(formatVndBillions(row.cfoRaw, { accountingNegative: true }))} tỷ</b></div>`,
           ]
             .filter(Boolean)
             .join("");

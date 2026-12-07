@@ -266,10 +266,7 @@ def resolve_feature_set(feature_set: str) -> tuple[str, ...]:
 
 def validate_prior_shift_calibration(mode: object) -> PriorShiftCalibrationMode:
     """Validate a prior_shift_calibration mode fail-closed."""
-    if (
-        not isinstance(mode, str)
-        or mode not in _VALID_PRIOR_SHIFT_CALIBRATION_MODES
-    ):
+    if not isinstance(mode, str) or mode not in _VALID_PRIOR_SHIFT_CALIBRATION_MODES:
         raise ContractViolationError(
             f"Unsupported prior_shift_calibration {mode!r}; expected one of "
             f"{sorted(_VALID_PRIOR_SHIFT_CALIBRATION_MODES)}."
@@ -1236,7 +1233,9 @@ def _select_valid_stopping_folds(
     fold_class_counts: list[tuple[int, int]] = []
     for _, va_idx in inner_folds:
         va_pends = [
-            d for idx in va_idx.tolist() if isinstance((d := period_end_dates[idx]), date)
+            d
+            for idx in va_idx.tolist()
+            if isinstance((d := period_end_dates[idx]), date)
         ]
         fold_min_period_end.append(min(va_pends) if va_pends else None)
         y_va = y_train[va_idx]
@@ -1784,7 +1783,9 @@ def train_distress_model(
     else:
         best_iterations, stopping_valid_folds = _run_pass1(stopping_folds)
         if not best_iterations:
-            raise InsufficientModelData("No valid purged temporal early-stopping window.")
+            raise InsufficientModelData(
+                "No valid purged temporal early-stopping window."
+            )
         raw_cutoff = train[stopping_valid_folds[0][1].tolist()][
             "label_available_at"
         ].max()
@@ -2443,7 +2444,6 @@ def evaluate_per_event_type_recall(
         "issuer_id",
         "event_date",
         "event_type",
-        "event_stage",
     } - set(regulatory_events.columns)
     if missing_reg:
         raise ContractViolationError(
@@ -2494,8 +2494,10 @@ def evaluate_per_event_type_recall(
             **empty_result,
             "total_positive_count": total_positive,
         }
-    first_entries = regulatory_events.filter(
-        pl.col("event_stage") == "FIRST_ENTRY"
+    first_entries = (
+        regulatory_events.filter(pl.col("event_stage") == "FIRST_ENTRY")
+        if "event_stage" in regulatory_events.columns
+        else regulatory_events
     ).select("issuer_id", "event_date", "event_type")
     attributed = (
         indexed.filter(pl.col("distress_target") == 1)
@@ -2753,9 +2755,7 @@ def compute_calibration_ece(
         raise ContractViolationError(
             "compute_calibration_ece prob must not contain +/-inf values."
         )
-    if np.any(~np.isfinite(y_raw_1d)) or np.any(
-        (y_raw_1d != 0.0) & (y_raw_1d != 1.0)
-    ):
+    if np.any(~np.isfinite(y_raw_1d)) or np.any((y_raw_1d != 0.0) & (y_raw_1d != 1.0)):
         raise ContractViolationError(
             "compute_calibration_ece requires binary y values in {0, 1}."
         )
@@ -2966,9 +2966,7 @@ def _extract_ci95_pair(raw: object) -> tuple[float, float] | None:
         lo_raw: object = raw[0]
         hi_raw: object = raw[1]
     elif (
-        isinstance(raw, (str, bytes))
-        or not isinstance(raw, Sequence)
-        or len(raw) != 2
+        isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 2
     ):
         return None
     else:
@@ -3308,9 +3306,7 @@ def paired_cluster_bootstrap_delta(
     for k in _PAIRED_DELTA_METRIC_KEYS:
         pa = point_a[k]
         pb = point_b[k]
-        delta_point[k] = (
-            float(pa - pb) if pa is not None and pb is not None else None
-        )
+        delta_point[k] = float(pa - pb) if pa is not None and pb is not None else None
     if (
         y_fin.size == 0
         or np.unique(y_fin).size < 2
@@ -3562,7 +3558,9 @@ def _pack_calibration_comparison(
 ) -> dict[str, Any]:
     """Pack parallel ECE, Brier, and BSS comparisons across raw Platt, recent-8Q, and SLD EM."""
     return {
-        "ece_raw_platt": raw_variant["ece_uniform"] if raw_variant is not None else None,
+        "ece_raw_platt": raw_variant["ece_uniform"]
+        if raw_variant is not None
+        else None,
         "ece_prior_adjusted_recent8q": (
             recent8q_variant["ece_uniform"] if recent8q_variant is not None else None
         ),
@@ -3628,9 +3626,7 @@ def _build_per_year_prior_shift_diagnostics(
         else None
     )
     recent_prior_val = _finite_float_or_none(recent_train_prevalence)
-    valid_recent_prior = (
-        recent_prior_val is not None and 0.0 < recent_prior_val < 1.0
-    )
+    valid_recent_prior = recent_prior_val is not None and 0.0 < recent_prior_val < 1.0
 
     models_diag: dict[str, Any] = {}
     adj_recent8q_by_model: dict[str, NDArray[np.float64] | None] = {}
@@ -4829,9 +4825,7 @@ def _score_distress_model_raw(
         base_rate_val: float | None = prior_target_val
     else:
         raw_prev = float(getattr(result, "train_prevalence", 0.0))
-        base_rate_val = (
-            raw_prev if np.isfinite(raw_prev) and raw_prev > 0.0 else None
-        )
+        base_rate_val = raw_prev if np.isfinite(raw_prev) and raw_prev > 0.0 else None
     if base_rate_val is not None:
         base_rate_col = np.full(frame.height, base_rate_val, dtype=np.float64)
         lift_col = np.where(

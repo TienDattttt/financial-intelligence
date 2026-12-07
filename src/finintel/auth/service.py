@@ -16,6 +16,7 @@ from finintel.auth._mobile_sessions import (
     resolve_session_with_grace,
 )
 from finintel.auth._store import (
+    ERASED_AUDIT_SUBJECT,
     AppStoreProtocol,
     ConsentDbRecord,
     DuplicateResourceError,
@@ -540,6 +541,7 @@ class AuthService:
             consents=consents,
             session_id=sess.session_id,
             display_name=user.display_name,
+            is_mobile_session=sess.max_expires_at is not None,
         )
 
     def logout(self, *, user: AuthenticatedUser, client_ip: str = "") -> None:
@@ -667,7 +669,8 @@ class AuthService:
         except ValueError as exc:
             raise AuthError(422, str(exc)) from exc
 
-        record = self._store.get_reset_token_by_hash(sha256_hex(clean_token))
+        token_hash = sha256_hex(clean_token)
+        record = self._store.get_reset_token_by_hash(token_hash)
         now = datetime.now(UTC)
         if record is None or record.used_at is not None or record.expires_at <= now:
             record_audit_event(
@@ -682,23 +685,35 @@ class AuthService:
             raise AuthError(400, "Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.")
 
         new_hash = hash_password(new_password)
-        self._store.update_user_password(user_id=record.user_id, password_hash=new_hash)
-        self._store.mark_reset_token_used(record.reset_id, now)
-        self._store.revoke_all_sessions(user_id=record.user_id, revoked_at=now)
-        self._notify_sessions_revoked(record.user_id, None)
-        user = self._store.get_user_by_id(record.user_id)
-        if user is not None:
-            self._rate_limiter.reset(
-                sha256_hex(client_ip or "unknown"),
-                user.email_sha256,
+        consumed = self._store.consume_reset_token_and_update_password(
+            token_sha256=token_hash,
+            password_hash=new_hash,
+            used_at=now,
+        )
+        if consumed is None:
+            record_audit_event(
+                self._store,
+                actor_user_id=record.user_id,
+                actor_role="ANONYMOUS",
+                action="AUTH_PASSWORD_RESET_CONFIRM",
+                resource_type="password_reset",
+                outcome="FAILURE",
+                client_ip=client_ip,
             )
+            raise AuthError(400, "Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.")
+        consumed_record, user = consumed
+        self._notify_sessions_revoked(consumed_record.user_id, None)
+        self._rate_limiter.reset(
+            sha256_hex(client_ip or "unknown"),
+            user.email_sha256,
+        )
         record_audit_event(
             self._store,
-            actor_user_id=record.user_id,
-            actor_role=user.role.value if user else UserRole.USER.value,
+            actor_user_id=consumed_record.user_id,
+            actor_role=user.role.value,
             action="AUTH_PASSWORD_RESET_CONFIRM",
             resource_type="password_reset",
-            resource_id=str(record.reset_id),
+            resource_id=str(consumed_record.reset_id),
             outcome="SUCCESS",
             client_ip=client_ip,
         )
@@ -740,6 +755,7 @@ class AuthService:
         self._store.update_user_password(
             user_id=user.user_id, password_hash=hash_password(new_password)
         )
+        self._store.invalidate_user_reset_tokens(user_id=user.user_id, used_at=now)
         revoked_others = self._store.revoke_all_sessions(
             user_id=user.user_id,
             revoked_at=now,
@@ -894,7 +910,6 @@ class AuthService:
 
         now = datetime.now(UTC)
         self._store.erase_user_and_anonymize_audit(user_id=user.user_id, erased_at=now)
-        erased_subject = f"erased:{user.user_id}"
         record_audit_event(
             self._store,
             actor_user_id=None,
@@ -904,7 +919,7 @@ class AuthService:
             resource_id="",
             outcome="SUCCESS",
             client_ip="",
-            subject_identifier=erased_subject,
+            subject_identifier=ERASED_AUDIT_SUBJECT,
             metadata={
                 "sla_days": DEFAULT_DATA_DELETION_POLICY.sla_days,
                 "reason_provided": bool(reason and reason.strip()),

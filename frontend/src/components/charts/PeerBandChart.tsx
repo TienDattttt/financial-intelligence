@@ -5,7 +5,7 @@ import type * as echarts from "echarts";
 import { AlertTriangle } from "lucide-react";
 import { EChartBox, type EChartsOption } from "@/components/charts/EChartBox";
 import { formatPeerGroupLabel } from "@/lib/domain-labels";
-import { useChartTheme } from "@/lib/echarts-theme";
+import { escapeTooltipHtml, useChartTheme } from "@/lib/echarts-theme";
 import {
   formatNumber,
   formatPeriodLabel,
@@ -91,12 +91,16 @@ export function PeerBandChart({
             pt.peer_group_level,
             pt.peer_count ?? 0,
           );
+          const pctRankStr =
+            pt.percentile_rank !== null && pt.percentile_rank !== undefined
+              ? `${formatNumber(pt.percentile_rank, 0)}%`
+              : "-";
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${formatPeriodLabel(pt.period_end_date, periodType)}</div>`,
-            `<div>${ticker}: <b>${formatRatioValue(pt.value, formatType)}</b></div>`,
-            `<div>P75 / Trung vị / P25: <span style="font-family:${palette.monoFontFamily}">${formatRatioValue(pt.peer_p75, formatType)} / ${formatRatioValue(pt.peer_median, formatType)} / ${formatRatioValue(pt.peer_p25, formatType)}</span></div>`,
-            `<div>Phân vị ngành: <b>${pt.percentile_rank !== null && pt.percentile_rank !== undefined ? `${formatNumber(pt.percentile_rank, 0)}%` : "-"}</b></div>`,
-            `<div style="color:${palette.inkMuted};font-size:11px;margin-top:3px">${peerMeta.text}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(formatPeriodLabel(pt.period_end_date, periodType))}</div>`,
+            `<div>${escapeTooltipHtml(ticker)}: <b>${escapeTooltipHtml(formatRatioValue(pt.value, formatType))}</b></div>`,
+            `<div>P75 / Trung vị / P25: <span style="font-family:${escapeTooltipHtml(palette.monoFontFamily)}">${escapeTooltipHtml(formatRatioValue(pt.peer_p75, formatType))} / ${escapeTooltipHtml(formatRatioValue(pt.peer_median, formatType))} / ${escapeTooltipHtml(formatRatioValue(pt.peer_p25, formatType))}</span></div>`,
+            `<div>Phân vị ngành: <b>${escapeTooltipHtml(pctRankStr)}</b></div>`,
+            `<div style="color:${palette.inkMuted};font-size:11px;margin-top:3px">${escapeTooltipHtml(peerMeta.text)}</div>`,
           ].join("");
         },
       },

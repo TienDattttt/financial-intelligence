@@ -28,5 +28,13 @@ concurrency:
     default_limit: 4
     op_granularity_run_buffer: 1
 
+run_monitoring:
+  enabled: true
+  start_timeout_seconds: 180
+  cancel_timeout_seconds: 180
+  max_runtime_seconds: 3600
+  free_slots_after_run_end_seconds: 60
+  max_resume_run_attempts: 0
+
 telemetry:
   enabled: false

@@ -130,6 +130,7 @@ class DeliveryRecord:
     delivered_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    email_batch_id: UUID | None = None
 
 
 class AlertStoreProtocol(Protocol):
@@ -191,8 +192,12 @@ class AlertStoreProtocol(Protocol):
         last_error: str | None = None,
         next_retry_at: datetime | None = None,
         delivered_at: datetime | None = None,
+        email_batch_id: UUID | None = None,
     ) -> None: ...
     def count_sent_emails_on_date(self, target_date: date) -> int: ...
+    def count_user_sent_emails_on_date(
+        self, user_id: UUID, target_date: date
+    ) -> int: ...
     def list_deliveries(
         self, user_id: UUID, *, limit: int = 50
     ) -> list[DeliveryRecord]: ...
@@ -205,6 +210,15 @@ class AlertStoreProtocol(Protocol):
         platform: PushPlatform,
         device_label: str | None = None,
     ) -> PushDeviceRecord: ...
+    def upsert_push_device_with_displacement(
+        self,
+        *,
+        user_id: UUID,
+        session_id: UUID | None,
+        expo_push_token: str,
+        platform: PushPlatform,
+        device_label: str | None = None,
+    ) -> tuple[PushDeviceRecord, UUID | None]: ...
     def list_push_devices(
         self, user_id: UUID, *, active_only: bool = True
     ) -> list[PushDeviceRecord]: ...
@@ -508,6 +522,7 @@ class InMemoryAlertStore:
         last_error: str | None = None,
         next_retry_at: datetime | None = None,
         delivered_at: datetime | None = None,
+        email_batch_id: UUID | None = None,
     ) -> None:
         with self._lock:
             prev = self._deliveries.get(delivery_id)
@@ -528,27 +543,56 @@ class InMemoryAlertStore:
                 delivered_at=delivered_at,
                 created_at=prev.created_at,
                 updated_at=datetime.now(UTC),
+                email_batch_id=(
+                    email_batch_id
+                    if email_batch_id is not None
+                    else prev.email_batch_id
+                ),
             )
+
+    def _email_batch_token(self, d: DeliveryRecord) -> tuple[str, UUID, str]:
+        if d.email_batch_id is not None:
+            return ("batch", d.user_id, str(d.email_batch_id))
+        if d.dedup_key.startswith("digest:"):
+            return ("digest", d.user_id, d.dedup_key)
+        return ("delivery", d.user_id, str(d.delivery_id))
 
     def count_sent_emails_on_date(self, target_date: date) -> int:
         with self._lock:
-            digest_keys: set[tuple[UUID, str]] = set()
-            count = 0
+            counted: set[tuple[str, UUID, str]] = set()
             for d in self._deliveries.values():
                 if (
                     d.channel == "EMAIL_DIGEST"
                     and d.status == "SENT"
                     and d.delivered_at is not None
-                    and d.delivered_at.date() == target_date
+                    and (
+                        d.delivered_at.astimezone(UTC).date()
+                        if d.delivered_at.tzinfo is not None
+                        else d.delivered_at.date()
+                    )
+                    == target_date
                 ):
-                    if d.dedup_key.startswith("digest:"):
-                        key = (d.user_id, d.dedup_key)
-                        if key not in digest_keys:
-                            digest_keys.add(key)
-                            count += 1
-                    else:
-                        count += 1
-            return count
+                    counted.add(self._email_batch_token(d))
+            return len(counted)
+
+    def count_user_sent_emails_on_date(self, user_id: UUID, target_date: date) -> int:
+        with self._lock:
+            counted: set[tuple[str, UUID, str]] = set()
+            for d in self._deliveries.values():
+                if (
+                    d.user_id == user_id
+                    and d.channel == "EMAIL_DIGEST"
+                    and d.status == "SENT"
+                    and d.delivered_at is not None
+                    and (
+                        d.delivered_at.astimezone(UTC).date()
+                        if d.delivered_at.tzinfo is not None
+                        else d.delivered_at.date()
+                    )
+                    == target_date
+                ):
+                    counted.add(self._email_batch_token(d))
+            return len(counted)
 
     def list_deliveries(
         self, user_id: UUID, *, limit: int = 50
@@ -557,6 +601,50 @@ class InMemoryAlertStore:
             rows = [d for d in self._deliveries.values() if d.user_id == user_id]
             rows.sort(key=lambda d: d.created_at, reverse=True)
             return rows[:limit]
+
+    def upsert_push_device_with_displacement(
+        self,
+        *,
+        user_id: UUID,
+        session_id: UUID | None,
+        expo_push_token: str,
+        platform: PushPlatform,
+        device_label: str | None = None,
+    ) -> tuple[PushDeviceRecord, UUID | None]:
+        now = datetime.now(UTC)
+        with self._lock:
+            existing_id = self._push_token_index.get(expo_push_token)
+            prev = (
+                self._push_devices.get(existing_id) if existing_id is not None else None
+            )
+            displaced_user_id: UUID | None = None
+            if prev is not None and prev.user_id != user_id:
+                if prev.is_active:
+                    displaced_user_id = prev.user_id
+                self._push_devices.pop(prev.device_id, None)
+                did = uuid4()
+                created_at = now
+            elif prev is not None:
+                did = prev.device_id
+                created_at = prev.created_at
+            else:
+                did = uuid4()
+                created_at = now
+
+            rec = PushDeviceRecord(
+                device_id=did,
+                user_id=user_id,
+                session_id=session_id,
+                expo_push_token=expo_push_token,
+                platform=platform,
+                device_label=device_label,
+                is_active=True,
+                created_at=created_at,
+                updated_at=now,
+            )
+            self._push_devices[did] = rec
+            self._push_token_index[expo_push_token] = did
+            return rec, displaced_user_id
 
     def upsert_push_device(
         self,
@@ -567,27 +655,14 @@ class InMemoryAlertStore:
         platform: PushPlatform,
         device_label: str | None = None,
     ) -> PushDeviceRecord:
-        now = datetime.now(UTC)
-        with self._lock:
-            existing_id = self._push_token_index.get(expo_push_token)
-            prev = (
-                self._push_devices.get(existing_id) if existing_id is not None else None
-            )
-            did = prev.device_id if prev is not None else uuid4()
-            rec = PushDeviceRecord(
-                device_id=did,
-                user_id=user_id,
-                session_id=session_id,
-                expo_push_token=expo_push_token,
-                platform=platform,
-                device_label=device_label,
-                is_active=True,
-                created_at=prev.created_at if prev is not None else now,
-                updated_at=now,
-            )
-            self._push_devices[did] = rec
-            self._push_token_index[expo_push_token] = did
-            return rec
+        rec, _ = self.upsert_push_device_with_displacement(
+            user_id=user_id,
+            session_id=session_id,
+            expo_push_token=expo_push_token,
+            platform=platform,
+            device_label=device_label,
+        )
+        return rec
 
     def list_push_devices(
         self, user_id: UUID, *, active_only: bool = True

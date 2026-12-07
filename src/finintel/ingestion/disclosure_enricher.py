@@ -18,7 +18,6 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
-from html import unescape
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,6 +31,7 @@ from finintel.domain.schemas import (
     StatementScope,
 )
 from finintel.exceptions import ArchiveIntegrityError, ContractViolationError
+from finintel.ingestion._html_parsers import extract_cafef_bctc_rows
 from finintel.ingestion.archive import RawArchive
 from finintel.ingestion.hasher import (
     MANIFEST_SIGNATURE_FIELDS,
@@ -49,10 +49,6 @@ DISCLOSURE_CONNECTOR = "disclosure_enricher_v1"
 
 _TICKER_RE = re.compile(r"[A-Z0-9]{1,16}")
 _LOCATOR_RE = re.compile(r"/data/(0|[1-9][0-9]{0,5})")
-_TR_RE = re.compile(r"<tr[^>]*>([\s\S]*?)</tr>", flags=re.IGNORECASE)
-_TD_RE = re.compile(r"<td[^>]*>([\s\S]*?)</td>", flags=re.IGNORECASE)
-_HREF_RE = re.compile(r"""href=["']([^"']+)["']""", flags=re.IGNORECASE)
-_TAG_RE = re.compile(r"<[^>]+>")
 _PERIOD_Q_RE = re.compile(r"^Q([1-4])/([12][0-9]{3})$", flags=re.IGNORECASE)
 _PERIOD_A_RE = re.compile(r"^CN/([12][0-9]{3})$", flags=re.IGNORECASE)
 
@@ -74,10 +70,6 @@ _URL_EPOCH10_SUFFIX_RE = re.compile(
 _CAFEF_DELIMITED_TICKER_RE = re.compile(r"_-_([A-Za-z0-9]{3,4})_-_")
 _CAFEF_DATED_TICKER_RE = re.compile(r"^\d{8}[_-]+([A-Za-z][A-Za-z0-9]{2})[_-]")
 _CAFEF_LEADING_TICKER_RE = re.compile(r"^([A-Za-z][A-Za-z0-9]{2})[_-]")
-_CAFEF_DATA_SYMBOL_RE = re.compile(
-    r"""data-(?:symbol|ticker)=["']([A-Za-z0-9]{1,16})["']""",
-    flags=re.IGNORECASE,
-)
 _CAFEF_NON_TICKER_PREFIXES = frozenset(
     {
         "ALL",
@@ -338,9 +330,11 @@ def _validate_cafef_source_url_ticker(source_url: str, clean_ticker: str) -> Non
                 )
 
 
-def _cafef_row_matches_ticker(tr_html: str, href: str, clean_ticker: str) -> bool:
-    for attr_match in _CAFEF_DATA_SYMBOL_RE.finditer(tr_html):
-        if attr_match[1].strip().upper() != clean_ticker:
+def _cafef_row_matches_ticker(
+    row_symbols: Sequence[str], href: str, clean_ticker: str
+) -> bool:
+    for sym in row_symbols:
+        if sym.strip().upper() != clean_ticker:
             return False
 
     basename = href.split("?", 1)[0].rsplit("/", 1)[-1]
@@ -426,21 +420,13 @@ def parse_cafef_bctc_disclosures(
     explicit_scope_q_indices: set[int] = set()
     unscoped_candidates: list[tuple[int, PeriodType, int, int | None, date, str]] = []
 
-    for row_idx, tr_match in enumerate(_TR_RE.finditer(html)):
-        tr_html = tr_match[1]
-        tds = [
-            re.sub(r"\s+", " ", unescape(_TAG_RE.sub("", td))).strip()
-            for td in _TD_RE.findall(tr_html)
-        ]
-        if len(tds) < 2:
+    for row_idx, row in enumerate(extract_cafef_bctc_rows(html)):
+        if len(row.cells) < 2 or row.first_href is None:
             continue
-        title_lower = tds[0].lower()
-        period_text = tds[1].strip()
-        href_match = _HREF_RE.search(tr_html)
-        if href_match is None:
-            continue
-        href = href_match[1].strip()
-        if not _cafef_row_matches_ticker(tr_html, href, clean_ticker):
+        title_lower = row.cells[0].lower()
+        period_text = row.cells[1].strip()
+        href = row.first_href
+        if not _cafef_row_matches_ticker(row.row_symbols, href, clean_ticker):
             continue
 
         q_match = _PERIOD_Q_RE.fullmatch(period_text)

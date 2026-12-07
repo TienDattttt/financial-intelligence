@@ -7,21 +7,17 @@ import {
   HEALTH_PILLAR_DEFS,
   type FivePillarScore,
 } from "@/components/charts/HealthRadarChart";
-import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
+import {
+  escapeTooltipHtml,
+  formatChartNumber,
+  useChartTheme,
+} from "@/lib/echarts-theme";
 import { formatNumber } from "@/lib/format";
 import type { BenchmarkSummaryItem } from "@/types/api";
 
 export interface ComparePillarCompanyInput {
   ticker: string;
   items: readonly BenchmarkSummaryItem[];
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export function CompareFivePillarChart({
@@ -92,13 +88,13 @@ export function CompareFivePillarChart({
                 : "-";
             return [
               `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px">`,
-              `<span><span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${color};margin-right:6px"></span>${escapeHtml(comp.ticker)}</span>`,
-              `<b>${scoreStr}</b>`,
+              `<span><span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${color};margin-right:6px"></span>${escapeTooltipHtml(comp.ticker)}</span>`,
+              `<b>${escapeTooltipHtml(scoreStr)}</b>`,
               `</div>`,
             ].join("");
           });
           return [
-            `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(pillarDef.label)}</div>`,
+            `<div style="font-weight:600;margin-bottom:4px">${escapeTooltipHtml(pillarDef.label)}</div>`,
             `<div style="color:${palette.inkMuted};font-size:11px;margin-bottom:4px">Trung vị ngành: 50/100</div>`,
             ...rows,
           ].join("");

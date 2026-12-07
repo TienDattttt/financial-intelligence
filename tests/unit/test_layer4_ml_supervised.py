@@ -553,7 +553,7 @@ def test_paired_cluster_bootstrap_delta_wired_into_walk_forward_result(
         np.ndarray[tuple[int, ...], np.dtype[np.float64]],
         np.ndarray[tuple[int, ...], np.dtype[np.float64]],
         np.ndarray[tuple[int, ...], np.dtype[np.float64]],
-        np.ndarray[tuple[int, ...], np.dtype[bool]],
+        np.ndarray[tuple[int, ...], np.dtype[np.bool_]],
     ]:
         y = df[target].to_numpy().astype(np.int8)
         alt = df["_stub_alt"].to_numpy().astype(np.float64)
@@ -1090,16 +1090,19 @@ def test_export_global_feature_importance_folds_missing_indicators() -> None:
         assert 0.0 <= entry["tree_coverage"] <= 1.0
         assert entry["tree_coverage"] == pytest.approx(expected_coverage, abs=1e-12)
         if entry["feature"] in overlapping_features:
-            naive_sum = sum(
-                len(
-                    set(
-                        split_nodes.loc[
-                            split_nodes["Feature"] == key, "Tree"
-                        ].tolist()
+            naive_sum = (
+                sum(
+                    len(
+                        set(
+                            split_nodes.loc[
+                                split_nodes["Feature"] == key, "Tree"
+                            ].tolist()
+                        )
                     )
+                    for key in folded_keys
                 )
-                for key in folded_keys
-            ) / num_rounds
+                / num_rounds
+            )
             assert entry["tree_coverage"] < naive_sum
 
 
@@ -1137,7 +1140,11 @@ def test_export_global_feature_importance_fails_closed_on_zero_split_model() -> 
     assert exported["reference_rows"] == 12
 
     # 0-round booster also fails closed cleanly without raising on trees_to_dataframe().
-    matrix = const_result.preprocessor.transform(evaluation).select(const_result.features).to_numpy()
+    matrix = (
+        const_result.preprocessor.transform(evaluation)
+        .select(const_result.features)
+        .to_numpy()
+    )
     zero_clf = xgb.XGBClassifier(n_estimators=0, max_depth=2, random_state=42)
     zero_clf.fit(matrix, np.array([0, 1] * (matrix.shape[0] // 2)))
     assert zero_clf.get_booster().num_boosted_rounds() == 0
@@ -2721,7 +2728,9 @@ def test_ml06_two_way_purged_oof_fair_three_model_calibration_bss_unseen_bootstr
     )
     from finintel.ml.unsupervised import InsufficientModelData
 
-    with pytest.raises(InsufficientModelData, match="No temporal early-stopping window"):
+    with pytest.raises(
+        InsufficientModelData, match="No temporal early-stopping window"
+    ):
         train_distress_model(
             no_inner_tr_yoy_train,
             validation=None,
@@ -2739,7 +2748,9 @@ def test_cluster_bootstrap_metrics_supports_per_observation_f2_threshold_vector_
     every score lies in [0.06, 0.35] (< 0.50), mirroring real FinIntel XGBoost
     (max_p = 0.4228) where the 0.5 default yields pooled F2 = 0.0.
     """
-    from sklearn.metrics import fbeta_score
+    import importlib
+
+    fbeta_score = importlib.import_module("sklearn.metrics").fbeta_score
 
     from finintel.ml.supervised.train import _metrics, cluster_bootstrap_metrics
 
@@ -3624,7 +3635,7 @@ def test_t1_5_walk_forward_wiring_reports_per_event_type_recall_values(
     # Same fold, same trained, same ledger — the wired value must equal the
     # direct helper call exactly (all three models share the stub prob, so
     # A2 at p=0.90 is a hit for every model, A3 at p=0.10 a miss).
-    trained = _FakeTrained((0.01, 0.02, 0.05, 0.10))
+    trained: Any = _FakeTrained((0.01, 0.02, 0.05, 0.10))
     te_prepared = _prepare_eval_fold(
         fake_splits[2021]["test"], target="distress_target"
     )
@@ -4848,7 +4859,8 @@ def test_evaluate_per_event_type_recall_breaks_down_positive_hits() -> None:
     }
     scored = score_distress_model(trained, two_way["test"])
     ttf_scored = scored.filter(
-        (pl.col("issuer_id") == "TTF") & (pl.col("period_end_date") == date(2025, 9, 30))
+        (pl.col("issuer_id") == "TTF")
+        & (pl.col("period_end_date") == date(2025, 9, 30))
     )
     assert ttf_scored.height == 1
     ttf_xgb_prob = float(ttf_scored["calibrated_distress_prob"].item())
@@ -5041,7 +5053,8 @@ def test_t1_5_row_idx_collision_in_test_fold_does_not_break_helper() -> None:
     assert control["hits"]["Baseline_2_Logit"] == 1
 
     ttf_scored = score_distress_model(trained, test_fold).filter(
-        (pl.col("issuer_id") == "TTF") & (pl.col("period_end_date") == date(2025, 9, 30))
+        (pl.col("issuer_id") == "TTF")
+        & (pl.col("period_end_date") == date(2025, 9, 30))
     )
     assert ttf_scored.height == 1
     ttf_xgb_prob = float(ttf_scored["calibrated_distress_prob"].item())
@@ -5106,7 +5119,7 @@ def test_compute_calibration_ece_perfect_and_twofold_overpredict() -> None:
 
     # Distinct probs: the quantile edges stay distinct, so all 10 bins
     # exist and the counts sum to n.
-    p_distinct = np.linspace(0.05, 0.95, 100)
+    p_distinct = np.linspace(0.05, 0.95, 100, dtype=np.float64)
     y_distinct = np.array([0] * 75 + [1] * 25, dtype=np.int8)
     distinct = compute_calibration_ece(y_distinct, p_distinct)
     assert distinct["pred_to_emp_ratio"] == pytest.approx(2.0)
@@ -5191,10 +5204,11 @@ def test_compute_calibration_ece_rejects_out_of_domain_inputs() -> None:
     ):
         with pytest.raises(ContractViolationError):
             compute_calibration_ece(np.array([1, 0, 1], dtype=np.int8), bad_inf_p)
-    for bad_nonfinite_y in (
+    bad_nonfinite_cases: tuple[Any, ...] = (
         np.array([np.nan, 0.0, 1.0], dtype=np.float64),
         np.array([np.inf, 0.0, 1.0], dtype=np.float64),
-    ):
+    )
+    for bad_nonfinite_y in bad_nonfinite_cases:
         with pytest.raises(ContractViolationError):
             compute_calibration_ece(
                 bad_nonfinite_y, np.array([np.nan, 0.2, 0.8], dtype=np.float64)
@@ -5384,16 +5398,12 @@ def test_walk_forward_card_and_dto_preserve_f2_ci95_and_per_event_type_recall() 
     }
 
     card_wf = _format_walk_forward_for_card(wf_raw)
-    xgb_all = next(
-        s for s in card_wf["summary_all_oos"] if s["model"] == "XGBoost"
-    )
+    xgb_all = next(s for s in card_wf["summary_all_oos"] if s["model"] == "XGBoost")
     assert xgb_all["pooled_ci95"]["f2_score"] == [0.42, 0.74]
     assert card_wf["per_year"][0]["per_event_type_recall"] == sample_per_event
 
     parsed = WalkForwardReportItem(**card_wf)
-    parsed_xgb = next(
-        s for s in parsed.summary_all_oos if s.model == "XGBoost"
-    )
+    parsed_xgb = next(s for s in parsed.summary_all_oos if s.model == "XGBoost")
     assert parsed_xgb.pooled_ci95.f2_score == [0.42, 0.74]
     assert parsed.per_year[0].per_event_type_recall == sample_per_event
 
@@ -5636,14 +5646,15 @@ def test_select_champion_model_all_branches_and_fail_closed() -> None:
     assert tie_custom["min_practical_delta"] == pytest.approx(0.05)
 
     # 4. INSUFFICIENT_EVIDENCE: missing paired section, missing CI, or non-finite values
-    for bad_report in (
+    bad_reports: tuple[dict[str, Any], ...] = (
         {},
         {"paired_oos_comparisons": {}},
         _wf_report(delta_pr=None, ci_pr=[0.01, 0.05]),
         _wf_report(delta_pr=0.02, ci_pr=None),
         _wf_report(delta_pr=float("nan"), ci_pr=[0.01, 0.05]),
         _wf_report(delta_pr=0.02, ci_pr=[0.01, float("inf")]),
-    ):
+    )
+    for bad_report in bad_reports:
         insuff = select_champion_model(bad_report)
         assert set(insuff) == expected_keys
         assert insuff["status"] == "INSUFFICIENT_EVIDENCE"
@@ -5678,6 +5689,7 @@ def test_select_champion_model_all_branches_and_fail_closed() -> None:
         select_champion_model(_wf_report(delta_pr=0.03, ci_pr=[0.05, 0.01]))
 
     # 6. F4 + F5: NumPy Real / ndarray inputs, p_value [0,1] validation, and exact boundary mutants
+    np_f32_delta: Any = np.float32(0.01)
     np_win = select_champion_model(
         {
             "paired_oos_comparisons": {
@@ -5697,7 +5709,7 @@ def test_select_champion_model_all_branches_and_fail_closed() -> None:
                 "Baseline_2_Logit": {"point": {"f2_score": np.float32(0.32)}},
             },
         },
-        min_practical_delta=np.float32(0.01),
+        min_practical_delta=np_f32_delta,
     )
     assert np_win["status"] == "XGB_WINS"
     assert np_win["selected_model"] == "XGBoost"
@@ -5727,27 +5739,41 @@ def test_select_champion_model_all_branches_and_fail_closed() -> None:
 
     # Exact CI zero-boundary mutants: lo == 0.0 and hi == 0.0 MUST be STATISTICAL_TIE
     lo_zero = select_champion_model(
-        _wf_report(delta_pr=0.025, ci_pr=[0.0, 0.050], delta_roc=0.01, xgb_f2=0.35, logit_f2=0.30)
+        _wf_report(
+            delta_pr=0.025,
+            ci_pr=[0.0, 0.050],
+            delta_roc=0.01,
+            xgb_f2=0.35,
+            logit_f2=0.30,
+        )
     )
     assert lo_zero["status"] == "STATISTICAL_TIE"
     hi_zero = select_champion_model(
-        _wf_report(delta_pr=-0.025, ci_pr=[-0.050, 0.0], delta_roc=-0.01, xgb_f2=0.30, logit_f2=0.35)
+        _wf_report(
+            delta_pr=-0.025,
+            ci_pr=[-0.050, 0.0],
+            delta_roc=-0.01,
+            xgb_f2=0.30,
+            logit_f2=0.35,
+        )
     )
     assert hi_zero["status"] == "STATISTICAL_TIE"
 
     # Exact practical-threshold equality mutants: delta == +/-min_practical_delta MUST win
-    eq_xgb = select_champion_model(
-        _wf_report(delta_pr=0.01, ci_pr=[0.002, 0.020])
-    )
+    eq_xgb = select_champion_model(_wf_report(delta_pr=0.01, ci_pr=[0.002, 0.020]))
     assert eq_xgb["status"] == "XGB_WINS"
-    eq_logit = select_champion_model(
-        _wf_report(delta_pr=-0.01, ci_pr=[-0.020, -0.002])
-    )
+    eq_logit = select_champion_model(_wf_report(delta_pr=-0.01, ci_pr=[-0.020, -0.002]))
     assert eq_logit["status"] == "LOGIT_WINS"
 
     # Negative CI strictly < 0 but |delta| < min_practical_delta -> STATISTICAL_TIE
     neg_below_prac = select_champion_model(
-        _wf_report(delta_pr=-0.005, ci_pr=[-0.009, -0.001], delta_roc=-0.01, xgb_f2=0.30, logit_f2=0.35)
+        _wf_report(
+            delta_pr=-0.005,
+            ci_pr=[-0.009, -0.001],
+            delta_roc=-0.01,
+            xgb_f2=0.30,
+            logit_f2=0.35,
+        )
     )
     assert neg_below_prac["status"] == "STATISTICAL_TIE"
     assert "practical" in neg_below_prac["rationale"].lower()
@@ -5872,25 +5898,61 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
     frame = pl.DataFrame(
         [
             # 0: AAA between effective_from and event_date -> MUST be False (no retro leak)
-            {"row_id": "r0", "issuer_id": "AAA", "_period_available_at": date(2023, 4, 20)},
+            {
+                "row_id": "r0",
+                "issuer_id": "AAA",
+                "_period_available_at": date(2023, 4, 20),
+            },
             # 1: AAA on exact event_date -> True
-            {"row_id": "r1", "issuer_id": "AAA", "_period_available_at": date(2023, 5, 10)},
+            {
+                "row_id": "r1",
+                "issuer_id": "AAA",
+                "_period_available_at": date(2023, 5, 10),
+            },
             # 2: AAA during BOTH overlapping events -> True (single row, NO duplication!)
-            {"row_id": "r2", "issuer_id": "AAA", "_period_available_at": date(2023, 8, 15)},
+            {
+                "row_id": "r2",
+                "issuer_id": "AAA",
+                "_period_available_at": date(2023, 8, 15),
+            },
             # 3: AAA on exact resolution_date -> False (half-open [event_date, resolution_date))
-            {"row_id": "r3", "issuer_id": "AAA", "_period_available_at": date(2024, 2, 1)},
+            {
+                "row_id": "r3",
+                "issuer_id": "AAA",
+                "_period_available_at": date(2024, 2, 1),
+            },
             # 4: BBB active CONTINUATION -> True
-            {"row_id": "r4", "issuer_id": "BBB", "_period_available_at": date(2024, 1, 30)},
+            {
+                "row_id": "r4",
+                "issuer_id": "BBB",
+                "_period_available_at": date(2024, 1, 30),
+            },
             # 5: BBB with NULL availability -> None (fail-closed, never False!)
             {"row_id": "r5", "issuer_id": "BBB", "_period_available_at": None},
             # 6: CCC before resolution, as_of < resolution_date -> True
-            {"row_id": "r6", "issuer_id": "CCC", "_period_available_at": date(2025, 4, 30)},
+            {
+                "row_id": "r6",
+                "issuer_id": "CCC",
+                "_period_available_at": date(2025, 4, 30),
+            },
             # 7: CCC with a_t after future resolution_date while as_of < resolution_date -> True (no resolution lookahead!)
-            {"row_id": "r7", "issuer_id": "CCC", "_period_available_at": date(2025, 10, 1)},
+            {
+                "row_id": "r7",
+                "issuer_id": "CCC",
+                "_period_available_at": date(2025, 10, 1),
+            },
             # 8: DDD before future event_date (> as_of) -> False
-            {"row_id": "r8", "issuer_id": "DDD", "_period_available_at": date(2025, 10, 1)},
+            {
+                "row_id": "r8",
+                "issuer_id": "DDD",
+                "_period_available_at": date(2025, 10, 1),
+            },
             # 9: Healthy issuer with no events -> False
-            {"row_id": "r9", "issuer_id": "ZZZ", "_period_available_at": date(2024, 5, 1)},
+            {
+                "row_id": "r9",
+                "issuer_id": "ZZZ",
+                "_period_available_at": date(2024, 5, 1),
+            },
         ],
         schema={
             "row_id": pl.String,
@@ -5906,13 +5968,13 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
     assert out.schema["active_regulatory_distress"] == pl.Boolean
     assert out["active_regulatory_distress"].to_list() == [
         False,  # r0: retro effective_from must not leak
-        True,   # r1: exact event_date
-        True,   # r2: overlapping FIRST_ENTRY + ESCALATION, no duplication
+        True,  # r1: exact event_date
+        True,  # r2: overlapping FIRST_ENTRY + ESCALATION, no duplication
         False,  # r3: exact resolution_date -> resolved
-        True,   # r4: CONTINUATION active
-        None,   # r5: null availability -> None fail-closed
-        True,   # r6: active before future resolution
-        True,   # r7: resolution_date > as_of nulled -> still True
+        True,  # r4: CONTINUATION active
+        None,  # r5: null availability -> None fail-closed
+        True,  # r6: active before future resolution
+        True,  # r7: resolution_date > as_of nulled -> still True
         False,  # r8: event_date > as_of stripped -> False
         False,  # r9: healthy issuer -> False
     ]
@@ -5945,12 +6007,15 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
     overwritten = attach_active_regulatory_distress(
         pre_flagged, reg_events, as_of=as_of
     )
-    assert overwritten["active_regulatory_distress"].to_list() == out[
-        "active_regulatory_distress"
-    ].to_list()
+    assert (
+        overwritten["active_regulatory_distress"].to_list()
+        == out["active_regulatory_distress"].to_list()
+    )
 
     # Empty frame handled cleanly (preserving Boolean schema), while invalid ledger still fails closed
-    empty_out = attach_active_regulatory_distress(frame.head(0), reg_events, as_of=as_of)
+    empty_out = attach_active_regulatory_distress(
+        frame.head(0), reg_events, as_of=as_of
+    )
     assert empty_out.height == 0
     assert empty_out.schema["active_regulatory_distress"] == pl.Boolean
 
@@ -5963,9 +6028,10 @@ def test_attach_active_regulatory_distress_pit_causality_and_edge_cases() -> Non
     out_custom = attach_active_regulatory_distress(
         renamed, reg_events, as_of=as_of, availability_col="available_at"
     )
-    assert out_custom["active_regulatory_distress"].to_list() == out[
-        "active_regulatory_distress"
-    ].to_list()
+    assert (
+        out_custom["active_regulatory_distress"].to_list()
+        == out["active_regulatory_distress"].to_list()
+    )
 
     # F5 edge/boundary mutants: empty regulatory_events, null issuer_id,
     # event_date == as_of, resolution_date == as_of, and 1 resolved + 1 active at same a_t
@@ -6140,8 +6206,7 @@ def test_walk_forward_records_skipped_year_reasons_when_not_strict(
     warning_messages = [
         rec.getMessage()
         for rec in caplog.records
-        if rec.levelno == logging.WARNING
-        and rec.name == "finintel.ml.supervised.train"
+        if rec.levelno == logging.WARNING and rec.name == "finintel.ml.supervised.train"
     ]
     for yr in report["skipped_years"]:
         expected_prefix = f"Skipping walk-forward year {yr} (strict_years=False):"
@@ -6382,7 +6447,11 @@ def test_adjust_prior_shift_preserves_ranking_and_reanchors_mean_prob() -> None:
     """T4.4 (Saerens et al. 2002, Eq. 2.4): exact Bayes-odds shift preserves ROC/PR-AUC
     to machine precision, re-anchors mean probability toward target_prior, stays exact
     and finite at boundaries 0.0/1.0 and NaN, and fails closed on invalid inputs."""
-    from sklearn.metrics import average_precision_score, roc_auc_score
+    import importlib
+
+    sk_metrics = importlib.import_module("sklearn.metrics")
+    average_precision_score = sk_metrics.average_precision_score
+    roc_auc_score = sk_metrics.roc_auc_score
 
     from finintel.ml import adjust_prior_shift_probabilities
 
@@ -6393,11 +6462,17 @@ def test_adjust_prior_shift_preserves_ranking_and_reanchors_mean_prob() -> None:
     y = (rng.random(n_samples) < target_prior).astype(np.int8)
     # Known class-conditional Gaussians N(mu1, 1) vs N(mu0, 1) -> exact Bayes log-likelihood ratio.
     mu1, mu0 = 1.6, 0.0
-    x = np.where(y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples))
+    x = np.where(
+        y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples)
+    )
     log_lr = (mu1 - mu0) * x - 0.5 * (mu1**2 - mu0**2)
     source_logit = float(np.log(source_prior / (1.0 - source_prior)))
     z_src = log_lr + source_logit
-    p_raw = np.where(z_src >= 0.0, 1.0 / (1.0 + np.exp(-z_src)), np.exp(z_src) / (1.0 + np.exp(z_src)))
+    p_raw = np.where(
+        z_src >= 0.0,
+        1.0 / (1.0 + np.exp(-z_src)),
+        np.exp(z_src) / (1.0 + np.exp(z_src)),
+    )
 
     p_adj = adjust_prior_shift_probabilities(
         p_raw, source_prior=source_prior, target_prior=target_prior
@@ -6418,7 +6493,9 @@ def test_adjust_prior_shift_preserves_ranking_and_reanchors_mean_prob() -> None:
     assert abs(float(np.mean(p_adj)) - target_prior) < 0.005
 
     # Exact boundaries, fixed point p == source_prior -> target_prior, strict ordering, and NaN
-    edge_in = np.array([0.0, 1e-12, source_prior, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64)
+    edge_in = np.array(
+        [0.0, 1e-12, source_prior, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64
+    )
     edge_snapshot = edge_in.copy()
     edge_adj = adjust_prior_shift_probabilities(
         edge_in, source_prior=source_prior, target_prior=target_prior
@@ -6494,9 +6571,13 @@ def test_adjust_prior_shift_identity_when_priors_equal() -> None:
     """T4.4: source_prior == target_prior returns exact copy without mutating caller input."""
     from finintel.ml.supervised.train import adjust_prior_shift_probabilities
 
-    probs = np.array([0.0, 1e-12, 0.0373, 0.5, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64)
+    probs = np.array(
+        [0.0, 1e-12, 0.0373, 0.5, 1.0 - 1e-12, 1.0, np.nan], dtype=np.float64
+    )
     before = probs.copy()
-    adj = adjust_prior_shift_probabilities(probs, source_prior=0.0694, target_prior=0.0694)
+    adj = adjust_prior_shift_probabilities(
+        probs, source_prior=0.0694, target_prior=0.0694
+    )
 
     assert adj.dtype == np.float64
     assert np.max(np.abs(adj[:-1] - probs[:-1])) < 1e-12
@@ -6525,10 +6606,16 @@ def test_estimate_sld_em_prior_recovers_shifted_unlabeled_prevalence() -> None:
     n_samples = 12_000
     y = (rng.random(n_samples) < true_target_prior).astype(np.int8)
     mu1, mu0 = 2.0, 0.0
-    x = np.where(y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples))
+    x = np.where(
+        y == 1, rng.normal(mu1, 1.0, n_samples), rng.normal(mu0, 1.0, n_samples)
+    )
     log_lr = (mu1 - mu0) * x - 0.5 * (mu1**2 - mu0**2)
     z_src = log_lr + float(np.log(source_prior / (1.0 - source_prior)))
-    p_raw = np.where(z_src >= 0.0, 1.0 / (1.0 + np.exp(-z_src)), np.exp(z_src) / (1.0 + np.exp(z_src)))
+    p_raw = np.where(
+        z_src >= 0.0,
+        1.0 / (1.0 + np.exp(-z_src)),
+        np.exp(z_src) / (1.0 + np.exp(z_src)),
+    )
 
     # Strictly unlabeled call: ONLY p_raw and source_prior, NEVER y!
     est_prior, p_sld = estimate_sld_em_prior(p_raw, source_prior=source_prior)
@@ -6555,11 +6642,15 @@ def test_estimate_sld_em_prior_recovers_shifted_unlabeled_prevalence() -> None:
     assert ece_sld["ece_quantile"] < ece_raw["ece_quantile"]
 
     # Boundary & NaN preservation checks
-    zero_prior, zero_adj = estimate_sld_em_prior(np.zeros(20, dtype=np.float64), source_prior=0.10)
+    zero_prior, zero_adj = estimate_sld_em_prior(
+        np.zeros(20, dtype=np.float64), source_prior=0.10
+    )
     assert 0.0 < zero_prior < 1.0
     assert np.isfinite(zero_adj).all() and np.all(zero_adj == 0.0)
 
-    one_prior, one_adj = estimate_sld_em_prior(np.ones(20, dtype=np.float64), source_prior=0.10)
+    one_prior, one_adj = estimate_sld_em_prior(
+        np.ones(20, dtype=np.float64), source_prior=0.10
+    )
     assert 0.0 < one_prior < 1.0
     assert np.isfinite(one_adj).all() and np.all(one_adj == 1.0)
 
@@ -6604,7 +6695,9 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
     """T4.4 (GATE-ML-1): walk-forward reports strictly PIT recent-8Q prevalence, per-year
     and pooled parallel prior-shift diagnostics (raw_platt vs recent8q vs sld_em) across all
     3 models without altering existing production calibration/Model Card metrics."""
-    from finintel.ml.supervised.temporal_split import build_expanding_walk_forward_splits
+    from finintel.ml.supervised.temporal_split import (
+        build_expanding_walk_forward_splits,
+    )
     from finintel.ml.supervised.train import (
         _build_pooled_prior_shift_diagnostics,
         _metrics,
@@ -6655,16 +6748,22 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
     for yr in (2022, 2023):
         yr_block = wf_multi["per_year"][str(yr)]
         assert yr_block["test"]["positive_count"] > 0
-        tr_prepared = _prepare_eval_fold(splits_multi[yr]["train"], target="distress_target")
+        tr_prepared = _prepare_eval_fold(
+            splits_multi[yr]["train"], target="distress_target"
+        )
         cutoff = date(yr, 1, 1)
         tr_hist = tr_prepared.filter(
             (pl.col("period_end_date").cast(pl.Date) < cutoff)
             & (pl.col("_period_available_at").cast(pl.Date) < cutoff)
             & (pl.col("label_available_at").cast(pl.Date) <= cutoff)
         )
-        distinct_dates = sorted(tr_hist["period_end_date"].cast(pl.Date).unique().to_list())
+        distinct_dates = sorted(
+            tr_hist["period_end_date"].cast(pl.Date).unique().to_list()
+        )
         last_8q = distinct_dates[-8:]
-        tr_recent = tr_hist.filter(pl.col("period_end_date").cast(pl.Date).is_in(last_8q))
+        tr_recent = tr_hist.filter(
+            pl.col("period_end_date").cast(pl.Date).is_in(last_8q)
+        )
         expected_recent_prev = float(tr_recent["distress_target"].to_numpy().mean())
 
         assert yr_block["recent_train_prevalence"] == pytest.approx(
@@ -6695,15 +6794,18 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
             assert isinstance(m_diag["sld_em_estimated_prior"], float)
             assert 0.0 < m_diag["sld_em_estimated_prior"] < 1.0
             for field in metric_fields:
-                assert isinstance(m_diag[field], float) and np.isfinite(m_diag[field]), (
-                    f"per-year {yr} {m}.{field}={m_diag[field]!r}"
-                )
+                assert isinstance(m_diag[field], float) and np.isfinite(
+                    m_diag[field]
+                ), f"per-year {yr} {m}.{field}={m_diag[field]!r}"
             for sub_key in ("raw_platt", "prior_adjusted_recent8q", "sld_em"):
                 sub = m_diag[sub_key]
                 assert isinstance(sub, dict)
-                assert {"ece_uniform", "ece_quantile", "brier_score", "brier_skill_score"} <= set(
-                    sub.keys()
-                )
+                assert {
+                    "ece_uniform",
+                    "ece_quantile",
+                    "brier_score",
+                    "brier_skill_score",
+                } <= set(sub.keys())
             # Zero change to production metrics: raw_platt equals existing test metrics exactly
             assert m_diag["ece_raw_platt"] == pytest.approx(
                 yr_block["test"]["calibration_ece"][m]["ece_uniform"], abs=1e-12
@@ -6775,7 +6877,9 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
         & (pl.col("_period_available_at").cast(pl.Date) < date(2025, 1, 1))
         & (pl.col("label_available_at").cast(pl.Date) <= date(2025, 1, 1))
     )
-    reg_last_8q = sorted(tr_reg_hist["period_end_date"].cast(pl.Date).unique().to_list())[-8:]
+    reg_last_8q = sorted(
+        tr_reg_hist["period_end_date"].cast(pl.Date).unique().to_list()
+    )[-8:]
     expected_reg_prev = float(
         tr_reg_hist.filter(pl.col("period_end_date").cast(pl.Date).is_in(reg_last_8q))[
             "distress_target"
@@ -6783,12 +6887,20 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
         .to_numpy()
         .mean()
     )
-    assert yr2025["recent_train_prevalence"] == pytest.approx(expected_reg_prev, abs=1e-12)
-    assert yr2025["prior_shift_calibration_diagnostics"]["recent_8q_window"]["window_end"] < "2025-01-01"
+    assert yr2025["recent_train_prevalence"] == pytest.approx(
+        expected_reg_prev, abs=1e-12
+    )
+    assert (
+        yr2025["prior_shift_calibration_diagnostics"]["recent_8q_window"]["window_end"]
+        < "2025-01-01"
+    )
     for m in model_names:
         m_reg = yr2025["prior_shift_calibration_diagnostics"]["models"][m]
         assert 0.0 < m_reg["sld_em_estimated_prior"] < 1.0
-        assert m_reg["ece_raw_platt"] == yr2025["test"]["calibration_ece"][m]["ece_uniform"]
+        assert (
+            m_reg["ece_raw_platt"]
+            == yr2025["test"]["calibration_ece"][m]["ece_uniform"]
+        )
 
     # 3. Partial-year degenerate recent-8Q masking aligns y, prob, and pooled_ref_vec identically
     y_part = np.array([0, 1, 0, 1, 0, 1], dtype=np.int8)
@@ -6812,7 +6924,9 @@ def test_walk_forward_reports_prior_shift_calibration_diagnostics_pit() -> None:
         "sld_em": 6,
     }
     expected_ece_4 = compute_calibration_ece(y_part[2:], p_r8_part[2:])
-    expected_m_4 = _metrics(y_part[2:], p_r8_part[2:], reference_prevalence=ref_part[2:])
+    expected_m_4 = _metrics(
+        y_part[2:], p_r8_part[2:], reference_prevalence=ref_part[2:]
+    )
     assert xgb_part["ece_prior_adjusted_recent8q"] == pytest.approx(
         expected_ece_4["ece_uniform"], abs=1e-12
     )
@@ -6848,7 +6962,7 @@ def test_adjust_prior_shift_subnormal_underflow_negative_zero_and_validation() -
     import math
 
     expit = importlib.import_module("scipy.special").expit
-    from sklearn.metrics import roc_auc_score
+    roc_auc_score = importlib.import_module("sklearn.metrics").roc_auc_score
 
     from finintel.ml import adjust_prior_shift_probabilities, estimate_sld_em_prior
 
@@ -6993,9 +7107,21 @@ def test_recent_train_prevalence_pit_calendar_quarters_and_json_sanitization() -
     # 3. Float64 NaN targets are excluded cleanly with zero RuntimeWarning (never cast to 0)
     nan_target_df = pl.DataFrame(
         {
-            "period_end_date": [date(2023, 3, 31), date(2023, 6, 30), date(2023, 9, 30)],
-            "_period_available_at": [date(2023, 4, 30), date(2023, 7, 31), date(2023, 10, 31)],
-            "label_available_at": [date(2024, 4, 30), date(2024, 7, 31), date(2024, 10, 31)],
+            "period_end_date": [
+                date(2023, 3, 31),
+                date(2023, 6, 30),
+                date(2023, 9, 30),
+            ],
+            "_period_available_at": [
+                date(2023, 4, 30),
+                date(2023, 7, 31),
+                date(2023, 10, 31),
+            ],
+            "label_available_at": [
+                date(2024, 4, 30),
+                date(2024, 7, 31),
+                date(2024, 10, 31),
+            ],
             "distress_target": pl.Series([0.0, 1.0, float("nan")], dtype=pl.Float64),
         }
     )
@@ -7047,13 +7173,15 @@ def test_recent_train_prevalence_pit_calendar_quarters_and_json_sanitization() -
         assert adj_r8_nan[m] is None
     assert json.dumps(diag_nan, allow_nan=False)
 
-    diag_all_nan, adj_r8_all_nan, adj_sld_all_nan = _build_per_year_prior_shift_diagnostics(
-        y_small,
-        {m: np.full(4, np.nan, dtype=np.float64) for m in model_names},
-        source_prior=0.10,
-        recent_train_prevalence=0.05,
-        recent_8q_window=meta_pit,
-        model_names=model_names,
+    diag_all_nan, adj_r8_all_nan, adj_sld_all_nan = (
+        _build_per_year_prior_shift_diagnostics(
+            y_small,
+            {m: np.full(4, np.nan, dtype=np.float64) for m in model_names},
+            source_prior=0.10,
+            recent_train_prevalence=0.05,
+            recent_8q_window=meta_pit,
+            model_names=model_names,
+        )
     )
     for m in model_names:
         assert adj_r8_all_nan[m] is None
@@ -7062,7 +7190,9 @@ def test_recent_train_prevalence_pit_calendar_quarters_and_json_sanitization() -
         assert diag_all_nan["models"][m]["sld_em"] is None
 
 
-def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year_math() -> None:
+def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year_math() -> (
+    None
+):
     """T4.4 Fix Round 1 (Ruling R15, F2, F5, F6): verifies TrainingResult.calibration_prevalence
     equals mean(y_cal), is used as Saerens/SLD source_prior (while train_prevalence remains BSS
     climatology), per-year and concatenated pooled prior-shift diagnostics match explicit calls
@@ -7071,7 +7201,9 @@ def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year
     import json
 
     from finintel.ml import adjust_prior_shift_probabilities, estimate_sld_em_prior
-    from finintel.ml.supervised.temporal_split import build_expanding_walk_forward_splits
+    from finintel.ml.supervised.temporal_split import (
+        build_expanding_walk_forward_splits,
+    )
     from finintel.ml.supervised.train import (
         SECTOR_ADJUSTED_FEATURES,
         _metrics,
@@ -7111,12 +7243,12 @@ def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year
 
     exp_y_list: list[np.ndarray[tuple[int, ...], np.dtype[np.int8]]] = []
     exp_ref_list: list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]] = []
-    exp_r8_by_model: dict[str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]] = {
-        m: [] for m in model_names
-    }
-    exp_sld_by_model: dict[str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]] = {
-        m: [] for m in model_names
-    }
+    exp_r8_by_model: dict[
+        str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]
+    ] = {m: [] for m in model_names}
+    exp_sld_by_model: dict[
+        str, list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]]
+    ] = {m: [] for m in model_names}
 
     for yr in test_years:
         tr_df = splits[yr]["train"]
@@ -7190,7 +7322,9 @@ def test_walk_forward_prior_shift_uses_calibration_prevalence_and_exact_per_year
             ece_r8 = compute_calibration_ece(y_c, p_r8)
             met_r8 = _metrics(y_c, p_r8, reference_prevalence=trained.train_prevalence)
             ece_sld = compute_calibration_ece(y_c, p_sld)
-            met_sld = _metrics(y_c, p_sld, reference_prevalence=trained.train_prevalence)
+            met_sld = _metrics(
+                y_c, p_sld, reference_prevalence=trained.train_prevalence
+            )
 
             assert m_diag["sld_em_estimated_prior"] == pytest.approx(sld_pi, abs=1e-12)
             assert m_diag["ece_prior_adjusted_recent8q"] == pytest.approx(
@@ -7350,24 +7484,16 @@ def test_has_observed_feature_medians_handles_boolean_numeric_null_and_rejects_s
             "null_bool": pl.Series([None, None], dtype=pl.Boolean),
         }
     )
-    assert (
-        _has_observed_feature_medians(mixed_multi, ("ok_bool", "bad_float")) is False
-    )
-    assert (
-        _has_observed_feature_medians(mixed_multi, ("ok_bool", "null_bool")) is False
-    )
+    assert _has_observed_feature_medians(mixed_multi, ("ok_bool", "bad_float")) is False
+    assert _has_observed_feature_medians(mixed_multi, ("ok_bool", "null_bool")) is False
 
     # 9. Missing column and empty frame -> False
     assert (
         _has_observed_feature_medians(bool_mixed, ("is_filed_late", "missing_col"))
         is False
     )
-    empty_frame = pl.DataFrame(
-        schema={"roa": pl.Float64, "is_filed_late": pl.Boolean}
-    )
-    assert (
-        _has_observed_feature_medians(empty_frame, ("roa", "is_filed_late")) is False
-    )
+    empty_frame = pl.DataFrame(schema={"roa": pl.Float64, "is_filed_late": pl.Boolean})
+    assert _has_observed_feature_medians(empty_frame, ("roa", "is_filed_late")) is False
 
 
 def test_is_filed_late_ablation_trains_and_scores_with_boolean_feature_end_to_end() -> (
@@ -7409,7 +7535,9 @@ def test_is_filed_late_ablation_trains_and_scores_with_boolean_feature_end_to_en
                         "label_available_at": label_avail,
                         "accounting_regime": "CORPORATE",
                         "taxonomy_version": "VAS_TT200_2014",
-                        "industry_level2": "MANUFACTURING" if idx % 2 == 0 else "RETAIL",
+                        "industry_level2": "MANUFACTURING"
+                        if idx % 2 == 0
+                        else "RETAIL",
                         "already_distressed_at_t": False,
                         "distress_target": 1 if distressed else 0,
                     }
@@ -7616,10 +7744,18 @@ def test_pit_cluster_peer_standardization_fits_train_only_and_populates_peer_med
 
     assert PIT_PEER_CLUSTER_COL == "pit_peer_cluster_id"
     train_df = _build_t54_archetype_frame(
-        20, seed=101, period_end=date(2022, 3, 31), avail_date=date(2022, 4, 20), prefix="TR"
+        20,
+        seed=101,
+        period_end=date(2022, 3, 31),
+        avail_date=date(2022, 4, 20),
+        prefix="TR",
     )
     test_df = _build_t54_archetype_frame(
-        15, seed=202, period_end=date(2023, 3, 31), avail_date=date(2023, 4, 20), prefix="TE"
+        15,
+        seed=202,
+        period_end=date(2023, 3, 31),
+        avail_date=date(2023, 4, 20),
+        prefix="TE",
     )
 
     train_out, test_out = attach_pit_cluster_peer_features(
@@ -7665,7 +7801,9 @@ def test_pit_cluster_peer_standardization_fits_train_only_and_populates_peer_med
     target_cluster = distinct_clusters[0]
     probe_row = test_out.filter(pl.col(PIT_PEER_CLUSTER_COL) == target_cluster).head(1)
     assert probe_row.height == 1
-    probe_with_null = probe_row.with_columns(pl.lit(None, dtype=pl.Float64).alias("roa"))
+    probe_with_null = probe_row.with_columns(
+        pl.lit(None, dtype=pl.Float64).alias("roa")
+    )
     imputed_probe = prep.impute(probe_with_null)
     assert imputed_probe["roa"][0] == pytest.approx(ind_map[target_cluster], abs=1e-9)
     assert abs(float(imputed_probe["roa"][0]) - global_roa_med) > 0.05
@@ -7702,8 +7840,14 @@ def test_pit_cluster_peer_standardization_fits_train_only_and_populates_peer_med
     train_rerun, test_rerun = attach_pit_cluster_peer_features(
         train_out, test_out, min_cluster_peers=10
     )
-    assert train_rerun[PIT_PEER_CLUSTER_COL].to_list() == train_out[PIT_PEER_CLUSTER_COL].to_list()
-    assert test_rerun[PIT_PEER_CLUSTER_COL].to_list() == test_out[PIT_PEER_CLUSTER_COL].to_list()
+    assert (
+        train_rerun[PIT_PEER_CLUSTER_COL].to_list()
+        == train_out[PIT_PEER_CLUSTER_COL].to_list()
+    )
+    assert (
+        test_rerun[PIT_PEER_CLUSTER_COL].to_list()
+        == test_out[PIT_PEER_CLUSTER_COL].to_list()
+    )
     for z_col in SECTOR_RAW_TO_Z.values():
         assert np.array_equal(
             train_rerun[z_col].to_numpy(), train_out[z_col].to_numpy(), equal_nan=True
@@ -7713,16 +7857,26 @@ def test_pit_cluster_peer_standardization_fits_train_only_and_populates_peer_med
         pl.Series("icb_code_level2", [f"ICB_{i % 4}" for i in range(train_df.height)])
     )
     icb_contaminated_test = test_df.with_columns(
-        pl.Series("icb_code_level2", [f"ICB_{(i + 2) % 4}" for i in range(test_df.height)])
+        pl.Series(
+            "icb_code_level2", [f"ICB_{(i + 2) % 4}" for i in range(test_df.height)]
+        )
     )
     train_icb_out, test_icb_out = attach_pit_cluster_peer_features(
         icb_contaminated_train, icb_contaminated_test, min_cluster_peers=10
     )
-    assert train_icb_out[PIT_PEER_CLUSTER_COL].to_list() == train_out[PIT_PEER_CLUSTER_COL].to_list()
-    assert test_icb_out[PIT_PEER_CLUSTER_COL].to_list() == test_out[PIT_PEER_CLUSTER_COL].to_list()
+    assert (
+        train_icb_out[PIT_PEER_CLUSTER_COL].to_list()
+        == train_out[PIT_PEER_CLUSTER_COL].to_list()
+    )
+    assert (
+        test_icb_out[PIT_PEER_CLUSTER_COL].to_list()
+        == test_out[PIT_PEER_CLUSTER_COL].to_list()
+    )
 
 
-def test_pit_cluster_peer_z_boundaries_iqr_zero_fallback_loo_and_non_corporate() -> None:
+def test_pit_cluster_peer_z_boundaries_iqr_zero_fallback_loo_and_non_corporate() -> (
+    None
+):
     """T5.4: Exact min_cluster_peers boundary, IQR<=1e-12 global fallback, B-07 LOO, static path & non-corporate."""
     from finintel.ml.supervised.temporal_split import (
         PIT_PEER_CLUSTER_COL,
@@ -7801,7 +7955,9 @@ def test_pit_cluster_peer_z_boundaries_iqr_zero_fallback_loo_and_non_corporate()
     out_10 = attach_pit_sector_z_features(
         _mk_cluster_frame(specs_10), mode="PIT_ACCOUNTING_CLUSTER", min_cluster_peers=10
     )
-    z_probe_10 = out_10.filter(pl.col("issuer_id") == "PROBE")["sector_z_ebit_margin"][0]
+    z_probe_10 = out_10.filter(pl.col("issuer_id") == "PROBE")["sector_z_ebit_margin"][
+        0
+    ]
     expected_cluster_10 = _expected_loo_z(probe_val, cluster_a_10_peers)
     expected_global_10 = _expected_loo_z(
         probe_val, cluster_a_10_peers + cluster_b_12_peers
@@ -7848,10 +8004,7 @@ def test_pit_cluster_peer_z_boundaries_iqr_zero_fallback_loo_and_non_corporate()
 
         static_zero = attach_pit_sector_z_features(
             _mk_cluster_frame(
-                [
-                    (iid, cid, None, v)
-                    for iid, cid, _, v in specs_zero_iqr
-                ],
+                [(iid, cid, None, v) for iid, cid, _, v in specs_zero_iqr],
                 include_avail=include_avail,
             ),
             mode="PIT_ACCOUNTING_CLUSTER",
@@ -7870,20 +8023,28 @@ def test_pit_cluster_peer_z_boundaries_iqr_zero_fallback_loo_and_non_corporate()
         pl.lit("BANK").alias("accounting_regime"),
     )
     mixed_train = pl.concat([bank_row, corp_train], how="vertical")
-    mixed_test = pl.concat([corp_test.head(3), bank_row, corp_test.tail(3)], how="vertical")
+    mixed_test = pl.concat(
+        [corp_test.head(3), bank_row, corp_test.tail(3)], how="vertical"
+    )
     m_tr_out, m_te_out = attach_pit_cluster_peer_features(
         mixed_train, mixed_test, min_cluster_peers=5
     )
     assert m_tr_out["issuer_id"].to_list() == mixed_train["issuer_id"].to_list()
     assert m_te_out["issuer_id"].to_list() == mixed_test["issuer_id"].to_list()
     assert m_tr_out[PIT_PEER_CLUSTER_COL][0] is None
-    assert m_tr_out.filter(pl.col("accounting_regime") == "CORPORATE")[
-        PIT_PEER_CLUSTER_COL
-    ].null_count() == 0
+    assert (
+        m_tr_out.filter(pl.col("accounting_regime") == "CORPORATE")[
+            PIT_PEER_CLUSTER_COL
+        ].null_count()
+        == 0
+    )
     assert m_te_out[PIT_PEER_CLUSTER_COL][3] is None
-    assert m_te_out.filter(pl.col("accounting_regime") == "CORPORATE")[
-        PIT_PEER_CLUSTER_COL
-    ].null_count() == 0
+    assert (
+        m_te_out.filter(pl.col("accounting_regime") == "CORPORATE")[
+            PIT_PEER_CLUSTER_COL
+        ].null_count()
+        == 0
+    )
 
     # 5. Fail-closed validation checks.
     for bad_min in (0, -3, True, False):
@@ -7943,7 +8104,9 @@ def test_pit_two_way_split_and_walk_forward_peer_standardization_modes(
         # (MIN_REVENUE_DENOMINATOR_VND = 1e9, MIN_INTEREST_DENOMINATOR_VND = 1e8) pass cleanly.
         vnd = 1_000_000_000.0
         is_icb_high = idx < 12
-        rev_base = ((320.0 if is_icb_high else 180.0) + 15.0 * profile + 2.5 * (idx % 6)) * vnd
+        rev_base = (
+            (320.0 if is_icb_high else 180.0) + 15.0 * profile + 2.5 * (idx % 6)
+        ) * vnd
         ebit_ratio = (0.28 if is_icb_high else 0.04) + (
             0.04 if profile == 0 else (-0.06 if profile == 1 else 0.01)
         )
@@ -8070,7 +8233,10 @@ def test_pit_two_way_split_and_walk_forward_peer_standardization_modes(
     )
     assert split_default["train"].equals(split_market["train"])
     assert split_default["test"].equals(split_market["test"])
-    assert split_default["train"]["icb_code_level2"].null_count() == split_default["train"].height
+    assert (
+        split_default["train"]["icb_code_level2"].null_count()
+        == split_default["train"].height
+    )
     assert PIT_PEER_CLUSTER_COL not in split_default["train"].columns
 
     # 2. PIT_ACCOUNTING_CLUSTER: 100% non-null clusters, 0% future ICB leakage, non-empty _industry.
@@ -8100,7 +8266,10 @@ def test_pit_two_way_split_and_walk_forward_peer_standardization_modes(
     )
     assert split_cluster["train"][PIT_PEER_CLUSTER_COL].null_count() == 0
     assert split_cluster["test"][PIT_PEER_CLUSTER_COL].null_count() == 0
-    assert split_cluster["train"]["icb_code_level2"].null_count() == split_cluster["train"].height
+    assert (
+        split_cluster["train"]["icb_code_level2"].null_count()
+        == split_cluster["train"].height
+    )
     assert split_cluster["train"].equals(split_cluster_alt["train"])
     assert split_cluster["test"].equals(split_cluster_alt["test"])
     cluster_prep = CrossSectionalPreprocessor(
@@ -8189,7 +8358,9 @@ def test_pit_two_way_split_and_walk_forward_peer_standardization_modes(
             min_cluster_peers=5,
         )
         assert wf["evaluated_years"] == [2023]
-        assert wf["per_year"]["2023"]["test"]["models"]["XGBoost"]["roc_auc"] is not None
+        assert (
+            wf["per_year"]["2023"]["test"]["models"]["XGBoost"]["roc_auc"] is not None
+        )
 
     # 5. Fail-closed on unknown peer_standardization_mode across all split/WF entrypoints.
     bad_mode: Any = "BOGUS_PEER_MODE"
@@ -8250,7 +8421,10 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
     from tests.unit.test_layer4_analytics import facts
 
     # Public validators smoke check (M3).
-    assert validate_peer_standardization_mode("PIT_ACCOUNTING_CLUSTER") == "PIT_ACCOUNTING_CLUSTER"
+    assert (
+        validate_peer_standardization_mode("PIT_ACCOUNTING_CLUSTER")
+        == "PIT_ACCOUNTING_CLUSTER"
+    )
     assert validate_min_cluster_peers(10) == 10
 
     # (f) I3: explain.py truthful Vietnamese labels for PIT_ACCOUNTING_CLUSTER & fail-closed on STATIC_ICB_ABLATION_ONLY.
@@ -8324,9 +8498,9 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
         decimal_df, mode="PIT_ACCOUNTING_CLUSTER", min_cluster_peers=10
     )
     assert decimal_out["sector_z_ebit_margin"].null_count() == 0
-    assert decimal_out.filter(pl.col("issuer_id") == "PROBE")[
-        "sector_z_ebit_margin"
-    ][0] == pytest.approx(expected_global_9, abs=1e-12)
+    assert decimal_out.filter(pl.col("issuer_id") == "PROBE")["sector_z_ebit_margin"][
+        0
+    ] == pytest.approx(expected_global_9, abs=1e-12)
 
     # M1: Shuffled train_df row-order invariance for pit_peer_cluster_id and sector_z_*.
     tr_base = _build_t54_archetype_frame(16, seed=707, prefix="SHF_TR")
@@ -8338,7 +8512,10 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
     tr_out_b, te_out_b = attach_pit_cluster_peer_features(
         tr_shuffled, te_base, min_cluster_peers=5
     )
-    assert te_out_a[PIT_PEER_CLUSTER_COL].to_list() == te_out_b[PIT_PEER_CLUSTER_COL].to_list()
+    assert (
+        te_out_a[PIT_PEER_CLUSTER_COL].to_list()
+        == te_out_b[PIT_PEER_CLUSTER_COL].to_list()
+    )
     assert tr_out_a.sort("issuer_id")[PIT_PEER_CLUSTER_COL].to_list() == (
         tr_out_b.sort("issuer_id")[PIT_PEER_CLUSTER_COL].to_list()
     )
@@ -8387,17 +8564,20 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                     if feat == "roa":
                         base_roa = (-0.45, 0.05, 0.55)[cluster_idx]
                         is_missing_roa = (
-                            (cluster_idx == 0 and (idx + quarter) % 2 == 0)
-                            or (cluster_idx == 2 and (idx + quarter) % 2 == 1)
-                        )
+                            cluster_idx == 0 and (idx + quarter) % 2 == 0
+                        ) or (cluster_idx == 2 and (idx + quarter) % 2 == 1)
                         row[feat] = None if is_missing_roa else base_roa + noise
                     elif feat == "current_ratio":
                         base_cr = (0.4, 2.0, 5.0)[cluster_idx]
                         row[feat] = (
-                            None if (cluster_idx == 2 and quarter in (1, 3)) else base_cr + noise
+                            None
+                            if (cluster_idx == 2 and quarter in (1, 3))
+                            else base_cr + noise
                         )
                     elif feat == "altman_z_double_prime":
-                        row[feat] = (0.8 if distressed else 2.2) + float(rng.normal(0.0, 1.2))
+                        row[feat] = (0.8 if distressed else 2.2) + float(
+                            rng.normal(0.0, 1.2)
+                        )
                     else:
                         row[feat] = float(rng.normal(0.0, 1.0))
                 panel_rows.append(row)
@@ -8436,7 +8616,9 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
     )
     assert (
         abs(trained_cluster.logit_platt_slope - trained_icb.logit_platt_slope) > 1e-6
-        or abs(trained_cluster.logit_platt_intercept - trained_icb.logit_platt_intercept)
+        or abs(
+            trained_cluster.logit_platt_intercept - trained_icb.logit_platt_intercept
+        )
         > 1e-6
     )
 
@@ -8471,12 +8653,18 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
             for y in range(2018, 2024):
                 for q in range(1, 5):
                     # Distinct ICB-3 margin profiles while sharing ONE ICB-2 code!
-                    rev_base = ((340.0 if is_icb3_high else 170.0) + 18.0 * profile + 2.0 * (idx % 6)) * vnd
+                    rev_base = (
+                        (340.0 if is_icb3_high else 170.0)
+                        + 18.0 * profile
+                        + 2.0 * (idx % 6)
+                    ) * vnd
                     ebit_ratio = (0.30 if is_icb3_high else 0.03) + (
                         0.04 if profile == 0 else (-0.05 if profile == 1 else 0.01)
                     )
                     assets = (1000.0 + 180.0 * profile + 30.0 * (idx % 6)) * vnd
-                    liab_ratio = 0.25 if profile == 0 else (0.78 if profile == 1 else 0.50)
+                    liab_ratio = (
+                        0.25 if profile == 0 else (0.78 if profile == 1 else 0.50)
+                    )
                     if perturb_2022 and y == 2022 and idx < 12:
                         # Extreme perturbation ONLY on unmatured 2022 quarters (purged from pre_train!)
                         # for issuers idx < 12 so issuers idx >= 12 keep identical 2023 TTM features.
@@ -8486,8 +8674,14 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                     liab = assets * liab_ratio
                     equity = assets - liab
                     op_profit = rev_base * ebit_ratio
-                    ni_val: float | None = op_profit * 0.78 - (3.0 * vnd if profile == 1 else 0.0)
-                    if inject_null_ni and idx in (0, 3, 6, 9, 12, 15, 18, 21) and q == 2:
+                    ni_val: float | None = op_profit * 0.78 - (
+                        3.0 * vnd if profile == 1 else 0.0
+                    )
+                    if (
+                        inject_null_ni
+                        and idx in (0, 3, 6, 9, 12, 15, 18, 21)
+                        and q == 2
+                    ):
                         ni_val = None
                     periods_map[(y, q)] = {
                         "BS_TOTAL_ASSETS": assets,
@@ -8509,7 +8703,8 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                         "BS_TRADE_PAYABLES_ST": liab * 0.18,
                         "BS_TANGIBLE_FIXED_ASSETS": assets * 0.32,
                         "IS_NET_REVENUE": rev_base,
-                        "IS_COST_OF_GOODS_SOLD": rev_base * (1.0 - max(ebit_ratio + 0.12, 0.05)),
+                        "IS_COST_OF_GOODS_SOLD": rev_base
+                        * (1.0 - max(ebit_ratio + 0.12, 0.05)),
                         "IS_GROSS_PROFIT": rev_base * max(ebit_ratio + 0.12, 0.05),
                         "IS_OPERATING_PROFIT": op_profit,
                         "IS_PROFIT_BEFORE_TAX": op_profit - 4.0 * vnd,
@@ -8517,7 +8712,9 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                         "IS_CURRENT_INCOME_TAX": max(op_profit * 0.18, 0.5 * vnd),
                         "IS_DEFERRED_INCOME_TAX": 0.2 * vnd,
                         "IS_NET_INCOME": ni_val,
-                        "IS_NET_INCOME_PARENT": (ni_val * 0.95) if ni_val is not None else None,
+                        "IS_NET_INCOME_PARENT": (ni_val * 0.95)
+                        if ni_val is not None
+                        else None,
                         "IS_SELLING_EXPENSES": rev_base * 0.05,
                         "IS_ADMINISTRATIVE_EXPENSES": rev_base * 0.07,
                         "CF_OPERATING_CASH_FLOW": (
@@ -8532,14 +8729,18 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                 pl.col("effective_available_at").alias("published_at"),
             )
             if int_issuer_ids:
-                df_i = df_i.with_columns(pl.lit(1000 + idx).cast(pl.Int64).alias("issuer_id"))
+                df_i = df_i.with_columns(
+                    pl.lit(1000 + idx).cast(pl.Int64).alias("issuer_id")
+                )
             frames.append(df_i)
 
         all_f = pl.concat(frames)
         # All 24 issuers share ONE icb_code_level2 ("2000") so ICB-2 equals market-wide,
         # while icb_code_level3 splits 12 vs 12 (>= 8 LOO peers each!).
         iss_ids: list[Any] = (
-            [1000 + i for i in range(24)] if int_issuer_ids else [f"R1_{i:02d}" for i in range(24)]
+            [1000 + i for i in range(24)]
+            if int_issuer_ids
+            else [f"R1_{i:02d}" for i in range(24)]
         )
         iss_df = pl.DataFrame(
             {
@@ -8547,7 +8748,9 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
                 "ticker": [f"R{i:02d}" for i in range(24)],
                 "accounting_regime": ["CORPORATE"] * 24,
                 "icb_code_level2": ["2000"] * 24,
-                "icb_code_level3": ["201010" if i < 12 else "201020" for i in range(24)],
+                "icb_code_level3": [
+                    "201010" if i < 12 else "201020" for i in range(24)
+                ],
                 "industry_snapshot_date": [date(2026, 11, 19)] * 24,
             }
         )
@@ -8611,7 +8814,10 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
         peer_standardization_mode="PIT_ACCOUNTING_CLUSTER",
         min_cluster_peers=5,
     )
-    assert sp_base["train"][PIT_PEER_CLUSTER_COL].to_list() == sp_pert["train"][PIT_PEER_CLUSTER_COL].to_list()
+    assert (
+        sp_base["train"][PIT_PEER_CLUSTER_COL].to_list()
+        == sp_pert["train"][PIT_PEER_CLUSTER_COL].to_list()
+    )
     unperturbed_issuers = [f"R1_{i:02d}" for i in range(12, 24)]
     assert (
         sp_base["test"]
@@ -8749,6 +8955,3 @@ def test_t54_fix_round1_skip_unmatured_icb3_decimal_shuffle_inner_oof_and_explai
         wf_market_base23["pooled_oos_scores"]["Baseline_2_Logit"],
         atol=1e-9,
     )
-
-
-

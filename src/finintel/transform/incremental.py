@@ -504,9 +504,7 @@ def _hash_market_shares_per_issuer(
     return ordered_hashes, digest
 
 
-def _hash_market_prices_pit(
-    market_prices: pl.DataFrame | None, *, as_of: date
-) -> str:
+def _hash_market_prices_pit(market_prices: pl.DataFrame | None, *, as_of: date) -> str:
     """Compute deterministic SHA-256 over PIT-visible EOD market prices, volume, and shares."""
     if market_prices is None or market_prices.is_empty():
         return hashlib.sha256(b"[]").hexdigest()

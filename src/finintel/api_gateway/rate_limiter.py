@@ -109,6 +109,7 @@ class SlidingWindowRateLimiter:
         self._revoked_cache: set[str] = set()
         self._seq = 0
         self._redis_client: Any | None = None
+        self._fallback_pg_store: ApiGatewayStoreProtocol | None = None
 
     def _get_redis(self) -> Any | None:
         if not self._valkey_url:
@@ -139,6 +140,8 @@ class SlidingWindowRateLimiter:
                     return resolved
             except Exception:
                 return None
+        if self._fallback_pg_store is not None:
+            return self._fallback_pg_store
         from finintel.auth._pg_store import resolve_app_pg_dsn
 
         dsn = resolve_app_pg_dsn(self._pg_dsn)
@@ -146,7 +149,10 @@ class SlidingWindowRateLimiter:
             return None
         from finintel.api_gateway._pg_store import PostgresApiGatewayStore
 
-        return PostgresApiGatewayStore(dsn=dsn)
+        with self._lock:
+            if self._fallback_pg_store is None:
+                self._fallback_pg_store = PostgresApiGatewayStore(dsn=dsn)
+            return self._fallback_pg_store
 
     def _fail_closed_revocation_check(
         self,
@@ -209,10 +215,12 @@ class SlidingWindowRateLimiter:
         self,
         *,
         key_id: UUID,
+        user_id: UUID | None = None,
         rate_limit_per_min: int = DEFAULT_RATE_LIMIT_PER_MIN,
         daily_limit: int = DEFAULT_DAILY_LIMIT,
     ) -> RateLimitDecision:
         """Consume one request token against 60s sliding window and daily ceiling."""
+        principal_id = user_id if user_id is not None else key_id
         per_min = max(1, int(rate_limit_per_min))
         per_day = max(1, int(daily_limit))
         now_ts = float(self._clock())
@@ -228,8 +236,8 @@ class SlidingWindowRateLimiter:
                 seq = self._seq
             now_ms = int(now_ts * 1000)
             window_ms = self._window_seconds * 1000
-            min_key = f"finintel:b2b:rl:min:{key_id}"
-            day_key = f"finintel:b2b:rl:day:{day_str}:{key_id}"
+            min_key = f"finintel:b2b:rl:min:{principal_id}"
+            day_key = f"finintel:b2b:rl:day:{day_str}:{principal_id}"
             member = f"{os.getpid()}:{now_ms}:{seq}"
             try:
                 raw = client.eval(
@@ -277,7 +285,7 @@ class SlidingWindowRateLimiter:
                 pass
 
         return self._check_in_memory(
-            key_id=key_id,
+            principal_id=principal_id,
             now_ts=now_ts,
             day_str=day_str,
             day_ttl=day_ttl,
@@ -288,7 +296,7 @@ class SlidingWindowRateLimiter:
     def _check_in_memory(
         self,
         *,
-        key_id: UUID,
+        principal_id: UUID,
         now_ts: float,
         day_str: str,
         day_ttl: int,
@@ -297,11 +305,11 @@ class SlidingWindowRateLimiter:
     ) -> RateLimitDecision:
         cutoff = now_ts - float(self._window_seconds)
         with self._lock:
-            q = self._windows.setdefault(key_id, deque())
+            q = self._windows.setdefault(principal_id, deque())
             while q and q[0] <= cutoff:
                 q.popleft()
 
-            day_bucket = (day_str, key_id)
+            day_bucket = (day_str, principal_id)
             day_used = self._daily_counts.get(day_bucket, 0)
 
             if len(q) >= per_min:

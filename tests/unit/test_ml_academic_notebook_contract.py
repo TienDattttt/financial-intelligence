@@ -102,7 +102,9 @@ def test_academic_notebook_exists_and_has_valid_nbformat() -> None:
     assert stray_py == [], f"Unexpected temporary .py files in notebooks/: {stray_py}"
 
     nb_dict = _load_notebook_dict()
-    assert nb_dict.get("nbformat") == 4, f"Expected nbformat=4, got {nb_dict.get('nbformat')}"
+    assert nb_dict.get("nbformat") == 4, (
+        f"Expected nbformat=4, got {nb_dict.get('nbformat')}"
+    )
     assert int(nb_dict.get("nbformat_minor", -1)) >= 0
 
     validate_fn: Any = nbformat.validate
@@ -156,7 +158,9 @@ def test_academic_notebook_structure_colab_hook_and_clean_code(tmp_path: Path) -
     assert "FININTEL_DUCKDB_MEMORY_LIMIT" in first_code_src
     bootstrap_pos = first_code_src.find("_bootstrap_colab_ultra()")
     xgb_import_pos = first_code_src.find("import xgboost")
-    assert bootstrap_pos != -1 and xgb_import_pos != -1 and bootstrap_pos < xgb_import_pos, (
+    assert (
+        bootstrap_pos != -1 and xgb_import_pos != -1 and bootstrap_pos < xgb_import_pos
+    ), (
         "Colab bootstrap must execute before importing ML libraries (xgboost/seaborn/polars)."
     )
 
@@ -288,6 +292,7 @@ def test_academic_notebook_executed_outputs_figures_and_production_parity() -> N
         assert marker in combined_output, (
             f"Executed notebook output missing {description} ({marker!r})."
         )
-    assert "GPU CUDA (Colab AI Ultra A100)" not in combined_output or "A100" in combined_output.replace(
-        "GPU CUDA (Colab AI Ultra A100)", ""
+    assert (
+        "GPU CUDA (Colab AI Ultra A100)" not in combined_output
+        or "A100" in combined_output.replace("GPU CUDA (Colab AI Ultra A100)", "")
     ), "Hardware benchmark must not hardcode Colab A100 label on non-A100 GPU hosts."

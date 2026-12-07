@@ -49,8 +49,10 @@ from finintel.serving._api_helpers import (
     _extract_storage_backend,
     _finite_scalar,
     _frame_to_records,
+    build_conditional_not_modified,
     build_meta_dictionary_kwargs,
     build_screener_cache_params,
+    enforce_v2_statements_access_policy,
     resolve_public_cache_control,
 )
 from finintel.serving._api_helpers import (
@@ -84,7 +86,6 @@ from finintel.serving.freshness import (
     build_composite_cache_token,
     build_freshness_item,
     format_composite_etag,
-    if_none_match_matches,
     resolve_serving_data_root,
     sanitize_error_detail,
 )
@@ -179,21 +180,20 @@ def _format_etag(snapshot_id: str) -> str:
 
 
 def _conditional_not_modified(
-    if_none_match: str | None, snapshot_id: str | None
+    if_none_match: str | None,
+    snapshot_id: str | None,
+    *,
+    cache_control: str | None = None,
 ) -> Response | None:
-    """Return HTTP 304 response when ``If-None-Match`` matches the composite ETag."""
-    if snapshot_id is None:
-        return None
-    quoted_etag = _format_etag(snapshot_id)
-    if if_none_match_matches(if_none_match, quoted_etag):
-        return Response(
-            status_code=304,
-            headers={
-                "ETag": quoted_etag,
-                "Cache-Control": resolve_public_cache_control(),
-            },
-        )
-    return None
+    return cast(
+        Response | None,
+        build_conditional_not_modified(
+            if_none_match,
+            snapshot_id,
+            _REQUEST_DATA_ROOT.get(),
+            cache_control=cache_control,
+        ),
+    )
 
 
 def _apply_cache_headers(response: Response, snapshot_id: str | None) -> None:
@@ -900,14 +900,7 @@ def create_app(
         )
         return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
 
-    # ------------------------------------------------------------------
-    # Route 7: GET /api/v1/screener
-    # ------------------------------------------------------------------
-    @api.get(
-        "/api/v1/screener",
-        response_model=ScreenerResponse,
-        tags=["screener"],
-    )
+    @api.get("/api/v1/screener", response_model=ScreenerResponse, tags=["screener"])
     def screen_market(
         request: Request,
         response: Response,
@@ -1237,9 +1230,6 @@ def create_app(
             if not already_held:
                 semaphore.release()
 
-    # ------------------------------------------------------------------
-    # Route 9: GET /api/v1/quality/summary
-    # ------------------------------------------------------------------
     @api.get(
         "/api/v1/quality/summary",
         response_model=QualitySummaryPageResponse,
@@ -1286,9 +1276,6 @@ def create_app(
         )
         return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
 
-    # ------------------------------------------------------------------
-    # Route 10: GET /api/v1/quality/quarantine
-    # ------------------------------------------------------------------
     @api.get(
         "/api/v1/quality/quarantine",
         response_model=AuditQuarantinePageResponse,
@@ -1532,11 +1519,16 @@ def create_app(
         service: DashboardQueryService = Depends(get_query_service),
         cache: ValkeyResponseCache = Depends(get_response_cache),
     ) -> CompanyStatementsResponse | Response:
+        stmt_cc = enforce_v2_statements_access_policy(
+            request, periods_limit=periods_limit
+        )
         with service.repository.snapshot_session(connection=cursor) as pinned:
             meta = pinned.get_snapshot_metadata(connection=cursor)
             _attach_lineage_state(request, meta)
             snap_id = _extract_snapshot_id(meta)
-            not_modified = _conditional_not_modified(if_none_match, snap_id)
+            not_modified = _conditional_not_modified(
+                if_none_match, snap_id, cache_control=stmt_cc
+            )
             if not_modified is not None:
                 return not_modified
 
@@ -1551,6 +1543,7 @@ def create_app(
                     "period_type": period_type,
                     "periods_limit": periods_limit,
                 },
+                cache_control=stmt_cc,
             )
             if hit is not None:
                 return hit
@@ -1567,6 +1560,7 @@ def create_app(
             )
 
         _apply_cache_headers(response, snap_id)
+        response.headers["Cache-Control"] = stmt_cc
         body = CompanyStatementsResponse(
             snapshot_id=snap_id,
             ticker=ticker.strip().upper(),
@@ -1577,7 +1571,9 @@ def create_app(
             periods=[StatementPeriodItem(**p) for p in periods],  # type: ignore[arg-type]
             rows=[StatementRowItem(**r) for r in rows],  # type: ignore[arg-type]
         )
-        return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
+        return _store_cached_model(
+            cache, cache_key, response, body, snap_id=snap_id, cache_control=stmt_cc
+        )
 
     @api.get(
         "/api/v2/companies/{ticker}/filings",

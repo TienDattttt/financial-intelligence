@@ -44,6 +44,7 @@ class AuthenticatedUser:
     consents: frozenset[ConsentPurpose]
     session_id: UUID | None = None
     display_name: str = ""
+    is_mobile_session: bool = False
 
 
 def _resolve_auth_service_from_request(request: Request) -> Any | None:

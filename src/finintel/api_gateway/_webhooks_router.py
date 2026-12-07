@@ -6,6 +6,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from finintel.alerts._webhook_transport import (
+    WEBHOOK_TEST_BULKHEAD,
+    resolve_webhook_test_limiter,
+)
 from finintel.alerts.dispatcher import (
     WebhookSSRFError,
     send_signed_webhook,
@@ -20,7 +24,13 @@ from finintel.auth.dependencies import (
     require_role,
     verify_csrf_request,
 )
+from finintel.auth.passwords import sha256_hex
 from finintel.workspace.audit import record_audit_event
+
+MAX_B2B_WEBHOOKS_BY_ROLE: dict[UserRole, int] = {
+    UserRole.RESEARCHER: 5,
+    UserRole.INTERNAL_OPS: 20,
+}
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
@@ -102,18 +112,34 @@ def attach_b2b_webhook_routes(
         except WebhookSSRFError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
 
+        existing = store.list_webhooks(user.user_id)
+        if any(w.url == clean_url for w in existing):
+            raise HTTPException(
+                status_code=409,
+                detail="Webhook URL này đã được đăng ký.",
+            )
+        max_allowed = MAX_B2B_WEBHOOKS_BY_ROLE.get(user.role, 5)
+        if len(existing) >= max_allowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Đã đạt giới hạn tối đa {max_allowed} Webhook endpoint cho tài khoản.",
+            )
+
         secret = (
             body.secret_hmac.strip()
             if body.secret_hmac and body.secret_hmac.strip()
             else f"whsec_{secrets.token_urlsafe(24)}"
         )
-        rec = store.create_webhook(
-            user_id=user.user_id,
-            label=body.label,
-            url=clean_url,
-            secret_hmac=secret,
-            event_types=tuple(body.event_types),
-        )
+        try:
+            rec = store.create_webhook(
+                user_id=user.user_id,
+                label=body.label,
+                url=clean_url,
+                secret_hmac=secret,
+                event_types=tuple(body.event_types),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         _audit(
             request,
             user,
@@ -168,6 +194,25 @@ def attach_b2b_webhook_routes(
             raise HTTPException(
                 status_code=404, detail="Không tìm thấy Webhook endpoint."
             )
+        limiter = resolve_webhook_test_limiter(request)
+        subject_hash = sha256_hex(str(user.user_id))
+        allowed, retry_after = limiter.check_allowed("b2b_user", subject_hash)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Bạn đã vượt quá giới hạn kiểm tra Webhook (tối đa 5 lần/phút). "
+                    f"Vui lòng thử lại sau {retry_after} giây."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
+        limiter.record_failure("b2b_user", subject_hash)
+        if not WEBHOOK_TEST_BULKHEAD.acquire(blocking=False):
+            raise HTTPException(
+                status_code=503,
+                detail="Hệ thống kiểm tra Webhook đang bận; vui lòng thử lại sau.",
+                headers={"Retry-After": "2"},
+            )
         resolver = getattr(request.app.state, "_alerts_dns_resolver", None)
         http_client = getattr(request.app.state, "_alerts_http_client", None)
         payload: dict[str, Any] = {
@@ -185,6 +230,8 @@ def attach_b2b_webhook_routes(
             )
         except WebhookSSRFError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        finally:
+            WEBHOOK_TEST_BULKHEAD.release()
         store.update_webhook_delivery(
             rec.endpoint_id,
             http_status=res.http_status,

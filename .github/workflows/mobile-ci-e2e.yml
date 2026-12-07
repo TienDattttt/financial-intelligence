@@ -305,51 +305,115 @@ jobs:
           echo "Skipping Android Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
           echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
 
+      - name: Install version-pinned Maestro CLI (verified SHA-256)
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        env:
+          MAESTRO_VERSION: "1.39.13"
+          MAESTRO_SHA256: ${{ vars.FININTEL_MAESTRO_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$MAESTRO_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "ERROR: Set 64-hex repository variable FININTEL_MAESTRO_CLI_SHA256 for Maestro CLI v${MAESTRO_VERSION}." >&2
+            exit 1
+          fi
+          TMP_ZIP="$(mktemp)"
+          trap 'rm -f "$TMP_ZIP"' EXIT
+          curl -fsSL "https://github.com/mobile-dev-inc/maestro/releases/download/cli-${MAESTRO_VERSION}/maestro.zip" -o "$TMP_ZIP"
+          EXPECTED_HEX="$(printf '%s' "$MAESTRO_SHA256" | tr 'A-F' 'a-f')"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$EXPECTED_HEX" "$TMP_ZIP" | sha256sum -c -
+          else
+            printf '%s  %s\n' "$EXPECTED_HEX" "$TMP_ZIP" | shasum -a 256 -c -
+          fi
+          rm -rf "$HOME/.maestro"
+          mkdir -p "$HOME/.maestro"
+          unzip -q "$TMP_ZIP" -d "$HOME/.maestro"
+          echo "$HOME/.maestro/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Provision Android API 35 Emulator AVD
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured on runner" >&2
+            exit 1
+          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1 || true)"
+          AVDMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name avdmanager | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ] || [ -z "$AVDMANAGER" ]; then
+            echo "ERROR: sdkmanager or avdmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "emulator" "platforms;android-35" "system-images;android-35;google_apis;x86_64"
+          echo "no" | "$AVDMANAGER" create avd --force --name "finintel_api35" --package "system-images;android-35;google_apis;x86_64" --device "pixel_7"
+
       - name: Run Android Maestro E2E on API 35 Emulator (Bundled Release APK)
         if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
-        uses: reactivecircus/android-emulator-runner@v2
         env:
           MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
           MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
           MAESTRO_UNIVERSAL_LINK: ${{ vars.FININTEL_MOBILE_MAESTRO_LINK || 'finintel://companies/HPG' }}
           MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          profile: pixel_7
-          ram-size: 4096M
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          disable-animations: true
-          script: |
-            set -euo pipefail
-            curl -Ls "https://get.maestro.mobile.dev" | bash
-            export PATH="$PATH:$HOME/.maestro/bin"
-            RELEASE_APK="${{ steps.zipalign.outputs.apk_path }}"
-            if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
-              RELEASE_APK=$(find mobile/android/app/build/outputs/apk/release -type f -name "*.apk" ! -name "*androidTest*" | sort | head -n 1 || true)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          export PATH="$SDK_ROOT/platform-tools:$SDK_ROOT/emulator:$PATH"
+          if [ -e /dev/kvm ] && [ ! -w /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm || true
+          fi
+          nohup "$SDK_ROOT/emulator/emulator" \
+            -avd "finintel_api35" \
+            -memory 4096 \
+            -no-window \
+            -gpu swiftshader_indirect \
+            -noaudio \
+            -no-boot-anim >/tmp/android-emulator.log 2>&1 &
+          EMU_PID=$!
+          trap 'adb emu kill >/dev/null 2>&1 || kill "$EMU_PID" >/dev/null 2>&1 || true' EXIT
+          adb wait-for-device
+          BOOT_OK=0
+          for _ in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              BOOT_OK=1
+              break
             fi
-            if [ -z "$RELEASE_APK" ]; then
-              echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
-              exit 1
-            fi
-            adb install -r "$RELEASE_APK"
-            if [ -n "${MAESTRO_TEST_EMAIL:-}" ] && [ -n "${MAESTRO_TEST_PASSWORD:-}" ]; then
-              maestro test \
-                -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
-                -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
-                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
-                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
-                mobile/.maestro/
-            else
-              echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
-              maestro test \
-                -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
-                -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
-                mobile/.maestro/02-screener-dossier-source-drawer.yaml \
-                mobile/.maestro/03-stress-test-universal-links-offline.yaml \
-                mobile/.maestro/04-rbac-pdpl-export-delete.yaml
-            fi
+            sleep 2
+          done
+          if [ "$BOOT_OK" -ne 1 ]; then
+            echo "ERROR: Android API 35 emulator did not finish booting within timeout" >&2
+            tail -n 80 /tmp/android-emulator.log >&2 || true
+            exit 1
+          fi
+          adb shell settings put global window_animation_scale 0 || true
+          adb shell settings put global transition_animation_scale 0 || true
+          adb shell settings put global animator_duration_scale 0 || true
+          RELEASE_APK="${{ steps.zipalign.outputs.apk_path }}"
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            RELEASE_APK=$(find mobile/android/app/build/outputs/apk/release -type f -name "*.apk" ! -name "*androidTest*" | sort | head -n 1 || true)
+          fi
+          if [ -z "$RELEASE_APK" ]; then
+            echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release"
+            exit 1
+          fi
+          adb install -r "$RELEASE_APK"
+          if [ -n "${MAESTRO_TEST_EMAIL:-}" ] && [ -n "${MAESTRO_TEST_PASSWORD:-}" ]; then
+            maestro test \
+              -e MAESTRO_TEST_EMAIL="$MAESTRO_TEST_EMAIL" \
+              -e MAESTRO_TEST_PASSWORD="$MAESTRO_TEST_PASSWORD" \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+              mobile/.maestro/
+          else
+            echo "Skipping authenticated Flow 01 because E2E credentials are not configured; running public & self-registering flows (02, 03, 04)."
+            maestro test \
+              -e MAESTRO_UNIVERSAL_LINK="$MAESTRO_UNIVERSAL_LINK" \
+              -e MAESTRO_UNIVERSAL_TICKER="$MAESTRO_UNIVERSAL_TICKER" \
+              mobile/.maestro/02-screener-dossier-source-drawer.yaml \
+              mobile/.maestro/03-stress-test-universal-links-offline.yaml \
+              mobile/.maestro/04-rbac-pdpl-export-delete.yaml
+          fi
 
       - name: Upload Android failure diagnostics
         if: failure()
@@ -542,6 +606,31 @@ jobs:
           echo "Skipping iOS Maestro E2E because vars.FININTEL_MOBILE_E2E_API_URL is not configured."
           echo "To enable live zero-mock Maestro E2E in CI, configure repository variable FININTEL_MOBILE_E2E_API_URL (and optional FININTEL_MOBILE_MAESTRO_LINK, FININTEL_MOBILE_MAESTRO_TICKER, plus secrets MAESTRO_TEST_EMAIL / MAESTRO_TEST_PASSWORD)."
 
+      - name: Install version-pinned Maestro CLI (verified SHA-256)
+        if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
+        env:
+          MAESTRO_VERSION: "1.39.13"
+          MAESTRO_SHA256: ${{ vars.FININTEL_MAESTRO_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$MAESTRO_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "ERROR: Set 64-hex repository variable FININTEL_MAESTRO_CLI_SHA256 for Maestro CLI v${MAESTRO_VERSION}." >&2
+            exit 1
+          fi
+          TMP_ZIP="$(mktemp)"
+          trap 'rm -f "$TMP_ZIP"' EXIT
+          curl -fsSL "https://github.com/mobile-dev-inc/maestro/releases/download/cli-${MAESTRO_VERSION}/maestro.zip" -o "$TMP_ZIP"
+          EXPECTED_HEX="$(printf '%s' "$MAESTRO_SHA256" | tr 'A-F' 'a-f')"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$EXPECTED_HEX" "$TMP_ZIP" | sha256sum -c -
+          else
+            printf '%s  %s\n' "$EXPECTED_HEX" "$TMP_ZIP" | shasum -a 256 -c -
+          fi
+          rm -rf "$HOME/.maestro"
+          mkdir -p "$HOME/.maestro"
+          unzip -q "$TMP_ZIP" -d "$HOME/.maestro"
+          echo "$HOME/.maestro/maestro/bin" >> "$GITHUB_PATH"
+
       - name: Boot iOS Simulator & run Maestro E2E
         if: ${{ vars.FININTEL_MOBILE_E2E_API_URL != '' }}
         env:
@@ -551,8 +640,6 @@ jobs:
           MAESTRO_UNIVERSAL_TICKER: ${{ vars.FININTEL_MOBILE_MAESTRO_TICKER || 'HPG' }}
         run: |
           set -euo pipefail
-          curl -Ls "https://get.maestro.mobile.dev" | bash
-          export PATH="$PATH:$HOME/.maestro/bin"
           UDID=$(xcrun simctl list devices available "iPhone" -j | python3 -c "import json,sys; devs=[d for r,ds in json.load(sys.stdin)['devices'].items() if 'iOS' in r for d in ds if d.get('isAvailable')]; print(devs[-1]['udid'] if devs else '')")
           if [[ -z "$UDID" ]]; then
             echo "ERROR: No available iPhone iOS Simulator device found"
