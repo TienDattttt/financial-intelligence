@@ -23,7 +23,7 @@ type SnippetLang = "curl" | "python";
 
 const SNIPPET_TABS: readonly TabOption<SnippetLang>[] = [
   { key: "curl", label: "cURL", testID: "s23-snippet-tab-curl" },
-  { key: "python", label: "Python SDK", testID: "s23-snippet-tab-python" },
+  { key: "python", label: "Python (httpx)", testID: "s23-snippet-tab-python" },
 ];
 
 const PUBLIC_API_SNIPPET_FALLBACK = "https://api.finintel.vn";
@@ -497,7 +497,7 @@ export function CodeSnippetsCard({
   const snippet =
     lang === "curl"
       ? `curl -i "${baseUrl}/api/v3/open/companies/DGC/risk" \\\n  -H "X-API-Key: <API_KEY>" \\\n  -H 'If-None-Match: "<ETAG_TU_LAN_GOI_TRUOC>"'`
-      : `from finintel_sdk import FinIntelClient\n\nclient = FinIntelClient(\n  api_key="<API_KEY>",\n  base_url="${baseUrl}",\n)\nrisk = client.get_company_risk("DGC")\nprint(risk["risk_tier"], risk["calibrated_distress_prob"])`;
+      : `import httpx\n\nresp = httpx.get(\n  "${baseUrl}/api/v3/open/companies/DGC/risk",\n  headers={"X-API-Key": "<API_KEY>"},\n  timeout=15.0,\n)\nrisk = resp.json()\nprint(risk["ml_scores"][0]["risk_tier"])`;
 
   return (
     <View

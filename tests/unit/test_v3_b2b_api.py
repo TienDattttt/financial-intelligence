@@ -1,4 +1,4 @@
-"""Unit and integration tests for V3-25..V3-26: Open Research API Gateway & Python SDK."""
+"""Unit and integration tests for V3-25: Open Research API Gateway."""
 
 from __future__ import annotations
 
@@ -694,7 +694,7 @@ def test_b2b_webhooks_ssrf_guard_and_hmac(
         assert test_resp.status_code == 200
         assert test_resp.json()["delivered"] is True
 
-        from finintel_sdk import verify_webhook_signature
+        from finintel.alerts.dispatcher import verify_webhook_signature
 
         assert (
             verify_webhook_signature(captured["body"], secret, captured["sig"]) is True
@@ -703,155 +703,6 @@ def test_b2b_webhooks_ssrf_guard_and_hmac(
             verify_webhook_signature(captured["body"] + b" ", secret, captured["sig"])
             is False
         )
-
-
-def test_python_sdk_sync_and_async_with_mock_transport() -> None:
-    """V3-26: Python SDK supports ETag 304 caching, 429/503 retries, 403/401 errors, and HMAC."""
-    import asyncio
-
-    pytest.importorskip("httpx")
-    pytest.importorskip("pydantic")
-    import httpx as httpx_mod
-
-    from finintel_sdk import (
-        AsyncFinIntelClient,
-        AuthenticationError,
-        FinIntelClient,
-        PermissionDeniedError,
-        StressScenarioInput,
-        sign_webhook_payload,
-        verify_webhook_signature,
-    )
-
-    sample_risk = {
-        "snapshot_id": "snap_sdk_01",
-        "license_scope": "read:derived_risk",
-        "ticker": "HPG",
-        "company_name_vn": "Tập đoàn Hòa Phát",
-        "accounting_regime": "CORPORATE",
-        "statement_scope": "CONSOLIDATED",
-        "period_view": "TTM",
-        "ml_scores": [{"risk_tier": "R1", "calibrated_distress_prob": 0.03}],
-        "red_flags": [],
-        "ratios": [],
-        "disclaimer_vi": "Thông tin định lượng tham khảo.",
-    }
-    calls: list[tuple[str, str, str | None]] = []
-    sleeps: list[float] = []
-
-    def _sync_handler(request: httpx.Request) -> httpx.Response:
-        inm = request.headers.get("If-None-Match")
-        calls.append((request.method, request.url.path, inm))
-        if request.url.path == "/api/v3/open/companies/HPG/risk":
-            if len(calls) == 1:
-                return httpx_mod.Response(
-                    429,
-                    headers={"Retry-After": "2"},
-                    json={"detail": "Rate limit exceeded"},
-                )
-            if len(calls) == 2:
-                return httpx_mod.Response(503, json={"detail": "Temporary unavailable"})
-            if inm == '"snap_sdk_01"':
-                return httpx_mod.Response(304, headers={"ETag": '"snap_sdk_01"'})
-            return httpx_mod.Response(
-                200,
-                headers={"ETag": '"snap_sdk_01"'},
-                json=sample_risk,
-            )
-        if request.url.path == "/api/v3/open/companies/HPG/statements":
-            return httpx_mod.Response(
-                403, json={"detail": "Raw redistribution disabled"}
-            )
-        if request.url.path == "/api/v3/open/screener":
-            return httpx_mod.Response(401, json={"detail": "Invalid API key"})
-        return httpx_mod.Response(
-            200,
-            json={
-                "snapshot_id": "snap_sdk_01",
-                "license_scope": "read:derived_risk",
-                "scenario_name": "FX +5%",
-                "statement_scope": "CONSOLIDATED",
-                "period_type": "QUARTER",
-                "issuers_stressed": 1,
-                "newly_distressed_count": 0,
-                "sectors": [],
-                "issuers": [],
-                "disclaimer_vi": "Thông tin định lượng tham khảo.",
-            },
-        )
-
-    with FinIntelClient(
-        api_key="fi_res_12345678_abcdefghijklmnopqrstuvwxyz",
-        transport=httpx_mod.MockTransport(_sync_handler),
-        max_retries=3,
-        sleep_fn=sleeps.append,
-    ) as sdk:
-        risk1 = sdk.get_company_risk("HPG")
-        assert risk1.ticker == "HPG"
-        assert sleeps[0] == 2.0
-        assert len(sleeps) == 2
-
-        risk2 = sdk.get_company_risk("HPG")
-        assert risk2.ticker == "HPG"
-        assert sdk.etag_cache_hits == 1
-        assert calls[-1][2] == '"snap_sdk_01"'
-
-        stress = sdk.run_stress_test(StressScenarioInput(interest_rate_shock_bps=150.0))
-        assert stress.issuers_stressed == 1
-
-        with pytest.raises(PermissionDeniedError):
-            sdk.get_company_statements("HPG")
-
-        with pytest.raises(AuthenticationError):
-            sdk.screen_market()
-
-    async_calls: list[str | None] = []
-    async_sleeps: list[float] = []
-
-    async def _async_sleep(sec: float) -> None:
-        async_sleeps.append(sec)
-
-    def _async_handler(request: httpx.Request) -> httpx.Response:
-        inm = request.headers.get("If-None-Match")
-        async_calls.append(inm)
-        if len(async_calls) == 1:
-            return httpx_mod.Response(
-                429, headers={"Retry-After": "1"}, json={"detail": "Slow down"}
-            )
-        if inm == '"snap_sdk_01"':
-            return httpx_mod.Response(304, headers={"ETag": '"snap_sdk_01"'})
-        return httpx_mod.Response(
-            200, headers={"ETag": '"snap_sdk_01"'}, json=sample_risk
-        )
-
-    async def _run_async() -> None:
-        async with AsyncFinIntelClient(
-            api_key="fi_res_12345678_abcdefghijklmnopqrstuvwxyz",
-            transport=httpx_mod.MockTransport(_async_handler),
-            max_retries=2,
-            sleep_fn=_async_sleep,
-        ) as async_sdk:
-            r1 = await async_sdk.get_company_risk("HPG")
-            r2 = await async_sdk.get_company_risk("HPG")
-            assert r1.ticker == "HPG"
-            assert r2.ticker == "HPG"
-            assert async_sdk.etag_cache_hits == 1
-            assert async_sleeps == [1.0]
-
-    asyncio.run(_run_async())
-
-    raw = b'{"event":"RISK_TIER_UPGRADE","ticker":"HPG"}'
-    sig = sign_webhook_payload(raw, "whsec_test_secret_123456")
-    assert verify_webhook_signature(raw, "whsec_test_secret_123456", sig) is True
-    assert (
-        verify_webhook_signature(
-            b'{"event":"RISK_TIER_UPGRADE","ticker":"VNM"}',
-            "whsec_test_secret_123456",
-            sig,
-        )
-        is False
-    )
-    assert verify_webhook_signature(raw, "wrong_secret", sig) is False
 
 
 def test_b2b_webhooks_receive_live_alert_events_via_dispatcher() -> None:
@@ -872,7 +723,7 @@ def test_b2b_webhooks_receive_live_alert_events_via_dispatcher() -> None:
         CURRENT_CONSENT_POLICY_VERSION,
         ConsentPurpose,
     )
-    from finintel_sdk import verify_webhook_signature
+    from finintel.alerts.dispatcher import verify_webhook_signature
 
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
     app_store = PostgresAppStore(app_dsn)

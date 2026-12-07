@@ -539,7 +539,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByTestId("s23-snippets-card")).toBeTruthy();
     expect(getByText(/If-None-Match/)).toBeTruthy();
     fireEvent.press(getByTestId("s23-snippet-tab-python"));
-    expect(getByText(/FinIntelClient/)).toBeTruthy();
+    expect(getByText(/import httpx/)).toBeTruthy();
 
     fireEvent.changeText(getByTestId("s23-new-key-name"), "Mobile Sync Key");
     fireEvent.press(getByTestId("s23-create-key-btn"));

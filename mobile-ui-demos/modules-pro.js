@@ -455,7 +455,7 @@ window.FININTEL_MODULES_PRO = (() => {
     const lang = st.devLang || "python";
     const snippet =
       lang === "python"
-        ? `from finintel_sdk import FinIntelClient\nwith FinIntelClient(api_key="fi_res_****") as c:\n    risk = c.get_company_risk("DGC")\n    screen = c.screen_market(risk_tier="R4")`
+        ? `import httpx\nresp = httpx.get(\n  "https://api.finintel.vn/api/v3/open/companies/DGC/risk",\n  headers={"X-API-Key": "fi_res_****"},\n)`
         : `curl -sS -H "X-API-Key: fi_res_****" \\\n  "https://api.finintel.vn/api/v3/open/companies/DGC/risk"`;
 
     return `
@@ -488,7 +488,7 @@ window.FININTEL_MODULES_PRO = (() => {
 
         <div class="m-card m-card-pad">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <span style="font-size:12.5px;font-weight:700;">Mã mẫu tích hợp SDK</span>
+            <span style="font-size:12.5px;font-weight:700;">Mã mẫu tích hợp API</span>
             <div class="m-seg" style="width:auto;">
               <button type="button" class="m-seg-btn" data-action="dev-lang" data-val="python" aria-pressed="${lang === "python"}" style="min-height:26px;padding:0 9px;font-size:10.5px;">Python</button>
               <button type="button" class="m-seg-btn" data-action="dev-lang" data-val="curl" aria-pressed="${lang === "curl"}" style="min-height:26px;padding:0 9px;font-size:10.5px;">cURL</button>

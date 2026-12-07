@@ -19,12 +19,13 @@ import type { ApiKeyMetadataItem, ApiUsageDailyPoint } from "@/types/api";
 type SnippetLang = "python" | "curl";
 
 const buildSnippets = (baseUrl: string): Record<SnippetLang, string> => ({
-  python: `from finintel_sdk import FinIntelClient, StressScenarioInput, verify_webhook_signature
+  python: `import httpx
 
-with FinIntelClient(api_key="fi_res_YOUR_KEY", base_url="${baseUrl}") as client:
-    risk = client.get_company_risk("HPG")
-    screener = client.screen_market(exchange="HOSE", risk_tier="R4", limit=20)
-    stress = client.run_stress_test(StressScenarioInput(interest_rate_shock_bps=200.0, tickers=["HPG"]))`,
+headers = {"X-API-Key": "fi_res_YOUR_KEY"}
+with httpx.Client(base_url="${baseUrl}", headers=headers, timeout=15.0) as client:
+    risk = client.get("/api/v3/open/companies/HPG/risk").json()
+    screener = client.get("/api/v3/open/screener", params={"exchange": "HOSE", "risk_tier": "R4", "limit": 20}).json()
+    stress = client.post("/api/v3/open/stress-test", json={"interest_rate_shock_bps": 200.0, "tickers": ["HPG"]}).json()`,
   curl: `curl -sS -H "X-API-Key: fi_res_YOUR_KEY" \\
   "${baseUrl}/api/v3/open/companies/HPG/risk?statement_scope=CONSOLIDATED&period_view=TTM"
 # Tái sử dụng ETag để nhận 304 Not Modified:
@@ -133,7 +134,7 @@ export default function DevelopersPortalPage() {
         <Card>
           <CardHeader><CardTitle className="text-base">Cổng Open Research API (/developers)</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-xs text-ink-muted">
-            <p>Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu hoặc Vận hành nội bộ để tạo khóa API và tích hợp Python SDK.</p>
+            <p>Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu hoặc Vận hành nội bộ để tạo khóa API và tích hợp Open Research API.</p>
             <div className="flex flex-wrap gap-2">
               <Link href="/auth/login?next=/developers" className={buttonVariants({ variant: "default", size: "sm" })}>Đăng nhập</Link>
               <Link href="/auth/register" className={buttonVariants({ variant: "outline", size: "sm" })}>Đăng ký tài khoản</Link>
@@ -197,7 +198,7 @@ export default function DevelopersPortalPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-ink">Cổng Open Research API &amp; Python SDK</h1>
+          <h1 className="text-lg font-semibold text-ink">Cổng Open Research API</h1>
           <p className="text-xs text-ink-muted">Quản lý API Key miễn phí, giới hạn lưu lượng bảo vệ hạ tầng và Webhook sự kiện rủi ro.</p>
         </div>
         <Badge className={rawEnabled ? "border border-border bg-risk-low-soft text-risk-low" : "border border-border bg-surface-muted text-ink"}>
@@ -380,13 +381,13 @@ export default function DevelopersPortalPage() {
 
         <Card className="lg:col-span-6">
           <CardHeader className="flex flex-row items-center justify-between gap-2 py-3">
-            <CardTitle className="text-sm">Mã mẫu Python SDK &amp; cURL</CardTitle>
+            <CardTitle className="text-sm">Mã mẫu tích hợp API (Python &amp; cURL)</CardTitle>
             <SegmentedControl
               ariaLabel="Chọn ngôn ngữ mã mẫu"
               value={snippetLang}
               onChange={setSnippetLang}
               size="xs"
-              options={[{ value: "python", label: "Python SDK" }, { value: "curl", label: "cURL" }]}
+              options={[{ value: "python", label: "Python (httpx)" }, { value: "curl", label: "cURL" }]}
             />
           </CardHeader>
           <CardContent className="space-y-2 p-4 text-xs">

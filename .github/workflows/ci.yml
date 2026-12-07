@@ -41,9 +41,9 @@ jobs:
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
       - name: Check formatting
-        run: uv run --no-sync ruff format --check src scripts tests sdk/python
+        run: uv run --no-sync ruff format --check src scripts tests
       - name: Lint
-        run: uv run --no-sync ruff check src scripts tests sdk/python
+        run: uv run --no-sync ruff check src scripts tests
       - name: Check core domain types
         run: >-
           uv run --no-sync mypy --strict
@@ -62,7 +62,7 @@ jobs:
         run: uv run --no-sync pytest --noconftest -q tests/unit/test_v3_identity_workspace.py -k lazy_imports
 
   platform-checks:
-    name: Live Postgres & Valkey Platform + SDK (ubuntu-latest)
+    name: Live Postgres & Valkey Platform (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -122,14 +122,13 @@ jobs:
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
       - name: Check formatting & lint
-        run: uv run --no-sync ruff format --check src scripts tests sdk/python && uv run --no-sync ruff check src scripts tests sdk/python
+        run: uv run --no-sync ruff format --check src scripts tests && uv run --no-sync ruff check src scripts tests
       - name: Strict static typecheck
-        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py sdk/python/src/finintel_sdk
+        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py
       - name: Run live Postgres + Valkey integration & V3 suites (0 skips allowed)
         run: >-
           uv run --no-sync pytest -v -rs --fail-on-skip
           tests/integration/
-          sdk/python/tests/
           tests/unit/test_v3_identity_workspace.py
           tests/unit/test_v3_early_warning_alerts.py
           tests/unit/test_v3_analyst_ops.py
