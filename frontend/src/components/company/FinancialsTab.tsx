@@ -58,12 +58,12 @@ export function FinancialsTab({
           ) : null}
           <Select
             aria-label="Số kỳ báo cáo hiển thị"
-            value={String(periodsLimit)}
-            onChange={(e) => onChangePeriodsLimit(Number(e.target.value) || 8)}
+            value={String(periodsLimit === 4 ? 4 : 8)}
+            onChange={(e) => onChangePeriodsLimit(Math.min(Number(e.target.value) || 8, 8))}
             className="h-8 text-xs"
           >
+            <option value="4">4 kỳ gần nhất</option>
             <option value="8">8 kỳ gần nhất</option>
-            <option value="12">12 kỳ gần nhất</option>
           </Select>
         </div>
       </div>

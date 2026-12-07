@@ -13,7 +13,7 @@ import type { PeriodType, RatioName, StatementScope } from "@/types/api";
 
 const PREFETCH_STALE_MS = 1000 * 60 * 60;
 const DEFAULT_SCREENER_PAGE_SIZE = 50;
-const DEFAULT_STATEMENTS_PERIODS_LIMIT = 12;
+export const DEFAULT_STATEMENTS_PERIODS_LIMIT = 8;
 
 export function buildDefaultScreenerPrefetchParams(opts: {
   statementScope: StatementScope;

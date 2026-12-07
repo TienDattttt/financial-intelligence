@@ -40,7 +40,10 @@ import {
   useCompanyStatements,
   useMetaDictionary,
 } from "@/hooks/use-finintel-queries";
-import { useFinintelPrefetch } from "@/hooks/use-prefetch";
+import {
+  DEFAULT_STATEMENTS_PERIODS_LIMIT,
+  useFinintelPrefetch,
+} from "@/hooks/use-prefetch";
 import { formatCreditTrio } from "@/lib/domain-labels";
 import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPeriodLabel } from "@/lib/format";
@@ -131,7 +134,9 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   const [ratiosShowAll38, setRatiosShowAll38] = React.useState(true);
   const [statementType, setStatementType] =
     React.useState<StatementType>("INCOME_STATEMENT");
-  const [periodsLimit, setPeriodsLimit] = React.useState<number>(12);
+  const [periodsLimit, setPeriodsLimit] = React.useState<number>(
+    DEFAULT_STATEMENTS_PERIODS_LIMIT,
+  );
   const [lineageFilter, setLineageFilter] = React.useState("");
 
   React.useEffect(() => {

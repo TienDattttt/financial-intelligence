@@ -64,7 +64,7 @@ def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> 
                 status_code=403,
                 detail=(
                     f"Truy cập lịch sử BCTC vượt quá {V2_STATEMENTS_MAX_UI_PERIODS} kỳ "
-                    "bị khóa mặc định (FININTEL_ENABLE_RAW_REDISTRIBUTION=False)."
+                    "bị giới hạn mặc định theo chính sách phân phối dữ liệu."
                 ),
             )
         app_state = getattr(request.app, "state", None)

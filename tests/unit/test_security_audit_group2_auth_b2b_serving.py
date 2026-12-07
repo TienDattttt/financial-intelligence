@@ -376,6 +376,7 @@ def test_c12_and_c21_raw_statements_v2_window_throttle_private_cache_export_and_
             "/api/v2/companies/HPG/statements", params={"periods_limit": 12}
         )
         assert r_bulk.status_code == 403
+        assert "FININTEL_" not in str(r_bulk.json().get("detail", ""))
 
         # 3. Unauthenticated bulk scraping hits per-IP 429 rate limit
         hit_429 = False
