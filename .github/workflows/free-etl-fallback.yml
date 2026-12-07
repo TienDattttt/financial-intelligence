@@ -23,6 +23,7 @@ concurrency:
 jobs:
   backup-catalog:
     name: Backup DuckLake catalog to R2
+    environment: production
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -46,11 +47,24 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql-client
+          sudo apt-get install -y --no-install-recommends postgresql-client
 
-      - name: Run R2 backup / retention check
+      - name: Preview R2 backup and retention plan (dry-run)
+        if: ${{ inputs.dry_run }}
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          PYTHONPATH: src
+          FININTEL_OBJECT_STORE_BACKEND: r2
+          FININTEL_OBJECT_STORE_PREFIX: ${{ vars.FININTEL_OBJECT_STORE_PREFIX }}
+        run: |
+          set -euo pipefail
+          uv run --no-sync python scripts/backup_to_r2.py --dry-run \
+            --bucket "finintel-r2-dryrun" \
+            --endpoint-url "https://example-account.r2.cloudflarestorage.com" \
+            --prefix "${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}"
+
+      - name: Run live R2 backup and retention pruning
+        if: ${{ !inputs.dry_run }}
+        env:
           PYTHONPATH: src
           FININTEL_OBJECT_STORE_BACKEND: r2
           FININTEL_OBJECT_STORE_BUCKET: ${{ secrets.FININTEL_OBJECT_STORE_BUCKET }}
@@ -60,12 +74,6 @@ jobs:
           FININTEL_S3_SECRET_ACCESS_KEY: ${{ secrets.FININTEL_S3_SECRET_ACCESS_KEY }}
           FININTEL_DUCKLAKE_PG_DSN: ${{ secrets.FININTEL_DUCKLAKE_PG_DSN }}
         run: |
-          if [ "$DRY_RUN" = "true" ]; then
-            uv run --no-sync python scripts/backup_to_r2.py --dry-run \
-              --bucket "${FININTEL_OBJECT_STORE_BUCKET:-finintel-r2-dryrun}" \
-              --endpoint-url "${FININTEL_R2_ENDPOINT_URL:-https://example-account.r2.cloudflarestorage.com}" \
-              --prefix "${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}"
-          else
-            uv run --no-sync --with boto3==1.40.48 python scripts/backup_to_r2.py \
-              --prefix "${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}"
-          fi
+          set -euo pipefail
+          uv run --no-sync python scripts/backup_to_r2.py \
+            --prefix "${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}"
