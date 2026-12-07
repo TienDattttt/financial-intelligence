@@ -1,10 +1,6 @@
 PYTHON ?= python
 
-.PHONY: spike test lint run-mvp
-
-spike:
-	$(PYTHON) scripts/spike_vnstock6.py
-	git status --porcelain AGENT.md
+.PHONY: test lint run-mvp
 
 test:
 	$(PYTHON) -m pytest
@@ -12,7 +8,7 @@ test:
 lint:
 	$(PYTHON) -m ruff format --check src scripts tests
 	$(PYTHON) -m ruff check src scripts tests
-	$(PYTHON) -m mypy --strict src/finintel scripts/spike_vnstock6.py scripts/spike_option_b.py tests/unit
+	$(PYTHON) -m mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py tests/unit
 
 run-mvp:
 	$(PYTHON) -m finintel.pipeline.cli run --source file

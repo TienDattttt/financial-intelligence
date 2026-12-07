@@ -27,6 +27,7 @@ _AUTHORIZED_RETIRED_TESTS = frozenset(
         "tests/unit/test_rag_pipeline.py",
         "tests/unit/test_rag_redteam_fixes.py",
         "tests/unit/test_rag_serving_integration.py",
+        "tests/unit/test_spike_vnstock6.py",
         "tests/unit/test_v3_scaled_rag_quota.py",
     }
 )
@@ -34,12 +35,7 @@ _AUTHORIZED_RETIRED_TESTS = frozenset(
 # These scripts were removed together from main, then restored unchanged. This
 # baseline applies only while the branch's merge base still lacks those files.
 _RESTORED_LEGACY_SCRIPT_REV = "23fc6b233244dba60f5422b48139d860dc12cdaf"
-_RESTORED_LEGACY_SCRIPTS = frozenset(
-    (
-        "scripts/run_ml_eval_685.py",
-        "scripts/spike_option_b.py",
-    )
-)
+_RESTORED_LEGACY_SCRIPTS = frozenset(("scripts/run_ml_eval_685.py",))
 
 PROTECTED_DATA_PREFIXES: tuple[str, ...] = (
     "data/live_fhsc_universe/",

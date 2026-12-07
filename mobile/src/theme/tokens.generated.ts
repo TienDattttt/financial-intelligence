@@ -1,5 +1,5 @@
 // AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.
-// Source: mobile-ui-handoff/tokens/tokens.json
+// Source: mobile/src/theme/tokens.json
 // Regenerate via: npm --prefix mobile run sync-tokens
 
 export type ResolvedThemeMode = "light" | "dark";

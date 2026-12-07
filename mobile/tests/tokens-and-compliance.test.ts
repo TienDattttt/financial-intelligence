@@ -111,8 +111,8 @@ function GlobalContextProbe() {
 }
 
 describe("Token sync pipeline & generated artifacts", () => {
-  it("matches mobile-ui-handoff/tokens/tokens.json exact numeric and brand color values", () => {
-    const tokensPath = path.join(REPO_ROOT, "mobile-ui-handoff", "tokens", "tokens.json");
+  it("matches mobile/src/theme/tokens.json exact numeric and brand color values", () => {
+    const tokensPath = path.join(REPO_ROOT, "mobile", "src", "theme", "tokens.json");
     const rawTokens = JSON.parse(fs.readFileSync(tokensPath, "utf8")) as TokensJson;
 
     expect(LIGHT_COLORS.brand.primary).toBe("#163a5f");

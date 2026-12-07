@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Compiles `../mobile-ui-handoff/tokens/tokens.json` into `mobile/src/theme/tokens.generated.ts`.
+ * Compiles `mobile/src/theme/tokens.json` into `mobile/src/theme/tokens.generated.ts`.
  * Supports `--check` for CI drift verification (exit 1 on drift or missing target).
  * NEVER invoked inside EAS build hooks.
  */
@@ -14,7 +14,7 @@ const __dirname = path.dirname(__filename);
 
 const MOBILE_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(MOBILE_ROOT, "..");
-const SOURCE_TOKENS_PATH = path.join(REPO_ROOT, "mobile-ui-handoff", "tokens", "tokens.json");
+const SOURCE_TOKENS_PATH = path.join(MOBILE_ROOT, "src", "theme", "tokens.json");
 const TARGET_TS_PATH = path.join(MOBILE_ROOT, "src", "theme", "tokens.generated.ts");
 
 function parsePx(raw, label) {
@@ -256,7 +256,7 @@ function generateTokensTs(raw) {
 
   const lines = [
     "// AUTO-GENERATED FILE — DO NOT EDIT DIRECTLY.",
-    "// Source: mobile-ui-handoff/tokens/tokens.json",
+    "// Source: mobile/src/theme/tokens.json",
     "// Regenerate via: npm --prefix mobile run sync-tokens",
     "",
     'export type ResolvedThemeMode = "light" | "dark";',
