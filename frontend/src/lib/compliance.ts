@@ -55,7 +55,7 @@ export const TT99_GATE_VERDICT_LABELS: Record<TT99GateVerdict, TT99GateDisplayMe
     label: "Đạt chuẩn cổng MRM TT99 (Sẵn sàng GA)",
     tone: "low",
     description:
-      "Đạt tối thiểu 150 quan sát TT99/2025 với max PSI < 0,25 và mức tăng thiếu dữ liệu < 15 điểm phần trăm.",
+      "Đạt tối thiểu 150 quan sát TT99/2025 với PSI các biến kế toán TT99 và PSI đầu ra mô hình (BBSD / TreeSHAP) đều < 0,25, đồng thời mức tăng thiếu dữ liệu toàn bộ biến < 15 điểm phần trăm.",
   },
   DRIFT_BREACH: {
     verdict: "DRIFT_BREACH",
@@ -78,4 +78,59 @@ export function getTt99GateVerdictMeta(
     return TT99_GATE_VERDICT_LABELS[verdict];
   }
   return TT99_GATE_VERDICT_LABELS.INSUFFICIENT_TT99_SAMPLES;
+}
+
+export type MRMFeatureDomain = "VAS_ACCOUNTING" | "MARKET" | "DISCLOSURE";
+
+export const MRM_FEATURE_DOMAIN_LABELS: Record<
+  MRMFeatureDomain,
+  { label: string; tone: RiskTone }
+> = {
+  VAS_ACCOUNTING: { label: "Kế toán VAS", tone: "neutral" },
+  MARKET: { label: "Thị trường", tone: "mid" },
+  DISCLOSURE: { label: "Công bố", tone: "neutral" },
+};
+
+export function getMrmFeatureDomainMeta(
+  domain: string | null | undefined,
+): { label: string; tone: RiskTone } | null {
+  if (
+    domain === "VAS_ACCOUNTING" ||
+    domain === "MARKET" ||
+    domain === "DISCLOSURE"
+  ) {
+    return MRM_FEATURE_DOMAIN_LABELS[domain];
+  }
+  return null;
+}
+
+export const TT99_MARKET_ADVISORY_LABEL_VI = "Cảnh báo thị trường (Advisory)";
+
+export const TT99_MARKET_ADVISORY_TITLE_VI =
+  "Cảnh báo chế độ thị trường / công bố (Market Regime Advisory · Không chặn GA)";
+
+export const TT99_MARKET_ADVISORY_DESCRIPTION_VI =
+  "Biến động phân bố trên nhóm đặc trưng thị trường hoặc công bố ngoài BCTC đã kích hoạt theo dõi cảnh báo, trong khi các chỉ tiêu kế toán TT99/2025, độ ổn định đầu ra điểm số (BBSD) và PSI theo trọng số TreeSHAP đều đạt ngưỡng kiểm soát SR 11-7 (< 0,25).";
+
+export function resolveFeatureDriftBadge(
+  psi: number | null | undefined,
+  domain: string | null | undefined,
+  gateVerdict: string | null | undefined,
+): { tone: RiskTone; label: string } {
+  if (psi === null || psi === undefined || !Number.isFinite(psi)) {
+    return { tone: "neutral", label: "Chưa đủ mẫu" };
+  }
+  if (psi >= 0.25) {
+    if (
+      (domain === "MARKET" || domain === "DISCLOSURE") &&
+      (gateVerdict === "READY_FOR_GA" || gateVerdict === "SHADOW_MONITORING")
+    ) {
+      return { tone: "mid", label: TT99_MARKET_ADVISORY_LABEL_VI };
+    }
+    return { tone: "high", label: "Dịch chuyển cao" };
+  }
+  if (psi > 0.1) {
+    return { tone: "mid", label: "Cần theo dõi" };
+  }
+  return { tone: "low", label: "Ổn định" };
 }

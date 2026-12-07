@@ -43,7 +43,11 @@ from finintel.analytics.merton_dtd import attach_merton_dtd_to_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
-from finintel.ml.supervised.target import build_distress_targets, resolve_target_mode
+from finintel.ml.supervised.target import (
+    build_distress_targets,
+    effective_feature_available_at_expr,
+    resolve_target_mode,
+)
 from finintel.ml.unsupervised import UNSUPERVISED_FEATURE_SET, FinancialArchetypes
 
 logger = logging.getLogger(__name__)
@@ -90,7 +94,11 @@ MERTON_FEATURES: tuple[str, ...] = (
     "equity_volatility_1y",
     "naive_edf",
 )
-_MERTON_SENTINEL_COLUMNS: tuple[str, ...] = (*MERTON_FEATURES, "dtd_flag")
+_MERTON_SENTINEL_COLUMNS: tuple[str, ...] = (
+    *MERTON_FEATURES,
+    "dtd_flag",
+    "merton_effective_trade_date",
+)
 
 
 def resolve_multimodal_inputs_for_features(
@@ -106,8 +114,7 @@ def resolve_multimodal_inputs_for_features(
       with ``leading_disclosure_events is None``, or any market/Merton feature is requested
       with ``market_prices is None`` (Ruling R14).
     - Returns ``None`` for unrequested groups so 23-feature ``sector_adjusted`` / ``base``
-      pipelines never invoke ``attach_merton_dtd_to_periods`` (which forward-advances
-      weekend/holiday ``_period_available_at``) or compute discarded multimodal columns.
+      pipelines skip ``attach_merton_dtd_to_periods`` and discarded multimodal columns.
     """
     requested = set(features)
     needs_forensic = bool(requested & set(FORENSIC_PROXY_FEATURES))
@@ -149,14 +156,11 @@ def attach_multimodal_features_for_serving(
     or when any Merton column (``merton_dtd``, ``equity_volatility_1y``, ``naive_edf``,
     ``dtd_flag``) was already attached before earlier-stage features.
 
-    Note (Ruling R21 — Weekend-Filing ``sector_z_*`` Ordering):
-        ``build_pit_two_way_split`` keeps Gate 8B's pre-registered order
-        (``merton_dtd -> attach_pit_sector_z_features``) frozen so Gate 8B walk-forward
-        benchmarks remain exact. Serving and DBSP incremental scoring deliberately run
-        ``attach_pit_sector_z_features`` on unrolled filing ``_period_available_at``
-        before this helper so ``retrain == incremental_score`` DBSP parity and
-        ``active_regulatory_distress`` alignment with Layer 4A ``financial_ratios.available_at``
-        are preserved 100%.
+    Note (Ruling R21 — Bitemporal PIT Decoupling):
+        ``attach_merton_dtd_to_periods`` emits ``merton_effective_trade_date`` without
+        mutating ``_period_available_at``, so train/WF and serving/incremental achieve
+        100.00% bit-for-bit ``sector_z_*`` parity on all filings (including weekend/holiday
+        filings) while preserving canonical order and ``financial_ratios.available_at`` alignment.
     """
     gated_market_prices, gated_leading_events, needs_forensic = (
         resolve_multimodal_inputs_for_features(
@@ -187,7 +191,7 @@ def attach_multimodal_features_for_serving(
     ):
         raise ContractViolationError(
             "Cannot attach forensic/disclosure/market signals after merton_dtd has already "
-            "mutated _period_available_at; attach in canonical order "
+            "attached merton_effective_trade_date; attach in canonical order "
             "forensic -> disclosure -> market_signals -> merton_dtd."
         )
 
@@ -872,7 +876,9 @@ def attach_pit_cluster_peer_features(
         cluster_ids: list[str | None] = [None] * cleaned.height
         if corp_indices:
             corp_slice = cleaned[corp_indices].select(_accounting_only_cols(cleaned))
-            assigned = archetypes.transform(corp_slice).get_column("cluster_id").to_list()
+            assigned = (
+                archetypes.transform(corp_slice).get_column("cluster_id").to_list()
+            )
             for row_i, cid in zip(corp_indices, assigned, strict=True):
                 cluster_ids[row_i] = f"cluster_{int(cid)}"
         return cleaned.with_columns(
@@ -960,7 +966,7 @@ def purged_walk_forward_split(
         )
     observation = pl.col("period_end_date").cast(pl.Date)
     label_time = pl.col("label_available_at").cast(pl.Date)
-    feature_time = pl.col("_period_available_at").cast(pl.Date)
+    feature_time = effective_feature_available_at_expr(samples.columns)
     labeled = pl.col("distress_target").is_not_null()
     if require_exact_filing:
         exact_guard = pl.col("_exact_filing_basis").fill_null(False)
@@ -1000,8 +1006,9 @@ def purged_two_way_split(
 ) -> dict[str, pl.DataFrame]:
     """Split into 2-way (Train_OOF -> Test) purging labels unavailable by ``test_start`` (B-02).
 
-    Training rows precede ``test_start`` and satisfy BOTH ``_period_available_at <= test_start``
-    and ``label_available_at <= test_start`` (under Mode B, symmetrically ``a_t + 365d <= test_start``
+    Training rows precede ``test_start`` and satisfy BOTH effective feature availability
+    (``max(_period_available_at, merton_effective_trade_date) <= test_start``) and
+    ``label_available_at <= test_start`` (under Mode B, symmetrically ``a_t + 365d <= test_start``
     for both ``y = 1`` and ``y = 0``). Test rows satisfy ``period_end_date >= test_start``
     (and ``< test_end`` when ``test_end`` is provided).
     """
@@ -1028,7 +1035,7 @@ def purged_two_way_split(
         )
     observation = pl.col("period_end_date").cast(pl.Date)
     label_time = pl.col("label_available_at").cast(pl.Date)
-    feature_time = pl.col("_period_available_at").cast(pl.Date)
+    feature_time = effective_feature_available_at_expr(samples.columns)
     labeled = pl.col("distress_target").is_not_null()
     if require_exact_filing:
         exact_guard = pl.col("_exact_filing_basis").fill_null(False)

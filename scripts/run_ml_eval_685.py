@@ -64,6 +64,7 @@ from finintel.ml.supervised.explain import (
     export_global_feature_importance,
     get_feature_display_names,
 )
+from finintel.ml.supervised.rating_scale import evaluate_gate_ml_5
 from finintel.ml.supervised.target import (
     attach_active_regulatory_distress,
     build_distress_targets,
@@ -1188,6 +1189,7 @@ def publish_production_685_snapshot(
     regulatory_events_source_path: Path | None = None,
     feature_set: MLFeatureSet = "sector_adjusted",
     prior_shift_calibration: PriorShiftCalibrationMode = "none",
+    survivorship_audit_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build full Layer 4A+4B marts & publish 685-issuer DuckLake snapshot (ARCH-06/ML-08)."""
     _assert_safe_publish_root(publish_root)
@@ -1448,6 +1450,7 @@ def publish_production_685_snapshot(
         market_prices=ml_market_prices,
         leading_disclosure_events=ml_leading_events,
         precomputed_walk_forward=wf_promoted,
+        survivorship_audit_path=survivorship_audit_path,
     )
     model_card_meta = build_model_card_meta_table(model_card)
 
@@ -2126,30 +2129,8 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         )
     )
 
-    rel_b1_ok = bool(
-        (wf_ex.get("pooled_oos_risk_tier_reliability") or {}).get(
-            "is_monotone_non_decreasing"
-        )
-    )
-    rel_b2_ok = bool(
-        (wf_exp.get("pooled_oos_risk_tier_reliability") or {}).get(
-            "is_monotone_non_decreasing"
-        )
-    )
-    rel_oof_ok = bool(
-        (summary.get("production_oof_reliability") or {}).get(
-            "is_monotone_non_decreasing"
-        )
-    )
-    mean_psi = _finite_float(psi_ex.get("mean_feature_psi"))
-    psi_gt_025 = list(psi_ex.get("features_psi_gt_0_25") or [])
-    g5_pass = (
-        rel_b1_ok
-        and rel_b2_ok
-        and rel_oof_ok
-        and mean_psi is not None
-        and mean_psi < 0.25
-        and len(psi_gt_025) == 0
+    g5_pass, g5_audit = evaluate_gate_ml_5(
+        wf_ex, wf_exp, summary.get("production_oof_reliability"), psi_ex
     )
 
     expected_served_features = len(
@@ -2283,9 +2264,13 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
             "requirement": "Anti-Overfitting, `R1 → R5` Monotonicity & `TT200 → TT99` PSI (`M-05`)",
             "detail": (
                 f"Positive XGBoost BSS in **{b1_pos_bss_yrs}/{len(b1_per_year)}** (Branch 1) & **{b2_pos_bss_yrs}/{len(b2_per_year)}** (Branch 2) years; "
-                f"`TT200 -> TT99` mean PSI = **`{_fmt_float(mean_psi, 4)}`** (`{len(psi_gt_025)}/23` > `0.25`, "
-                f"`R4+R5` `{r4_r5_delta_str}` in 2026); "
-                f"PIT-cutoff OOS monotonicity: Branch 1=`{rel_b1_ok}` ({b1_lift:.1f}×), Branch 2=`{rel_b2_ok}` ({b2_lift:.1f}×), OOF=`{rel_oof_ok}` ({oof_lift:.1f}×)."
+                f"`TT200 -> TT99` mean PSI = **`{_fmt_float(g5_audit['mean_feature_psi'], 4)}`** "
+                f"(`{g5_audit['features_psi_gt_0_25_count']}/{g5_audit['feature_count'] or 23}` > `0.25`, "
+                f"verdict=`{g5_audit['tt99_verdict'] or 'LEGACY_PSI'}`, `R4+R5` `{r4_r5_delta_str}` in 2026); "
+                f"PIT-cutoff OOS monotonicity: Branch 1=`{g5_audit['rel_b1_ok']}` ({b1_lift:.1f}×), "
+                f"Branch 2=`{'N/A' if g5_audit['rel_b2_ok'] is None else g5_audit['rel_b2_ok']}` ({b2_lift:.1f}×), "
+                f"OOF=`{'N/A' if g5_audit['rel_oof_ok'] is None else g5_audit['rel_oof_ok']}` ({oof_lift:.1f}×), "
+                f"R1 non-empty=`{'N/A' if g5_audit['all_years_r1_non_empty'] is None else g5_audit['all_years_r1_non_empty']}`."
             ),
             "passed": g5_pass,
         },
@@ -3601,6 +3586,17 @@ def _resolve_leading_disclosure_source_path(
     return fallback_path.resolve() if fallback_path.is_file() else None
 
 
+def _resolve_survivorship_audit_path(
+    universe_dir: Path, publish_root: Path
+) -> Path | None:
+    """Resolve survivorship audit JSON, preferring universe_dir.resolve().parent/metadata over sandbox publish_root."""
+    for root in (universe_dir.resolve().parent, publish_root.resolve()):
+        candidate = root / "metadata" / "survivorship_audit_report.json"
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -3683,6 +3679,9 @@ def _run_publish_only_mode(
         if getattr(args, "regulatory_events_path", None) is not None
         else None
     )
+    survivorship_audit_path = _resolve_survivorship_audit_path(
+        universe_dir, publish_root
+    )
     publish_info_po: dict[str, Any] | None = None
     if not args.skip_publish:
         logger.info(
@@ -3705,6 +3704,7 @@ def _run_publish_only_mode(
             regulatory_events_source_path=reg_source_path,
             feature_set=serving_feature_set,
             prior_shift_calibration=prior_shift_calibration,
+            survivorship_audit_path=survivorship_audit_path,
         )
         train_vs_test_psi = json.loads(
             (ml_runs_dir / "train_vs_test_23feat_psi.json").read_text(encoding="utf-8")
@@ -3718,32 +3718,6 @@ def _run_publish_only_mode(
         wf_promoted = json.loads(
             (ml_runs_dir / "walk_forward_exact.json").read_text(encoding="utf-8")
         )
-        summary_po: dict[str, Any] = {
-            "run_id": run_id,
-            "model_version": MODEL_VERSION,
-            "code_commit_sha": resolve_git_commit_sha(),
-            "generated_at": datetime.now(UTC).isoformat(),
-            "as_of": as_of.isoformat(),
-            "publish_only": True,
-            "skip_publish": False,
-            "serving_feature_set": serving_feature_set,
-            "feature_count": len(selected_serving_features),
-            "selected_features": list(selected_serving_features),
-            "prior_shift_calibration": prior_shift_calibration,
-            "prior_shift_applied": bool(eval_report.get("prior_shift_applied", False)),
-            "prior_shift_target_prior": eval_report.get("prior_shift_target_prior"),
-            "issuers_count": int(issuers.height),
-            "leading_disclosure_event_counts": leading_disclosure_event_counts,
-            "walk_forward_exact": wf_promoted,
-            "model_selection_decision": {"exact": select_champion_model(wf_promoted)},
-            "prior_shift_calibration_diagnostics": {
-                "exact": wf_promoted.get("pooled_prior_shift_calibration_diagnostics")
-            },
-            "evaluation_report": eval_report,
-            "model_card": model_card,
-            "train_vs_test_23feat_psi": train_vs_test_psi,
-            "publish_info": publish_info_po,
-        }
     else:
         logger.info(
             "Running --publish-only --skip-publish (%s, %s) Walk-Forward, Model Card & drift artifacts...",
@@ -3935,6 +3909,7 @@ def _run_publish_only_mode(
             market_prices=ml_market_prices,
             leading_disclosure_events=ml_leading_events,
             precomputed_walk_forward=wf_promoted,
+            survivorship_audit_path=survivorship_audit_path,
         )
         train_vs_test_psi = persist_train_test_feature_drift_artifacts(
             ml_runs_dir,
@@ -3973,32 +3948,38 @@ def _run_publish_only_mode(
             ),
             encoding="utf-8",
         )
-        summary_po = {
-            "run_id": run_id,
-            "model_version": MODEL_VERSION,
-            "code_commit_sha": resolve_git_commit_sha(),
-            "generated_at": datetime.now(UTC).isoformat(),
-            "as_of": as_of.isoformat(),
-            "publish_only": True,
-            "skip_publish": True,
-            "serving_feature_set": serving_feature_set,
-            "feature_count": len(selected_serving_features),
-            "selected_features": list(selected_serving_features),
-            "prior_shift_calibration": prior_shift_calibration,
-            "prior_shift_applied": training.prior_shift_applied,
-            "prior_shift_target_prior": training.prior_shift_target_prior,
-            "issuers_count": int(issuers.height),
-            "leading_disclosure_event_counts": leading_disclosure_event_counts,
-            "walk_forward_exact": wf_promoted,
-            "model_selection_decision": {"exact": select_champion_model(wf_promoted)},
-            "prior_shift_calibration_diagnostics": {
-                "exact": wf_promoted.get("pooled_prior_shift_calibration_diagnostics")
-            },
-            "evaluation_report": eval_report,
-            "model_card": model_card,
-            "train_vs_test_23feat_psi": train_vs_test_psi,
-            "publish_info": None,
-        }
+
+    _, g5_po_audit = evaluate_gate_ml_5(
+        wf_promoted, None, None, eval_report.get("taxonomy_drift_psi")
+    )
+    summary_po: dict[str, Any] = {
+        "run_id": run_id,
+        "model_version": MODEL_VERSION,
+        "code_commit_sha": resolve_git_commit_sha(),
+        "generated_at": datetime.now(UTC).isoformat(),
+        "as_of": as_of.isoformat(),
+        "publish_only": True,
+        "skip_publish": bool(args.skip_publish),
+        "serving_feature_set": serving_feature_set,
+        "feature_count": len(selected_serving_features),
+        "selected_features": list(selected_serving_features),
+        "prior_shift_calibration": prior_shift_calibration,
+        "prior_shift_applied": bool(eval_report.get("prior_shift_applied", False)),
+        "prior_shift_target_prior": eval_report.get("prior_shift_target_prior"),
+        "issuers_count": int(issuers.height),
+        "leading_disclosure_event_counts": leading_disclosure_event_counts,
+        "walk_forward_exact": wf_promoted,
+        "model_selection_decision": {"exact": select_champion_model(wf_promoted)},
+        "prior_shift_calibration_diagnostics": {
+            "exact": wf_promoted.get("pooled_prior_shift_calibration_diagnostics")
+        },
+        "evaluation_report": eval_report,
+        "model_card": model_card,
+        "train_vs_test_23feat_psi": train_vs_test_psi,
+        "publish_info": publish_info_po,
+        "gate_ml_5_audit": g5_po_audit,
+        "stratified_oos_comparisons": wf_promoted.get("stratified_oos_comparisons"),
+    }
 
     summary_out = ml_runs_dir / "eval_summary_685.json"
     summary_out.parent.mkdir(parents=True, exist_ok=True)
@@ -4535,6 +4516,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             regulatory_events_source_path=reg_path,
             feature_set=serving_feature_set,
             prior_shift_calibration=prior_shift_calibration,
+            survivorship_audit_path=_resolve_survivorship_audit_path(
+                universe_dir, publish_root
+            ),
         )
         del leading_disclosure_events
         gc.collect()

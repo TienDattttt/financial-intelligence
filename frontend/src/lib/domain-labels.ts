@@ -684,6 +684,21 @@ export const ML_FEATURE_LABELS: Record<string, string> = {
   merton_dtd: "Khoảng cách vỡ nợ cấu trúc thị trường (Merton DTD)",
   equity_volatility_1y: "Độ biến động giá cổ phiếu 1 năm (σE)",
   naive_edf: "Xác suất vỡ nợ ngụ ý cấu trúc (Merton EDF)",
+  excess_return_12m: "Tỷ suất sinh lời vượt trội so với thị trường (12T)",
+  idiosyncratic_volatility_1y: "Độ biến động đặc thù cổ phiếu (1Y)",
+  drawdown_from_52w_high: "Mức sụt giảm từ đỉnh 52 tuần",
+  zero_volume_day_ratio_6m: "Tỷ lệ phiên giao dịch trắng thanh khoản (6T)",
+  relative_market_cap_pct: "Phân vị vốn hóa thị trường theo quý",
+  is_filed_late: "Cờ nộp trễ hoặc quá hạn công bố BCTC",
+  prior_warning_active_at_t: "Trạng thái cảnh báo sàn trước kỳ (PIT)",
+  audit_qualified_or_gc_count_8q: "Số ý kiến kiểm toán ngoại trừ / nghi ngờ hoạt động liên tục (8Q)",
+  filing_extension_notice_count_4q: "Số lần xin gia hạn / bị nhắc nhở chậm nộp BCTC (4Q)",
+  auditor_change_count_8q: "Số lần thay đổi tổ chức kiểm toán (8Q)",
+  key_exec_turnover_count_4q: "Số lần biến động lãnh đạo chủ chốt (4Q)",
+  q4_audit_ni_downward_gap_to_assets: "Chênh lệch giảm LNST sau kiểm toán Q4 trên tổng tài sản",
+  dechow_f_score_proxy: "Chỉ số rủi ro sai phạm BCTC Dechow F-Score (proxy)",
+  is_negative_equity: "Cờ âm vốn chủ sở hữu (VCSH ≤ 0)",
+  is_non_positive_ebitda: "Cờ EBITDA không dương (EBITDA ≤ 0)",
 };
 
 export function getMlFeatureLabel(feature: string | null | undefined): string {
