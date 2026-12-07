@@ -171,7 +171,9 @@ def _validate_test_years(test_years: Sequence[int], *, caller: str) -> list[int]
     return years
 
 
-def _validate_features_contract(features: Sequence[str], *, caller: str) -> tuple[str, ...]:
+def _validate_features_contract(
+    features: Sequence[str], *, caller: str
+) -> tuple[str, ...]:
     """Validate nonempty unique feature tuple and verify monotone constraints exist."""
     if (
         not isinstance(features, Sequence)
@@ -242,9 +244,7 @@ def identify_annual_only_issuers(
         statement_scope, name="statement_scope", caller=caller
     )
     if taxonomy_version is not None:
-        _validate_nonempty_str(
-            taxonomy_version, name="taxonomy_version", caller=caller
-        )
+        _validate_nonempty_str(taxonomy_version, name="taxonomy_version", caller=caller)
     validated_delay = _validate_non_bool_int(
         statutory_delay_days, name="statutory_delay_days", caller=caller, minimum=0
     )
@@ -499,10 +499,7 @@ def build_annual_distress_targets(
             .filter(pl.col("_is_future_first_entry"))
             .min()
             .alias(first_entry_col),
-            pl.col("_is_active_reg_state")
-            .any()
-            .fill_null(False)
-            .alias(active_col),
+            pl.col("_is_active_reg_state").any().fill_null(False).alias(active_col),
         )
     )
 
@@ -579,9 +576,7 @@ def build_annual_pit_splits(
         statement_scope, name="statement_scope", caller=caller
     )
     if taxonomy_version is not None:
-        _validate_nonempty_str(
-            taxonomy_version, name="taxonomy_version", caller=caller
-        )
+        _validate_nonempty_str(taxonomy_version, name="taxonomy_version", caller=caller)
     validated_delay = _validate_non_bool_int(
         statutory_delay_days, name="statutory_delay_days", caller=caller, minimum=0
     )
@@ -728,7 +723,9 @@ class _CohortAccumulator:
             all_y = np.concatenate(self.y_parts)
             all_iss = np.concatenate(self.issuer_parts)
             ref_vec = np.concatenate(self.ref_prev_parts)
-            scores_concat = {m: np.concatenate(self.score_parts[m]) for m in _MODEL_NAMES}
+            scores_concat = {
+                m: np.concatenate(self.score_parts[m]) for m in _MODEL_NAMES
+            }
             thr_concat = {m: np.concatenate(self.f2_thr_parts[m]) for m in _MODEL_NAMES}
             n_rows = int(all_y.size)
             n_positives = int((all_y == 1).sum())
@@ -941,9 +938,7 @@ def _evaluate_single_annual_year(
         "train_positive_rows": int((tr_prepared["distress_target"] == 1).sum()),
         "train_unique_issuers": int(tr_prepared["issuer_id"].n_unique()),
         "train_unique_positive_issuers": int(
-            tr_prepared.filter(pl.col("distress_target") == 1)[
-                "issuer_id"
-            ].n_unique()
+            tr_prepared.filter(pl.col("distress_target") == 1)["issuer_id"].n_unique()
         ),
         "train_prevalence": trained.train_prevalence,
         "oof_strategy": trained.oof_strategy,
@@ -1017,9 +1012,7 @@ def evaluate_annual_walk_forward(
         statement_scope, name="statement_scope", caller=caller
     )
     if taxonomy_version is not None:
-        _validate_nonempty_str(
-            taxonomy_version, name="taxonomy_version", caller=caller
-        )
+        _validate_nonempty_str(taxonomy_version, name="taxonomy_version", caller=caller)
     validated_min_pos = _validate_non_bool_int(
         min_unique_positive_issuers,
         name="min_unique_positive_issuers",

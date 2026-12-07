@@ -464,8 +464,12 @@ def _parse_walk_forward_year_key(raw_key: object) -> int:
         return raw_key
     if isinstance(raw_key, str):
         tok = raw_key.strip()
-        if tok and tok.isascii() and (
-            tok.isdigit() or (len(tok) > 1 and tok[0] == "-" and tok[1:].isdigit())
+        if (
+            tok
+            and tok.isascii()
+            and (
+                tok.isdigit() or (len(tok) > 1 and tok[0] == "-" and tok[1:].isdigit())
+            )
         ):
             return int(tok)
     raise ContractViolationError(

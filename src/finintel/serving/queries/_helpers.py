@@ -937,9 +937,7 @@ def normalize_issuer_search_text(text: str | None) -> str:
         return ""
     folded = text.replace("đ", "d").replace("Đ", "D")
     decomposed = unicodedata.normalize("NFD", folded)
-    without_marks = "".join(
-        ch for ch in decomposed if unicodedata.category(ch) != "Mn"
-    )
+    without_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
     return " ".join(without_marks.lower().split())
 
 

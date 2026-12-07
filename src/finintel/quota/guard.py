@@ -579,8 +579,12 @@ class ValkeyBackedQuotaStore:
                                 "meter": meter_str,
                                 "used_count": int(row[2]),
                                 "daily_limit": int(row[3]),
-                                "reset_at": row[4].isoformat() if row[4] is not None else None,
-                                "updated_at": row[5].isoformat() if row[5] is not None else None,
+                                "reset_at": row[4].isoformat()
+                                if row[4] is not None
+                                else None,
+                                "updated_at": row[5].isoformat()
+                                if row[5] is not None
+                                else None,
                             }
             except Exception as exc:
                 logger.warning(
@@ -594,11 +598,15 @@ class ValkeyBackedQuotaStore:
         if client is not None:
             try:
                 prefix = f":user:{user_id}:"
-                for rkey in client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*"):
+                for rkey in client.scan_iter(
+                    match=f"finintel:quota:*:user:{user_id}:*"
+                ):
                     key_str = str(rkey)
                     if prefix not in key_str:
                         continue
-                    qdate_part = key_str.removeprefix("finintel:quota:").split(":", 1)[0]
+                    qdate_part = key_str.removeprefix("finintel:quota:").split(":", 1)[
+                        0
+                    ]
                     meter_part = key_str.rsplit(":", 1)[-1]
                     raw_val = client.get(rkey)
                     if raw_val is None:
@@ -630,7 +638,9 @@ class ValkeyBackedQuotaStore:
         client = self._get_redis()
         if client is not None:
             try:
-                keys = list(client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*"))
+                keys = list(
+                    client.scan_iter(match=f"finintel:quota:*:user:{user_id}:*")
+                )
                 if keys:
                     client.delete(*keys)
             except Exception as exc:

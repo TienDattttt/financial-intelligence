@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -44,13 +45,12 @@ def _real_training() -> TrainingResult:
 def test_actual_training_separates_early_stop_and_calibration_windows() -> None:
     trained = _real_training()
     assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
-    stopping = set(trained.temporal_validation_windows["early_stopping"])
-    calibration = set(trained.temporal_validation_windows["calibration"])
+    windows: dict[str, Any] = dict(trained.temporal_validation_windows)
+    stopping = set(windows["early_stopping"])
+    calibration = set(windows["calibration"])
     assert stopping and calibration and stopping.isdisjoint(calibration)
     assert max(stopping) < min(calibration)
-    assert max(
-        trained.temporal_validation_windows["early_stopping_labels_available_at"]
-    ) <= min(calibration)
+    assert max(windows["early_stopping_labels_available_at"]) <= min(calibration)
     assert np.isfinite(trained.oof_calibrated_probs).all()
 
 
@@ -236,6 +236,7 @@ def test_actual_oos_three_model_comparison_and_tier_audit() -> None:
     )
     print("Actual tier reliability:", json.dumps(reliability, default=str))
 
+
 # --- T0.1: P0 all-null early stopping block (Fold 0 FY2018) -------------------
 
 # Plausible per-feature (base, distressed-delta, jitter-scale) triples. Values are
@@ -322,7 +323,9 @@ def _make_temporal_training_frame_with_early_null_block(
     return pl.DataFrame(rows, infer_schema_length=len(rows))
 
 
-def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallback() -> None:
+def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallback() -> (
+    None
+):
     """Reproduces HEAD P0 crash where earliest inner block (FY2018) has all-null TTM ratios."""
     train = _make_temporal_training_frame_with_early_null_block(
         early_null_features=("roa", "roic", "interest_coverage"),
@@ -343,8 +346,9 @@ def test_stopping_fold_skips_early_all_null_feature_block_without_random_fallbac
     )
     assert result.oof_strategy == "PURGED_TEMPORAL_OOF"
     assert result.best_n_estimators >= XGB_MIN_ESTIMATORS
-    assert result.temporal_validation_windows["early_stop_fold_count"] == 1
-    assert result.temporal_validation_windows["calibration_fold_count"] >= 1
+    res_windows: dict[str, Any] = dict(result.temporal_validation_windows)
+    assert res_windows["early_stop_fold_count"] == 1
+    assert res_windows["calibration_fold_count"] >= 1
 
 
 def test_preprocessor_raises_when_feature_missing_from_full_train() -> None:
@@ -463,9 +467,10 @@ def test_stopping_fold_filters_late_filing_outlier_without_lookahead() -> None:
         min_unique_positive_issuers=2,
     )
     assert trained.oof_strategy == "PURGED_TEMPORAL_OOF"
-    assert trained.temporal_validation_windows["early_stop_fold_count"] == 1
-    assert trained.temporal_validation_windows["early_stopping"] == ["2019-06-30"]
-    assert trained.temporal_validation_windows["calibration_fold_count"] >= 1
+    tr_windows: dict[str, Any] = dict(trained.temporal_validation_windows)
+    assert tr_windows["early_stop_fold_count"] == 1
+    assert tr_windows["early_stopping"] == ["2019-06-30"]
+    assert tr_windows["calibration_fold_count"] >= 1
     assert (
         trained.temporal_validation_windows["early_stopping_mode"]
         == "PURGED_TEMPORAL_EARLY_STOPPING"
@@ -479,7 +484,9 @@ def test_stopping_fold_filters_late_filing_outlier_without_lookahead() -> None:
     assert np.isfinite(trained.oof_calibrated_probs).all()
 
 
-def test_short_calibration_window_already_purged_oof_platt_and_standalone_fail_closed() -> None:
+def test_short_calibration_window_already_purged_oof_platt_and_standalone_fail_closed() -> (
+    None
+):
     """Ruling R16 Part 2: default fit_margins stays fail-closed; already_purged_oof=True calibrates short 2Q windows."""
     from finintel.ml.supervised.train import PLATT_MAX_SLOPE, PLATT_MIN_SLOPE
 
@@ -514,7 +521,9 @@ def test_short_calibration_window_already_purged_oof_platt_and_standalone_fail_c
     assert bool(np.all((cal.oof_probabilities > 0.0) & (cal.oof_probabilities < 1.0)))
 
 
-def test_short_history_uses_fixed_baseline_trees_without_tuning_when_purged_oof_exists() -> None:
+def test_short_history_uses_fixed_baseline_trees_without_tuning_when_purged_oof_exists() -> (
+    None
+):
     """Ruling R16 Part 3: EXACT-2022-shaped short history skips Pass 1 tuning cleanly with fixed 60 trees."""
     from finintel.ml.supervised.train import XGB_DEFAULT_N_ESTIMATORS
 
@@ -542,7 +551,9 @@ def test_short_history_uses_fixed_baseline_trees_without_tuning_when_purged_oof_
     assert result.best_n_estimators == 60
     assert result.temporal_validation_windows["early_stop_fold_count"] == 0
     assert result.temporal_validation_windows["early_stopping"] == []
-    assert result.temporal_validation_windows["early_stopping_labels_available_at"] == []
+    assert (
+        result.temporal_validation_windows["early_stopping_labels_available_at"] == []
+    )
     assert (
         result.temporal_validation_windows["early_stopping_mode"]
         == "FIXED_BASELINE_NO_TUNING"
@@ -598,9 +609,12 @@ def test_stopping_fold_timely_beats_poisoned_fast_path_and_avoids_sparse_final_f
         sparse_final, y_sparse, folds_sparse, features=SECTOR_ADJUSTED_FEATURES
     )
     assert len(sel_sparse) == 1
-    assert sparse_final[sel_sparse[0][1].tolist()].filter(
-        pl.col("issuer_id") == "HHH"
-    ).height == 0
+    assert (
+        sparse_final[sel_sparse[0][1].tolist()]
+        .filter(pl.col("issuer_id") == "HHH")
+        .height
+        == 0
+    )
 
     trained_sparse = train_distress_model(
         sparse_final,
@@ -791,5 +805,3 @@ def test_margin_platt_already_purged_oof_preserves_nested_oof_on_long_panel_and_
         trained_short.temporal_validation_windows["calibration_platt_mode"]
         == "DIRECT_ON_PURGED_OOF"
     )
-
-

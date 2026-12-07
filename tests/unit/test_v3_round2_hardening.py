@@ -404,6 +404,7 @@ def test_list_ducklake_snapshots_caps_at_active_postgres_pointer(
                 ('snap_3_staged', 3, '["issuers.parquet"]')
             """
         )
+
         # Mock ducklake_snapshots('finintel') table function via monkeypatched query wrapper?
         # Easier: verify SQL via a tiny DuckDB connection proxy that intercepts ducklake_snapshots('finintel').
         class _ConProxy:
@@ -577,7 +578,9 @@ def test_valkey_backed_quota_store_logs_warning_on_backend_errors(
     def _broken_pg() -> Any:
         raise RuntimeError("pg down")
 
-    store = ValkeyBackedQuotaStore(valkey_url="redis://127.0.0.1:6379/0", pg_dsn="postgresql://x/y")
+    store = ValkeyBackedQuotaStore(
+        valkey_url="redis://127.0.0.1:6379/0", pg_dsn="postgresql://x/y"
+    )
     store._redis_client = _BrokenRedis()
     setattr(store, "_connect_pg", _broken_pg)
 

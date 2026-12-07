@@ -16,6 +16,7 @@ import os
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import pytest
@@ -1525,7 +1526,7 @@ def test_retrain_with_artifact_dir_matches_build_ml_artifacts_roles(
     assert retrain["run_id"].drop_nulls().unique().to_list() == [run_id]
 
 
-def _ml_scores_frame_from_rows(rows: list[dict]) -> pl.DataFrame:
+def _ml_scores_frame_from_rows(rows: list[dict[str, Any]]) -> pl.DataFrame:
     """Build a small ML_SCORES_SCHEMA frame from sparse row dicts (rest null)."""
     data = {
         name: [row.get(name) for row in rows] for name, _ in ML_SCORES_SCHEMA.items()
@@ -1996,7 +1997,9 @@ def test_incremental_transform_active_regulatory_distress_parity_across_paths(
     expected_issuer_flags = retrain_bundle.ml_scores.filter(
         pl.col("issuer_id") == target_issuer
     )["active_regulatory_distress"].to_list()
-    assert scored_with_reg["active_regulatory_distress"].to_list() == expected_issuer_flags
+    assert (
+        scored_with_reg["active_regulatory_distress"].to_list() == expected_issuer_flags
+    )
 
     scored_without_reg = _score_ml_with_bundle(
         retrain_bundle.clean_facts.filter(pl.col("issuer_id") == target_issuer),
@@ -2056,9 +2059,10 @@ def test_incremental_transform_active_regulatory_distress_parity_across_paths(
         & (pl.col("period_end_date") == date(2026, 9, 30))
     )
     assert fpt_new_row.height >= 1
-    assert fpt_new_row["active_regulatory_distress"].to_list() == [
-        False
-    ] * fpt_new_row.height
+    assert (
+        fpt_new_row["active_regulatory_distress"].to_list()
+        == [False] * fpt_new_row.height
+    )
     # Clean distressed issuer flags preserved intact across incremental_score
     assert (
         int(
@@ -2299,7 +2303,8 @@ def test_incremental_score_refreshes_active_regulatory_distress_with_zero_dirty_
         == expected_v2["active_regulatory_distress"].to_list()
     )
     fpt_post = inc_v2.ml_scores.filter(
-        (pl.col("issuer_id") == "FPT") & (pl.col("period_end_date") >= date(2024, 6, 30))
+        (pl.col("issuer_id") == "FPT")
+        & (pl.col("period_end_date") >= date(2024, 6, 30))
     )
     assert fpt_post.height > 0
     assert fpt_post["active_regulatory_distress"].all()
@@ -2327,7 +2332,8 @@ def test_incremental_score_refreshes_active_regulatory_distress_with_zero_dirty_
     )
     assert inc_preserve.ml_run_manifest is not None
     assert (
-        inc_preserve.ml_run_manifest["cadence_mode"] == "incremental_score_preserve_prior"
+        inc_preserve.ml_run_manifest["cadence_mode"]
+        == "incremental_score_preserve_prior"
     )
     assert (
         inc_preserve.ml_scores["active_regulatory_distress"].to_list()

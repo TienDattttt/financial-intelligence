@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -136,14 +137,19 @@ def test_v2_meta_model_card_valkey_etag_lineage_and_metadata_independence(
         legacy_card_json["walk_forward"] = {
             k: v for k, v in walk_forward.items() if k != "skipped_year_reasons"
         }
-        assert ModelCardResponse(**legacy_card_json).walk_forward.skipped_year_reasons == {}
+        assert (
+            ModelCardResponse(**legacy_card_json).walk_forward.skipped_year_reasons
+            == {}
+        )
         null_reasons_card_json = dict(r1.json())
         null_reasons_card_json["walk_forward"] = {
             **walk_forward,
             "skipped_year_reasons": None,
         }
         assert (
-            ModelCardResponse(**null_reasons_card_json).walk_forward.skipped_year_reasons
+            ModelCardResponse(
+                **null_reasons_card_json
+            ).walk_forward.skipped_year_reasons
             == {}
         )
         assert [item["year"] for item in walk_forward["per_year"]] == (
@@ -272,7 +278,8 @@ def test_model_card_response_preserves_model_selection_decision_and_ml_score_fla
     assert legacy_parsed.model_selection_decision is None
 
     # Corrupt inverted CI and boolean CI rejected by ModelSelectionDecisionItem (F4)
-    for bad_ci in ([0.05, 0.01], [False, True]):
+    bad_ci_cases: tuple[Any, ...] = ([0.05, 0.01], [False, True])
+    for bad_ci in bad_ci_cases:
         with pytest.raises(ValidationError):
             ModelSelectionDecisionItem(
                 status="XGB_WINS",

@@ -31,6 +31,8 @@ from finintel.storage.schemas import (
     RATIOS_TABLE,
     RED_FLAGS_TABLE,
 )
+
+
 def _make_facts(
     periods: dict[tuple[int, int | None], dict[str, float | None]],
     *,

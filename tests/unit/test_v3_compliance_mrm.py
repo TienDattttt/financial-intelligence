@@ -267,18 +267,23 @@ def test_refresh_tt99_mrm_gate_hydrates_legacy_frozen_training_without_attribute
     None
 ):
     """Legacy frozen pickles missing ``tt99_mrm_gate`` still hydrate READY_FOR_GA cleanly."""
+    import importlib
+
     import numpy as np
     import polars as pl
     import xgboost as xgb
-    from sklearn.linear_model import LogisticRegression
+
+    LogisticRegression = importlib.import_module(
+        "sklearn.linear_model"
+    ).LogisticRegression
 
     from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
     from finintel.ml.supervised.train import (
-        CrossSectionalPreprocessor,
         MarginPlattCalibrator,
         TrainingResult,
         score_distress_model,
     )
+    from finintel.ml.unsupervised import CrossSectionalPreprocessor
 
     rng = np.random.default_rng(7)
     ref_vals = [float(0.02 + 0.01 * rng.normal()) for _ in range(180)]
@@ -298,7 +303,7 @@ def test_refresh_tt99_mrm_gate_hydrates_legacy_frozen_training_without_attribute
     )
     prep = CrossSectionalPreprocessor(("roa",)).fit(eligible)
     X = prep.transform(eligible).select(("roa",)).to_numpy()
-    y = np.array([1 if v < 0.015 else 0 for v in ref_vals + tgt_vals], dtype=np.int64)
+    y = np.array([1 if v < 0.015 else 0 for v in ref_vals + tgt_vals], dtype=np.int8)
     clf = xgb.XGBClassifier(n_estimators=2, max_depth=2, random_state=7).fit(X, y)
     cal = MarginPlattCalibrator(clf).fit(X, y)
     logit = LogisticRegression().fit(X, y)

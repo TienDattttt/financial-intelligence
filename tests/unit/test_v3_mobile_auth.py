@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import polars as pl
 import psycopg
@@ -59,7 +60,7 @@ def _build_test_app(
     tmp_path: Path,
     *,
     cors_origins: list[str] | None = None,
-) -> tuple[object, PostgresAppStore, str]:
+) -> tuple[Any, PostgresAppStore, str]:
     from finintel.serving.api import create_app
 
     app_dsn = os.environ["FININTEL_APP_PG_DSN"]
@@ -76,7 +77,7 @@ def _build_test_app(
 
 
 def _register_user(
-    client: object,
+    client: Any,
     *,
     email: str,
     password: str = "MobileAuthPass!2026",

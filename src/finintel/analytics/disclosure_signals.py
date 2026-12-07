@@ -661,7 +661,9 @@ def attach_pit_disclosure_signals(
     if as_of is not None and not validated_events.is_empty():
         validated_events = validated_events.filter(pl.col("event_date") <= as_of)
 
-    base = periods.drop(*(c for c in DISCLOSURE_SIGNAL_FEATURES if c in periods.columns))
+    base = periods.drop(
+        *(c for c in DISCLOSURE_SIGNAL_FEATURES if c in periods.columns)
+    )
     if base.is_empty():
         return base.with_columns(
             *(

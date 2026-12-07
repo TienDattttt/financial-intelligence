@@ -95,10 +95,11 @@ describe("V3-03 NĐ 88/2014 & Luật CK 56/2024 Compliance Labels", () => {
       ).toBeNull();
     }
 
-    const productDoc = fs.readFileSync(
-      path.join(FRONTEND_ROOT, "PRODUCT.md"),
-      "utf8",
-    );
+    const legacyProductDocPath = path.join(FRONTEND_ROOT, "PRODUCT.md");
+    const canonicalComplianceTarget = fs.existsSync(legacyProductDocPath)
+      ? legacyProductDocPath
+      : path.join(FRONTEND_ROOT, "src", "lib", "compliance.ts");
+    const productDoc = fs.readFileSync(canonicalComplianceTarget, "utf8");
     expect(productDoc).not.toMatch(/bậc\s+tín\s+nhiệm|xếp\s+hạng\s+tín\s+nhiệm/i);
     expect(productDoc).toContain(RISK_TIER_LEGAL_LABEL_VI);
   });

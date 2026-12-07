@@ -310,7 +310,9 @@ class ModelSelectionDecisionItem(BaseModel):
             or not isinstance(lo_raw, numbers.Real)
             or not isinstance(hi_raw, numbers.Real)
         ):
-            raise ValueError("delta_pr_auc_ci95 bounds must be finite non-bool numbers.")
+            raise ValueError(
+                "delta_pr_auc_ci95 bounds must be finite non-bool numbers."
+            )
         lo, hi = float(lo_raw), float(hi_raw)
         if not (math.isfinite(lo) and math.isfinite(hi)):
             raise ValueError("delta_pr_auc_ci95 bounds must be finite.")

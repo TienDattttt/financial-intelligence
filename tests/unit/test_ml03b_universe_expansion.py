@@ -849,7 +849,9 @@ def test_train_test_feature_drift_summary_23_features_and_artifact_persistence(
         assert entry["psi"] == pytest.approx(direct_psi, abs=1e-12)
         expected_psis.append(direct_psi)
 
-    assert summary["mean_psi"] == pytest.approx(float(np.mean(expected_psis)), abs=1e-12)
+    assert summary["mean_psi"] == pytest.approx(
+        float(np.mean(expected_psis)), abs=1e-12
+    )
     assert summary["max_psi"] == pytest.approx(float(np.max(expected_psis)), abs=1e-12)
 
     # Shifted features exceed 0.10, identical features stay near 0.0, constant feature is 0.0.
@@ -985,9 +987,7 @@ def test_feature_deciles_and_drift_edge_cases_and_fail_closed(tmp_path: Path) ->
 
     assert dec["features"]["all_null_feat"]["count_finite"] == 0
     assert dec["features"]["all_null_feat"]["missing_rate"] == pytest.approx(1.0)
-    assert all(
-        v is None for v in dec["features"]["all_null_feat"]["deciles"].values()
-    )
+    assert all(v is None for v in dec["features"]["all_null_feat"]["deciles"].values())
 
     drift_edge = compute_train_test_feature_drift_summary(
         edge_train,
@@ -1057,7 +1057,9 @@ def test_feature_deciles_and_drift_edge_cases_and_fail_closed(tmp_path: Path) ->
         )
 
     with pytest.raises(ContractViolationError, match="features"):
-        compute_train_test_feature_drift_summary(non_empty_df, non_empty_df, features=())
+        compute_train_test_feature_drift_summary(
+            non_empty_df, non_empty_df, features=()
+        )
     with pytest.raises(ContractViolationError, match="features"):
         compute_train_test_feature_drift_summary(
             non_empty_df, non_empty_df, features="roa"
@@ -1213,7 +1215,9 @@ def test_run_ml_eval_685_onset_alignment_and_both_artifact_paths() -> None:
     skip_branch_calls = [
         call
         for branch_stmt in skip_branch
-        for call in _find_calls(branch_stmt, "persist_train_test_feature_drift_artifacts")
+        for call in _find_calls(
+            branch_stmt, "persist_train_test_feature_drift_artifacts"
+        )
     ]
     assert len(skip_branch_calls) == 1
     assert len(skip_branch_calls[0].args) >= 3
@@ -1275,9 +1279,7 @@ def test_t35_fix_round1_discrete_point_mass_overflow_safety_threshold_and_mutant
 
     # F1b: >90%-zero discrete count feature AND >90% continuous point-mass (both low-end and
     # high-end point masses with >n_bins unique tail values) shifted to 50% yield PSI > 0.10.
-    count_tr = pl.DataFrame(
-        {"overdue": [0.0] * 905 + [1.0] * 60 + [2.0] * 35}
-    )
+    count_tr = pl.DataFrame({"overdue": [0.0] * 905 + [1.0] * 60 + [2.0] * 35})
     count_te = pl.DataFrame({"overdue": [0.0] * 500 + [2.0] * 500})
     count_drift = compute_train_test_feature_drift_summary(
         count_tr, count_te, features=("overdue",)
@@ -1307,12 +1309,9 @@ def test_t35_fix_round1_discrete_point_mass_overflow_safety_threshold_and_mutant
     const_tr = pl.DataFrame({"c": [0.0] * 50})
     const_te_same = pl.DataFrame({"c": [0.0] * 50})
     const_te_shift = pl.DataFrame({"c": [100.0] * 50})
-    assert (
-        compute_train_test_feature_drift_summary(
-            const_tr, const_te_same, features=("c",)
-        )["features"]["c"]["psi"]
-        == pytest.approx(0.0)
-    )
+    assert compute_train_test_feature_drift_summary(
+        const_tr, const_te_same, features=("c",)
+    )["features"]["c"]["psi"] == pytest.approx(0.0)
     const_shift_res = compute_train_test_feature_drift_summary(
         const_tr, const_te_shift, features=("c",)
     )
@@ -1369,9 +1368,10 @@ def test_t35_fix_round1_discrete_point_mass_overflow_safety_threshold_and_mutant
     ):
         with pytest.raises(ContractViolationError, match="protected"):
             eval_mod._assert_safe_publish_root(protected)
-    assert eval_mod._assert_safe_publish_root(tmp_path / "safe_run") == (
-        tmp_path / "safe_run"
-    ).resolve()
+    assert (
+        eval_mod._assert_safe_publish_root(tmp_path / "safe_run")
+        == (tmp_path / "safe_run").resolve()
+    )
 
     # F4 (Ruling R11): Decouple features_above_0_10 (strictly > 0.10) from
     # features_above_threshold (strictly > alert_threshold).
@@ -1650,7 +1650,11 @@ def test_render_report_markdown_surfaces_v3_diagnostics_and_handles_none_bss() -
                 "roc_auc": [0.020, 0.091],
                 "brier_score": [-0.0032, -0.0004],
             },
-            "p_value_two_sided": {"pr_auc": 0.004, "roc_auc": 0.002, "brier_score": 0.012},
+            "p_value_two_sided": {
+                "pr_auc": 0.004,
+                "roc_auc": 0.002,
+                "brier_score": 0.012,
+            },
             "n_bootstrap_valid": 1000,
             "n_clusters": 520,
         },
@@ -1661,7 +1665,11 @@ def test_render_report_markdown_surfaces_v3_diagnostics_and_handles_none_bss() -
                 "roc_auc": [0.092, 0.198],
                 "brier_score": [-0.0070, -0.0021],
             },
-            "p_value_two_sided": {"pr_auc": 0.000, "roc_auc": 0.000, "brier_score": 0.001},
+            "p_value_two_sided": {
+                "pr_auc": 0.000,
+                "roc_auc": 0.000,
+                "brier_score": 0.001,
+            },
             "n_bootstrap_valid": 1000,
             "n_clusters": 520,
         },
@@ -1672,7 +1680,11 @@ def test_render_report_markdown_surfaces_v3_diagnostics_and_handles_none_bss() -
                 "roc_auc": [0.045, 0.135],
                 "brier_score": [-0.0048, -0.0005],
             },
-            "p_value_two_sided": {"pr_auc": 0.008, "roc_auc": 0.001, "brier_score": 0.018},
+            "p_value_two_sided": {
+                "pr_auc": 0.008,
+                "roc_auc": 0.001,
+                "brier_score": 0.018,
+            },
             "n_bootstrap_valid": 1000,
             "n_clusters": 520,
         },
@@ -1936,7 +1948,10 @@ def test_render_report_markdown_degenerate_inputs_gfm_pipes_sec14_escaping_and_2
 ):
     """Fix Round 1 (F2/F4/I5): GFM pipes, Sec 14 sort & NaN delta, cell escaping, degenerate inputs, dynamic prose, 2021 fallback arm."""
     import scripts.run_ml_eval_685 as eval_mod
-    from finintel.ml.supervised.train import MODEL_VERSION, format_walk_forward_summary_table
+    from finintel.ml.supervised.train import (
+        MODEL_VERSION,
+        format_walk_forward_summary_table,
+    )
 
     # 1. Case-study 2021 fallback arm-label contract (direct production helper).
     assert (
@@ -2173,7 +2188,10 @@ def test_render_report_markdown_degenerate_inputs_gfm_pipes_sec14_escaping_and_2
     assert r"Line1 \| pipe Line2" in md_rich
     assert "T2.5 `shumway_market`" not in md_rich
     # Honest dynamic prose: must NOT claim strictly positive BSS across 2021–2025 when 0/4 positive & 2021 skipped.
-    assert "strictly **positive Brier Skill Score across test years (`2021–2025`)" not in md_rich
+    assert (
+        "strictly **positive Brier Skill Score across test years (`2021–2025`)"
+        not in md_rich
+    )
     assert "Branch 1 (`EXACT`, `2022–2025` Pooled)" in md_rich
 
     # 4. Degenerate summary (empty per_year, None reliability, None ci95/point, empty decision/paired/prior-shift,
@@ -2283,7 +2301,9 @@ def test_extension_ports_preservation_fresh_and_existing_catalogs() -> None:
     )
     eval_mod._verify_preserved_extension_ports(prod_pre, set(prod_pre))
 
-    with pytest.raises(ContractViolationError, match="corporate_bond_signals") as exc_bond:
+    with pytest.raises(
+        ContractViolationError, match="corporate_bond_signals"
+    ) as exc_bond:
         eval_mod._verify_preserved_extension_ports(
             prod_pre,
             {"issuers", "regulatory_events", "market_prices", "fx_debt_exposure"},
@@ -2426,7 +2446,9 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
             for node in ast.walk(top_stmt):
                 if isinstance(node, ast.Delete):
                     del_start = node.lineno
-                    del_end = node.end_lineno if node.end_lineno is not None else del_start
+                    del_end = (
+                        node.end_lineno if node.end_lineno is not None else del_start
+                    )
                     for target in node.targets:
                         for sub in ast.walk(target):
                             if isinstance(sub, ast.Name):
@@ -2449,7 +2471,9 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
         """Verify assignments calling `callee_name` never bind discarded DataFrames to local `_`."""
         matching: list[ast.Assign] = []
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and _find_name_calls(node.value, callee_name):
+            if isinstance(node, ast.Assign) and _find_name_calls(
+                node.value, callee_name
+            ):
                 matching.append(node)
                 for target in node.targets:
                     bound_names = {
@@ -2462,7 +2486,9 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
 
     def _assigned_name_for_call(tree: ast.AST, target_call: ast.Call) -> str | None:
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and target_call in list(ast.walk(node.value)):
+            if isinstance(node, ast.Assign) and target_call in list(
+                ast.walk(node.value)
+            ):
                 if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                     return node.targets[0].id
         return None
@@ -2516,11 +2542,15 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
     assert len(pre_list_calls) == 1
     assert len(post_list_calls) == 1
     assert _assigned_name_for_call(lock_with, pre_list_calls[0]) == "pre_publish_tables"
-    assert _assigned_name_for_call(lock_with, post_list_calls[0]) == "post_publish_tables"
+    assert (
+        _assigned_name_for_call(lock_with, post_list_calls[0]) == "post_publish_tables"
+    )
 
     # F3: read-only post-publish connection inside lock_with after publish_snapshot.
     ro_conn_calls = [
-        c for c in _find_attr_calls(lock_with, "_open_ro_connection") if c.lineno > pub_snap_line
+        c
+        for c in _find_attr_calls(lock_with, "_open_ro_connection")
+        if c.lineno > pub_snap_line
     ]
     assert len(ro_conn_calls) == 1
 
@@ -2663,13 +2693,17 @@ def test_extension_ports_wiring_and_peak_memory_hygiene() -> None:
     assert required_main_freed <= set(pub_path_deleted)
     for name in required_main_freed:
         assert pub_path_deleted[name][0] < main_pub_line
-    max_pub_path_del_end = max(pub_path_deleted[name][1] for name in required_main_freed)
+    max_pub_path_del_end = max(
+        pub_path_deleted[name][1] for name in required_main_freed
+    )
     pub_branch_gc_lines = [
         c.lineno
         for stmt in (*before_stmts, *publish_branch)
         for c in _find_gc_collect_calls(stmt)
     ]
-    assert any(max_pub_path_del_end < line < main_pub_line for line in pub_branch_gc_lines)
+    assert any(
+        max_pub_path_del_end < line < main_pub_line for line in pub_branch_gc_lines
+    )
 
     # --skip-publish path: every deleted variable has last_Load < Delete; prod_splits_ex freed + gc
     # AFTER persist_train_test_feature_drift_artifacts inside skip_branch.
@@ -3125,10 +3159,14 @@ def test_reconcile_delisted_universe_fail_closed_and_edge_cases() -> None:
     json.dumps(empty_report, allow_nan=False)
     assert empty_report["catalog_issuer_count"] == 2
     assert empty_report["total_delisting_records_in_window"] == 0
-    assert empty_report["forced_delisting_summary"]["total_forced_delisted_tickers"] == 0
+    assert (
+        empty_report["forced_delisting_summary"]["total_forced_delisted_tickers"] == 0
+    )
     assert empty_report["forced_delisting_summary"]["missing_delisted_tickers"] == []
     assert empty_report["forced_delisting_summary"]["catalog_coverage_rate"] is None
-    assert empty_report["forced_delisting_summary"]["survivorship_omission_rate"] is None
+    assert (
+        empty_report["forced_delisting_summary"]["survivorship_omission_rate"] is None
+    )
     assert empty_report["v3_ledger_cross_check"] is None
 
     # Invalid year window.
@@ -3241,11 +3279,9 @@ def test_reconcile_delisted_universe_fail_closed_and_edge_cases() -> None:
         )
         == "https://api-finfo.vndirect.com.vn/v4/stocks?q=status:delisted"
     )
-    assert (
-        validate_survivorship_url(
-            "https://api.hsx.vn/l/api/v1/1/securities/cancel?pageIndex=1&pageSize=100&year=2024"
-        ).startswith("https://api.hsx.vn/")
-    )
+    assert validate_survivorship_url(
+        "https://api.hsx.vn/l/api/v1/1/securities/cancel?pageIndex=1&pageSize=100&year=2024"
+    ).startswith("https://api.hsx.vn/")
     with pytest.raises(ContractViolationError, match="HTTPS"):
         validate_survivorship_url("http://api.hsx.vn/l/api/v1/1/securities/cancel")
     with pytest.raises(ContractViolationError, match="allowlist"):
@@ -3357,12 +3393,8 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
         == "UNKNOWN"
     )
     assert classify_delisting_reason("Cảnh báo bị hủy niêm yết bắt buộc") == "UNKNOWN"
-    assert (
-        classify_delisting_reason("Cổ phiếu ABC có thể bị hủy niêm yết") == "UNKNOWN"
-    )
-    assert (
-        classify_delisting_reason("Cổ phiếu ABC không bị hủy niêm yết") == "UNKNOWN"
-    )
+    assert classify_delisting_reason("Cổ phiếu ABC có thể bị hủy niêm yết") == "UNKNOWN"
+    assert classify_delisting_reason("Cổ phiếu ABC không bị hủy niêm yết") == "UNKNOWN"
     assert classify_delisting_reason("Thoát án bị hủy niêm yết") == "UNKNOWN"
     assert (
         classify_delisting_reason(
@@ -3392,7 +3424,9 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
         == "FORCED_DELISTING"
     )
     assert (
-        classify_delisting_reason("RGC: Lỗ liên tiếp 10 năm, ngừng hoạt động kinh doanh")
+        classify_delisting_reason(
+            "RGC: Lỗ liên tiếp 10 năm, ngừng hoạt động kinh doanh"
+        )
         == "FORCED_DELISTING"
     )
     # Paired HNX explanation demand / "có thể bị rơi vào diện hủy niêm yết" + execution notice (SGO, NHP).
@@ -3489,7 +3523,9 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
 
     assert rep_r20["catalog_issuer_count"] == 2
     assert rep_r20["category_counts"]["FORCED_DELISTING"] == 5  # (ticker, year) records
-    assert rep_r20["category_counts"]["MERGER_OR_RESTRUCTURE"] == 1  # PREC2: MERGER > BOARD
+    assert (
+        rep_r20["category_counts"]["MERGER_OR_RESTRUCTURE"] == 1
+    )  # PREC2: MERGER > BOARD
     assert rep_r20["category_counts"]["BOARD_TRANSFER"] == 0
 
     fsum = rep_r20["forced_delisting_summary"]
@@ -3533,8 +3569,13 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
     single_year_rep = reconcile_delisted_universe(
         r20_delistings, r20_catalog, start_year=2018, end_year=2018
     )
-    assert single_year_rep["forced_delisting_summary"]["total_forced_delisted_tickers"] == 1
-    assert single_year_rep["forced_delisting_summary"]["covered_in_catalog_tickers"] == ["KSA"]
+    assert (
+        single_year_rep["forced_delisting_summary"]["total_forced_delisted_tickers"]
+        == 1
+    )
+    assert single_year_rep["forced_delisting_summary"][
+        "covered_in_catalog_tickers"
+    ] == ["KSA"]
 
     # [I4 & I6] Strict ISO date validation (reject garbage suffix), bool years, null ticker/exchange.
     with pytest.raises(ContractViolationError, match="delisting_date"):
@@ -3618,7 +3659,9 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
         ticker="CAV",
     )
     elapsed = time.monotonic() - t0
-    assert elapsed < 0.5, f"CafeF HTML parser took {elapsed:.3f}s (possible quadratic ReDoS)"
+    assert elapsed < 0.5, (
+        f"CafeF HTML parser took {elapsed:.3f}s (possible quadratic ReDoS)"
+    )
     assert "CAV: Thông báo hủy tư cách công ty đại chúng" in parsed_hits
 
     # --- [I1] HNX delisting date extraction prevents cross-year shift (VAT 2021 vs 2022) ---
@@ -3663,7 +3706,9 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
             validate_survivorship_url(bad_url)
 
     # .. path traversal inside raw_receipts_dir MUST be blocked.
-    client = PoliteReceiptHttpClient(tmp_path / "receipts", reuse_existing_receipts=True)
+    client = PoliteReceiptHttpClient(
+        tmp_path / "receipts", reuse_existing_receipts=True
+    )
     with pytest.raises(ContractViolationError, match="traversal|escapes|\\.{2}"):
         client.fetch_and_record(
             "https://api.hsx.vn/l/api/v1/1/securities/cancel?pageIndex=1&pageSize=1&year=2024",
@@ -3742,9 +3787,3 @@ def test_reconcile_delisted_universe_r20_classifier_and_security_hardening(
         "cafef_events/BAD__HNX_2023-01-01.html",
         cache_dir / "cafef_events" / "BAD__HNX_2023-01-01.html",
     )
-
-
-
-
-
-

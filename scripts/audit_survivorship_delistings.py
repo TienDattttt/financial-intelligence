@@ -1,23 +1,8 @@
 """Historical Forced-Delisting Survivorship Bias Audit 2018-2025 (Task T5.6 / O4).
 
-Implements the Shumway (1997, *Journal of Finance* 52(1):327-340) survivorship
-bias audit for the Vietnam corporate universe:
-
-1. ``classify_delisting_reason``: deterministic Vietnamese/English classifier
-   separating ``FORCED_DELISTING`` (Decree 155/2020/ND-CP Art. 120 distress
-   grounds) from ``BOARD_TRANSFER``, ``MERGER_OR_RESTRUCTURE``,
-   ``VOLUNTARY_OR_STATUS_CHANGE``, and ``UNKNOWN`` (never inflating unknown,
-   warning-only, negated, or non-distress exits into forced delistings).
-2. ``reconcile_delisted_universe``: fail-closed Polars reconciler following
-   Coordinator Ruling R20 — deduplicating ``(ticker, delisting_year)`` for
-   record/category counts, canonicalizing one earliest primary-exchange forced
-   event per ticker for ``by_year`` / ``by_exchange`` parity, keeping
-   ``non_forced_excluded_summary`` strictly disjoint from forced-delisted
-   tickers, normalizing ``VN_<TICKER>`` IDs in V3 ledger cross-checks, and
-   generating Model Card limitation text citing Shumway (1997 *JF*).
-3. ``collect_public_vietnam_delistings`` & CLI: polite, rate-limited, SSRF-safe
-   HTTPS collector saving every HTTP 200 raw external payload with SHA-256
-   receipts to ``--raw-receipts-dir`` (blocking writes under ``data/``).
+Implements the Shumway (1997, *Journal of Finance* 52(1):327-340) survivorship bias audit:
+``classify_delisting_reason``, ``reconcile_delisted_universe`` (Ruling R20), and
+``collect_public_vietnam_delistings`` (SSRF-safe SHA-256 receipt collector).
 """
 
 from __future__ import annotations
@@ -423,9 +408,7 @@ def _parse_required_date(value: Any, *, field_name: str = "delisting_date") -> d
             if len(stripped) == 10:
                 return date.fromisoformat(stripped)
             iso_candidate = (
-                stripped[:-1] + "+00:00"
-                if stripped.endswith(("Z", "z"))
-                else stripped
+                stripped[:-1] + "+00:00" if stripped.endswith(("Z", "z")) else stripped
             )
             return datetime.fromisoformat(iso_candidate).date()
         except ValueError as exc:
@@ -458,53 +441,43 @@ def classify_delisting_reason(
     *,
     event_type_hint: str | None = None,
 ) -> str:
-    """Classify a Vietnamese/English delisting disclosure strictly into 5 categories.
-
-    Categories:
-        - ``FORCED_DELISTING``: distress/regulatory forced delisting (Decree 155/2020 Art. 120)
-        - ``BOARD_TRANSFER``: lateral or upward exchange transfer (HOSE <-> HNX, UPCOM -> HOSE/HNX)
-        - ``MERGER_OR_RESTRUCTURE``: corporate merger, consolidation, or split
-        - ``VOLUNTARY_OR_STATUS_CHANGE``: voluntary delisting or public-company status cancellation
-          without distress violation/loss grounds
-        - ``UNKNOWN``: missing, warning-only, negated, or unclassifiable text
-    """
+    """Classify a Vietnamese/English delisting disclosure strictly into 5 categories."""
     normalized = _normalize_text(reason_text) if isinstance(reason_text, str) else ""
     hint_category = _normalize_hint(event_type_hint)
 
     if normalized:
-        # 1. Explicit lateral/upward board transfers (HOSE <-> HNX, UPCOM -> HOSE/HNX)
-        #    MUST NEVER be classified as FORCED_DELISTING.
         if _BOARD_TRANSFER_EXPLICIT_RE.search(normalized):
             return "BOARD_TRANSFER"
 
-        # 2. Corporate mergers/consolidations MUST NEVER be classified as FORCED_DELISTING
-        #    after stripping routine consolidated FS notices and subsidiary/branch absorptions.
         merger_view = _SUBSIDIARY_MERGER_STRIP_RE.sub(
             " ", _CONSOLIDATED_FS_RE.sub(" ", normalized)
         )
         if _MERGER_OR_RESTRUCTURE_RE.search(merger_view):
             return "MERGER_OR_RESTRUCTURE"
 
-        # 3. Explicit voluntary delisting MUST NEVER be classified as FORCED_DELISTING.
         if _VOLUNTARY_EXPLICIT_RE.search(normalized):
             return "VOLUNTARY_OR_STATUS_CHANGE"
 
-        # 4. Separate negated and warning-only clauses from actual decisions/causes so
-        #    standalone warnings ("Cảnh báo nguy cơ hủy niêm yết do thua lỗ 3 năm") and
-        #    negations ("không bị hủy niêm yết", "thoát án bị hủy niêm yết") never fire
-        #    FORCED_DELISTING without an actual delisting execution notice.
         clauses = [c.strip() for c in normalized.split(";") if c.strip()]
-        without_negations_clauses = [_NEGATED_DELIST_RE.sub(" ", c).strip() for c in clauses]
+        without_negations_clauses = [
+            _NEGATED_DELIST_RE.sub(" ", c).strip() for c in clauses
+        ]
         without_negations = " ; ".join(c for c in without_negations_clauses if c)
 
         non_warning_clauses = [
             c
             for c in without_negations_clauses
-            if c and (not _WARNING_PHRASE_RE.search(c) or _ACTUAL_DELIST_EXECUTION_RE.search(c))
+            if c
+            and (
+                not _WARNING_PHRASE_RE.search(c)
+                or _ACTUAL_DELIST_EXECUTION_RE.search(c)
+            )
         ]
         non_warning_text = " ; ".join(non_warning_clauses)
 
-        has_actual_execution = bool(_ACTUAL_DELIST_EXECUTION_RE.search(without_negations))
+        has_actual_execution = bool(
+            _ACTUAL_DELIST_EXECUTION_RE.search(without_negations)
+        )
         has_pre_delist_warning = bool(
             _OFFICIAL_PRE_DELIST_WARNING_RE.search(without_negations)
         )
@@ -557,7 +530,9 @@ def _validate_and_normalize_delistings(
     historical_delistings: pl.DataFrame,
 ) -> list[_NormalizedDelistingRecord]:
     if not isinstance(historical_delistings, pl.DataFrame):
-        raise ContractViolationError("historical_delistings must be a Polars DataFrame.")
+        raise ContractViolationError(
+            "historical_delistings must be a Polars DataFrame."
+        )
 
     cols = set(historical_delistings.columns)
     base_required = {"ticker", "exchange", "delisting_date"}
@@ -670,11 +645,7 @@ def _deduplicate_by_ticker_year(
 def _select_canonical_forced_per_ticker(
     forced_records: Sequence[_NormalizedDelistingRecord],
 ) -> list[_NormalizedDelistingRecord]:
-    """Select one canonical forced-delisting event per ticker (Ruling R20).
-
-    Prefers earliest ``delisting_date``, then primary exchange (``HOSE`` < ``HNX``
-    < ``UPCOM``), then deterministic alphabetical exchange/reason tie-break.
-    """
+    """Select one canonical forced-delisting event per ticker (Ruling R20)."""
     best_by_ticker: dict[str, _NormalizedDelistingRecord] = {}
     for rec in forced_records:
         existing = best_by_ticker.get(rec.ticker)
@@ -711,9 +682,7 @@ def _compute_v3_cross_check(
         raise ContractViolationError("v3_ledger must be a Polars DataFrame.")
     cols = set(v3_ledger.columns)
     id_col = (
-        "ticker"
-        if "ticker" in cols
-        else ("issuer_id" if "issuer_id" in cols else None)
+        "ticker" if "ticker" in cols else ("issuer_id" if "issuer_id" in cols else None)
     )
     if id_col is None or "event_type" not in cols or "event_date" not in cols:
         raise ContractViolationError(
@@ -838,14 +807,7 @@ def reconcile_delisted_universe(
     end_year: int = 2025,
     v3_ledger: pl.DataFrame | None = None,
 ) -> dict[str, Any]:
-    """Reconcile historical public delistings against the FinIntel issuer catalog.
-
-    Fail-closed on missing columns, null/unparseable dates, blank tickers or
-    exchanges, invalid category strings, or invalid ``start_year > end_year``.
-    Enforces Coordinator Ruling R20 so ``by_year`` and ``by_exchange`` sum
-    identically to ``total_forced_delisted_tickers`` and
-    ``non_forced_excluded_summary`` is strictly disjoint from forced tickers.
-    """
+    """Reconcile historical public delistings against the FinIntel issuer catalog (Ruling R20)."""
     if (
         isinstance(start_year, bool)
         or isinstance(end_year, bool)
@@ -861,7 +823,9 @@ def reconcile_delisted_universe(
     catalog_set = _validate_catalog_tickers(catalog_issuers)
 
     in_window = [
-        rec for rec in normalized_records if start_year <= rec.delisting_year <= end_year
+        rec
+        for rec in normalized_records
+        if start_year <= rec.delisting_year <= end_year
     ]
     deduped = _deduplicate_by_ticker_year(in_window)
 
@@ -1006,11 +970,6 @@ def reconcile_delisted_universe(
     }
 
 
-# =============================================================================
-# Polite SSRF-Safe Public HTTPS Collector + Linear HTMLParser + SHA-256 Receipts
-# =============================================================================
-
-
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Block HTTP redirects so the SSRF host allowlist cannot be bypassed."""
 
@@ -1035,7 +994,9 @@ def validate_survivorship_url(url: str) -> str:
         or not url.strip()
         or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
     ):
-        raise ContractViolationError("Survivorship source URL must be a valid HTTPS URL.")
+        raise ContractViolationError(
+            "Survivorship source URL must be a valid HTTPS URL."
+        )
     try:
         parsed = urlsplit(url)
         port = parsed.port
@@ -1044,7 +1005,9 @@ def validate_survivorship_url(url: str) -> str:
             f"Malformed survivorship source URL {url!r}: {exc}"
         ) from exc
     if parsed.scheme.lower() != "https":
-        raise ContractViolationError("Survivorship source URL must use the HTTPS scheme.")
+        raise ContractViolationError(
+            "Survivorship source URL must use the HTTPS scheme."
+        )
     if parsed.username is not None or parsed.password is not None:
         raise ContractViolationError(
             "Survivorship source URL cannot include embedded credentials."
@@ -1083,15 +1046,15 @@ def _guard_receipts_dir(receipts_dir: Path) -> Path:
     return resolved
 
 
-def _guard_output_path(
-    output_path: Path, *, allow_data_metadata: bool = False
-) -> Path:
+def _guard_output_path(output_path: Path, *, allow_data_metadata: bool = False) -> Path:
     """Block writes under data/ unless explicitly opting in for metadata/ only."""
     resolved = output_path.resolve()
     if not _is_inside_project_data(resolved):
         return resolved
     parts_lower = [p.lower() for p in resolved.parts]
-    if any(seg in _IMMUTABLE_DATA_SEGMENTS or seg.startswith("raw") for seg in parts_lower):
+    if any(
+        seg in _IMMUTABLE_DATA_SEGMENTS or seg.startswith("raw") for seg in parts_lower
+    ):
         raise ContractViolationError(
             f"Refusing to write survivorship output into immutable data directory: {resolved}"
         )
@@ -1104,7 +1067,9 @@ def _guard_output_path(
 
 def _validate_receipt_rel_path(receipt_rel_path: str, base_dir: Path) -> Path:
     if not isinstance(receipt_rel_path, str) or not receipt_rel_path.strip():
-        raise ContractViolationError("receipt_rel_path must be a non-empty relative path.")
+        raise ContractViolationError(
+            "receipt_rel_path must be a non-empty relative path."
+        )
     posix = PurePosixPath(receipt_rel_path.replace("\\", "/"))
     if posix.is_absolute() or ".." in posix.parts:
         raise ContractViolationError(
@@ -1165,7 +1130,9 @@ class PoliteReceiptHttpClient:
         self._last_host_call: dict[str, float] = {}
         self.receipts: list[RawHttpReceipt] = []
         self.fetch_errors: list[dict[str, str]] = []
-        self._prior_manifest_status: dict[str, int] = self._load_prior_manifest_statuses()
+        self._prior_manifest_status: dict[str, int] = (
+            self._load_prior_manifest_statuses()
+        )
         self._ssl_ctx = ssl.create_default_context()
         # Disable ambient HTTP proxies so SSRF allowlist cannot be routed through a proxy.
         self._opener = urllib.request.build_opener(
@@ -1192,7 +1159,11 @@ class PoliteReceiptHttpClient:
 
     def _is_reusable_cached_receipt(self, rel_key: str, target: Path) -> bool:
         """Reuse a cached file ONLY when non-empty and not recorded as non-200."""
-        if not (self.reuse_existing_receipts and target.is_file() and target.stat().st_size > 0):
+        if not (
+            self.reuse_existing_receipts
+            and target.is_file()
+            and target.stat().st_size > 0
+        ):
             return False
         prior_status = self._prior_manifest_status.get(rel_key)
         if prior_status is not None and prior_status != 200:
@@ -1224,9 +1195,9 @@ class PoliteReceiptHttpClient:
             cached_receipt = RawHttpReceipt(
                 receipt_file=rel_key,
                 source_url=validated,
-                fetched_at_utc=datetime.fromtimestamp(
-                    target.stat().st_mtime, tz=UTC
-                ).isoformat().replace("+00:00", "Z"),
+                fetched_at_utc=datetime.fromtimestamp(target.stat().st_mtime, tz=UTC)
+                .isoformat()
+                .replace("+00:00", "Z"),
                 http_status=200,
                 payload_sha256=hashlib.sha256(cached_bytes).hexdigest(),
                 byte_length=len(cached_bytes),
@@ -1349,9 +1320,7 @@ class _CafeFEventsHTMLParser(HTMLParser):
         self._link_parts = []
         self._got_link = False
 
-    def handle_starttag(
-        self, tag: str, attrs: list[tuple[str, str | None]]
-    ) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
         if tag_l == "li":
             if self._in_li:
@@ -1425,10 +1394,14 @@ def _parse_cafef_page_with_bounds(
             dmy = _CAFEF_DMY_RE.match(_normalize_text(raw_time))
             if dmy:
                 try:
-                    item_dt = date(int(dmy.group(3)), int(dmy.group(2)), int(dmy.group(1)))
+                    item_dt = date(
+                        int(dmy.group(3)), int(dmy.group(2)), int(dmy.group(1))
+                    )
                 except ValueError:
                     item_dt = None
-                if item_dt is not None and (oldest_date is None or item_dt < oldest_date):
+                if item_dt is not None and (
+                    oldest_date is None or item_dt < oldest_date
+                ):
                     oldest_date = item_dt
         title = _normalize_text(raw_link)
         if not title or not _DELISTING_RELEVANT_HEADLINE_RE.search(title):
@@ -1524,7 +1497,9 @@ def _load_archived_regulatory_headlines(
                         pub_dt = date.fromisoformat(pub_raw)
                     except ValueError:
                         pub_dt = None
-                    if pub_dt is not None and not (window_start <= pub_dt <= window_end):
+                    if pub_dt is not None and not (
+                        window_start <= pub_dt <= window_end
+                    ):
                         continue
                 title = _normalize_text(str(item.get("newsTitle") or ""))
                 if (
@@ -1594,7 +1569,9 @@ def _fetch_hsx_cancellations(
                 if "trái phiếu" in lower_name or lower_name.startswith("quỹ "):
                     continue
                 cancel_ts = item.get("cancelDate")
-                if not isinstance(cancel_ts, bool) and isinstance(cancel_ts, (int, float)):
+                if not isinstance(cancel_ts, bool) and isinstance(
+                    cancel_ts, (int, float)
+                ):
                     cancel_dt = datetime.fromtimestamp(float(cancel_ts), tz=UTC).date()
                 else:
                     continue
@@ -1678,7 +1655,12 @@ def _fetch_vietcap_delisting_headlines(
         )
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         client.fetch_errors.append(
-            {"source": "vietcap_news", "ticker": safe_ticker, "url": url, "error": str(exc)}
+            {
+                "source": "vietcap_news",
+                "ticker": safe_ticker,
+                "url": url,
+                "error": str(exc),
+            }
         )
         return [], url, ""
     if status != 200:
@@ -1755,7 +1737,10 @@ def _fetch_cafef_delisting_headlines(
         if status != 200:
             break
         page_hits, oldest_dt, item_count = _parse_cafef_page_with_bounds(
-            payload, window_start=window_start, window_end=window_end, ticker=safe_ticker
+            payload,
+            window_start=window_start,
+            window_end=window_end,
+            ticker=safe_ticker,
         )
         for title in page_hits:
             if title not in seen:
@@ -1789,7 +1774,12 @@ def _fetch_vndirect_delisting_headlines(
         )
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         client.fetch_errors.append(
-            {"source": "vndirect_news", "ticker": safe_ticker, "url": url, "error": str(exc)}
+            {
+                "source": "vndirect_news",
+                "ticker": safe_ticker,
+                "url": url,
+                "error": str(exc),
+            }
         )
         return [], url, ""
     if status != 200:
@@ -1842,7 +1832,9 @@ def _parse_iso_date_optional(raw: Any) -> date | None:
         return None
 
 
-def _select_ordered_headlines(headlines: Sequence[str], *, limit: int = 16) -> list[str]:
+def _select_ordered_headlines(
+    headlines: Sequence[str], *, limit: int = 16
+) -> list[str]:
     """Keep decisive classifiable headlines first so stored reason_text preserves them."""
     decisive = [h for h in headlines if classify_delisting_reason(h) != "UNKNOWN"]
     other = [h for h in headlines if classify_delisting_reason(h) == "UNKNOWN"]
@@ -1899,7 +1891,9 @@ def _enrich_candidate_record(
         for title in cf_hits:
             if title not in headlines:
                 headlines.append(title)
-        category = classify_delisting_reason(" ; ".join(headlines) if headlines else None)
+        category = classify_delisting_reason(
+            " ; ".join(headlines) if headlines else None
+        )
 
     if category == "UNKNOWN":
         vnd_hits, _vnd_url, _vnd_sha = _fetch_vndirect_delisting_headlines(
@@ -1908,7 +1902,9 @@ def _enrich_candidate_record(
         for title in vnd_hits:
             if title not in headlines:
                 headlines.append(title)
-        category = classify_delisting_reason(" ; ".join(headlines) if headlines else None)
+        category = classify_delisting_reason(
+            " ; ".join(headlines) if headlines else None
+        )
 
     if category == "UNKNOWN" and exchange in {"HOSE", "HNX"}:
         vc_hits, _vc_url, _vc_sha = _fetch_vietcap_delisting_headlines(
@@ -1961,7 +1957,10 @@ def collect_public_vietnam_delistings(
         client, start_year=start_year, end_year=end_year
     )
     vnd_delisted, vnd_del_url, vnd_del_sha = _fetch_vndirect_paginated(
-        client, VNDIRECT_STOCKS_DELISTED_URL_TEMPLATE, "vndirect/stocks_delisted", size=1000
+        client,
+        VNDIRECT_STOCKS_DELISTED_URL_TEMPLATE,
+        "vndirect/stocks_delisted",
+        size=1000,
     )
     vnd_listed, vnd_lst_url, vnd_lst_sha = _fetch_vndirect_paginated(
         client, VNDIRECT_STOCKS_LISTED_URL_TEMPLATE, "vndirect/stocks_listed", size=2500
@@ -2064,9 +2063,9 @@ def collect_public_vietnam_delistings(
             code = str(ev.get("code") or "").strip().upper()
             if not _EQUITY_CODE_RE.fullmatch(code):
                 continue
-            dt = _parse_iso_date_optional(ev.get("effectiveDate")) or _parse_iso_date_optional(
-                ev.get("disclosureDate")
-            )
+            dt = _parse_iso_date_optional(
+                ev.get("effectiveDate")
+            ) or _parse_iso_date_optional(ev.get("disclosureDate"))
             if dt is None or not (start_year <= dt.year <= end_year):
                 continue
             ev_exchange_by_ticker_year[(code, dt.year)] = ex_name
@@ -2082,9 +2081,7 @@ def collect_public_vietnam_delistings(
                 payload_sha256=sha_s,
             )
 
-    # 1c. VNDirect status:delisted stocks + [I1] ALL UPCOM delisted stocks whose
-    # UPCOM listedDate fell in [start_year, end_year] (recovering 2018-2021 HNX->UPCOM
-    # forced delistings like B82, SDE, SGO, SPP, VAT, VMI that later exited UPCOM).
+    # 1c. VNDirect status:delisted + UPCOM pre-demotion main-board delisting recovery.
     prior_main_board_check: list[tuple[str, date, str | None]] = []
     for row in vnd_delisted:
         code = str(row.get("code") or "").strip().upper()
@@ -2093,7 +2090,9 @@ def collect_public_vietnam_delistings(
         floor = str(row.get("floor") or "").strip().upper()
         delisted_opt = _parse_iso_date_optional(row.get("delistedDate"))
         listed_opt = _parse_iso_date_optional(row.get("listedDate"))
-        cname_opt: str | None = _normalize_text(str(row.get("companyName") or "")) or None
+        cname_opt: str | None = (
+            _normalize_text(str(row.get("companyName") or "")) or None
+        )
         if delisted_opt is not None and start_year <= delisted_opt.year <= end_year:
             _add_candidate(
                 code,
@@ -2130,7 +2129,9 @@ def collect_public_vietnam_delistings(
         listed_cname: str | None = (
             _normalize_text(str(row.get("companyName") or "")) or None
         )
-        if listed_delist_dt is None or not (start_year <= listed_delist_dt.year <= end_year):
+        if listed_delist_dt is None or not (
+            start_year <= listed_delist_dt.year <= end_year
+        ):
             continue
         if (
             current_floor in {"HOSE", "HNX"}
@@ -2177,9 +2178,7 @@ def collect_public_vietnam_delistings(
                 payload_sha256=vnd_lst_sha,
             )
 
-    # 1e. [I1] Recover prior HOSE/HNX main-board delistings for UPCOM-delisted stocks
-    # whose UPCOM listedDate fell in [start_year, end_year], extracting the real
-    # exchange delisting date from headlines and populating actual receipt SHA-256.
+    # 1e. Recover prior HOSE/HNX main-board delistings for UPCOM-delisted stocks.
     for code, upcom_listed_dt, upcom_cname in sorted(prior_main_board_check):
         pre_start = upcom_listed_dt - timedelta(days=120)
         pre_end = upcom_listed_dt + timedelta(days=15)
@@ -2261,7 +2260,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--v3-ledger-path",
         type=Path,
-        default=Path(".superpowers/sdd/ml-v3/sandbox/regulatory_events_600_800_v3.parquet"),
+        default=Path(
+            ".superpowers/sdd/ml-v3/sandbox/regulatory_events_600_800_v3.parquet"
+        ),
         help="Optional path to V3 regulatory events parquet for cross-check.",
     )
     parser.add_argument(

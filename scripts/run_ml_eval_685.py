@@ -1,19 +1,7 @@
 """ML-03b 685-Issuer Walk-Forward Re-Evaluation & Production DuckLake Snapshot Refresh.
 
-Executes:
-1. Full 2-Way Purged Expanding Walk-Forward (2021 -> 2025) on the real 685-issuer
-   universe (``data/universe_600_800`` + ``regulatory_events_600_800.parquet``)
-   across BOTH H-01 branches (plus empirical ``+37d`` UPCOM delay sensitivity):
-     - Branch 1 (Strict ``EXACT_FILING``, Guardrail G1)
-     - Branch 2 (Expanded ``EXACT + STATUTORY_LAG (+0d)``, unpenalized statutory deadline upper-bound)
-     - Branch 2b (Sensitivity ``STATUTORY_LAG + 37d``, empirical UPCOM distress p90 delay)
-2. Mode A (``FUNDAMENTAL_DISTRESS``, 0% TTM overlap, 2021 -> 2024) ablation cross-check.
-3. M-05 ``VAS_TT200_2014`` (2024-2025) -> ``VAS_TT99_2025`` (2026) PSI & missingness audit.
-4. Strictly out-of-sample expanding historical VN corporate distress Case Studies.
-5. ARCH-06 / ML-08 Production DuckLake Snapshot Refresh into the active serving store
-   (preserving Extension Port tables ``regulatory_events`` & ``market_prices``, never
-   touching ``data/live_fhsc_universe/``), followed by read-back verification via
-   ``ParquetRepository`` and ``DashboardQueryService.get_model_card()``.
+Executes full 2-way purged walk-forward (2021->2025) across Branch 1/2/2b, Mode A ablation,
+VAS_TT200->VAS_TT99 PSI audit, out-of-sample case studies, and DuckLake snapshot refresh.
 """
 
 from __future__ import annotations
@@ -1123,9 +1111,7 @@ def _materialize_extension_port_parquets(
     lde_dest: Path | None = None
     if leading_disclosure_events is not None:
         lde_dest = (
-            publish_root
-            / "regulatory_ledger"
-            / "leading_disclosure_events_685.parquet"
+            publish_root / "regulatory_ledger" / "leading_disclosure_events_685.parquet"
         )
         validated_lde = validate_leading_disclosure_events(leading_disclosure_events)
         same_lde_path = (
@@ -2153,7 +2139,9 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     )
 
     expected_served_features = len(
-        resolve_feature_set(str(summary.get("serving_feature_set") or "sector_adjusted"))
+        resolve_feature_set(
+            str(summary.get("serving_feature_set") or "sector_adjusted")
+        )
     )
     g6_pass = (
         isinstance(pub, Mapping)
@@ -2174,7 +2162,11 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         1
         for yd in b1_per_year.values()
         if (
-            (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+            (
+                v := _finite_float(
+                    yd["test"]["models"]["XGBoost"].get("brier_skill_score")
+                )
+            )
             is not None
             and v > 0.0
         )
@@ -2183,7 +2175,11 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         1
         for yd in b2_per_year.values()
         if (
-            (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+            (
+                v := _finite_float(
+                    yd["test"]["models"]["XGBoost"].get("brier_skill_score")
+                )
+            )
             is not None
             and v > 0.0
         )
@@ -2191,7 +2187,9 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
     rel_b1_pool = list(
         (wf_ex.get("pooled_oos_risk_tier_reliability") or {}).get("tiers") or []
     )
-    rel_b1_oof = list((summary.get("production_oof_reliability") or {}).get("tiers") or [])
+    rel_b1_oof = list(
+        (summary.get("production_oof_reliability") or {}).get("tiers") or []
+    )
     rel_b2_pool = list(
         (wf_exp.get("pooled_oos_risk_tier_reliability") or {}).get("tiers") or []
     )
@@ -2229,9 +2227,7 @@ def compute_gate_ml_checks(summary: Mapping[str, Any]) -> list[dict[str, Any]]:
         (psi_ex.get("score_drift") or {}).get("r4_r5_share_delta")
     )
     r4_r5_delta_str = (
-        f"{_fmt_signed(r4_r5_delta * 100.0, 2)} pp"
-        if r4_r5_delta is not None
-        else "—"
+        f"{_fmt_signed(r4_r5_delta * 100.0, 2)} pp" if r4_r5_delta is not None else "—"
     )
 
     return [
@@ -2350,7 +2346,9 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
 
     rel_b1_obj = wf_ex.get("pooled_oos_risk_tier_reliability") or {}
     rel_b1_pool = list(rel_b1_obj.get("tiers") or [])
-    rel_b1_oof = list((summary.get("production_oof_reliability") or {}).get("tiers") or [])
+    rel_b1_oof = list(
+        (summary.get("production_oof_reliability") or {}).get("tiers") or []
+    )
     rel_b2_obj = wf_exp.get("pooled_oos_risk_tier_reliability") or {}
     rel_b2_pool = list(rel_b2_obj.get("tiers") or [])
     rel_ex_2225_tiers = list((rel_ex_2225 or {}).get("tiers") or [])
@@ -2389,7 +2387,11 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         1
         for yd in b1_per_year.values()
         if (
-            (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+            (
+                v := _finite_float(
+                    yd["test"]["models"]["XGBoost"].get("brier_skill_score")
+                )
+            )
             is not None
             and v > 0.0
         )
@@ -2398,7 +2400,11 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         1
         for yd in b2_per_year.values()
         if (
-            (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+            (
+                v := _finite_float(
+                    yd["test"]["models"]["XGBoost"].get("brier_skill_score")
+                )
+            )
             is not None
             and v > 0.0
         )
@@ -2615,13 +2621,17 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
     b1_bss_vals = [
         v
         for yd in b1_per_year.values()
-        if (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+        if (
+            v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score"))
+        )
         is not None
     ]
     b2_bss_vals = [
         v
         for yd in b2_per_year.values()
-        if (v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score")))
+        if (
+            v := _finite_float(yd["test"]["models"]["XGBoost"].get("brier_skill_score"))
+        )
         is not None
     ]
     b2_roc_vals = [
@@ -2715,9 +2725,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
         sd = psi_obj.get("score_drift") or {}
         delta_val = _finite_float(sd.get("r4_r5_share_delta"))
         delta_s = (
-            f"{_fmt_signed(delta_val * 100.0, 2)} pp"
-            if delta_val is not None
-            else "—"
+            f"{_fmt_signed(delta_val * 100.0, 2)} pp" if delta_val is not None else "—"
         )
         gt_025 = list(psi_obj.get("features_psi_gt_0_25") or [])
         return (
@@ -2926,9 +2934,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 _fmt_pct(cov_dict.get(feat), 1) for feat in MARKET_SIGNAL_FEATURES
             )
             ex_lbl = f"**`{ex_key}`**" if ex_key == "ALL" else f"`{ex_key}`"
-            cov_rows.append(
-                f"| {ex_lbl} | {rows_str} | {iss_str} | {cov_cells} |"
-            )
+            cov_rows.append(f"| {ex_lbl} | {rows_str} | {iss_str} | {cov_cells} |")
         if cov_rows:
             feat_hdrs = " | ".join(f"`{feat}`" for feat in MARKET_SIGNAL_FEATURES)
             feat_align = " | ".join("---:" for _ in MARKET_SIGNAL_FEATURES)
@@ -2956,9 +2962,7 @@ def render_report_markdown(summary: Mapping[str, Any]) -> str:
                 iss_f = _finite_float(sig_entry.get("unique_issuers"))
                 ev_str = f"{int(ev_f):,}" if ev_f is not None else "—"
                 iss_str = f"{int(iss_f):,}" if iss_f is not None else "—"
-                disc_rows.append(
-                    f"| {_md_code_cell(sig_key)} | {ev_str} | {iss_str} |"
-                )
+                disc_rows.append(f"| {_md_code_cell(sig_key)} | {ev_str} | {iss_str} |")
             tot_ev_f = _finite_float(disc_counts.get("total_events"))
             tot_iss_f = _finite_float(disc_counts.get("unique_issuers"))
             tot_ev_str = f"{int(tot_ev_f):,}" if tot_ev_f is not None else "—"

@@ -123,9 +123,7 @@ def _fact_row(
         "statement_type": (
             "BALANCE_SHEET"
             if metric_id.startswith("BS_")
-            else (
-                "CASH_FLOW" if metric_id.startswith("CF_") else "INCOME_STATEMENT"
-            )
+            else ("CASH_FLOW" if metric_id.startswith("CF_") else "INCOME_STATEMENT")
         ),
         "value_type": "STOCK" if metric_id.startswith("BS_") else "FLOW",
         "comparable_across_taxonomy": True,
@@ -175,7 +173,11 @@ def _dechow_manual(
         - 0.932 * ch_roa
         + 1.029 * issue
     )
-    prob = 1.0 / (1.0 + math.exp(-pv)) if pv >= 0.0 else math.exp(pv) / (1.0 + math.exp(pv))
+    prob = (
+        1.0 / (1.0 + math.exp(-pv))
+        if pv >= 0.0
+        else math.exp(pv) / (1.0 + math.exp(pv))
+    )
     return prob / 0.0037
 
 
@@ -653,29 +655,113 @@ def test_q4_audit_downward_gap_exact_math_and_strict_pit_visibility() -> None:
     periods = pl.DataFrame(
         [
             # A0: BEFORE annual avail -> None
-            ("VN_A", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 1, 25), "VAS_TT200_2014"),
+            (
+                "VN_A",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 1, 25),
+                "VAS_TT200_2014",
+            ),
             # A1: AFTER annual avail (2023-Q1) -> 0.08
-            ("VN_A", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_A",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # A2: Late Q4 filed AFTER annual avail -> 0.08 (still causal)
-            ("VN_A", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_A",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # A3: Stale (> 540d after 2023-03-30) -> None
-            ("VN_A", "CONSOLIDATED", "QUARTER", date(2024, 9, 30), date(2024, 10, 30), "VAS_TT200_2014"),
+            (
+                "VN_A",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2024, 9, 30),
+                date(2024, 10, 30),
+                "VAS_TT200_2014",
+            ),
             # B0: BEFORE FY2022 annual avail -> falls back strictly to FY2021 (0.025)
-            ("VN_B", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 1, 25), "VAS_TT200_2014"),
+            (
+                "VN_B",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 1, 25),
+                "VAS_TT200_2014",
+            ),
             # B1: AFTER FY2022 rev1, BEFORE rev2 -> 0.10
-            ("VN_B", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_B",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # B2: AFTER FY2022 rev2 -> 0.12
-            ("VN_B", "CONSOLIDATED", "QUARTER", date(2023, 9, 30), date(2023, 10, 20), "VAS_TT200_2014"),
+            (
+                "VN_B",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 9, 30),
+                date(2023, 10, 20),
+                "VAS_TT200_2014",
+            ),
             # C0: Upward revision -> 0.0
-            ("VN_C", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_C",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # C2: Sub-1-VND rounding dust -> 0.0
-            ("VN_C2", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_C2",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # D0: Derived Q4 excluded -> None
-            ("VN_D", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_D",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # E0: Tiny assets -> None
-            ("VN_E", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_E",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
             # F0: Cross-provider fhsc wins -> 0.08
-            ("VN_F", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014"),
+            (
+                "VN_F",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -723,9 +809,21 @@ def test_dechow_f_score_proxy_exact_model1_formula_and_monotonicity() -> None:
     base_rows = _build_quarterly_dechow_facts("VN_BASE")
     target_period = pl.DataFrame(
         [
-            ("VN_BASE", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25)),
+            (
+                "VN_BASE",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+            ),
             # Also 2022-Q4 (no t-8 available -> tests t-8 fallback cleanly!)
-            ("VN_BASE", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 1, 25)),
+            (
+                "VN_BASE",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 1, 25),
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -837,7 +935,9 @@ def test_dechow_f_score_proxy_exact_model1_formula_and_monotonicity() -> None:
         overrides: dict[tuple[int, int, str], float] | None = None,
         omit: set[str] | None = None,
     ) -> float | None:
-        r = _build_quarterly_dechow_facts("VN_BASE", overrides=overrides, omit_metrics=omit)
+        r = _build_quarterly_dechow_facts(
+            "VN_BASE", overrides=overrides, omit_metrics=omit
+        )
         res = attach_pit_q4_audit_adjustment_and_fscore(single_p, _facts_df(r))
         val = res["dechow_f_score_proxy"][0]
         return float(val) if val is not None else None
@@ -878,7 +978,9 @@ def test_dechow_f_score_proxy_exact_model1_formula_and_monotonicity() -> None:
         )
         assert f_iss == pytest.approx(expected_iss, rel=1e-9, abs=1e-12)
 
-    f_st_rollover = _eval_with({(2023, 4, "CF_PROCEEDS_FROM_BORROWINGS"): 500.0 * BILLION})
+    f_st_rollover = _eval_with(
+        {(2023, 4, "CF_PROCEEDS_FROM_BORROWINGS"): 500.0 * BILLION}
+    )
     assert f_st_rollover == pytest.approx(f_2023, rel=1e-12, abs=1e-15)
 
     # --- 4. Service-company inventory fallback & ch_cs clip + tiny floor ---
@@ -918,8 +1020,22 @@ def test_forensic_proxies_edge_cases_and_fail_closed() -> None:
 
     valid_periods = pl.DataFrame(
         [
-            ("VN_E1", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25), "keep_b"),
-            ("VN_E1", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 1, 25), "keep_a"),
+            (
+                "VN_E1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+                "keep_b",
+            ),
+            (
+                "VN_E1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 1, 25),
+                "keep_a",
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -935,7 +1051,9 @@ def test_forensic_proxies_edge_cases_and_fail_closed() -> None:
     # 1. Fail-closed post-distress_target guard
     with pytest.raises(ContractViolationError, match="distress_target"):
         attach_pit_q4_audit_adjustment_and_fscore(
-            valid_periods.with_columns(pl.lit(0, dtype=pl.Int8).alias("distress_target")),
+            valid_periods.with_columns(
+                pl.lit(0, dtype=pl.Int8).alias("distress_target")
+            ),
             facts,
         )
 
@@ -1001,8 +1119,20 @@ def test_forensic_proxies_edge_cases_and_fail_closed() -> None:
     )
     ext_periods = pl.DataFrame(
         [
-            ("VN_EXT", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25)),
-            ("VN_HUGE", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25)),
+            (
+                "VN_EXT",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+            ),
+            (
+                "VN_HUGE",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -1042,14 +1172,20 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
 
     fact_rows: list[dict[str, Any]] = []
     for idx, iss in enumerate(issuer_ids):
-        distressed = idx < 7  # 7 distressed issuers across 2020..2024 for inner Purged Temporal OOF
+        distressed = (
+            idx < 7
+        )  # 7 distressed issuers across 2020..2024 for inner Purged Temporal OOF
         scale = (1.0 + 0.25 * idx) * BILLION
         for yr in range(2018, 2025):
             stress = 0.45 if (distressed and yr >= 2020) else 1.0
             for q in (1, 2, 3, 4):
                 _, q_end = _q_dates(yr, q)
                 # Deliberately make Q4 2023 fall on a Saturday (2024-01-27) to test Merton weekend-shift parity!
-                avail = date(2024, 1, 27) if (yr == 2023 and q == 4) else q_end + timedelta(days=25)
+                avail = (
+                    date(2024, 1, 27)
+                    if (yr == 2023 and q == 4)
+                    else q_end + timedelta(days=25)
+                )
                 assets = 1000.0 * scale
                 liab = (780.0 if distressed else 420.0) * scale
                 equity = assets - liab
@@ -1100,7 +1236,9 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
                     "CF_CAPITAL_EXPENDITURE": capex,
                     "CF_DEPRECIATION_AMORTIZATION": dep,
                     "CF_EQUITY_ISSUANCE_PROCEEDS": 0.0,
-                    "CF_PROCEEDS_FROM_BORROWINGS": (15.0 * scale if distressed else 0.0),
+                    "CF_PROCEEDS_FROM_BORROWINGS": (
+                        15.0 * scale if distressed else 0.0
+                    ),
                 }
                 for m_id, m_val in q_metrics.items():
                     fact_rows.append(
@@ -1119,11 +1257,11 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
             # Also put one annual on Monday 2024-01-29 (right between Saturday 2024-01-27 and Monday!)
             # to verify Merton weekend-shift cannot leak Monday's annual into Saturday's Q4!
             ann_avail = (
-                date(2024, 1, 29)
-                if (yr == 2023 and idx == 0)
-                else date(yr + 1, 3, 30)
+                date(2024, 1, 29) if (yr == 2023 and idx == 0) else date(yr + 1, 3, 30)
             )
-            q_ni_sum = 4.0 * ((-12.0 if (distressed and yr >= 2021) else 25.0) * 0.8 * scale)
+            q_ni_sum = 4.0 * (
+                (-12.0 if (distressed and yr >= 2021) else 25.0) * 0.8 * scale
+            )
             # Distinct gap for VN_F00 FY2023 (0.15 vs FY2022 0.06) so any Saturday->Monday
             # Merton weekend-shift leak on 2023-Q4 (avail 2024-01-27 vs annual 2024-01-29) fails loudly!
             gap_amount = (
@@ -1160,13 +1298,90 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
     # has >= 2 unique positive issuers before validation windows and test 2024 has positives too.
     reg_events = pl.DataFrame(
         [
-            ("VN_F00", "F00", date(2024, 5, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/0", "h0", "s0"),
-            ("VN_F01", "F01", date(2021, 5, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/1", "h1", "s1"),
-            ("VN_F02", "F02", date(2021, 9, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/2", "h2", "s2"),
-            ("VN_F03", "F03", date(2022, 6, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/3", "h3", "s3"),
-            ("VN_F04", "F04", date(2022, 10, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/4", "h4", "s4"),
-            ("VN_F05", "F05", date(2023, 6, 15), "CONTROL", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/5", "h5", "s5"),
-            ("VN_F06", "F06", date(2024, 8, 15), "TRADING_RESTRICTION", "FIRST_ENTRY", None, "vietcap_iq", "https://example.com/6", "h6", "s6"),
+            (
+                "VN_F00",
+                "F00",
+                date(2024, 5, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/0",
+                "h0",
+                "s0",
+            ),
+            (
+                "VN_F01",
+                "F01",
+                date(2021, 5, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/1",
+                "h1",
+                "s1",
+            ),
+            (
+                "VN_F02",
+                "F02",
+                date(2021, 9, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/2",
+                "h2",
+                "s2",
+            ),
+            (
+                "VN_F03",
+                "F03",
+                date(2022, 6, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/3",
+                "h3",
+                "s3",
+            ),
+            (
+                "VN_F04",
+                "F04",
+                date(2022, 10, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/4",
+                "h4",
+                "s4",
+            ),
+            (
+                "VN_F05",
+                "F05",
+                date(2023, 6, 15),
+                "CONTROL",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/5",
+                "h5",
+                "s5",
+            ),
+            (
+                "VN_F06",
+                "F06",
+                date(2024, 8, 15),
+                "TRADING_RESTRICTION",
+                "FIRST_ENTRY",
+                None,
+                "vietcap_iq",
+                "https://example.com/6",
+                "h6",
+                "s6",
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -1237,7 +1452,9 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
     scored_merton_only = attach_merton_dtd_to_periods(
         add_classical_scores(
             calculate_ratios(
-                prepare_periods(sub_facts, sub_issuers, as_of=as_of, include_ml_inputs=True)
+                prepare_periods(
+                    sub_facts, sub_issuers, as_of=as_of, include_ml_inputs=True
+                )
             )
         ),
         prices,
@@ -1275,10 +1492,13 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
     )
     # Specifically confirm VN_F00 2023-Q4 (Saturday 2024-01-27) did NOT leak Monday 2024-01-29 annual!
     f00_q4 = fresh["test"].filter(
-        (pl.col("issuer_id") == "VN_F00") & (pl.col("period_end_date") == date(2023, 12, 31))
+        (pl.col("issuer_id") == "VN_F00")
+        & (pl.col("period_end_date") == date(2023, 12, 31))
     )
     assert f00_q4.height == 1
-    assert f00_q4["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.06, rel=1e-9)
+    assert f00_q4["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(
+        0.06, rel=1e-9
+    )
 
     # 3. Auto-enabled in run_expanding_walk_forward_evaluation without explicit flag
     wf = run_expanding_walk_forward_evaluation(
@@ -1331,7 +1551,10 @@ def test_forensic_proxies_e2e_temporal_split_merton_parity_and_training() -> Non
         for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     }
     yr_sum = {
-        m: {"roc_auc": {"mean": 0.78, "std": 0.03}, "pr_auc": {"mean": 0.22, "std": 0.04}}
+        m: {
+            "roc_auc": {"mean": 0.78, "std": 0.03},
+            "pr_auc": {"mean": 0.22, "std": 0.04},
+        }
         for m in ("Baseline_1_AltmanZ", "Baseline_2_Logit", "XGBoost")
     }
     wf_stub = {
@@ -1476,7 +1699,16 @@ def test_fix_round1_c1_pit_future_date_shadowing() -> None:
         ),
     ]
     p_q4 = pl.DataFrame(
-        [("VN_SH1", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20), "VAS_TT200_2014")],
+        [
+            (
+                "VN_SH1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+                "VAS_TT200_2014",
+            )
+        ],
         schema={
             "issuer_id": pl.String,
             "statement_scope": pl.String,
@@ -1518,7 +1750,16 @@ def test_fix_round1_c1_pit_future_date_shadowing() -> None:
         )
     )
     p_d = pl.DataFrame(
-        [("VN_SH2", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25), "VAS_TT200_2014")],
+        [
+            (
+                "VN_SH2",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+                "VAS_TT200_2014",
+            )
+        ],
         schema={
             "issuer_id": pl.String,
             "statement_scope": pl.String,
@@ -1589,7 +1830,16 @@ def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> 
         ),
     ]
     p_tt200 = pl.DataFrame(
-        [("VN_TX", "CONSOLIDATED", "QUARTER", date(2023, 6, 30), date(2023, 7, 25), "VAS_TT200_2014")],
+        [
+            (
+                "VN_TX",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 6, 30),
+                date(2023, 7, 25),
+                "VAS_TT200_2014",
+            )
+        ],
         schema={
             "issuer_id": pl.String,
             "statement_scope": pl.String,
@@ -1601,7 +1851,9 @@ def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> 
         orient="row",
     )
     out_tt200 = attach_pit_q4_audit_adjustment_and_fscore(p_tt200, _facts_df(q4_rows))
-    assert out_tt200["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+    assert out_tt200["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(
+        0.08, rel=1e-12
+    )
 
     # (b) Deterministic tie-break when periods omits taxonomy_version and two taxonomies share (ann_end, ann_avail)
     tie_rows: list[dict[str, Any]] = []
@@ -1666,7 +1918,16 @@ def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> 
     # (c) Dechow: TT99 fact on same period_end_date must NEVER overwrite TT200 period row
     d_rows = _build_quarterly_dechow_facts("VN_DTX")
     p_d = pl.DataFrame(
-        [("VN_DTX", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25), "VAS_TT200_2014")],
+        [
+            (
+                "VN_DTX",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+                "VAS_TT200_2014",
+            )
+        ],
         schema={
             "issuer_id": pl.String,
             "statement_scope": pl.String,
@@ -1694,9 +1955,9 @@ def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> 
             filing_id="DTX_TT99_COLLISION",
         )
     ]
-    f_with_tt99 = attach_pit_q4_audit_adjustment_and_fscore(p_d, _facts_df(d_with_tt99))[
-        "dechow_f_score_proxy"
-    ][0]
+    f_with_tt99 = attach_pit_q4_audit_adjustment_and_fscore(
+        p_d, _facts_df(d_with_tt99)
+    )["dechow_f_score_proxy"][0]
     assert f_clean is not None and f_with_tt99 == pytest.approx(f_clean, rel=1e-12)
 
     # (d) Dechow cross-taxonomy YoY: 2023-Q4 in TT99 vs 2022/2021 in TT200 respects comparable_across_taxonomy
@@ -1713,7 +1974,10 @@ def test_fix_round1_c2_cross_taxonomy_isolation_and_deterministic_tiebreak() -> 
 
     d_bridge_blocked = [dict(r) for r in d_bridge_ok]
     for r in d_bridge_blocked:
-        if r["period_end_date"] == date(2023, 12, 31) and r["metric_id"] == "BS_TOTAL_ASSETS":
+        if (
+            r["period_end_date"] == date(2023, 12, 31)
+            and r["metric_id"] == "BS_TOTAL_ASSETS"
+        ):
             r["comparable_across_taxonomy"] = False
     f_blocked = attach_pit_q4_audit_adjustment_and_fscore(
         p_d_tt99, _facts_df(d_bridge_blocked)
@@ -1775,7 +2039,9 @@ def test_fix_round1_c3_null_fy_start_and_null_fiscal_year_no_crash() -> None:
         orient="row",
     )
     out = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))
-    assert out["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+    assert out["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(
+        0.08, rel=1e-12
+    )
 
 
 def test_fix_round1_i1_unknown_audit_status_annual_rejected() -> None:
@@ -1833,7 +2099,9 @@ def test_fix_round1_i1_unknown_audit_status_annual_rejected() -> None:
     out_no_col = attach_pit_q4_audit_adjustment_and_fscore(
         p, _facts_df(rows).drop("audit_status")
     )
-    assert out_no_col["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
+    assert out_no_col["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(
+        0.08, rel=1e-12
+    )
 
 
 def test_fix_round1_i2_non_calendar_fy_matches_four_contiguous_quarters() -> None:
@@ -1841,10 +2109,38 @@ def test_fix_round1_i2_non_calendar_fy_matches_four_contiguous_quarters() -> Non
     # FY2023 runs 2022-10-01 -> 2023-09-30 (annual avail 2023-12-20).
     # FHSC stamps each quarter with calendar fiscal_year_start_date YYYY-01-01!
     q_specs = (
-        (2022, 4, date(2022, 10, 1), date(2022, 12, 31), date(2022, 1, 1), date(2023, 1, 25)),
-        (2023, 1, date(2023, 1, 1), date(2023, 3, 31), date(2023, 1, 1), date(2023, 4, 25)),
-        (2023, 2, date(2023, 4, 1), date(2023, 6, 30), date(2023, 1, 1), date(2023, 7, 25)),
-        (2023, 3, date(2023, 7, 1), date(2023, 9, 30), date(2023, 1, 1), date(2023, 10, 25)),
+        (
+            2022,
+            4,
+            date(2022, 10, 1),
+            date(2022, 12, 31),
+            date(2022, 1, 1),
+            date(2023, 1, 25),
+        ),
+        (
+            2023,
+            1,
+            date(2023, 1, 1),
+            date(2023, 3, 31),
+            date(2023, 1, 1),
+            date(2023, 4, 25),
+        ),
+        (
+            2023,
+            2,
+            date(2023, 4, 1),
+            date(2023, 6, 30),
+            date(2023, 1, 1),
+            date(2023, 7, 25),
+        ),
+        (
+            2023,
+            3,
+            date(2023, 7, 1),
+            date(2023, 9, 30),
+            date(2023, 1, 1),
+            date(2023, 10, 25),
+        ),
     )
     rows: list[dict[str, Any]] = [
         _fact_row(
@@ -1889,8 +2185,20 @@ def test_fix_round1_i2_non_calendar_fy_matches_four_contiguous_quarters() -> Non
     ]
     p = pl.DataFrame(
         [
-            ("VN_HSG", "CONSOLIDATED", "QUARTER", date(2023, 9, 30), date(2023, 10, 25)),
-            ("VN_HSG", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 25)),
+            (
+                "VN_HSG",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 9, 30),
+                date(2023, 10, 25),
+            ),
+            (
+                "VN_HSG",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 25),
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -1902,8 +2210,12 @@ def test_fix_round1_i2_non_calendar_fy_matches_four_contiguous_quarters() -> Non
         orient="row",
     )
     out = attach_pit_q4_audit_adjustment_and_fscore(p, _facts_df(rows))
-    assert out["q4_audit_ni_downward_gap_to_assets"][0] is None  # before 2023-12-20 annual
-    assert out["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(0.08, rel=1e-12)
+    assert (
+        out["q4_audit_ni_downward_gap_to_assets"][0] is None
+    )  # before 2023-12-20 annual
+    assert out["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(
+        0.08, rel=1e-12
+    )
 
 
 def test_fix_round1_i3_assets_at_row_avail_and_comparative_staleness_guard() -> None:
@@ -1943,8 +2255,20 @@ def test_fix_round1_i3_assets_at_row_avail_and_comparative_staleness_guard() -> 
     ]
     p_a = pl.DataFrame(
         [
-            ("VN_BS1", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 30)),  # BS not yet public
-            ("VN_BS1", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),  # BS public!
+            (
+                "VN_BS1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 3, 30),
+            ),  # BS not yet public
+            (
+                "VN_BS1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+            ),  # BS public!
         ],
         schema={
             "issuer_id": pl.String,
@@ -1957,7 +2281,9 @@ def test_fix_round1_i3_assets_at_row_avail_and_comparative_staleness_guard() -> 
     )
     out_a = attach_pit_q4_audit_adjustment_and_fscore(p_a, _facts_df(rows_a))
     assert out_a["q4_audit_ni_downward_gap_to_assets"][0] is None
-    assert out_a["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(0.08, rel=1e-12)
+    assert out_a["q4_audit_ni_downward_gap_to_assets"][1] == pytest.approx(
+        0.08, rel=1e-12
+    )
 
     # (b) 2024 comparative restatement of FY2019 MUST NOT reset staleness onto 2024-Q1!
     rows_b: list[dict[str, Any]] = [
@@ -2023,7 +2349,13 @@ def test_fix_round1_i4_flow_derivation_priority_and_null_tombstones() -> None:
     base_rows = _build_quarterly_dechow_facts("VN_DRV")
     p = pl.DataFrame(
         [
-            ("VN_DRV", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 1, 28)),
+            (
+                "VN_DRV",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 1, 28),
+            ),
             ("VN_DRV", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5)),
         ],
         schema={
@@ -2083,7 +2415,11 @@ def test_fix_round1_i5_consistent_receivables_metric_pair() -> None:
     """I5: never mix code 131 (BS_TRADE_RECEIVABLES_ST) with code 130 (BS_SHORT_TERM_RECEIVABLES)."""
     rows = _build_quarterly_dechow_facts("VN_REC")
     # Add BS_SHORT_TERM_RECEIVABLES (code 130) everywhere = code 131 + 100B
-    for yr, st_val in ((2021, 250.0 * BILLION), (2022, 270.0 * BILLION), (2023, 330.0 * BILLION)):
+    for yr, st_val in (
+        (2021, 250.0 * BILLION),
+        (2022, 270.0 * BILLION),
+        (2023, 330.0 * BILLION),
+    ):
         for q in (1, 2, 3, 4):
             _, q_end = _q_dates(yr, q)
             rows.append(
@@ -2230,18 +2566,60 @@ def test_fix_round1_i7_boundaries_decoupled_guards_and_minor_polish() -> None:
     p_guards = pl.DataFrame(
         [
             # Decoupled AUDITED quarter before first_ann_avail -> None
-            ("VN_G_AUD", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),
+            (
+                "VN_G_AUD",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+            ),
             # Decoupled UNAUDITED quarter at exact avail == first_ann_avail -> None
-            ("VN_G_EQ", "CONSOLIDATED", "QUARTER", date(2023, 3, 31), date(2023, 4, 20)),
+            (
+                "VN_G_EQ",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 3, 31),
+                date(2023, 4, 20),
+            ),
             # Exact boundary: ann_avail == a_t (2023-03-30) -> VISIBLE (0.08)
-            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 30)),
+            (
+                "VN_G_OK",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 3, 30),
+            ),
             # Exact boundary: ann_avail == a_t + 1d (a_t=2023-03-29) -> INVISIBLE (None)
-            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 12, 31), date(2023, 3, 29)),
+            (
+                "VN_G_OK",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31),
+                date(2023, 3, 29),
+            ),
             # ann_end > period_end_date (2022-12-31 > 2022-09-30) even though ann_avail <= a_t -> None
-            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2022, 9, 30), date(2023, 4, 20)),
+            (
+                "VN_G_OK",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 9, 30),
+                date(2023, 4, 20),
+            ),
             # Exact staleness boundary: 540d -> VISIBLE, 541d -> None (keep end_d - ann_end <= 540!)
-            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=540)),
-            ("VN_G_OK", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=541)),
+            (
+                "VN_G_OK",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2024, 6, 20),
+                date(2023, 3, 30) + timedelta(days=540),
+            ),
+            (
+                "VN_G_OK",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2024, 6, 20),
+                date(2023, 3, 30) + timedelta(days=541),
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -2283,12 +2661,9 @@ def test_fix_round1_i7_boundaries_decoupled_guards_and_minor_polish() -> None:
         },
         orient="row",
     )
-    assert (
-        attach_pit_q4_audit_adjustment_and_fscore(
-            p_stat, _facts_df(stat_rows), statutory_delay_days=0
-        )["q4_audit_ni_downward_gap_to_assets"][0]
-        == pytest.approx(0.08, rel=1e-12)
-    )
+    assert attach_pit_q4_audit_adjustment_and_fscore(
+        p_stat, _facts_df(stat_rows), statutory_delay_days=0
+    )["q4_audit_ni_downward_gap_to_assets"][0] == pytest.approx(0.08, rel=1e-12)
     # +30d delay pushes annual avail from Mar 30 to Apr 29 > a_t (Apr 20) -> None!
     assert (
         attach_pit_q4_audit_adjustment_and_fscore(
@@ -2457,11 +2832,7 @@ def _q4_days_rows(iss: str, q_period_days: int | None) -> list[dict[str, Any]]:
                 filing_id=f"{iss}_Q{q}",
             ),
             "period_days": q_period_days,
-            **(
-                {"period_start_date": None}
-                if q_period_days is None
-                else {}
-            ),
+            **({"period_start_date": None} if q_period_days is None else {}),
         }
         for q in (1, 2, 3, 4)
     ]
@@ -2757,9 +3128,30 @@ def test_fix_round2_i1_direct_null_vs_retraction() -> None:
     ]
     p_i1 = pl.DataFrame(
         [
-            ("VN_I1A", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5), "VAS_CORP_TT200"),
-            ("VN_I1B", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5), "VAS_CORP_TT200"),
-            ("VN_I1C", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5), "VAS_CORP_TT200"),
+            (
+                "VN_I1A",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 4, 5),
+                "VAS_CORP_TT200",
+            ),
+            (
+                "VN_I1B",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 4, 5),
+                "VAS_CORP_TT200",
+            ),
+            (
+                "VN_I1C",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 4, 5),
+                "VAS_CORP_TT200",
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -2877,8 +3269,22 @@ def test_fix_round2_m1_null_taxonomy_cell_and_m3_decoupled_staleness() -> None:
     m1_rows = _dechow_issuer_8q("VN_M1", tax="VAS_CORP_TT200")
     p_m1 = pl.DataFrame(
         [
-            ("VN_M1", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5), "VAS_CORP_TT200"),
-            ("VN_M1", "CONSOLIDATED", "QUARTER", date(2023, 12, 31), date(2024, 4, 5), None),
+            (
+                "VN_M1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 4, 5),
+                "VAS_CORP_TT200",
+            ),
+            (
+                "VN_M1",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2023, 12, 31),
+                date(2024, 4, 5),
+                None,
+            ),
         ],
         schema={
             "issuer_id": pl.String,
@@ -2902,13 +3308,37 @@ def test_fix_round2_m1_null_taxonomy_cell_and_m3_decoupled_staleness() -> None:
     p_m3 = pl.DataFrame(
         [
             # (a) avail_d - first_ann_avail == 540 while end_d - ann_end == 537 <= 540 -> VISIBLE
-            ("VN_M3", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=540)),
+            (
+                "VN_M3",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2024, 6, 20),
+                date(2023, 3, 30) + timedelta(days=540),
+            ),
             # (b) avail_d - first_ann_avail == 541 while end_d - ann_end == 537 <= 540 -> INVISIBLE
-            ("VN_M3", "CONSOLIDATED", "QUARTER", date(2024, 6, 20), date(2023, 3, 30) + timedelta(days=541)),
+            (
+                "VN_M3",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2024, 6, 20),
+                date(2023, 3, 30) + timedelta(days=541),
+            ),
             # (c) end_d - ann_end == 540 while avail_d - first_ann_avail == 478 <= 540 -> VISIBLE
-            ("VN_M3", "CONSOLIDATED", "QUARTER", date(2022, 12, 31) + timedelta(days=540), date(2024, 7, 20)),
+            (
+                "VN_M3",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31) + timedelta(days=540),
+                date(2024, 7, 20),
+            ),
             # (d) end_d - ann_end == 541 while avail_d - first_ann_avail == 478 <= 540 -> INVISIBLE
-            ("VN_M3", "CONSOLIDATED", "QUARTER", date(2022, 12, 31) + timedelta(days=541), date(2024, 7, 20)),
+            (
+                "VN_M3",
+                "CONSOLIDATED",
+                "QUARTER",
+                date(2022, 12, 31) + timedelta(days=541),
+                date(2024, 7, 20),
+            ),
         ],
         schema={
             "issuer_id": pl.String,

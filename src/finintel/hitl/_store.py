@@ -231,10 +231,7 @@ class PostgresHitlStore:
             with conn.cursor() as cur:
                 cur.execute(query, params)
                 rows = cur.fetchall()
-        return [
-            self._row_to_feedback(r)
-            for r in rows
-        ]
+        return [self._row_to_feedback(r) for r in rows]
 
     @staticmethod
     def _row_to_feedback(r: tuple[Any, ...]) -> HitlFeedbackRecord:
