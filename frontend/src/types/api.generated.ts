@@ -412,6 +412,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/auth/mobile/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mobile Login Route */
+        post: operations["mobile_login_route_api_v3_auth_mobile_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/mobile/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mobile Refresh Route */
+        post: operations["mobile_refresh_route_api_v3_auth_mobile_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/mobile/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Mobile Logout Route */
+        post: operations["mobile_logout_route_api_v3_auth_mobile_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/auth/session": {
         parameters: {
             query?: never;
@@ -531,6 +582,23 @@ export interface paths {
         head?: never;
         /** Patch Me */
         patch: operations["patch_me_api_v3_auth_me_patch"];
+        trace?: never;
+    };
+    "/api/v3/auth/me/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Me */
+        get: operations["export_me_api_v3_auth_me_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v3/auth/sessions": {
@@ -709,6 +777,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/workspace/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Handoff */
+        get: operations["get_workspace_handoff_api_v3_workspace_handoff_get"];
+        /** Put Workspace Handoff */
+        put: operations["put_workspace_handoff_api_v3_workspace_handoff_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/audit/my-activity": {
         parameters: {
             query?: never;
@@ -807,6 +893,41 @@ export interface paths {
         put: operations["update_subscription_api_v3_alerts_subscriptions_put"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/alerts/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Push Devices */
+        get: operations["list_push_devices_api_v3_alerts_devices_get"];
+        put?: never;
+        /** Register Push Device */
+        post: operations["register_push_device_api_v3_alerts_devices_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/alerts/devices/{device_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deactivate Push Device */
+        delete: operations["deactivate_push_device_api_v3_alerts_devices__device_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1443,6 +1564,11 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /**
+             * Push Enabled
+             * @default true
+             */
+            push_enabled: boolean;
         };
         /** AlertSubscriptionUpdateRequest */
         AlertSubscriptionUpdateRequest: {
@@ -1492,6 +1618,8 @@ export interface components {
              * @default true
              */
             is_active: boolean;
+            /** Push Enabled */
+            push_enabled?: boolean | null;
         };
         /** AnalystNoteCreateRequest */
         AnalystNoteCreateRequest: {
@@ -2487,6 +2615,8 @@ export interface components {
             tgt_missing_rate?: number | null;
             /** Missing Rate Delta */
             missing_rate_delta?: number | null;
+            /** Domain */
+            domain?: string | null;
         };
         /**
          * GlobalFeatureImportanceEntryItem
@@ -3131,6 +3261,55 @@ export interface components {
             sectors_level2: components["schemas"]["SectorOptionItem"][];
             freshness?: components["schemas"]["DataFreshnessItem"] | null;
         };
+        /** MobileLoginRequest */
+        MobileLoginRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+            /** Device Label */
+            device_label?: string | null;
+        };
+        /** MobileLoginResponse */
+        MobileLoginResponse: {
+            /** Session Token */
+            session_token: string;
+            /**
+             * Token Type
+             * @default Bearer
+             * @constant
+             */
+            token_type: "Bearer";
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Max Expires At
+             * Format: date-time
+             */
+            max_expires_at: string;
+            /** Device Label */
+            device_label?: string | null;
+            user: components["schemas"]["UserProfileResponse"];
+        };
+        /** MobileRefreshResponse */
+        MobileRefreshResponse: {
+            /** Session Token */
+            session_token: string;
+            /**
+             * Token Type
+             * @default Bearer
+             * @constant
+             */
+            token_type: "Bearer";
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
         /**
          * ModelCardResponse
          * @description V2 Meta route response: complete DuckLake-persisted Model Card (ML-08 / H-04).
@@ -3174,6 +3353,12 @@ export interface components {
             platt_slope: number;
             /** Platt Intercept */
             platt_intercept: number;
+            /** Prior Shift Calibration */
+            prior_shift_calibration?: string | null;
+            /** Prior Shift Applied */
+            prior_shift_applied?: boolean | null;
+            /** Prior Shift Target Prior */
+            prior_shift_target_prior?: number | null;
             /** Train Prevalence */
             train_prevalence: number;
             risk_tier_cutoffs: components["schemas"]["RiskTierCutoffsItem"];
@@ -3191,6 +3376,7 @@ export interface components {
             case_studies: components["schemas"]["HistoricalCaseStudyItem"][];
             /** Limitations */
             limitations: string[];
+            survivorship_sensitivity?: components["schemas"]["SurvivorshipSensitivityItem"] | null;
         };
         /**
          * ModelMetricsItem
@@ -4218,6 +4404,65 @@ export interface components {
             /** Stressed Debt At Risk */
             stressed_debt_at_risk?: boolean | null;
         };
+        /** PushDeviceDeleteResponse */
+        PushDeviceDeleteResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "OK";
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+        };
+        /** PushDeviceItem */
+        PushDeviceItem: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Expo Push Token */
+            expo_push_token: string;
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "ios" | "android";
+            /** Device Label */
+            device_label?: string | null;
+            /** Is Active */
+            is_active: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** PushDeviceRegisterRequest */
+        PushDeviceRegisterRequest: {
+            /** Expo Push Token */
+            expo_push_token: string;
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "ios" | "android";
+            /** Device Label */
+            device_label?: string | null;
+        };
+        /** PushDevicesListResponse */
+        PushDevicesListResponse: {
+            /** Devices */
+            devices: components["schemas"]["PushDeviceItem"][];
+        };
         /**
          * Qg1DiscrepancyItem
          * @description Single Layer 6 QG1 accounting discrepancy detected in uploaded workbook.
@@ -4713,6 +4958,8 @@ export interface components {
             taxonomy_version?: string | null;
             /** Roe Total */
             roe_total?: number | null;
+            /** Roe Total Flag */
+            roe_total_flag?: string | null;
             /** Roa */
             roa?: number | null;
             /** Ebit Margin */
@@ -4909,6 +5156,8 @@ export interface components {
             expires_at: string;
             /** Is Current */
             is_current: boolean;
+            /** Device Label */
+            device_label?: string | null;
         };
         /** SessionsListResponse */
         SessionsListResponse: {
@@ -5023,6 +5272,54 @@ export interface components {
             qoq_flags?: {
                 [key: string]: string | null;
             };
+        };
+        /**
+         * StratifiedAggregateItem
+         * @description Within-year stratified bootstrap delta summary (macro or positive-weighted).
+         */
+        StratifiedAggregateItem: {
+            /** Delta Point */
+            delta_point?: {
+                [key: string]: number | null;
+            };
+            /** Delta Ci95 */
+            delta_ci95?: {
+                [key: string]: number[] | null;
+            };
+            /** P Value Two Sided */
+            p_value_two_sided?: {
+                [key: string]: number | null;
+            };
+        };
+        /**
+         * StratifiedPairComparisonItem
+         * @description Stratified within-year paired cluster bootstrap comparison between two models.
+         */
+        StratifiedPairComparisonItem: {
+            equal_year_macro: components["schemas"]["StratifiedAggregateItem"];
+            positive_weighted: components["schemas"]["StratifiedAggregateItem"];
+            /** Per Year Deltas */
+            per_year_deltas?: {
+                [key: string]: {
+                    [key: string]: number | null;
+                };
+            };
+            /** Per Year Win Count */
+            per_year_win_count?: {
+                [key: string]: number[];
+            };
+            /** Evaluated Years */
+            evaluated_years?: number[];
+            /**
+             * N Bootstrap Valid
+             * @default 0
+             */
+            n_bootstrap_valid: number;
+            /**
+             * N Clusters
+             * @default 0
+             */
+            n_clusters: number;
         };
         /**
          * StressIssuerItem
@@ -5271,6 +5568,106 @@ export interface components {
             peers: components["schemas"]["SuggestedPeerItem"][];
         };
         /**
+         * SurvivorshipScenarioItem
+         * @description Single Manski (1990) & EBA/GL/2017/16 MoC survivorship exposure scenario.
+         */
+        SurvivorshipScenarioItem: {
+            /** Avg Positive Quarters */
+            avg_positive_quarters: number;
+            /** Avg Total Quarters */
+            avg_total_quarters: number;
+            /** Adjusted Base Rate */
+            adjusted_base_rate: number;
+            /** Moc Odds Multiplier */
+            moc_odds_multiplier?: number | null;
+        };
+        /**
+         * SurvivorshipSensitivityItem
+         * @description Manski base-rate bounds, EBA MoC multipliers & V3 onset verification summary.
+         */
+        SurvivorshipSensitivityItem: {
+            /** Full Window Start Year */
+            full_window_start_year?: number | null;
+            /** Full Window End Year */
+            full_window_end_year?: number | null;
+            /**
+             * Full Window Total Forced
+             * @default 0
+             */
+            full_window_total_forced: number;
+            /**
+             * Full Window Covered
+             * @default 0
+             */
+            full_window_covered: number;
+            /**
+             * Full Window Missing
+             * @default 0
+             */
+            full_window_missing: number;
+            /** Full Window Omission Rate */
+            full_window_omission_rate?: number | null;
+            /**
+             * Corporate Only Forced Total
+             * @default 0
+             */
+            corporate_only_forced_total: number;
+            /**
+             * Corporate Only Missing Count
+             * @default 0
+             */
+            corporate_only_missing_count: number;
+            /** Corporate Only Omission Rate */
+            corporate_only_omission_rate?: number | null;
+            /** Evaluated Years */
+            evaluated_years?: number[];
+            /**
+             * Window Total Forced
+             * @default 0
+             */
+            window_total_forced: number;
+            /**
+             * Window Covered
+             * @default 0
+             */
+            window_covered: number;
+            /**
+             * Window Missing Total
+             * @default 0
+             */
+            window_missing_total: number;
+            /**
+             * Window Missing Corporate Count
+             * @default 0
+             */
+            window_missing_corporate_count: number;
+            /**
+             * Observed Rows
+             * @default 0
+             */
+            observed_rows: number;
+            /**
+             * Observed Positives
+             * @default 0
+             */
+            observed_positives: number;
+            /**
+             * Observed Base Rate
+             * @default 0
+             */
+            observed_base_rate: number;
+            /** Scenarios */
+            scenarios?: {
+                [key: string]: components["schemas"]["SurvivorshipScenarioItem"];
+            };
+            /** External Forced In Catalog Absent From V3 Tickers */
+            external_forced_in_catalog_absent_from_v3_tickers?: string[];
+            /** V3 Onset Verified Tickers */
+            v3_onset_verified_tickers?: string[];
+            /** V3 Onset Verified Count */
+            v3_onset_verified_count?: number | null;
+        };
+        /**
          * TT99MrmGateItem
          * @description TT200/2014 -> TT99/2025 Model Risk Management drift gate status (V3-02).
          */
@@ -5303,6 +5700,27 @@ export interface components {
             non_finite_features?: string[];
             /** Summary Vi */
             summary_vi: string;
+            /** Gate Scope */
+            gate_scope?: string | null;
+            /** Accounting Max Psi */
+            accounting_max_psi?: number | null;
+            /** Accounting Max Missing Jump */
+            accounting_max_missing_jump?: number | null;
+            /** Score Psi */
+            score_psi?: number | null;
+            /** Shap Weighted Psi */
+            shap_weighted_psi?: number | null;
+            /** Gain Weighted Psi */
+            gain_weighted_psi?: number | null;
+            /**
+             * Market Regime Advisory
+             * @default false
+             */
+            market_regime_advisory: boolean;
+            /** Market Advisory Features */
+            market_advisory_features?: string[];
+            /** Active Missing Psi Features */
+            active_missing_psi_features?: string[];
         };
         /**
          * TaxonomyDriftPSIItem
@@ -5330,6 +5748,14 @@ export interface components {
             score_drift?: components["schemas"]["TaxonomyScoreDriftItem"] | null;
             /** Feature Drift */
             feature_drift: components["schemas"]["FeatureDriftItem"][];
+            /** Shap Weighted Psi */
+            shap_weighted_psi?: number | null;
+            /** Gain Weighted Psi */
+            gain_weighted_psi?: number | null;
+            /** Active Feature Max Psi */
+            active_feature_max_psi?: number | null;
+            /** Active Missing Psi Features */
+            active_missing_psi_features?: string[];
         };
         /**
          * TaxonomyScoreDriftItem
@@ -5348,6 +5774,40 @@ export interface components {
             tgt_r4_r5_share?: number | null;
             /** R4 R5 Share Delta */
             r4_r5_share_delta?: number | null;
+        };
+        /**
+         * TierOccupancyAuditItem
+         * @description Per-year R1..R5 occupancy and pooled monotonicity audit for GATE-ML-5.
+         */
+        TierOccupancyAuditItem: {
+            /**
+             * Pooled Is Monotone Non Decreasing
+             * @default false
+             */
+            pooled_is_monotone_non_decreasing: boolean;
+            /** All Years R1 Non Empty */
+            all_years_r1_non_empty?: boolean | null;
+            /** Empty R1 Years */
+            empty_r1_years?: string[];
+            /** Min R1 Share Across Years */
+            min_r1_share_across_years?: number | null;
+            /** Per Year R1 Counts */
+            per_year_r1_counts?: {
+                [key: string]: number;
+            };
+            /** Per Year R1 Shares */
+            per_year_r1_shares?: {
+                [key: string]: number;
+            };
+            /** Empty Tier Years */
+            empty_tier_years?: {
+                [key: string]: string[];
+            };
+            /**
+             * Evaluated Year Count
+             * @default 0
+             */
+            evaluated_year_count: number;
         };
         /** UpdateProfileRequest */
         UpdateProfileRequest: {
@@ -5455,6 +5915,11 @@ export interface components {
             /** Summary True Unseen */
             summary_true_unseen: components["schemas"]["WalkForwardModelSummaryItem"][];
             pooled_oos_risk_tier_reliability?: components["schemas"]["RiskTierReliabilityReportItem"] | null;
+            /** Stratified Oos Comparisons */
+            stratified_oos_comparisons?: {
+                [key: string]: components["schemas"]["StratifiedPairComparisonItem"];
+            } | null;
+            tier_occupancy_audit?: components["schemas"]["TierOccupancyAuditItem"] | null;
         };
         /**
          * WalkForwardYearItem
@@ -5607,6 +6072,47 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** WorkspaceHandoffResponse */
+        WorkspaceHandoffResponse: {
+            /** Route */
+            route: string;
+            /** Ticker */
+            ticker?: string | null;
+            /** Tab */
+            tab?: string | null;
+            /** Period */
+            period?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /**
+             * Source Device
+             * @enum {string}
+             */
+            source_device: "web" | "mobile";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** WorkspaceHandoffUpdateRequest */
+        WorkspaceHandoffUpdateRequest: {
+            /** Route */
+            route: string;
+            /** Ticker */
+            ticker?: string | null;
+            /** Tab */
+            tab?: string | null;
+            /** Period */
+            period?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /**
+             * Source Device
+             * @enum {string}
+             */
+            source_device: "web" | "mobile";
+        };
     };
     responses: never;
     parameters: never;
@@ -5721,6 +6227,7 @@ export interface operations {
     list_issuers_api_v1_issuers_get: {
         parameters: {
             query?: {
+                q?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -6496,6 +7003,79 @@ export interface operations {
             };
         };
     };
+    mobile_login_route_api_v3_auth_mobile_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MobileLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MobileLoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mobile_refresh_route_api_v3_auth_mobile_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MobileRefreshResponse"];
+                };
+            };
+        };
+    };
+    mobile_logout_route_api_v3_auth_mobile_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthActionMessageResponse"];
+                };
+            };
+        };
+    };
     session_status_api_v3_auth_session_get: {
         parameters: {
             query?: never;
@@ -6739,6 +7319,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_me_api_v3_auth_me_export_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -7231,6 +7831,59 @@ export interface operations {
             };
         };
     };
+    get_workspace_handoff_api_v3_workspace_handoff_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceHandoffResponse"] | null;
+                };
+            };
+        };
+    };
+    put_workspace_handoff_api_v3_workspace_handoff_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceHandoffUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceHandoffResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_my_activity_api_v3_audit_my_activity_get: {
         parameters: {
             query?: {
@@ -7421,6 +8074,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertSubscriptionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_push_devices_api_v3_alerts_devices_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDevicesListResponse"];
+                };
+            };
+        };
+    };
+    register_push_device_api_v3_alerts_devices_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PushDeviceRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deactivate_push_device_api_v3_alerts_devices__device_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PushDeviceDeleteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -8317,7 +9054,9 @@ export interface operations {
     post_open_stress_test_api_v3_open_stress_test_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "If-None-Match"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };

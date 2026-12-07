@@ -23,70 +23,37 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from finintel.serving._schema_extensions import (
     BootstrapCI95Item as BootstrapCI95Item,
-)
-from finintel.serving._schema_extensions import (
     FeatureDriftItem as FeatureDriftItem,
-)
-from finintel.serving._schema_extensions import (
     GlobalFeatureImportanceEntryItem as GlobalFeatureImportanceEntryItem,
-)
-from finintel.serving._schema_extensions import (
     GlobalFeatureImportanceItem as GlobalFeatureImportanceItem,
-)
-from finintel.serving._schema_extensions import (
     HistoricalCaseStudyItem as HistoricalCaseStudyItem,
-)
-from finintel.serving._schema_extensions import (
     ModelCardResponse as ModelCardResponse,
-)
-from finintel.serving._schema_extensions import (
+    ModelMetricsItem as ModelMetricsItem,
     ModelSelectionDecisionItem as ModelSelectionDecisionItem,
+    RiskTierCutoffsItem as RiskTierCutoffsItem,
+    RiskTierReliabilityReportItem as RiskTierReliabilityReportItem,
+    RiskTierReliabilityRowItem as RiskTierReliabilityRowItem,
+    ShapDriverItem as ShapDriverItem,
+    ShapExplanationItem as ShapExplanationItem,
+    StratifiedAggregateItem as StratifiedAggregateItem,
+    StratifiedPairComparisonItem as StratifiedPairComparisonItem,
+    SurvivorshipScenarioItem as SurvivorshipScenarioItem,
+    SurvivorshipSensitivityItem as SurvivorshipSensitivityItem,
+    TaxonomyDriftPSIItem as TaxonomyDriftPSIItem,
+    TaxonomyScoreDriftItem as TaxonomyScoreDriftItem,
+    TierOccupancyAuditItem as TierOccupancyAuditItem,
+    TT99MrmGateItem as TT99MrmGateItem,
+    WalkForwardModelSummaryItem as WalkForwardModelSummaryItem,
+    WalkForwardReportItem as WalkForwardReportItem,
+    WalkForwardYearItem as WalkForwardYearItem,
+    normalize_reference_icrs_map,
+    parse_shap_top_drivers as parse_shap_top_drivers,
 )
 from finintel.serving.routers.screener_v3 import (
     RatioNameV3,
     ScreenerSortFieldV3,
     ScreenerV3ItemFields,
 )
-from finintel.serving._schema_extensions import (
-    ModelMetricsItem as ModelMetricsItem,
-)
-from finintel.serving._schema_extensions import (
-    RiskTierCutoffsItem as RiskTierCutoffsItem,
-)
-from finintel.serving._schema_extensions import (
-    RiskTierReliabilityReportItem as RiskTierReliabilityReportItem,
-)
-from finintel.serving._schema_extensions import (
-    RiskTierReliabilityRowItem as RiskTierReliabilityRowItem,
-)
-from finintel.serving._schema_extensions import (
-    ShapDriverItem as ShapDriverItem,
-)
-from finintel.serving._schema_extensions import (
-    ShapExplanationItem as ShapExplanationItem,
-)
-from finintel.serving._schema_extensions import (
-    parse_shap_top_drivers as parse_shap_top_drivers,
-)
-from finintel.serving._schema_extensions import (
-    TaxonomyDriftPSIItem as TaxonomyDriftPSIItem,
-)
-from finintel.serving._schema_extensions import (
-    TaxonomyScoreDriftItem as TaxonomyScoreDriftItem,
-)
-from finintel.serving._schema_extensions import (
-    TT99MrmGateItem as TT99MrmGateItem,
-)
-from finintel.serving._schema_extensions import (
-    WalkForwardModelSummaryItem as WalkForwardModelSummaryItem,
-)
-from finintel.serving._schema_extensions import (
-    WalkForwardReportItem as WalkForwardReportItem,
-)
-from finintel.serving._schema_extensions import (
-    WalkForwardYearItem as WalkForwardYearItem,
-)
-from finintel.serving._schema_extensions import normalize_reference_icrs_map
 from finintel.serving.dictionary import (
     RatioCategory,
     RatioDirection,

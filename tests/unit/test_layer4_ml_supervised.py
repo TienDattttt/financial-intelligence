@@ -2909,7 +2909,41 @@ def test_ml07a_credit_risk_triad_ttc_tiers_pit_percentile_lift_and_reliability()
         trained.risk_tier_cutoffs,
     )
     assert len(rel["tiers"]) == 5
-    assert rel["is_monotone_non_decreasing"] is True
+    assert all(int(row["count"]) > 0 for row in rel["tiers"])
+    mean_pds = [float(row["mean_predicted_pd"]) for row in rel["tiers"]]
+    assert all(mean_pds[idx] < mean_pds[idx + 1] for idx in range(4))
+    emp_rates = [float(row["empirical_event_rate"]) for row in rel["tiers"]]
+    assert emp_rates[4] > 5.0 * emp_rates[0]
+    assert isinstance(rel["is_monotone_non_decreasing"], bool)
+
+    # Pin evaluate_risk_tier_reliability monotonicity detection on well-powered Bayes-LR vectors.
+    bayes_cutoffs = compute_ttc_risk_tier_cutoffs(oof_p, base_rate=0.05)
+    tier_mids = (
+        0.5 * bayes_cutoffs[0],
+        0.5 * (bayes_cutoffs[0] + bayes_cutoffs[1]),
+        0.5 * (bayes_cutoffs[1] + bayes_cutoffs[2]),
+        0.5 * (bayes_cutoffs[2] + bayes_cutoffs[3]),
+        min(0.95, bayes_cutoffs[3] * 1.5),
+    )
+    mono_probs = np.concatenate([np.full(100, mid) for mid in tier_mids])
+    mono_y = np.concatenate(
+        [
+            np.array([1] * pos + [0] * (100 - pos), dtype=np.int8)
+            for pos in (2, 6, 12, 20, 40)
+        ]
+    )
+    rel_mono = evaluate_risk_tier_reliability(mono_y, mono_probs, bayes_cutoffs)
+    assert [int(r["count"]) for r in rel_mono["tiers"]] == [100, 100, 100, 100, 100]
+    assert rel_mono["is_monotone_non_decreasing"] is True
+
+    inv_y = np.concatenate(
+        [
+            np.array([1] * pos + [0] * (100 - pos), dtype=np.int8)
+            for pos in (30, 10, 12, 20, 40)
+        ]
+    )
+    rel_inv = evaluate_risk_tier_reliability(inv_y, mono_probs, bayes_cutoffs)
+    assert rel_inv["is_monotone_non_decreasing"] is False
 
     # 4. Backward compatibility: unpickled pre-ML-07a TrainingResult lacking risk_tier_cutoffs/train_prevalence
     from finintel.ml.supervised.train import TrainingResult

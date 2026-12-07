@@ -17,6 +17,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Any, Literal
 
 import polars as pl
@@ -26,6 +27,7 @@ from finintel.analytics.intermediates import prepare_periods
 from finintel.analytics.ratios import calculate_ratios
 from finintel.exceptions import ContractViolationError
 from finintel.ml.classical_scores import add_classical_scores
+from finintel.ml import survivorship_bounds as _sb
 from finintel.ml.mrm_tt99 import refresh_tt99_mrm_gate
 from finintel.ml.supervised.explain import (
     explain_distress,
@@ -638,6 +640,8 @@ def _format_walk_forward_for_card(wf_raw: Mapping[str, Any]) -> dict[str, Any]:
         "pooled_oos_risk_tier_reliability": wf_raw.get(
             "pooled_oos_risk_tier_reliability"
         ),
+        "stratified_oos_comparisons": wf_raw.get("stratified_oos_comparisons"),
+        "tier_occupancy_audit": wf_raw.get("tier_occupancy_audit"),
     }
 
 
@@ -650,6 +654,7 @@ def _format_psi_for_card(psi_raw: Mapping[str, Any]) -> dict[str, Any]:
             "ref_missing_rate": _finite_or_none(fdata.get("ref_missing_rate")),
             "tgt_missing_rate": _finite_or_none(fdata.get("tgt_missing_rate")),
             "missing_rate_delta": _finite_or_none(fdata.get("missing_rate_delta")),
+            "domain": fdata.get("domain"),
         }
         for fname, fdata in sorted(raw_feat_map.items())
         if isinstance(fdata, Mapping)
@@ -680,6 +685,7 @@ def _format_psi_for_card(psi_raw: Mapping[str, Any]) -> dict[str, Any]:
         "score_drift": score_drift,
         "feature_drift": feat_list,
         "tt99_mrm_gate": psi_raw.get("tt99_mrm_gate"),
+        **_sb.extract_v21_psi_card_fields(psi_raw),
     }
 
 
@@ -710,6 +716,7 @@ def build_model_card_payload(
     market_prices: pl.DataFrame | None = None,
     leading_disclosure_events: pl.DataFrame | None = None,
     precomputed_walk_forward: Mapping[str, Any] | None = None,
+    survivorship_audit_path: Path | None = None,
 ) -> dict[str, Any]:
     """Assemble the complete real-data ML-08 Model Card payload (GATE-ML-6)."""
     if reference_frame is None:
@@ -799,11 +806,9 @@ def build_model_card_payload(
         availability_dates=eligible_scored_quarters,
     )
 
-    limitations = [
-        "Phạm vi áp dụng: chỉ chấm điểm doanh nghiệp phi tài chính niêm yết/đăng ký giao dịch (CORPORATE); loại trừ Ngân hàng, Chứng khoán và Bảo hiểm.",
-        f"Chế độ chuẩn hóa đặc trưng so sánh: {peer_standardization_mode}.",
-        "Dữ liệu BCTC lịch sử từ FHSC hiện lưu ở revision_no = 1 (chưa có chuỗi tái lập kiểm toán trước năm 2026).",
-    ]
+    surv_bounds, limitations = _sb.build_card_survivorship_and_limitations(
+        survivorship_audit_path, wf_raw, regulatory_events, peer_standardization_mode
+    )
 
     # T3.3 (B-11, F4): align reference_frame to the onset evaluation cohort
     # used by _prepare_eval_fold (exclude already_distressed_at_t rows and
@@ -863,6 +868,7 @@ def build_model_card_payload(
         "tt99_mrm_gate": psi_raw.get("tt99_mrm_gate"),
         "case_studies": case_studies,
         "limitations": limitations,
+        "survivorship_sensitivity": surv_bounds,
     }
 
 

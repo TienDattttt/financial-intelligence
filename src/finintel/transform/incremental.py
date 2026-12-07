@@ -130,6 +130,7 @@ class MLTransformConfig:
     model_run_id: str | None = None
     prior_shift_calibration: PriorShiftCalibrationMode = "none"
     leading_disclosure_events: pl.DataFrame | None = None
+    survivorship_audit_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1314,6 +1315,7 @@ def _train_ml_with_bundle(
         build_model_card_payload,
         score_and_explain_with_pit_roles,
     )
+    from finintel.ml import survivorship_bounds as _sb
     from finintel.ml.unsupervised import FinancialArchetypes
 
     assert ml_config.test_start is not None
@@ -1548,6 +1550,7 @@ def _train_ml_with_bundle(
         prior_shift_calibration=resolved_prior_shift,
         market_prices=ml_market_prices,
         leading_disclosure_events=ml_leading_events,
+        survivorship_audit_path=_sb.resolve_audit_path(ml_config),
     )
     model_card_meta = build_model_card_meta_table(model_card)
     bundle = PersistedMLArtifactBundle(

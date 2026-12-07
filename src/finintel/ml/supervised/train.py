@@ -47,10 +47,15 @@ from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
 from finintel.analytics.forensic_proxies import FORENSIC_PROXY_FEATURES
 from finintel.analytics.market_signals import MARKET_SIGNAL_FEATURES
 from finintel.exceptions import ContractViolationError
+from finintel.ml import mrm_drift_monitor as _mrm
 from finintel.ml.mrm_tt99 import (
     evaluate_tt99_gate_from_psi_report,
     enforce_tt99_public_gate,
 )
+from finintel.ml.supervised import rating_scale as _rating_scale
+from finintel.ml.supervised import stratified_eval as _stratified_eval
+from finintel.ml.supervised.rating_scale import RISK_TIER_LABELS as RISK_TIER_LABELS
+from finintel.ml.supervised.target import effective_feature_available_at_expr
 from finintel.ml.supervised.temporal_split import (
     PIT_PEER_CLUSTER_COL,
     SECTOR_RAW_TO_Z,
@@ -325,7 +330,6 @@ XGB_EQUILIBRIUM_BASE_SCORE: float = XGB_TARGET_EFFECTIVE_ODDS / (
     1.0 + XGB_TARGET_EFFECTIVE_ODDS
 )
 XGB_MAX_SCALE_POS_WEIGHT = 20.0
-RISK_TIER_LABELS: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R5")
 RISK_TIER_QUANTILES: tuple[float, float, float, float] = (0.50, 0.75, 0.90, 0.95)
 DEFAULT_RISK_TIER_CUTOFFS: tuple[float, float, float, float] = (
     0.010,
@@ -839,32 +843,9 @@ def compute_ttc_risk_tier_cutoffs(
     *,
     base_rate: float,
 ) -> tuple[float, float, float, float]:
-    """Freeze 4 strictly increasing Through-the-Cycle PD cutoffs (R1..R5) from OOF probabilities (H-07)."""
-    arr = np.asarray(oof_probs, dtype=np.float64).reshape(-1)
-    fin = arr[np.isfinite(arr)]
-    safe_base = float(
-        np.clip(
-            base_rate if np.isfinite(base_rate) and base_rate > 0 else 0.02, 1e-4, 0.5
-        )
-    )
-    fallback = (
-        float(np.clip(0.5 * safe_base, 1e-4, 0.95)),
-        float(np.clip(1.0 * safe_base, 2e-4, 0.96)),
-        float(np.clip(2.5 * safe_base, 3e-4, 0.97)),
-        float(np.clip(5.0 * safe_base, 4e-4, 0.98)),
-    )
-    if fin.size < 5:
-        return fallback
-    raw_q = [float(np.quantile(fin, q)) for q in RISK_TIER_QUANTILES]
-    resolved: list[float] = []
-    for idx, val in enumerate(raw_q):
-        c = float(np.clip(val, 1e-6, 1.0 - 1e-6))
-        if idx > 0 and c <= resolved[-1]:
-            # Break flat quantile ties deterministically while staying inside (prev, 1.0)
-            alt = max(fallback[idx], resolved[-1] * 1.25 + 1e-4)
-            c = float(np.clip(alt, resolved[-1] + 1e-6, 1.0 - 1e-6 * (4 - idx)))
-        resolved.append(c)
-    return (resolved[0], resolved[1], resolved[2], resolved[3])
+    """Freeze 4 strictly increasing Through-the-Cycle PD cutoffs (R1..R5) via Bayes LR Master Scale."""
+    del oof_probs
+    return _rating_scale.compute_bayes_lr_master_scale_cutoffs(base_rate=base_rate)
 
 
 def assign_risk_tiers(
@@ -2081,10 +2062,11 @@ def train_distress_model(
                 reference_prevalence=train_prevalence,
             ),
         }
-        tier_base_rate = (
-            prior_shift_target_prior
-            if prior_shift_applied and prior_shift_target_prior is not None
-            else train_prevalence
+        tier_base_rate = _rating_scale.resolve_master_scale_anchor_prior(
+            prior_shift_applied=prior_shift_applied,
+            prior_shift_target_prior=prior_shift_target_prior,
+            calibration_prevalence=cal_prevalence,
+            train_prevalence=train_prevalence,
         )
         tier_cutoffs = compute_ttc_risk_tier_cutoffs(
             oof_xgb_prob, base_rate=tier_base_rate
@@ -2499,14 +2481,16 @@ def evaluate_per_event_type_recall(
         if "event_stage" in regulatory_events.columns
         else regulatory_events
     ).select("issuer_id", "event_date", "event_type")
+    effective_origin = effective_feature_available_at_expr(indexed.columns)
     attributed = (
         indexed.filter(pl.col("distress_target") == 1)
+        .with_columns(effective_origin.alias("_t15_effective_origin"))
         .join(first_entries, on="issuer_id", how="left")
         .filter(
-            (pl.col("event_date") > pl.col("_period_available_at"))
+            (pl.col("event_date") > pl.col("_t15_effective_origin"))
             & (
                 pl.col("event_date")
-                <= pl.col("_period_available_at") + pl.duration(days=365)
+                <= pl.col("_t15_effective_origin") + pl.duration(days=365)
             )
         )
         .sort(["_t15_row_idx", "event_date", "event_type"])
@@ -3889,6 +3873,7 @@ def run_expanding_walk_forward_evaluation(
     )
     pooled_y: list[NDArray[np.int8]] = []
     pooled_iss: list[NDArray[Any]] = []
+    pooled_years: list[NDArray[np.int32]] = []
     pooled_ref_prevs: list[NDArray[np.float64]] = []
     pooled_tiers: list[str | None] = []
     pooled_scores: dict[str, list[NDArray[np.float64]]] = {m: [] for m in model_names}
@@ -4044,6 +4029,7 @@ def run_expanding_walk_forward_evaluation(
                 pooled_iss.append(
                     te_prepared.get_column("issuer_id").to_numpy()[common]
                 )
+                pooled_years.append(np.full(n_common, int(year), dtype=np.int32))
                 pooled_ref_prevs.append(
                     np.full(n_common, trained.train_prevalence, dtype=np.float64)
                 )
@@ -4211,10 +4197,12 @@ def run_expanding_walk_forward_evaluation(
     # issuer-clustered bootstrap scheme as pooled_bootstrap). Empty when
     # there are no pooled OOS rows, like pooled_bootstrap.
     paired_oos_comparisons: dict[str, Any] = {}
+    stratified_oos_comparisons: dict[str, Any] = {}
     pooled_prior_shift_diagnostics: dict[str, Any] = {}
     if pooled_y:
         all_y = np.concatenate(pooled_y)
         all_iss = np.concatenate(pooled_iss)
+        all_years = np.concatenate(pooled_years)
         pooled_xgb = np.concatenate(pooled_scores["XGBoost"])
         pooled_reliability = evaluate_risk_tier_reliability(
             all_y,
@@ -4249,18 +4237,18 @@ def run_expanding_walk_forward_evaluation(
             {m: np.concatenate(pooled_sld_scores[m]) for m in model_names},
             model_names=model_names,
         )
+        stratified_fn = _stratified_eval.stratified_paired_cluster_bootstrap_delta
         for label, model_a, model_b in (
             ("XGBoost_vs_Logit", "XGBoost", "Baseline_2_Logit"),
             ("XGBoost_vs_AltmanZ", "XGBoost", "Baseline_1_AltmanZ"),
             ("Logit_vs_AltmanZ", "Baseline_2_Logit", "Baseline_1_AltmanZ"),
         ):
+            sa, sb = pooled_scores_concat[model_a], pooled_scores_concat[model_b]
             paired_oos_comparisons[label] = paired_cluster_bootstrap_delta(
-                all_y,
-                pooled_scores_concat[model_a],
-                pooled_scores_concat[model_b],
-                all_iss,
-                n_bootstrap=n_bootstrap,
-                seed=seed,
+                all_y, sa, sb, all_iss, n_bootstrap=n_bootstrap, seed=seed
+            )
+            stratified_oos_comparisons[label] = stratified_fn(
+                all_y, sa, sb, all_iss, all_years, n_bootstrap=n_bootstrap, seed=seed
             )
 
     unseen_ref_vec = np.concatenate(unseen_ref_prevs) if unseen_ref_prevs else None
@@ -4309,9 +4297,13 @@ def run_expanding_walk_forward_evaluation(
         "yearly_summary_true_unseen": _summarize_yearly("true_unseen_issuers"),
         "pooled_oos_cluster_bootstrap": pooled_bootstrap,
         "paired_oos_comparisons": paired_oos_comparisons,
+        "stratified_oos_comparisons": stratified_oos_comparisons,
         "pooled_prior_shift_calibration_diagnostics": pooled_prior_shift_diagnostics,
         "pooled_true_unseen_cluster_bootstrap": unseen_bootstrap,
         "pooled_oos_risk_tier_reliability": pooled_reliability,
+        "tier_occupancy_audit": _rating_scale.evaluate_tier_occupancy_and_monotonicity(
+            per_year, pooled_reliability
+        ),
         "pooled_reference_train_prevalence": pooled_ref_prev,
         "pooled_oos_row_keys": pooled_keys_out,
         "pooled_oos_y": pooled_y_out,
@@ -4353,9 +4345,18 @@ def export_calibrator_spec(result: TrainingResult) -> dict[str, Any]:
 def export_risk_tier_cutoffs_spec(result: TrainingResult) -> dict[str, Any]:
     """Export JSON-serializable Through-the-Cycle R1..R5 PD cutoffs."""
     c1, c2, c3, c4 = result.risk_tier_cutoffs
+    raw_train_prev = getattr(result, "train_prevalence", None)
+    anchor_prior = _rating_scale.resolve_master_scale_anchor_prior(
+        prior_shift_applied=bool(getattr(result, "prior_shift_applied", False)),
+        prior_shift_target_prior=getattr(result, "prior_shift_target_prior", None),
+        calibration_prevalence=getattr(result, "calibration_prevalence", None),
+        train_prevalence=float(raw_train_prev) if raw_train_prev is not None else 0.02,
+    )
     return {
+        "method": _rating_scale.MASTER_SCALE_METHOD,
+        "lr_multipliers": list(_rating_scale.DEFAULT_BAYES_LR_MULTIPLIERS),
+        "anchor_prior": float(anchor_prior),
         "tier_labels": list(RISK_TIER_LABELS),
-        "quantiles": list(RISK_TIER_QUANTILES),
         "R2_min_pd": float(c1),
         "R3_min_pd": float(c2),
         "R4_min_pd": float(c3),
@@ -4660,7 +4661,7 @@ def compute_taxonomy_drift_psi(
     result: TrainingResult | None = None,
 ) -> dict[str, Any]:
     """Measure feature PSI, average *_missing rate, and score drift across TT200 -> TT99 (M-05)."""
-    feature_drift: dict[str, dict[str, float | None]] = {}
+    feature_drift: dict[str, dict[str, Any]] = {}
     ref_missing_rates: list[float] = []
     tgt_missing_rates: list[float] = []
     psi_values: list[float] = []
@@ -4704,6 +4705,7 @@ def compute_taxonomy_drift_psi(
             "ref_missing_rate": r_miss,
             "tgt_missing_rate": t_miss,
             "missing_rate_delta": t_miss - r_miss,
+            "domain": _mrm.classify_mrm_feature_domain(feat),
         }
 
     score_drift: dict[str, Any] = {}
@@ -4762,6 +4764,9 @@ def compute_taxonomy_drift_psi(
         else None,
         "feature_drift": feature_drift,
         "score_drift": score_drift,
+        **_mrm.compute_model_weighted_psi(
+            feature_drift, result=result, reference_frame=reference_frame
+        ),
     }
     report["tt99_mrm_gate"] = evaluate_tt99_gate_from_psi_report(report)
     return report

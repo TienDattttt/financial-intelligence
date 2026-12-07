@@ -1001,8 +1001,9 @@ def test_temporal_split_precomputed_merton_only_disclosure_parity() -> None:
     assert "merton_dtd" in scored_merton_only.columns
     assert not set(DISCLOSURE_SIGNAL_FEATURES).issubset(scored_merton_only.columns)
 
-    # Find a weekend/holiday _period_available_at in 2024 that Merton forward-advances
-    # and place a disclosure event on the forward-advanced date (strictly AFTER original a_t!).
+    # Find a weekend/holiday _period_available_at in 2024 whose merton_effective_trade_date
+    # advances past _period_available_at (keeping _period_available_at immutable), and place
+    # a disclosure event on that forward trade date (strictly AFTER original a_t!).
     orig_dates = scored_as_of.filter(
         (pl.col("statement_scope") == "CONSOLIDATED")
         & (pl.col("period_type") == "QUARTER")
@@ -1017,11 +1018,17 @@ def test_temporal_split_precomputed_merton_only_disclosure_parity() -> None:
     ).select(
         "issuer_id",
         "period_end_date",
-        pl.col("_period_available_at").alias("merton_a_t"),
+        pl.col("_period_available_at").alias("merton_preserved_a_t"),
+        pl.col("merton_effective_trade_date").alias("merton_a_t"),
     )
-    shifted = orig_dates.join(
+    joined_dates = orig_dates.join(
         merton_dates, on=["issuer_id", "period_end_date"], how="inner"
-    ).filter(pl.col("merton_a_t") > pl.col("orig_a_t"))
+    )
+    assert (
+        joined_dates["merton_preserved_a_t"].to_list()
+        == joined_dates["orig_a_t"].to_list()
+    )
+    shifted = joined_dates.filter(pl.col("merton_a_t") > pl.col("orig_a_t"))
     assert shifted.height > 0, "Expected at least one weekend/holiday shifted filing"
     sample_shift = shifted.row(0, named=True)
     # Place event on merton_a_t (> orig_a_t): fresh run MUST NOT see it on that row!
