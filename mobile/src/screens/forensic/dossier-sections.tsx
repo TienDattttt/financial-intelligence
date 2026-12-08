@@ -5,7 +5,14 @@ import type { AbstentionItem, PdfForensicExtract } from "@/api/queries/forensic-
 import { AlertTriangleIcon, FileCheckIcon } from "@/components";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatMultipleVi, formatNumberVi, formatVndBillionsVi } from "@/utils/format-vn";
-import { isAllowedForensicPdfUrl, sanitizeForensicTextVi } from "./forensic-helpers";
+import {
+  formatAbstentionDetailVi,
+  formatAbstentionDomainVi,
+  formatAbstentionReasonVi,
+  formatPdfDocTypeVi,
+  isAllowedForensicPdfUrl,
+  sanitizeForensicTextVi,
+} from "./forensic-helpers";
 
 function readRecord(
   obj: Readonly<Record<string, unknown>> | null | undefined,
@@ -122,7 +129,7 @@ export function PdfExtractCard({ extract }: { readonly extract: PdfForensicExtra
       <View style={[styles.sectionHead, { gap: spacing["1_5"] }]}>
         <FileCheckIcon size={16} color={colors.brand.accentInk} />
         <Text style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.cardTitle.fontSize, fontWeight: "700", flex: 1 }}>
-          Trích yếu công văn giải trình
+          {formatPdfDocTypeVi(extract.doc_type)}
         </Text>
         {extract.routed_pages.length > 0 ? (
           <Text style={[TABULAR_NUMS_STYLE, { color: colors.ink.subtle, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.caption.fontSize }]}>
@@ -145,6 +152,11 @@ export function PdfExtractCard({ extract }: { readonly extract: PdfForensicExtra
             },
           ]}
         >
+          {q.topic ? (
+            <Text style={{ color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }}>
+              {formatPdfDocTypeVi(q.topic)}
+            </Text>
+          ) : null}
           <Text selectable style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.bodyCompact.fontSize, lineHeight: typography.scale.bodyCompact.lineHeight }}>
             {`Trang ${formatNumberVi(q.page_number, 0)}: “${sanitizeForensicTextVi(q.exact_quote_vi)}”`}
           </Text>
@@ -199,13 +211,19 @@ export function AbstentionsSection({
         </Text>
       </View>
       {abstentions.map((abs, idx) => (
-        <Text
-          key={`${abs.domain}-${idx}`}
-          selectable
-          style={{ color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, lineHeight: typography.scale.caption.lineHeight }}
-        >
-          {`• ${sanitizeForensicTextVi(abs.detail_vi, "Dữ liệu chưa được công bố đầy đủ trong kỳ phân tích.")}`}
-        </Text>
+        <View key={`${abs.domain}-${idx}`} style={{ gap: 2 }}>
+          <Text
+            style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "600" }}
+          >
+            {`• ${formatAbstentionDomainVi(abs.domain)} · ${formatAbstentionReasonVi(abs.reason_code)}`}
+          </Text>
+          <Text
+            selectable
+            style={{ color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, lineHeight: typography.scale.caption.lineHeight }}
+          >
+            {formatAbstentionDetailVi(abs.domain, abs.reason_code, abs.detail_vi)}
+          </Text>
+        </View>
       ))}
     </View>
   );

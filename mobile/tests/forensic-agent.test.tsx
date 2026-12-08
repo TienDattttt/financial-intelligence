@@ -32,7 +32,10 @@ import {
   resolveNotificationTargetHref,
 } from "@/notifications/push-route";
 import { DossierView } from "@/screens/forensic/dossier-view";
-import { isAllowedForensicPdfUrl } from "@/screens/forensic/forensic-helpers";
+import {
+  formatForensicErrorVi,
+  isAllowedForensicPdfUrl,
+} from "@/screens/forensic/forensic-helpers";
 import { HitlReviewCard } from "@/screens/forensic/hitl-review-card";
 import { InvestigationScreen } from "@/screens/forensic/investigation-screen";
 import { InvestigationSheet } from "@/screens/forensic/investigation-sheet";
@@ -569,7 +572,15 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
         onSubmit={onSubmit}
       />,
     );
-    await fireEvent.press(opsView.getByTestId("hitl-approve-escalation-checkbox"));
+    const opsCheckbox = opsView.getByTestId("hitl-approve-escalation-checkbox");
+    expect(opsCheckbox.props.accessibilityRole).toBe("checkbox");
+    expect(opsCheckbox.props.role).toBe("checkbox");
+    expect(opsCheckbox.props.accessibilityState).toEqual({ checked: false, disabled: false });
+    await fireEvent.press(opsCheckbox);
+    expect(opsView.getByTestId("hitl-approve-escalation-checkbox").props.accessibilityState).toEqual({
+      checked: true,
+      disabled: false,
+    });
     await fireEvent.press(opsView.getByTestId("hitl-btn-approve"));
     expect(onSubmit).toHaveBeenCalledWith({
       action: "APPROVE",
@@ -792,5 +803,67 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
       expect(inboxView.getByText("Xem hồ sơ AI")).toBeTruthy();
     });
     await inboxView.unmount();
+  });
+
+  it("humanizes abstentions and PDF doc_type labels and deduplicates cooldown retry-after copy", async () => {
+    const dupErr = new ApiError(
+      429,
+      "Mã FPT đang trong thời gian chờ. Vui lòng thử lại sau 210 giây.",
+      "TICKER_COOLDOWN",
+      null,
+      210,
+    );
+    const formattedDup = formatForensicErrorVi(dupErr);
+    expect((formattedDup.match(/thử lại sau/gi) ?? []).length).toBe(1);
+
+    const plainErr = new ApiError(429, "Vượt hạn mức lượt điều tra.", "USER_QUOTA_EXCEEDED", null, 60);
+    expect(formatForensicErrorVi(plainErr)).toContain("Vui lòng thử lại sau 60 giây.");
+
+    const view = await renderWithProviders(
+      <DossierView
+        dossier={{
+          ...SAMPLE_DOSSIER,
+          pdf_extract: {
+            pdf_sha256: "b".repeat(64),
+            doc_type: "BCTC_WITH_EXPLANATION",
+            source_url: "https://cafefnew.mediacdn.vn/sample.pdf",
+            extraction_mode: "TEXT",
+            routed_pages: [2],
+            pii_redactions_count: 0,
+            management_explanations_vi: [],
+            quotes: [
+              {
+                page_number: 2,
+                exact_quote_vi: "Lợi nhuận thay đổi do chi phí tài chính.",
+                topic: "DISCLOSURE_EXPLANATION",
+                contradicts_numeric_ledger: false,
+              },
+            ],
+            abstention_reason: null,
+          },
+          abstentions: [
+            {
+              domain: "fx_debt_exposure",
+              reason_code: "PORT_DATA_ABSENT",
+              detail_vi: "Miền dữ liệu fx_debt_exposure chưa có (PORT_DATA_ABSENT).",
+            },
+            {
+              domain: "corporate_bond_signals",
+              reason_code: "NOT_DISCLOSED",
+              detail_vi: "Miền dữ liệu corporate_bond_signals chưa công bố.",
+            },
+            {
+              domain: "disclosure_pdf",
+              reason_code: "SCANNED_PDF_PII_POLICY",
+              detail_vi: "PDF bị chặn (SCANNED_PDF_PII_POLICY).",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(view.getByText("BCTC kèm công văn giải trình")).toBeTruthy();
+    expect(view.getByText("Giải trình công bố thông tin")).toBeTruthy();
+    expect(view.queryByText(/fx_debt_exposure|corporate_bond_signals|SCANNED_PDF_PII_POLICY|PORT_DATA_ABSENT|DISCLOSURE_EXPLANATION|BCTC_WITH_EXPLANATION/)).toBeNull();
+    await view.unmount();
   });
 });

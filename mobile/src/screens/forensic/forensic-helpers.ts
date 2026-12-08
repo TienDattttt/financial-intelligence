@@ -135,6 +135,100 @@ const STEP_LABELS_VI: Readonly<Record<string, string>> = {
   persist_ledger_node: "Lưu kết quả điều tra định lượng",
 };
 
+const ABSTENTION_DOMAIN_LABEL_VI: Readonly<Record<string, string>> = {
+  fx_debt_exposure: "Dư nợ ngoại tệ",
+  corporate_bond_signals: "Tín hiệu trái phiếu doanh nghiệp",
+  merton_dtd: "Chỉ số xác suất vỡ nợ cấu trúc Merton",
+  disclosure_pdf: "Tài liệu giải trình PDF",
+  SCANNED_PDF_PII_POLICY: "Tài liệu PDF dạng ảnh quét",
+  PDF_UNAVAILABLE: "Tài liệu công bố PDF",
+};
+
+const ABSTENTION_REASON_LABEL_VI: Readonly<Record<string, string>> = {
+  NOT_DISCLOSED: "Chưa có dữ liệu công bố",
+  PORT_DATA_ABSENT: "Chưa có dữ liệu mở rộng trong kỳ",
+  PDF_UNAVAILABLE: "Chưa khả dụng tại thời điểm tra cứu",
+  SCANNED_PDF_PII_POLICY: "Chính sách bảo mật dữ liệu (không trích xuất ảnh quét)",
+  PDF_NO_CLAIMS: "Không phát sinh giải trình số liệu mới",
+  HTML_FALLBACK_EMPTY: "Chưa có văn bản công bố thay thế",
+  MISSING_INPUT: "Thiếu chỉ tiêu đầu vào bắt buộc",
+};
+
+const PDF_DOC_TYPE_LABEL_VI: Readonly<Record<string, string>> = {
+  DISCLOSURE_EXPLANATION: "Giải trình công bố thông tin",
+  BCTC_WITH_EXPLANATION: "BCTC kèm công văn giải trình",
+  EXPLANATION_LETTER: "Công văn giải trình",
+  FINANCIAL_STATEMENT: "Báo cáo tài chính",
+  NOTES: "Thuyết minh BCTC",
+  HTML_FALLBACK: "Văn bản công bố điện tử",
+};
+
+const RAW_ABSTENTION_TOKEN_REPLACEMENTS: readonly (readonly [RegExp, string])[] = [
+  [/\bfx_debt_exposure\b/gi, "dữ liệu nợ ngoại tệ"],
+  [/\bcorporate_bond_signals\b/gi, "tín hiệu trái phiếu doanh nghiệp"],
+  [/\bmerton_dtd\b/gi, "chỉ số xác suất vỡ nợ cấu trúc Merton"],
+  [/\bdisclosure_pdf\b/gi, "tài liệu giải trình PDF"],
+  [/\bSCANNED_PDF_PII_POLICY\b/g, "chính sách bảo mật dữ liệu đối với PDF dạng ảnh quét"],
+  [/\bPDF_UNAVAILABLE\b/g, "tài liệu PDF chưa khả dụng"],
+  [/\bPORT_DATA_ABSENT\b/g, "chưa có dữ liệu mở rộng trong kỳ"],
+  [/\bNOT_DISCLOSED\b/g, "chưa được công bố"],
+  [/\bDISCLOSURE_EXPLANATION\b/g, "giải trình công bố thông tin"],
+  [/\bBCTC_WITH_EXPLANATION\b/g, "BCTC kèm công văn giải trình"],
+  [/\bEXPLANATION_LETTER\b/g, "công văn giải trình"],
+  [/\bFINANCIAL_STATEMENT\b/g, "báo cáo tài chính"],
+];
+
+export function formatAbstentionDomainVi(domain: string): string {
+  const key = domain.trim();
+  return (
+    ABSTENTION_DOMAIN_LABEL_VI[key] ??
+    ABSTENTION_DOMAIN_LABEL_VI[key.toLowerCase()] ??
+    sanitizeForensicTextVi(key, "Phạm vi dữ liệu")
+  );
+}
+
+export function formatAbstentionReasonVi(reasonCode: string): string {
+  const key = reasonCode.trim();
+  return (
+    ABSTENTION_REASON_LABEL_VI[key] ??
+    ABSTENTION_REASON_LABEL_VI[key.toUpperCase()] ??
+    sanitizeForensicTextVi(key, "Thiếu dữ kiện")
+  );
+}
+
+export function formatPdfDocTypeVi(docType: string | null | undefined): string {
+  const key = (docType ?? "").trim();
+  if (!key) return "Tài liệu công bố";
+  return (
+    PDF_DOC_TYPE_LABEL_VI[key] ??
+    PDF_DOC_TYPE_LABEL_VI[key.toUpperCase()] ??
+    sanitizeForensicTextVi(key, "Tài liệu công bố")
+  );
+}
+
+export function formatAbstentionDetailVi(
+  domain: string,
+  reasonCode: string,
+  rawDetail?: string | null,
+): string {
+  const cleanReason = reasonCode.trim().toUpperCase();
+  if (cleanReason === "SCANNED_PDF_PII_POLICY") {
+    return "Tài liệu PDF dạng ảnh quét chưa hỗ trợ trích xuất văn bản theo chính sách bảo mật dữ liệu.";
+  }
+  let text = sanitizeForensicTextVi(rawDetail, "");
+  for (const [pattern, replacement] of RAW_ABSTENTION_TOKEN_REPLACEMENTS) {
+    text = text.replace(pattern, replacement);
+  }
+  text = text
+    .replace(/\(\s*[,;:/-]*\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+  if (text) return text;
+  const domVi = formatAbstentionDomainVi(domain).toLowerCase();
+  return `Chưa ghi nhận ${domVi} trong kỳ phân tích hiện hành.`;
+}
+
 export function formatStepLabelVi(nodeName: string, toolName?: string | null): string {
   const byTool = toolName ? STEP_LABELS_VI[toolName.trim()] : undefined;
   return byTool ?? STEP_LABELS_VI[nodeName.trim()] ?? "Bước kiểm chứng định lượng";
@@ -175,6 +269,9 @@ export function formatForensicErrorVi(err: unknown): string {
       return "Bản dữ liệu đã ghim không còn hiệu lực. Vui lòng tải lại dữ liệu mới nhất trước khi điều tra.";
     }
     if (err.status === 429 && typeof err.retryAfterSec === "number" && err.retryAfterSec > 0) {
+      if (/thử lại sau/i.test(err.message)) {
+        return err.message;
+      }
       return `${err.message} Vui lòng thử lại sau ${err.retryAfterSec} giây.`;
     }
     return err.message;

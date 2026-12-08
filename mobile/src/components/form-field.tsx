@@ -578,6 +578,9 @@ export function PdplCheckbox({
       testID={testID}
       disabled={disabled}
       onPress={onToggle}
+      role="checkbox"
+      aria-checked={checked}
+      aria-disabled={disabled}
       accessibilityRole="checkbox"
       accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={{ checked, disabled }}
