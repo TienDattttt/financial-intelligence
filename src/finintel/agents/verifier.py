@@ -611,6 +611,37 @@ def verify_draft_dossier(
     )
 
 
+_ABSTENTION_DOMAIN_LABELS_VI: dict[str, str] = {
+    "fx_debt_exposure": "dữ liệu nợ ngoại tệ",
+    "corporate_bond_signals": "tín hiệu trái phiếu doanh nghiệp",
+    "merton_dtd": "chỉ số xác suất vỡ nợ cấu trúc Merton",
+    "disclosure_pdf": "tài liệu giải trình công bố thông tin",
+}
+
+
+def humanize_abstention_detail_vi(domain: str, reason_code: str) -> str:
+    """Build clean Vietnamese abstention text without embedding raw snake_case/ALL_CAPS keys."""
+    clean_dom = domain.strip()
+    clean_reason = reason_code.strip().upper()
+    if clean_reason == "SCANNED_PDF_PII_POLICY":
+        return (
+            "Tài liệu PDF dạng ảnh quét chưa hỗ trợ trích xuất văn bản "
+            "theo chính sách bảo mật dữ liệu."
+        )
+    if clean_reason == "PDF_UNAVAILABLE":
+        return "Tài liệu giải trình PDF chưa khả dụng tại thời điểm tra cứu."
+    if clean_reason == "PDF_NO_CLAIMS":
+        return (
+            "Tài liệu công bố không ghi nhận luận điểm số liệu bổ sung để trích xuất."
+        )
+    domain_vi = _ABSTENTION_DOMAIN_LABELS_VI.get(
+        clean_dom.lower(), "dữ liệu định lượng mở rộng"
+    )
+    if clean_reason == "PORT_DATA_ABSENT":
+        return f"Chưa ghi nhận {domain_vi} trong dữ liệu hiện hành của kỳ báo cáo."
+    return f"Chưa ghi nhận {domain_vi} được công bố trong kỳ báo cáo."
+
+
 def build_deterministic_dossier(
     *,
     ticker: str,
@@ -690,7 +721,7 @@ def build_deterministic_dossier(
             domain=dom,
             reason_code="NOT_DISCLOSED",
             detail_vi=sanitize_user_facing_text_vi(
-                f"Miền dữ liệu {dom} chưa được công bố trong kỳ báo cáo."
+                humanize_abstention_detail_vi(dom, "NOT_DISCLOSED")
             ),
         )
         for dom in mandatory
@@ -744,6 +775,7 @@ __all__ = [
     "QUANTITATIVE_CATEGORIES",
     "VerificationReport",
     "build_deterministic_dossier",
+    "humanize_abstention_detail_vi",
     "verify_atomic_claim",
     "verify_draft_dossier",
     "verify_pdf_quote",

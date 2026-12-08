@@ -16,7 +16,6 @@ Exercises:
 
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
 from datetime import date, timedelta
@@ -29,6 +28,7 @@ import pytest
 from finintel.agents._graph_runtime import (
     create_async_checkpoint_pool,
     create_strict_postgres_checkpointer,
+    run_with_psycopg_loop,
 )
 from finintel.agents._pg_store import PostgresForensicAgentStore
 from finintel.agents._store_models import utc_now
@@ -158,6 +158,24 @@ def test_postgres_async_checkpointer_hitl_resume_escalation_and_gc(
             escs, esc_total = pg_store.list_escalations(ticker="EVL")
             assert esc_total == 1
             assert escs[0].approved_by_user_id == ops_uid
+            acked_esc = pg_store.patch_escalation(
+                escalation_id=escs[0].escalation_id,
+                status="ACKNOWLEDGED",
+                resolution_note="Đã đối chiếu số liệu TT99.",
+                resolved_by_user_id=ops_uid,
+            )
+            assert (
+                acked_esc is not None
+                and acked_esc.resolution_note == "Đã đối chiếu số liệu TT99."
+            )
+            closed_esc = pg_store.patch_escalation(
+                escalation_id=escs[0].escalation_id,
+                status="CLOSED",
+                resolution_note=None,
+                resolved_by_user_id=ops_uid,
+            )
+            assert closed_esc is not None and closed_esc.status == "CLOSED"
+            assert closed_esc.resolution_note == "Đã đối chiếu số liệu TT99."
             audit_rows, audit_total = app_store.list_audit_logs_ops(
                 limit=20,
                 offset=0,
@@ -180,7 +198,7 @@ def test_postgres_async_checkpointer_hitl_resume_escalation_and_gc(
         finally:
             await pool.close()
 
-    asyncio.run(_run())
+    run_with_psycopg_loop(_run())
 
 
 def test_postgres_lease_fencing_reaper_and_pre_delete_pdpl_erasure(
@@ -269,4 +287,4 @@ def test_postgres_lease_fencing_reaper_and_pre_delete_pdpl_erasure(
         finally:
             await pool.close()
 
-    asyncio.run(_run())
+    run_with_psycopg_loop(_run())

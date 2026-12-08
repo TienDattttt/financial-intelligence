@@ -693,7 +693,7 @@ class PostgresForensicAgentExtrasMixin:
                     f"""
                     UPDATE forensic_ops_escalations
                     SET status = %(status)s,
-                        resolution_note = %(note)s,
+                        resolution_note = COALESCE(%(note)s, resolution_note),
                         resolved_by_user_id = %(ruid)s,
                         updated_at = %(ts)s
                     WHERE escalation_id = %(eid)s

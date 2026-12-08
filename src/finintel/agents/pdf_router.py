@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import secrets
+import subprocess
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -261,6 +262,27 @@ def extract_vietcap_pit_content(
     return strip_html_linear(best_html)[:MAX_FALLBACK_CHARS]
 
 
+def _run_pdf_subprocess_blocking(
+    cmd: Sequence[str],
+    child_env: Mapping[str, str],
+    timeout_seconds: float,
+) -> tuple[bytes, int | None, bool]:
+    """Thread-safe fallback when Windows ``SelectorEventLoop`` lacks async subprocesses."""
+    proc = subprocess.Popen(
+        list(cmd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(child_env),
+    )
+    try:
+        stdout_bytes, _ = proc.communicate(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return b"", proc.returncode, True
+    return stdout_bytes, proc.returncode, False
+
+
 async def run_isolated_pdf_subprocess(
     pdf_path: Path,
     *,
@@ -278,42 +300,58 @@ async def run_isolated_pdf_subprocess(
             f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
         )
 
+    cmd = (
+        sys.executable,
+        "-m",
+        "finintel.agents._pdf_subprocess",
+        str(pdf_path),
+        "--max-inspect",
+        str(max_inspect),
+        "--max-pages",
+        str(max_pages),
+    )
+
+    timed_out = False
+    returncode: int | None = None
     async with _PDF_SUBPROCESS_SEMAPHORE:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "finintel.agents._pdf_subprocess",
-            str(pdf_path),
-            "--max-inspect",
-            str(max_inspect),
-            "--max-pages",
-            str(max_pages),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=child_env,
-        )
         try:
-            stdout_bytes, _ = await asyncio.wait_for(
-                proc.communicate(), timeout=timeout_seconds
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=child_env,
             )
-        except TimeoutError:
             try:
-                proc.kill()
-                await proc.communicate()
-            except ProcessLookupError:
-                pass
-            return {
-                "ok": False,
-                "error_code": "PDF_SUBPROCESS_TIMEOUT",
-                "error_detail": f"Exceeded {timeout_seconds:.0f}s subprocess timeout.",
-                "pages": [],
-            }
+                stdout_bytes, _ = await asyncio.wait_for(
+                    proc.communicate(), timeout=timeout_seconds
+                )
+                returncode = proc.returncode
+            except TimeoutError:
+                timed_out = True
+                stdout_bytes = b""
+                try:
+                    proc.kill()
+                    await proc.communicate()
+                except ProcessLookupError:
+                    pass
+        except NotImplementedError:
+            stdout_bytes, returncode, timed_out = await asyncio.to_thread(
+                _run_pdf_subprocess_blocking, cmd, child_env, timeout_seconds
+            )
+
+    if timed_out:
+        return {
+            "ok": False,
+            "error_code": "PDF_SUBPROCESS_TIMEOUT",
+            "error_detail": f"Exceeded {timeout_seconds:.0f}s subprocess timeout.",
+            "pages": [],
+        }
 
     if not stdout_bytes:
         return {
             "ok": False,
             "error_code": "PDF_SUBPROCESS_EMPTY",
-            "error_detail": f"Subprocess exited {proc.returncode} with empty output.",
+            "error_detail": f"Subprocess exited {returncode} with empty output.",
             "pages": [],
         }
     try:

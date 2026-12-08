@@ -770,7 +770,11 @@ class InMemoryForensicAgentStore:
             updated = replace(
                 existing,
                 status=status,
-                resolution_note=resolution_note,
+                resolution_note=(
+                    resolution_note
+                    if resolution_note is not None
+                    else existing.resolution_note
+                ),
                 resolved_by_user_id=resolved_by_user_id,
                 updated_at=ts,
             )

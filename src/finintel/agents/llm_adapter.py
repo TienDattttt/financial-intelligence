@@ -44,6 +44,7 @@ from tenacity import (
 )
 
 from finintel.agents.budget import estimate_llm_cost_usd
+from finintel.agents.verifier import humanize_abstention_detail_vi
 from finintel.serving.cache import resolve_valkey_url
 from finintel.serving.observability import trace_span
 
@@ -493,7 +494,7 @@ class DeterministicForensicChatModel:
             {
                 "domain": dom,
                 "reason_code": "NOT_DISCLOSED",
-                "detail_vi": f"Miền dữ liệu {dom} chưa được công bố hoặc chưa có trong kỳ dữ liệu.",
+                "detail_vi": humanize_abstention_detail_vi(dom, "NOT_DISCLOSED"),
             }
             for dom in mandatory_abst
         ]
@@ -503,7 +504,9 @@ class DeterministicForensicChatModel:
                 {
                     "domain": "disclosure_pdf",
                     "reason_code": reason,
-                    "detail_vi": f"Tài liệu PDF không khả dụng để trích xuất văn bản ({reason}).",
+                    "detail_vi": humanize_abstention_detail_vi(
+                        "disclosure_pdf", reason
+                    ),
                 }
             )
 

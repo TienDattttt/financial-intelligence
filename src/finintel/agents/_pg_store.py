@@ -654,7 +654,7 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
                 cur.execute(
                     f"""
                     WITH picked AS (
-                        SELECT run_id
+                        SELECT run_id AS picked_run_id
                         FROM forensic_investigation_runs
                         WHERE status IN ('PENDING', 'RESUME_PENDING')
                           AND (next_retry_at IS NULL OR next_retry_at <= %(ts)s)
@@ -670,7 +670,7 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
                         next_retry_at = NULL,
                         updated_at = %(ts)s
                     FROM picked
-                    WHERE r.run_id = picked.run_id
+                    WHERE r.run_id = picked.picked_run_id
                     RETURNING {_RUN_SELECT_COLS}
                     """,
                     {

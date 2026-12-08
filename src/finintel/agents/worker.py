@@ -48,6 +48,7 @@ from finintel.agents._graph_runtime import (
     build_forensic_investigation_graph,
     create_async_checkpoint_pool,
     create_strict_postgres_checkpointer,
+    run_with_psycopg_loop,
 )
 from finintel.agents._store_models import (
     ZERO_USD,
@@ -901,7 +902,7 @@ async def _run_worker_main() -> None:
 
 def main() -> int:
     """CLI entrypoint for ``python -m finintel.agents.worker``."""
-    asyncio.run(_run_worker_main())
+    run_with_psycopg_loop(_run_worker_main())
     return 0
 
 

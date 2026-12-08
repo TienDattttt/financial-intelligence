@@ -24,17 +24,19 @@ Verified Sources:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import secrets
+import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal, TypeVar, cast
 from uuid import UUID
 
 import duckdb
@@ -101,6 +103,17 @@ class ForensicGraphDeps:
     local_pdf_path: Path | None = None
     on_step: Callable[[dict[str, Any]], None] | None = None
     on_escalation_audit: Callable[[UUID | None, str, UUID, str], None] | None = None
+
+
+_CoroResultT = TypeVar("_CoroResultT")
+
+
+def run_with_psycopg_loop(coro: Coroutine[Any, Any, _CoroResultT]) -> _CoroResultT:
+    """Execute ``coro`` on a psycopg-compatible loop (``SelectorEventLoop`` on Windows)."""
+    if sys.platform == "win32":
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            return runner.run(coro)
+    return asyncio.run(coro)
 
 
 def build_strict_serializer() -> JsonPlusSerializer:
