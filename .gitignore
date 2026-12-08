@@ -14,8 +14,14 @@ __pycache__/
 *.sqlite*
 *.db
 
-# Local agent config & non-production docs
+# Local agent tooling, private docs, specs, audits & generated graphs (kept local only)
 /.agents/
-/docs/*
-!/docs/runbooks/
-!/docs/compliance/
+/docs/
+/improve_ML_docs/
+/CONSTRAINTS.md
+/tasks/
+/mobile/STORE_RELEASE_CHECKLIST.md
+/mobile/USER_GUIDE.md
+/FinIntel Forensic AI Feature Survey.md
+/FinIntel_Agentic_AI_Audit.md
+/graphify-out/
