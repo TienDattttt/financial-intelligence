@@ -30,8 +30,11 @@ const RESTRICTED_LEGAL_WORDING_RE = new RegExp(
     "(?:x\\u1ebfp[\\s._-]+)?b\\u1eadc[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
     "ph\\u00e2n[\\s._-]+t\\u1ea7ng[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
     "\\bt\\u00edn[\\s._-]+nhi\\u1ec7m\\b",
-    "khuy\\u1ebfn[\\s._-]+ngh\\u1ecb[\\s._-]+(?:mua|b\\u00e1n)(?:[\\s/]+(?:mua|b\\u00e1n))?",
-    "\\b(?:strong[\\s._-]+(?:buy|sell)|price[\\s._-]+target|credit[\\s._-]+rating)\\b",
+    "\\btin[\\s._-]+nhiem\\b",
+    "khuy\\u1ebfn[\\s._-]+ngh\\u1ecb[\\s._-]+(?:(?:nh\\u00e0[\\s._-]+\\u0111\\u1ea7u[\\s._-]+t\\u01b0|n\\u0111t)[\\s._-]+)?(?:mua|b\\u00e1n|n\\u1eafm[\\s._-]+gi\\u1eef|c\\u1eaft[\\s._-]+l\\u1ed7|ch\\u1ed1t[\\s._-]+l\\u1eddi)(?:[\\s/]+(?:mua|b\\u00e1n))?",
+    "\\bkhuyen[\\s._-]+nghi[\\s._-]+(?:mua|ban|nam[\\s._-]+giu|cat[\\s._-]+lo|chot[\\s._-]+loi)\\b",
+    "\\b(?:gi\\u00e1[\\s._-]+m\\u1ee5c[\\s._-]+ti\\u00eau|gia[\\s._-]+muc[\\s._-]+tieu|c\\u1eaft[\\s._-]+l\\u1ed7|cat[\\s._-]+lo|ch\\u1ed1t[\\s._-]+l\\u1eddi|chot[\\s._-]+loi|t\\u01b0[\\s._-]+v\\u1ea5n[\\s._-]+\\u0111\\u1ea7u[\\s._-]+t\\u01b0)\\b",
+    "\\b(?:strong[\\s._-]+(?:buy|sell)|price[\\s._-]+target|target[\\s._-]+price|credit[\\s._-]+rating|issuer[\\s._-]+rating|bond[\\s._-]+rating|investment[\\s._-]+advice|over\\u0077eight|under\\u0077eight)\\b",
   ].join("|"),
   "gi",
 );

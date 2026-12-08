@@ -517,13 +517,14 @@ class ForensicAgentWorker:
             }
             return await graph.ainvoke(initial_state, config=config)
 
-        async def _cleanup_checkpoint_if_cancelled() -> None:
+        async def _cleanup_checkpoint_if_cancelled() -> InvestigationRunRecord | None:
             latest = await asyncio.to_thread(self.store.get_run, run.run_id)
             if latest is None or latest.status == "CANCELLED":
                 try:
                     await self.checkpointer.adelete_thread(run.thread_id)
                 except Exception:
                     pass
+            return latest
 
         graph_task: asyncio.Task[Any] = asyncio.create_task(_invoke_graph())
         hb_task = asyncio.create_task(
@@ -553,7 +554,10 @@ class ForensicAgentWorker:
             )
             in_tokens = int(result_map.get("input_tokens") or 0)
             out_tokens = int(result_map.get("output_tokens") or 0)
-            cost_usd = Decimal(str(result_map.get("estimated_cost_usd_str") or "0"))
+            cost_usd = max(
+                Decimal(str(result_map.get("estimated_cost_usd_str") or "0")),
+                incurred_cost[0],
+            )
             model_id = (
                 str(result_map["model_id"])
                 if result_map.get("model_id") is not None
@@ -661,17 +665,23 @@ class ForensicAgentWorker:
             return "LEASE_LOST"
 
         except asyncio.CancelledError:
-            await _cleanup_checkpoint_if_cancelled()
-            await asyncio.to_thread(
-                self._settle_or_release_budget,
-                run_id=run.run_id,
-                spent_usd=incurred_cost[0],
-            )
+            latest = await _cleanup_checkpoint_if_cancelled()
+            if latest is None or latest.status in (
+                "COMPLETED",
+                "ABSTAINED",
+                "FAILED",
+                "CANCELLED",
+            ):
+                await asyncio.to_thread(
+                    self._settle_or_release_budget,
+                    run_id=run.run_id,
+                    spent_usd=incurred_cost[0],
+                )
             return "LEASE_LOST"
 
         except SnapshotExpiredError:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
-            await asyncio.to_thread(
+            marked_failed = await asyncio.to_thread(
                 self.store.complete_run,
                 run_id=run.run_id,
                 lease_owner=self.lease_owner,
@@ -682,11 +692,12 @@ class ForensicAgentWorker:
                     error_code="SNAPSHOT_EXPIRED",
                 ),
             )
-            await asyncio.to_thread(
-                self._settle_or_release_budget,
-                run_id=run.run_id,
-                spent_usd=incurred_cost[0],
-            )
+            if marked_failed:
+                await asyncio.to_thread(
+                    self._settle_or_release_budget,
+                    run_id=run.run_id,
+                    spent_usd=incurred_cost[0],
+                )
             self.metrics.enqueue_errors_total.inc()
             return "FAILED"
 
@@ -699,7 +710,7 @@ class ForensicAgentWorker:
             )
             self.metrics.enqueue_errors_total.inc()
             if run.attempt_count >= run.max_attempts:
-                await asyncio.to_thread(
+                marked_failed = await asyncio.to_thread(
                     self.store.complete_run,
                     run_id=run.run_id,
                     lease_owner=self.lease_owner,
@@ -710,11 +721,12 @@ class ForensicAgentWorker:
                         error_code="SERVICE_UNAVAILABLE",
                     ),
                 )
-                await asyncio.to_thread(
-                    self._settle_or_release_budget,
-                    run_id=run.run_id,
-                    spent_usd=incurred_cost[0],
-                )
+                if marked_failed:
+                    await asyncio.to_thread(
+                        self._settle_or_release_budget,
+                        run_id=run.run_id,
+                        spent_usd=incurred_cost[0],
+                    )
             else:
                 await asyncio.to_thread(
                     self.store.requeue_for_retry,

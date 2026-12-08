@@ -165,6 +165,7 @@ def normalize_compliance_text(
     *,
     underscore_as_space: bool = False,
     collapse_separators: bool = False,
+    dot_replacement: str = "",
 ) -> str:
     """Normalize text with NFKC, confusables folding, strip Unicode ``Cf`` & Markdown."""
     if not text:
@@ -172,7 +173,7 @@ def normalize_compliance_text(
     cleaned = _strip_cf_and_nfkc(text).translate(_CONFUSABLES_MAP)
     cleaned = _MARKDOWN_STRIP_RE.sub("", cleaned)
     if collapse_separators:
-        cleaned = _DOT_BETWEEN_LETTERS_RE.sub("", cleaned)
+        cleaned = _DOT_BETWEEN_LETTERS_RE.sub(dot_replacement, cleaned)
         cleaned = _SEP_COLLAPSE_RE.sub(" ", cleaned)
     cleaned = cleaned.replace("_", " " if underscore_as_space else "")
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
@@ -195,16 +196,20 @@ def scan_compliance_text(
         return []
     violations: list[ComplianceViolation] = []
     seen: set[tuple[str, str]] = set()
-    scan_variants: list[tuple[bool, bool]] = [(False, False)]
-    if "_" in text:
-        scan_variants.append((True, False))
-    if any(ch in text for ch in "-./|•·\u2010\u2011\u2012\u2013\u2014\u2015"):
-        scan_variants.append((True, True))
-    for underscore_as_space, collapse_sep in scan_variants:
+    nfkc_probe = _strip_cf_and_nfkc(text)
+    scan_variants: list[tuple[bool, bool, str]] = [(False, False, "")]
+    if "_" in nfkc_probe:
+        scan_variants.append((True, False, ""))
+    if any(ch in nfkc_probe for ch in "-./|•·\u2010\u2011\u2012\u2013\u2014\u2015"):
+        scan_variants.append((True, True, ""))
+        if "." in nfkc_probe:
+            scan_variants.append((True, True, " "))
+    for underscore_as_space, collapse_sep, dot_repl in scan_variants:
         normalized = normalize_compliance_text(
             text,
             underscore_as_space=underscore_as_space,
             collapse_separators=collapse_sep,
+            dot_replacement=dot_repl,
         )
         if not normalized:
             continue

@@ -608,6 +608,8 @@ def verify_draft_dossier(
     for idx, rec in enumerate(draft.recommended_checks_vi):
         prose_fields.append((f"recommended_checks_vi[{idx}]", rec))
     for idx, abst in enumerate(draft.abstentions):
+        prose_fields.append((f"abstentions[{idx}].domain", abst.domain))
+        prose_fields.append((f"abstentions[{idx}].reason_code", abst.reason_code))
         prose_fields.append((f"abstentions[{idx}].detail_vi", abst.detail_vi))
     if draft.proposed_ops_escalation is not None:
         prose_fields.append(
@@ -655,6 +657,8 @@ def verify_draft_dossier(
         ],
         "recommended_checks_vi": list(draft.recommended_checks_vi),
         "abstentions": [a.detail_vi for a in draft.abstentions],
+        "abstention_domains": [a.domain for a in draft.abstentions],
+        "abstention_reason_codes": [a.reason_code for a in draft.abstentions],
         "proposed_ops_escalation": (
             draft.proposed_ops_escalation.summary_vi
             if draft.proposed_ops_escalation is not None

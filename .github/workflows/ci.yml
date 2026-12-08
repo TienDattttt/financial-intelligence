@@ -180,6 +180,8 @@ jobs:
     env:
       FININTEL_PG_USER: finintel
       FININTEL_PG_PASSWORD: ci_e2e_pg_password_2026
+      FININTEL_AGENT_PG_PASSWORD: ci_e2e_agent_pg_password_2026
+      FININTEL_DUCKLAKE_RO_PASSWORD: ci_e2e_ducklake_ro_password_2026
       FININTEL_GRAFANA_PASSWORD: ci_e2e_grafana_password_2026
       FININTEL_FRONTEND_URL: http://localhost
     steps:

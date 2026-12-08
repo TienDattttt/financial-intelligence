@@ -49,16 +49,21 @@ const RESTRICTED_NOTE_WORDING_RE = new RegExp(
     "(?:x\\u1ebfp[\\s._-]+)?b\\u1eadc[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
     "ph\\u00e2n[\\s._-]+t\\u1ea7ng[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
     "\\bt\\u00edn[\\s._-]+nhi\\u1ec7m\\b",
-    "khuy\\u1ebfn[\\s._-]+ngh\\u1ecb[\\s._-]+(?:mua|b\\u00e1n)(?:[\\s/]+(?:mua|b\\u00e1n))?",
-    "\\b(?:strong[\\s._-]+(?:buy|sell)|price[\\s._-]+target|credit[\\s._-]+rating)\\b",
+    "\\btin[\\s._-]+nhiem\\b",
+    "khuy\\u1ebfn[\\s._-]+ngh\\u1ecb[\\s._-]+(?:(?:nh\\u00e0[\\s._-]+\\u0111\\u1ea7u[\\s._-]+t\\u01b0|n\\u0111t)[\\s._-]+)?(?:mua|b\\u00e1n|n\\u1eafm[\\s._-]+gi\\u1eef|c\\u1eaft[\\s._-]+l\\u1ed7|ch\\u1ed1t[\\s._-]+l\\u1eddi)(?:[\\s/]+(?:mua|b\\u00e1n))?",
+    "\\bkhuyen[\\s._-]+nghi[\\s._-]+(?:mua|ban|nam[\\s._-]+giu|cat[\\s._-]+lo|chot[\\s._-]+loi)\\b",
+    "\\b(?:gi\\u00e1[\\s._-]+m\\u1ee5c[\\s._-]+ti\\u00eau|gia[\\s._-]+muc[\\s._-]+tieu|c\\u1eaft[\\s._-]+l\\u1ed7|cat[\\s._-]+lo|ch\\u1ed1t[\\s._-]+l\\u1eddi|chot[\\s._-]+loi|t\\u01b0[\\s._-]+v\\u1ea5n[\\s._-]+\\u0111\\u1ea7u[\\s._-]+t\\u01b0)\\b",
+    "\\b(?:strong[\\s._-]+(?:buy|sell)|price[\\s._-]+target|target[\\s._-]+price|credit[\\s._-]+rating|issuer[\\s._-]+rating|bond[\\s._-]+rating|investment[\\s._-]+advice|over\\u0077eight|under\\u0077eight)\\b",
   ].join("|"),
   "i",
 );
 
+const RESTRICTED_NOTE_WORDING_GLOBAL_RE = new RegExp(RESTRICTED_NOTE_WORDING_RE.source, "gi");
+
 export function containsRestrictedComplianceWordingVi(raw: string | null | undefined): boolean {
   if (typeof raw !== "string") return false;
   const normalized = raw.normalize("NFKC").replace(INVISIBLE_FORMAT_RE, "");
-  return RESTRICTED_NOTE_WORDING_RE.test(normalized);
+  return RESTRICTED_NOTE_WORDING_RE.test(normalized) || EXTRA_TECH_TOKEN_RE.test(normalized);
 }
 
 export function isAllowedForensicPdfUrl(rawUrl: string | null | undefined): boolean {
@@ -83,10 +88,13 @@ export function sanitizeForensicTextVi(
   const trimmed = raw
     .normalize("NFKC")
     .replace(INVISIBLE_FORMAT_RE, "")
+    .replace(RESTRICTED_NOTE_WORDING_GLOBAL_RE, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!trimmed || EXTRA_TECH_TOKEN_RE.test(trimmed)) return fallback;
-  return sanitizeTextVi(trimmed, fallback);
+  const cleaned = sanitizeTextVi(trimmed, fallback);
+  if (!fallback && cleaned === DEFAULT_SAFE_FALLBACK_VI) return "";
+  return cleaned;
 }
 
 export const RUN_STATUS_META: Record<RunStatus, { readonly labelVi: string; readonly tone: SemanticTone }> = {

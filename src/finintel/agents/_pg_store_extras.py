@@ -442,11 +442,27 @@ def scrub_forensic_agent_rows_before_user_delete(
         UPDATE forensic_investigation_runs
         SET resume_payload_json = NULL,
             resume_idempotency_key = NULL,
+            dossier_json = CASE
+                WHEN dossier_json ? 'human_stress_result'
+                 AND (dossier_json->'human_stress_result') ? 'scenario_name'
+                THEN jsonb_set(
+                    dossier_json,
+                    '{human_stress_result,scenario_name}',
+                    '"[ERASED]"'::jsonb,
+                    false
+                )
+                ELSE dossier_json
+            END,
             updated_at = %(ts)s
         WHERE resume_payload_json->>'resumed_by_user_id' = %(uid_str)s
+        RETURNING thread_id
         """,
         {"uid_str": str(user_id), "ts": ts},
     )
+    resumed_threads = [str(r[0]) for r in cur.fetchall() if r and r[0]]
+    for tid in resumed_threads:
+        if tid not in thread_ids:
+            thread_ids.append(tid)
     if thread_ids:
         for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
             cur.execute(
@@ -465,7 +481,9 @@ def scrub_forensic_agent_rows_before_user_delete(
 
 def _purge_valkey_user_keys_best_effort(user_id: UUID) -> None:
     """Best-effort cleanup of short-TTL user-keyed Valkey entries on PDPL erasure."""
+    client: Any = None
     try:
+        from finintel.auth.passwords import sha256_hex
         from finintel.serving.cache import resolve_valkey_url
 
         vurl = resolve_valkey_url()
@@ -481,13 +499,23 @@ def _purge_valkey_user_keys_best_effort(user_id: UUID) -> None:
             retry_on_timeout=False,
         )
         uid_str = str(user_id)
-        keys = [f"finintel:auth:export:{uid_str}"]
+        uid_hash = sha256_hex(uid_str)
+        keys = [
+            f"finintel:auth:export:{uid_hash}",
+            f"finintel:auth:export:{uid_str}",
+        ]
         for pat in (f"finintel:quota:*:{uid_str}", f"finintel:quota:*:{uid_str}:*"):
             keys.extend(str(k) for k in client.scan_iter(match=pat, count=100))
         if keys:
             client.delete(*keys)
     except Exception:
         pass
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
 
 class PostgresForensicAgentExtrasMixin:

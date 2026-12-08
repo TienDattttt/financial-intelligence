@@ -353,6 +353,13 @@ async def run_isolated_pdf_subprocess(
                     await proc.communicate()
                 except ProcessLookupError:
                     pass
+            except asyncio.CancelledError:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except ProcessLookupError:
+                    pass
+                raise
         except NotImplementedError:
             stdout_bytes, returncode, timed_out = await asyncio.to_thread(
                 _run_pdf_subprocess_blocking, cmd, child_env, timeout_seconds

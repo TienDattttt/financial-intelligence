@@ -7,7 +7,7 @@
 #   docker compose --profile observability up -d --build
 #
 # Security & Architecture Invariants:
-#   - Zero hardcoded passwords: FININTEL_PG_PASSWORD and FININTEL_GRAFANA_PASSWORD fail fast if unset.
+#   - Zero hardcoded passwords: FININTEL_PG_PASSWORD, FININTEL_AGENT_PG_PASSWORD, FININTEL_DUCKLAKE_RO_PASSWORD, and FININTEL_GRAFANA_PASSWORD fail fast if unset.
 #   - Only Caddy exposes public ports (80/443). Datastore & admin ports bind strictly to 127.0.0.1.
 #   - PostgreSQL 16 (postgres:16-alpine) is the Single Source of Truth (ducklake_catalog, dagster_state, finintel_app).
 
@@ -47,8 +47,8 @@ services:
       PGPORT: "5432"
       PGUSER: ${FININTEL_PG_USER:-finintel}
       PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
-      FININTEL_AGENT_PG_PASSWORD: ${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}
-      FININTEL_DUCKLAKE_RO_PASSWORD: ${FININTEL_DUCKLAKE_RO_PASSWORD:-dev_ducklake_ro_pg_pass}
+      FININTEL_AGENT_PG_PASSWORD: ${FININTEL_AGENT_PG_PASSWORD:?FININTEL_AGENT_PG_PASSWORD is required}
+      FININTEL_DUCKLAKE_RO_PASSWORD: ${FININTEL_DUCKLAKE_RO_PASSWORD:?FININTEL_DUCKLAKE_RO_PASSWORD is required}
     volumes:
       - ./config/migrations:/app/migrations:ro
     entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
@@ -172,8 +172,8 @@ services:
       FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
       FININTEL_STORAGE_BACKEND: ducklake
       FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
-      FININTEL_DUCKLAKE_PG_DSN: ${FININTEL_AGENT_DUCKLAKE_PG_DSN:-postgresql://finintel_ducklake_ro:${FININTEL_DUCKLAKE_RO_PASSWORD:-dev_ducklake_ro_pg_pass}@postgres:5432/ducklake_catalog}
-      FININTEL_AGENT_APP_PG_DSN: ${FININTEL_AGENT_APP_PG_DSN:-postgresql://finintel_agent_worker:${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}@postgres:5432/finintel_app}
+      FININTEL_DUCKLAKE_PG_DSN: ${FININTEL_AGENT_DUCKLAKE_PG_DSN:-postgresql://finintel_ducklake_ro:${FININTEL_DUCKLAKE_RO_PASSWORD:?FININTEL_DUCKLAKE_RO_PASSWORD is required}@postgres:5432/ducklake_catalog}
+      FININTEL_AGENT_APP_PG_DSN: ${FININTEL_AGENT_APP_PG_DSN:-postgresql://finintel_agent_worker:${FININTEL_AGENT_PG_PASSWORD:?FININTEL_AGENT_PG_PASSWORD is required}@postgres:5432/finintel_app}
       FININTEL_VALKEY_URL: redis://valkey:6379/0
       FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
       FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}

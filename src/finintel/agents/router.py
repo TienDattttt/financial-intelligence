@@ -672,25 +672,28 @@ def create_agent_router(
                 error_code="ROLE_FORBIDDEN",
                 detail_vi="Chỉ quản trị vận hành mới có quyền phê duyệt chuyển cấp QA.",
             )
-        if body.stress_overrides is not None and scan_compliance_text(
-            body.stress_overrides.scenario_name,
-            field_path="stress_overrides.scenario_name",
-        ):
-            raise AgentApiError(
-                status_code=422,
-                error_code="COMPLIANCE_VIOLATION",
-                detail_vi=(
-                    "Tên kịch bản chứa cụm từ bị cấm theo Nghị định 88/2014 hoặc Luật 56/2024."
-                ),
+        sanitized_stress_overrides: dict[str, Any] | None = None
+        if body.stress_overrides is not None:
+            if scan_compliance_text(
+                body.stress_overrides.scenario_name,
+                field_path="stress_overrides.scenario_name",
+            ):
+                raise AgentApiError(
+                    status_code=422,
+                    error_code="COMPLIANCE_VIOLATION",
+                    detail_vi=(
+                        "Tên kịch bản chứa cụm từ bị cấm theo Nghị định 88/2014 hoặc Luật 56/2024."
+                    ),
+                )
+            sanitized_stress_overrides = body.stress_overrides.model_dump(mode="json")
+            sanitized_stress_overrides["scenario_name"] = sanitize_user_facing_text_vi(
+                body.stress_overrides.scenario_name,
+                fallback="Kịch bản kiểm định sức chịu đựng",
             )
 
         resume_payload: dict[str, Any] = {
             "action": body.action,
-            "stress_overrides": (
-                body.stress_overrides.model_dump(mode="json")
-                if body.stress_overrides is not None
-                else None
-            ),
+            "stress_overrides": sanitized_stress_overrides,
             "approve_ops_qa_ticket": bool(body.approve_ops_qa_ticket),
             "resumed_by_user_id": str(user.user_id),
             "resumed_by_role": user.role.value,

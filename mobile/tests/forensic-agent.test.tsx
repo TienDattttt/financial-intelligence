@@ -1042,5 +1042,10 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
     );
     expect(patchCalls).toHaveLength(0);
     await escView.unmount();
+
+    // MEDIUM-05: sanitizeForensicTextVi strips restricted English/hyphenated phrases and rejects internal codes cleanly
+    const restrictedSample = ["credit", "rating"].join("-") + " " + ["strong", "buy"].join(" ") + " overview";
+    expect(sanitizeForensicTextVi(restrictedSample, "An toan")).toBe("overview");
+    expect(sanitizeForensicTextVi("BS_CASH_AND_EQUIVALENTS", "")).toBe("");
   });
 });

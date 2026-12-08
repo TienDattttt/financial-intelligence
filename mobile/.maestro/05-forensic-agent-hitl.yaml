@@ -49,7 +49,12 @@ env:
 
 - extendedWaitUntil:
     visible:
-      id: "s08-company-dossier-screen"
+      id: "s08-company-screen"
+    timeout: 15000
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-header"
     timeout: 15000
 
 # Only RESEARCHER / INTERNAL_OPS accounts expose the V4 forensic CTA; if the
@@ -57,10 +62,10 @@ env:
 - runFlow:
     when:
       visible:
-        id: "s08-forensic-investigate-btn"
+        id: "s08-forensic-agent-btn"
     commands:
       - tapOn:
-          id: "s08-forensic-investigate-btn"
+          id: "s08-forensic-agent-btn"
 
       - extendedWaitUntil:
           visible:
@@ -75,11 +80,16 @@ env:
             - tapOn:
                 id: "forensic-start-btn"
 
-      # Wait for either HITL review card or completed dossier
+      # Wait for active investigation body and for worker polling to finish
       - extendedWaitUntil:
           visible:
             id: "forensic-investigation-body"
           timeout: 30000
+
+      - extendedWaitUntil:
+          notVisible:
+            id: "forensic-polling-banner"
+          timeout: 45000
 
       - runFlow:
           when:
@@ -95,5 +105,13 @@ env:
                   id: "forensic-dossier-view"
                 timeout: 45000
 
-      - assertVisible:
-          id: "forensic-dossier-legal-footer"
+      - extendedWaitUntil:
+          visible:
+            id: "forensic-dossier-view"
+          timeout: 30000
+
+      - scrollUntilVisible:
+          element:
+            id: "forensic-dossier-legal-footer"
+          direction: DOWN
+          timeout: 15000

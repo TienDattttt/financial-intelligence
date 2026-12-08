@@ -209,10 +209,26 @@ class InMemoryBudgetAndPdplMixin:
                     and str(run.resume_payload_json.get("resumed_by_user_id") or "")
                     == uid_str
                 ):
+                    dossier = (
+                        dict(run.dossier_json)
+                        if isinstance(run.dossier_json, dict)
+                        else None
+                    )
+                    if (
+                        dossier is not None
+                        and isinstance(dossier.get("human_stress_result"), dict)
+                        and "scenario_name" in dossier["human_stress_result"]
+                    ):
+                        hs = dict(dossier["human_stress_result"])
+                        hs["scenario_name"] = "[ERASED]"
+                        dossier["human_stress_result"] = hs
+                    if run.thread_id not in erased_threads:
+                        erased_threads.append(run.thread_id)
                     self._runs[rid] = replace(
                         run,
                         resume_payload_json=None,
                         resume_idempotency_key=None,
+                        dossier_json=dossier,
                         updated_at=ts,
                     )
             for eid, esc in list(self._escalations.items()):

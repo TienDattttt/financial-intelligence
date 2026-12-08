@@ -173,7 +173,7 @@ def _is_hidden_or_micro_span(
 
     raw_render_mode = span.get("render_mode")
     if isinstance(raw_render_mode, int) and not isinstance(raw_render_mode, bool):
-        if raw_render_mode == 3:
+        if raw_render_mode in (3, 7):
             return True
 
     raw_alpha = span.get("alpha", 255)

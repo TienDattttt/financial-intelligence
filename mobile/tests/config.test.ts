@@ -262,4 +262,29 @@ describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
     expect(pkg.dependencies?.["query-string"]).toBe("^7.1.3");
     expect(pkg.dependencies?.["@tanstack/query-sync-storage-persister"]).toBeUndefined();
   });
+
+  it("ensures every testID referenced in Maestro 05-forensic-agent-hitl.yaml exists in mobile/src or mobile/app", () => {
+    const flowPath = path.join(MOBILE_ROOT, ".maestro", "05-forensic-agent-hitl.yaml");
+    expect(fs.existsSync(flowPath)).toBe(true);
+    const flowYaml = fs.readFileSync(flowPath, "utf8");
+    const ids = Array.from(flowYaml.matchAll(/\bid:\s*"([^"]+)"/g), (m) => m[1] as string);
+    expect(ids.length).toBeGreaterThanOrEqual(10);
+
+    const srcChunks: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) {
+          srcChunks.push(fs.readFileSync(full, "utf8"));
+        }
+      }
+    };
+    walk(path.join(MOBILE_ROOT, "src"));
+    walk(path.join(MOBILE_ROOT, "app"));
+    const allSrc = srcChunks.join("\n");
+
+    const missingIds = Array.from(new Set(ids)).filter((id) => !allSrc.includes(id));
+    expect(missingIds).toEqual([]);
+  });
 });

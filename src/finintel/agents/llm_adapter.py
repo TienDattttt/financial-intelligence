@@ -700,8 +700,10 @@ class ForensicLlmAdapter:
             "store": False,
         }
         low_model = model_id.strip().lower()
-        if low_model.startswith(("gpt-6", "gpt-5", "o1", "o3", "o4")):
+        if low_model.startswith(("gpt-6", "gpt-5")):
             openai_kwargs["reasoning"] = {"effort": "none"}
+        elif low_model.startswith(("o1", "o3", "o4")):
+            openai_kwargs.pop("temperature", None)
         return cast(
             _StructuredChatModel,
             ChatOpenAI(**openai_kwargs),

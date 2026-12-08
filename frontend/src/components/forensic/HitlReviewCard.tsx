@@ -189,12 +189,13 @@ export function HitlReviewCard({
       );
       return;
     }
-    const sig = `${runId}|${action}|${approveFlag}`;
+    const effectiveApproveFlag = action === "APPROVE" ? approveFlag : false;
+    const sig = `${runId}|${action}|${effectiveApproveFlag}`;
     onSubmit(
       {
         action,
         stress_overrides: null,
-        approve_ops_qa_ticket: action === "APPROVE" ? approveFlag : false,
+        approve_ops_qa_ticket: effectiveApproveFlag,
       },
       resolveIntentKey(sig),
     );
