@@ -925,18 +925,10 @@ async def _run_worker_main() -> None:
     _attach_ducklake_read_only_for_worker(duck_conn, repo)
 
     llm_adapter = ForensicLlmAdapter()
-    if llm_adapter.provider == "gemini" and not (
-        os.getenv("GEMINI_API_KEY", "").strip()
-        or os.getenv("GOOGLE_API_KEY", "").strip()
-    ):
+    if not llm_adapter.has_configured_credentials():
         logger.error(
-            "agent_worker_missing_api_key provider=gemini; runs will degrade to DETERMINISTIC_ONLY"
-        )
-    elif (
-        llm_adapter.provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip()
-    ):
-        logger.error(
-            "agent_worker_missing_api_key provider=openai; runs will degrade to DETERMINISTIC_ONLY"
+            "agent_worker_missing_api_key provider=%s; runs will degrade to DETERMINISTIC_ONLY",
+            llm_adapter.provider,
         )
 
     hb_raw = os.getenv(

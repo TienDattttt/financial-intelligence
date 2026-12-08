@@ -165,6 +165,7 @@ def test_openai_compatible_groq_adapter_config_failover_and_pricing(
         primary_model="openai/gpt-oss-120b",
         failover_model="openai/gpt-oss-20b",
     )
+    assert adapter.has_configured_credentials() is True
     adapter._build_chat_model("openai", "openai/gpt-oss-120b")
     assert captured["base_url"] == "https://api.groq.com/openai/v1"
     assert captured["use_responses_api"] is False

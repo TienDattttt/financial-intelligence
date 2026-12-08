@@ -669,6 +669,23 @@ class ForensicLlmAdapter:
         )
         self._model_factory = model_factory
 
+    def has_configured_credentials(self) -> bool:
+        """Return True when the active provider has credentials configured in env."""
+        if self.provider == "stub" or self._model_factory is not None:
+            return True
+        if self.provider == "gemini":
+            return bool(
+                os.getenv("GEMINI_API_KEY", "").strip()
+                or os.getenv("GOOGLE_API_KEY", "").strip()
+            )
+        base_url = _resolve_openai_base_url()
+        if "groq.com" in base_url.lower():
+            return bool(
+                os.getenv("GROQ_API_KEY", "").strip()
+                or os.getenv("OPENAI_API_KEY", "").strip()
+            )
+        return bool(os.getenv("OPENAI_API_KEY", "").strip())
+
     def _build_chat_model(
         self, provider: ProviderName, model_id: str
     ) -> _StructuredChatModel:
