@@ -25,9 +25,11 @@ import {
   X,
 } from "lucide-react";
 import { NotificationBell } from "@/components/alerts/NotificationBell";
+import { InvestigationDrawer } from "@/components/forensic/InvestigationDrawer";
 import { CommandSearch } from "@/components/layout/CommandSearch";
 import { SourceDrawer } from "@/components/layout/SourceDrawer";
 import { useAppState } from "@/components/providers/app-providers";
+import { useForensicDrawerActions } from "@/components/providers/overlay-context";
 import { Select } from "@/components/ui/primitives";
 import { useAuthSession, useServerWatchlists } from "@/hooks/use-auth-workspace";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
@@ -115,9 +117,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setThemePreference,
   } = useAppState();
 
+  const { closeForensicDrawer } = useForensicDrawerActions();
+
   React.useEffect(() => {
     closeSourceDrawer();
-  }, [pathname, closeSourceDrawer]);
+    closeForensicDrawer();
+  }, [pathname, closeSourceDrawer, closeForensicDrawer]);
 
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = React.useState(false);
@@ -650,6 +655,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <CommandSearch />
       <SourceDrawer />
+      <InvestigationDrawer />
     </div>
   );
 }

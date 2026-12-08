@@ -398,6 +398,7 @@ export function useInvalidateAuthAndWorkspace() {
   const queryClient = useOptionalQueryClient();
   return async () => {
     if (!queryClient) return;
+    queryClient.removeQueries({ queryKey: ["forensic-agent"] });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: WORKSPACE_WATCHLISTS_QUERY_KEY }),
@@ -405,6 +406,7 @@ export function useInvalidateAuthAndWorkspace() {
       queryClient.invalidateQueries({ queryKey: MY_QUOTA_QUERY_KEY }),
       queryClient.invalidateQueries({ queryKey: ["auth", "sessions"] }),
       queryClient.invalidateQueries({ queryKey: ["audit", "my-activity"] }),
+      queryClient.invalidateQueries({ queryKey: ["forensic-agent"] }),
     ]);
   };
 }

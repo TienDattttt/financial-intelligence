@@ -7,12 +7,14 @@ import {
   Bell,
   Check,
   CheckCheck,
+  FileSearch,
   Mail,
   Send,
   ShieldAlert,
   Webhook,
 } from "lucide-react";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
+import { useForensicDrawerActions } from "@/components/providers/overlay-context";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge, Input, Select } from "@/components/ui/primitives";
@@ -26,6 +28,7 @@ import {
   useUpdateAlertSubscriptionMutation,
 } from "@/hooks/use-alerts";
 import { useAuthSession, useServerWatchlists } from "@/hooks/use-auth-workspace";
+import { canUseForensicAgent } from "@/hooks/use-forensic-agent";
 import {
   ALERT_EVENT_TYPE_META,
   ALERT_SEVERITY_LABELS,
@@ -46,6 +49,9 @@ export default function AlertsCenterPage() {
 
   const authSession = useAuthSession();
   const isAuthenticated = authSession.data?.authenticated === true;
+  const canInvestigate =
+    isAuthenticated && canUseForensicAgent(authSession.data?.user?.role);
+  const { openForensicDrawer } = useForensicDrawerActions();
   const watchlistsQuery = useServerWatchlists(isAuthenticated);
   const notificationsQuery = useAlertNotifications(isAuthenticated, {
     unreadOnly: inboxFilter === "unread",
@@ -402,7 +408,23 @@ export default function AlertsCenterPage() {
                           {sanitizeAlertTitleText(item.title_vi)}
                         </p>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2">
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {canInvestigate ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() =>
+                              openForensicDrawer({
+                                ticker: item.ticker,
+                                triggerEventId: item.event_id ?? null,
+                              })
+                            }
+                          >
+                            <FileSearch className="size-3.5" aria-hidden="true" />
+                            Điều tra AI
+                          </Button>
+                        ) : null}
                         <Link
                           href={item.company_url || `/companies/${item.ticker}`}
                           className={buttonVariants({ variant: "outline", size: "xs" })}

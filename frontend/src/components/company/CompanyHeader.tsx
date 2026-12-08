@@ -2,13 +2,14 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Bookmark, GitCompare } from "lucide-react";
+import { Bookmark, FileSearch, GitCompare } from "lucide-react";
 import {
   ExportActionMenu,
   buildCompanyXlsxExportUrl,
 } from "@/components/export/ExportActionMenu";
 import { RiskTierBadge } from "@/components/financial/RiskBadge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { Badge } from "@/components/ui/primitives";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
@@ -56,6 +57,8 @@ export function CompanyHeader({
   activeTab,
   onChangeTab,
   onPrefetchTab,
+  canInvestigate = false,
+  onOpenForensicDrawer,
 }: {
   ticker: string;
   companyName: string;
@@ -75,6 +78,8 @@ export function CompanyHeader({
   activeTab: CompanyTab;
   onChangeTab: (tab: CompanyTab) => void;
   onPrefetchTab?: (tab: CompanyTab) => void;
+  canInvestigate?: boolean;
+  onOpenForensicDrawer?: () => void;
 }) {
   const metaLine = [
     sectorLevel2 ?? "Chưa phân loại",
@@ -120,6 +125,28 @@ export function CompanyHeader({
         </div>
 
         <div className="no-print flex shrink-0 flex-wrap items-center gap-1.5">
+          {onOpenForensicDrawer ? (
+            canInvestigate ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={onOpenForensicDrawer}
+              >
+                <FileSearch className="size-3.5" aria-hidden="true" />
+                <span>Điều tra AI</span>
+              </Button>
+            ) : (
+              <span className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-surface-muted/70 px-2 text-xs text-ink-muted">
+                <FileSearch className="size-3 shrink-0" aria-hidden="true" />
+                <span>Điều tra AI</span>
+                <InfoTooltip
+                  text="Tính năng Điều tra AI tự động dành cho tài khoản Chuyên viên phân tích hoặc Vận hành nội bộ."
+                  label="Thông tin quyền sử dụng Điều tra AI"
+                />
+              </span>
+            )
+          ) : null}
           <Button
             type="button"
             variant={isWatched ? "default" : "outline"}

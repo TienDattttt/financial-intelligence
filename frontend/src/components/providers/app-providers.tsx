@@ -13,8 +13,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import {
-  OverlayStateContext,
-  type OverlayStateValue,
+  OverlayStateProvider,
   type SourceLookupTarget,
 } from "@/components/providers/overlay-context";
 import {
@@ -270,14 +269,6 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
 
   const periodView: PeriodView = periodType === "ANNUAL" ? "Annual" : "TTM";
 
-  const overlayValue = useMemo<OverlayStateValue>(
-    () => ({
-      sourceTarget,
-      commandOpen,
-    }),
-    [commandOpen, sourceTarget],
-  );
-
   const value = useMemo<AppContextValue>(
     () => ({
       statementScope: effectiveStatementScope,
@@ -327,9 +318,9 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
 
   return (
     <AppContext.Provider value={value}>
-      <OverlayStateContext.Provider value={overlayValue}>
+      <OverlayStateProvider sourceTarget={sourceTarget} commandOpen={commandOpen}>
         {children}
-      </OverlayStateContext.Provider>
+      </OverlayStateProvider>
     </AppContext.Provider>
   );
 }
