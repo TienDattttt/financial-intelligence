@@ -861,3 +861,73 @@ def test_c8_c9_router_scenario_compliance_and_force_refresh_active_guard() -> No
     )
     assert r_bad.status_code == 422
     assert r_bad.json()["error_code"] == "COMPLIANCE_VIOLATION"
+
+
+def test_t1_t4_verifier_compact_circulars_leading_zero_decimal_and_dr_public_role() -> (
+    None
+):
+    from finintel.agents.verifier import _parse_vn_or_iso_number
+
+    # 1. Leading-zero 3dp decimal must NEVER parse as thousands integer 345
+    assert _parse_vn_or_iso_number("0,345") == [(0.345, 3)]
+    assert _parse_vn_or_iso_number("0.345") == [(0.345, 3)]
+    # Non-zero 3dp remains disambiguated for both VN/ISO thousands and 3dp decimals
+    parsed_1250 = [val for val, _ in _parse_vn_or_iso_number("1,250")]
+    assert 1.25 in parsed_1250 and 1250.0 in parsed_1250
+
+    # 2. Compact TT99/TT200/TT99/2025/NĐ88 shorthands without spaces must mask cleanly
+    ledger: dict[str, Any] = {
+        "ticker": "FPT",
+        "as_of_date": "2026-03-31",
+        "filing_ids": [],
+        "metrics": {
+            "T2.current.pure_cash_ratio@2026-03-31": {
+                "value": 0.345,
+                "unit": "PCT",
+                "filing_ids": [],
+                "as_of_date": "2026-03-31",
+            }
+        },
+        "pdf_pages": {},
+        "mandatory_abstentions": [],
+    }
+    ok_errs = verify_prose_numbers(
+        (
+            "Theo TT99 và TT200 (chuyển đổi TT99/2025, tuân thủ NĐ88), "
+            "tỷ lệ tiền thuần đạt 0,345 (tương đương 34,5%)."
+        ),
+        evidence_ledger=ledger,
+        field_name="executive_summary_vi",
+    )
+    assert ok_errs == []
+
+    # 3. False claim of 0,345 when ledger only has 345.0 must NOT ground via thousands trick
+    ledger_345: dict[str, Any] = {
+        "ticker": "FPT",
+        "as_of_date": "2026-03-31",
+        "filing_ids": [],
+        "metrics": {
+            "T1.revenue_bn_vnd@2026-03-31": {
+                "value": 345.0,
+                "unit": "VND_BN",
+                "filing_ids": [],
+                "as_of_date": "2026-03-31",
+            }
+        },
+        "pdf_pages": {},
+        "mandatory_abstentions": [],
+    }
+    bad_errs = verify_prose_numbers(
+        "Chỉ số đối chiếu báo cáo mức 0,345 so với kỳ trước.",
+        evidence_ledger=ledger_345,
+        field_name="executive_summary_vi",
+    )
+    assert bad_errs, "0,345 must NOT ground against 345.0 via thousands ambiguity"
+
+    # 4. verify_backup_restore.py uses lowercase 'public' and reapplies v4 migration ACLs
+    verify_text = (REPO_ROOT / "scripts" / "verify_backup_restore.py").read_text(
+        encoding="utf-8"
+    )
+    assert "has_function_privilege('public'" in verify_text
+    assert "has_function_privilege('PUBLIC'" not in verify_text
+    assert "app_v4_001_forensic_agent.sql" in verify_text

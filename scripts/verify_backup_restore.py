@@ -179,9 +179,19 @@ def _inspect_restored_finintel_app(conn: object) -> dict[str, object]:
         raise RuntimeError(
             "Restored finintel_app is missing required schema langgraph_checkpoints."
         )
+    v4_migration = (
+        Path(__file__).resolve().parent.parent
+        / "config"
+        / "migrations"
+        / "app_v4_001_forensic_agent.sql"
+    )
+    if v4_migration.is_file():
+        with conn.cursor() as cur:
+            cur.execute(v4_migration.read_text(encoding="utf-8"))
+        conn.commit()
     public_exec = conn.execute(
         """
-        SELECT has_function_privilege('PUBLIC', 'public.check_active_ops_user(uuid)', 'EXECUTE')
+        SELECT has_function_privilege('public', 'public.check_active_ops_user(uuid)', 'EXECUTE')
         WHERE to_regprocedure('public.check_active_ops_user(uuid)') IS NOT NULL
         """
     ).fetchone()

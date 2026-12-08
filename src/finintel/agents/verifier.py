@@ -77,10 +77,11 @@ _NON_METRIC_MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Legal / Circular / Decree / Law references & articles (accented & ASCII)
     re.compile(r"(?i)\b\d+/\d{4}/(?:TT-BTC|NĐ-CP|ND-CP|QH\d+)\b"),
     re.compile(
-        r"(?i)\b(?:thông\s+tư|thong\s+tu|tt|nghị\s+định|nghi\s+dinh|nđ|nd|"
+        r"(?i)\b(?:thông\s+tư|thong\s+tu|nghị\s+định|nghi\s+dinh|"
         r"luật|luat|quyết\s+định|quyet\s+dinh)\s+"
         r"\d+(?:/\d{4}(?:/[A-ZĐ0-9\-]+)?)?\b"
     ),
+    re.compile(r"(?i)\b(?:tt|nđ|nd)\s*\d+(?:/\d{4}(?:/[A-ZĐ0-9\-]+)?)?\b"),
     re.compile(r"(?i)\b(?:điều|dieu|khoản|khoan|mục|muc|điểm|diem)\s+\d+(?:\.\d+)?\b"),
     # Risk tiers (R1..R5, R1-R5, R3->R4)
     re.compile(r"\bR[1-5](?:\s*(?:->|→|–|-)\s*R[1-5])?\b"),
@@ -226,7 +227,7 @@ def _parse_vn_or_iso_number(num_str: str) -> list[tuple[float, int]]:
             # Multiple commas -> thousands separators (1,200,000)
             return [(float(num_str.replace(",", "")), 0)]
         frac = parts[1]
-        if len(frac) == 3 and len(parts[0]) <= 3:
+        if len(frac) == 3 and len(parts[0]) <= 3 and not parts[0].startswith("0"):
             # Ambiguous between 3dp VN decimal (1,250) and ISO thousands (1,250)
             return [
                 (float(f"{parts[0]}.{frac}"), 3),
@@ -240,7 +241,7 @@ def _parse_vn_or_iso_number(num_str: str) -> list[tuple[float, int]]:
             # Multiple dots -> Vietnamese thousands separators (1.200.000)
             return [(float(num_str.replace(".", "")), 0)]
         frac = parts[1]
-        if len(frac) == 3 and len(parts[0]) <= 3:
+        if len(frac) == 3 and len(parts[0]) <= 3 and not parts[0].startswith("0"):
             # Ambiguous between ISO 3dp decimal (1.250) and VN thousands (1.250)
             return [
                 (float(f"{parts[0]}.{frac}"), 3),
