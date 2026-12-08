@@ -20,7 +20,6 @@ Runtime API Verification (Python 3.11.9, duckdb==1.4.2, polars==1.35.2):
 from __future__ import annotations
 
 import json
-import math
 import os
 import stat
 import threading
@@ -30,7 +29,7 @@ from collections import OrderedDict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -50,6 +49,29 @@ from finintel.storage.ducklake_store import (
 )
 from finintel.storage.manifest_export import build_pit_facts_sql
 from finintel.storage._remote_cache import mirror_remote_ducklake_files
+from finintel.storage._table_compat import (
+    _COLLECTION_FILTER_TYPES as _COLLECTION_FILTER_TYPES,
+)
+from finintel.storage._table_compat import (
+    _RANGE_BOUND_TYPES as _RANGE_BOUND_TYPES,
+)
+from finintel.storage._table_compat import (
+    _SCALAR_FILTER_TYPES as _SCALAR_FILTER_TYPES,
+)
+from finintel.storage._table_compat import (
+    _VALIDATED_IDENTIFIERS as _VALIDATED_IDENTIFIERS,
+)
+from finintel.storage._table_compat import (
+    FilterRange as FilterRange,
+)
+from finintel.storage._table_compat import (
+    _build_where_clause,
+    _validate_columns,
+    pad_missing_optional_columns,
+    prepare_optional_table_request,
+    resolve_enable_table_data_cache,
+    validate_read_table_inputs,
+)
 from finintel.storage.object_store import ObjectStoreConfig
 from finintel.storage.schemas import MODEL_CARD_META_TABLE
 from finintel.storage.snapshot_publisher import (
@@ -59,36 +81,6 @@ from finintel.storage.snapshot_publisher import (
 
 if TYPE_CHECKING:
     from finintel.config import FinIntelRuntimeConfig
-
-_SCALAR_FILTER_TYPES = (str, bytes, bool, int, float, date, datetime)
-_COLLECTION_FILTER_TYPES = (list, tuple, set, frozenset)
-_RANGE_BOUND_TYPES = (int, float, date, datetime, str)
-
-
-@dataclass(frozen=True)
-class FilterRange:
-    """Typed range predicate for ``ParquetRepository.read_table(filters=...)``."""
-
-    ge: object | None = None
-    le: object | None = None
-    gt: object | None = None
-    lt: object | None = None
-
-    def __post_init__(self) -> None:
-        bounds = (self.ge, self.le, self.gt, self.lt)
-        if all(bound is None for bound in bounds):
-            raise ValueError(
-                "FilterRange requires at least one bound (ge, le, gt, lt)."
-            )
-        for bound in bounds:
-            if bound is None:
-                continue
-            if isinstance(bound, bool) or not isinstance(bound, _RANGE_BOUND_TYPES):
-                raise ValueError(
-                    f"Unsupported FilterRange bound type: {type(bound).__name__}."
-                )
-            if isinstance(bound, float) and not math.isfinite(bound):
-                raise ValueError("FilterRange float bounds must be finite.")
 
 
 @dataclass(frozen=True)
@@ -165,7 +157,6 @@ _TABLE_LOAD_LOCKS_GUARD = threading.Lock()
 _TABLE_LOAD_LOCKS: weakref.WeakValueDictionary[_TableDataCacheKey, _WeakableLock] = (
     weakref.WeakValueDictionary()
 )
-_VALIDATED_IDENTIFIERS: set[str] = set()
 
 _POSTGRES_POINTER_CACHE: OrderedDict[
     tuple[str, str], tuple[float, PostgresActiveSnapshotPointer | None]
@@ -533,118 +524,6 @@ def _normalize_table_name(table_name: str) -> tuple[str, str]:
     return filename, catalog_name
 
 
-def _validate_columns(
-    columns: Sequence[str] | None, allowed_columns: set[str], table_name: str
-) -> list[str] | None:
-    if columns is None:
-        return None
-    if isinstance(columns, (str, bytes)):
-        raise ValueError("columns must be a sequence of column names, not str/bytes.")
-    col_list = list(columns)
-    if not col_list:
-        raise ValueError("columns must not be empty.")
-    seen: set[str] = set()
-    for col in col_list:
-        if not isinstance(col, str) or col not in _VALIDATED_IDENTIFIERS:
-            validate_sql_identifier(col, label="column")
-            _VALIDATED_IDENTIFIERS.add(col)
-        if col in seen:
-            raise ValueError(f"Duplicate column requested: {col!r}")
-        if col not in allowed_columns:
-            raise ValueError(f"Unknown column {col!r} for table {table_name!r}.")
-        seen.add(col)
-    return col_list
-
-
-def _build_where_clause(
-    filters: Mapping[str, object] | None,
-    allowed_columns: set[str],
-    table_name: str,
-) -> tuple[str, list[object], bool]:
-    """Build parameterized SQL WHERE clause safely, returning ``(sql, params, force_empty)``."""
-    if not filters:
-        return "", [], False
-
-    clauses: list[str] = []
-    params: list[object] = []
-    force_empty = False
-
-    for col, raw_val in filters.items():
-        if not isinstance(col, str) or col not in _VALIDATED_IDENTIFIERS:
-            validate_sql_identifier(col, label="filter column")
-            _VALIDATED_IDENTIFIERS.add(col)
-        if col not in allowed_columns:
-            raise ValueError(f"Unknown filter column {col!r} for table {table_name!r}.")
-        qcol = f'"{col}"'
-
-        if raw_val is None:
-            clauses.append(f"{qcol} IS NULL")
-            continue
-
-        if isinstance(raw_val, FilterRange):
-            if raw_val.ge is not None:
-                clauses.append(f"{qcol} >= ?")
-                params.append(raw_val.ge)
-            if raw_val.le is not None:
-                clauses.append(f"{qcol} <= ?")
-                params.append(raw_val.le)
-            if raw_val.gt is not None:
-                clauses.append(f"{qcol} > ?")
-                params.append(raw_val.gt)
-            if raw_val.lt is not None:
-                clauses.append(f"{qcol} < ?")
-                params.append(raw_val.lt)
-            continue
-
-        # Explicitly separate str/bytes (and other scalars) from collections so
-        # strings NEVER expand into `IN ('F', 'P', 'T')`.
-        if isinstance(raw_val, _SCALAR_FILTER_TYPES):
-            if isinstance(raw_val, float) and not math.isfinite(raw_val):
-                raise ValueError(f"Filter value for {col!r} must be finite.")
-            clauses.append(f"{qcol} = ?")
-            params.append(raw_val)
-            continue
-
-        if isinstance(raw_val, _COLLECTION_FILTER_TYPES):
-            items = list(raw_val)
-            if not items:
-                force_empty = True
-                continue
-            has_null = False
-            non_null: list[object] = []
-            for item in items:
-                if item is None:
-                    has_null = True
-                elif isinstance(item, _SCALAR_FILTER_TYPES):
-                    if isinstance(item, float) and not math.isfinite(item):
-                        raise ValueError(f"Filter value for {col!r} must be finite.")
-                    non_null.append(item)
-                else:
-                    raise ValueError(
-                        f"Unsupported element type {type(item).__name__} in filter {col!r}."
-                    )
-            if isinstance(raw_val, (set, frozenset)):
-                non_null = sorted(non_null, key=repr)
-            if non_null and has_null:
-                placeholders = ", ".join("?" for _ in non_null)
-                clauses.append(f"({qcol} IN ({placeholders}) OR {qcol} IS NULL)")
-                params.extend(non_null)
-            elif non_null:
-                placeholders = ", ".join("?" for _ in non_null)
-                clauses.append(f"{qcol} IN ({placeholders})")
-                params.extend(non_null)
-            else:
-                clauses.append(f"{qcol} IS NULL")
-            continue
-
-        raise ValueError(
-            f"Unsupported filter value type {type(raw_val).__name__} for column {col!r}."
-        )
-
-    where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-    return where_sql, params, force_empty
-
-
 class ParquetRepository:
     """Stateless DuckDB query repository supporting DuckLake (PostgreSQL) and immutable Parquet snapshots."""
 
@@ -659,6 +538,7 @@ class ParquetRepository:
         catalog_driver: CatalogDriver = "postgres",
         postgres_dsn_env: str = DEFAULT_POSTGRES_DSN_ENV,
         backend: Literal["auto", "parquet", "ducklake"] = "auto",
+        enable_table_data_cache: bool | None = None,
         _lock_held: bool = False,
         _pinned_binding: _DuckLakeBinding | None = None,
         _session_connection: duckdb.DuckDBPyConnection | None = None,
@@ -699,16 +579,26 @@ class ParquetRepository:
         self._catalog_driver: CatalogDriver = "postgres"
         self._postgres_dsn_env = postgres_dsn_env
         self._backend = backend
+        self._enable_table_data_cache = resolve_enable_table_data_cache(
+            enable_table_data_cache
+        )
         self._lock_held = _lock_held
         self._pinned_binding = _pinned_binding
         self._session_connection = _session_connection
         self._is_explicit_pin = _is_explicit_pin
         self._cached_located_catalog: Path | None = None
 
+    @property
+    def enable_table_data_cache(self) -> bool:
+        """Whether process-local L1 Polars table-data caching is enabled."""
+        return self._enable_table_data_cache
+
     @classmethod
     def from_runtime_config(
         cls,
         config: FinIntelRuntimeConfig,
+        *,
+        enable_table_data_cache: bool | None = None,
     ) -> ParquetRepository:
         """Construct a ``ParquetRepository`` from unified ``FinIntelRuntimeConfig``."""
         return cls(
@@ -718,6 +608,7 @@ class ParquetRepository:
             catalog_driver=config.catalog_driver,
             postgres_dsn_env=config.postgres_dsn_env,
             backend=config.backend,
+            enable_table_data_cache=enable_table_data_cache,
         )
 
     def _find_ducklake_catalog(self) -> Path | None:
@@ -1095,7 +986,10 @@ class ParquetRepository:
         """Bind a retained DuckLake or Parquet snapshot by ID, returning ``None`` if absent."""
         from finintel.storage._snapshot_pin import pin_repository_snapshot
 
-        return pin_repository_snapshot(self, snapshot_id, connection=connection)
+        pinned = pin_repository_snapshot(self, snapshot_id, connection=connection)
+        if pinned is not None:
+            pinned._enable_table_data_cache = self._enable_table_data_cache
+        return pinned
 
     def pin_active_snapshot(
         self, *, connection: duckdb.DuckDBPyConnection | None = None
@@ -1110,6 +1004,7 @@ class ParquetRepository:
                 catalog_driver=self._catalog_driver,
                 postgres_dsn_env=self._postgres_dsn_env,
                 backend="ducklake",
+                enable_table_data_cache=self._enable_table_data_cache,
                 _lock_held=self._lock_held,
                 _pinned_binding=binding,
                 _session_connection=connection or self._session_connection,
@@ -1124,6 +1019,7 @@ class ParquetRepository:
             return ParquetRepository(
                 snapshot,
                 backend="parquet",
+                enable_table_data_cache=self._enable_table_data_cache,
                 _lock_held=self._lock_held,
                 _session_connection=connection or self._session_connection,
             )
@@ -1138,6 +1034,7 @@ class ParquetRepository:
             return ParquetRepository(
                 candidates[0],
                 backend="parquet",
+                enable_table_data_cache=self._enable_table_data_cache,
                 _lock_held=self._lock_held,
                 _session_connection=connection or self._session_connection,
             )
@@ -1170,6 +1067,7 @@ class ParquetRepository:
                 catalog_driver=self._catalog_driver,
                 postgres_dsn_env=self._postgres_dsn_env,
                 backend="ducklake",
+                enable_table_data_cache=self._enable_table_data_cache,
                 _lock_held=True,
                 _pinned_binding=binding,
                 _session_connection=active_conn,
@@ -1192,6 +1090,7 @@ class ParquetRepository:
                 yield ParquetRepository(
                     snapshot,
                     backend="parquet",
+                    enable_table_data_cache=self._enable_table_data_cache,
                     _lock_held=True,
                     _session_connection=connection or self._session_connection,
                     _is_explicit_pin=self._is_explicit_pin,
@@ -1208,6 +1107,7 @@ class ParquetRepository:
             yield ParquetRepository(
                 candidates[0],
                 backend="parquet",
+                enable_table_data_cache=self._enable_table_data_cache,
                 _lock_held=True,
                 _session_connection=connection or self._session_connection,
             )
@@ -1598,7 +1498,11 @@ class ParquetRepository:
         filename: str,
         parquet_files: tuple[str, ...],
     ) -> _CachedTableData | None:
-        if not parquet_files or filename not in _IN_MEMORY_CACHEABLE_TABLES:
+        if (
+            not self._enable_table_data_cache
+            or not parquet_files
+            or filename not in _IN_MEMORY_CACHEABLE_TABLES
+        ):
             return None
         with _CACHE_LOCK:
             cached = _SNAPSHOT_TABLE_DATA_CACHE.get(cache_key)
@@ -1882,8 +1786,9 @@ class ParquetRepository:
         columns: Sequence[str] | None,
         filters: Mapping[str, object] | None,
         known_columns: Sequence[str] | None = None,
+        force_empty: bool = False,
     ) -> pl.DataFrame:
-        if columns is None and not filters:
+        if not force_empty and columns is None and not filters:
             arrow = con.execute(
                 f"SELECT * FROM {source_sql}", source_params
             ).fetch_arrow_table()
@@ -1908,10 +1813,10 @@ class ParquetRepository:
             if selected_cols is not None
             else "*"
         )
-        where_sql, filter_params, force_empty = _build_where_clause(
+        where_sql, filter_params, where_empty = _build_where_clause(
             filters, allowed_columns, table_name
         )
-        if force_empty:
+        if force_empty or where_empty:
             arrow = con.execute(
                 f"SELECT {proj_sql} FROM {source_sql} WHERE 1 = 0",
                 source_params,
@@ -1934,29 +1839,7 @@ class ParquetRepository:
     ) -> pl.DataFrame:
         """Read a table from the active snapshot with SQLi-safe projection and filter pushdown."""
         filename, catalog_table = _normalize_table_name(table_name)
-
-        # Fail fast on obviously malformed column/filter identifiers before I/O.
-        if columns is not None:
-            if isinstance(columns, (str, bytes)):
-                raise ValueError(
-                    "columns must be a sequence of column names, not str/bytes."
-                )
-            col_list = list(columns)
-            if not col_list:
-                raise ValueError("columns must not be empty.")
-            seen: set[str] = set()
-            for col in col_list:
-                if not isinstance(col, str) or col not in _VALIDATED_IDENTIFIERS:
-                    validate_sql_identifier(col, label="column")
-                    _VALIDATED_IDENTIFIERS.add(col)
-                if col in seen:
-                    raise ValueError(f"Duplicate column requested: {col!r}")
-                seen.add(col)
-        if filters is not None:
-            for col in filters:
-                if not isinstance(col, str) or col not in _VALIDATED_IDENTIFIERS:
-                    validate_sql_identifier(col, label="filter column")
-                    _VALIDATED_IDENTIFIERS.add(col)
+        validate_read_table_inputs(columns, filters)
 
         binding = self._discover_ducklake_binding(connection=connection)
         if binding is not None:
@@ -1978,9 +1861,9 @@ class ParquetRepository:
             if not resolved.exists:
                 raise FileNotFoundError(filename)
 
-            allowed_set = set(resolved.columns)
-            selected_cols = _validate_columns(columns, allowed_set, filename)
-            _, _, force_empty = _build_where_clause(filters, allowed_set, filename)
+            prep = prepare_optional_table_request(
+                filename, columns, filters, resolved.columns
+            )
 
             if resolved.parquet_files:
                 data_key: _TableDataCacheKey = (
@@ -1994,12 +1877,16 @@ class ParquetRepository:
                 if cached_data is not None:
                     fast_res = _query_cached_table_data(
                         cached_data,
-                        selected_cols=selected_cols,
-                        filters=filters,
-                        force_empty=force_empty,
+                        selected_cols=prep.query_cols,
+                        filters=prep.effective_filters,
+                        force_empty=prep.force_empty,
                     )
                     if fast_res is not None:
-                        return fast_res
+                        return pad_missing_optional_columns(
+                            fast_res,
+                            requested_cols=prep.requested_cols,
+                            missing_dtypes=prep.missing_optional_dtypes,
+                        )
 
             active_conn = (
                 connection if connection is not None else self._session_connection
@@ -2013,35 +1900,43 @@ class ParquetRepository:
                         if len(resolved.parquet_files) == 1
                         else list(resolved.parquet_files)
                     )
-                    return self._execute_table_query(
+                    raw_df = self._execute_table_query(
                         con,
                         source_sql="read_parquet(?)",
                         source_params=[param],
                         table_name=filename,
-                        columns=columns,
-                        filters=filters,
+                        columns=prep.query_cols,
+                        filters=prep.effective_filters,
                         known_columns=resolved.columns,
+                        force_empty=prep.force_empty,
                     )
-                ensure_ducklake_attached(
-                    con,
-                    data_path=binding.data_path,
-                    catalog_alias=binding.catalog_alias,
-                    catalog_driver=self._catalog_driver,
-                    postgres_dsn_env=self._postgres_dsn_env,
-                    read_only=True,
-                )
-                source_sql = (
-                    f'"{binding.catalog_alias}"."{catalog_table}" '
-                    f"AT (VERSION => {int(binding.ducklake_version)})"
-                )
-                return self._execute_table_query(
-                    con,
-                    source_sql=source_sql,
-                    source_params=[],
-                    table_name=filename,
-                    columns=columns,
-                    filters=filters,
-                    known_columns=resolved.columns,
+                else:
+                    ensure_ducklake_attached(
+                        con,
+                        data_path=binding.data_path,
+                        catalog_alias=binding.catalog_alias,
+                        catalog_driver=self._catalog_driver,
+                        postgres_dsn_env=self._postgres_dsn_env,
+                        read_only=True,
+                    )
+                    source_sql = (
+                        f'"{binding.catalog_alias}"."{catalog_table}" '
+                        f"AT (VERSION => {int(binding.ducklake_version)})"
+                    )
+                    raw_df = self._execute_table_query(
+                        con,
+                        source_sql=source_sql,
+                        source_params=[],
+                        table_name=filename,
+                        columns=prep.query_cols,
+                        filters=prep.effective_filters,
+                        known_columns=resolved.columns,
+                        force_empty=prep.force_empty,
+                    )
+                return pad_missing_optional_columns(
+                    raw_df,
+                    requested_cols=prep.requested_cols,
+                    missing_dtypes=prep.missing_optional_dtypes,
                 )
             except duckdb.CatalogException as exc:
                 if "does not exist" in str(exc).lower():
@@ -2070,9 +1965,9 @@ class ParquetRepository:
                     f"Unable to query snapshot table at {path}."
                 ) from exc
 
-            allowed_set = set(known_cols)
-            selected_cols = _validate_columns(columns, allowed_set, filename)
-            _, _, force_empty = _build_where_clause(filters, allowed_set, filename)
+            prep = prepare_optional_table_request(
+                filename, columns, filters, known_cols
+            )
 
             pq_data_key: _TableDataCacheKey = ("parquet_data", *stat_key)
             cached_data = self._get_or_load_cached_table_data(
@@ -2081,12 +1976,16 @@ class ParquetRepository:
             if cached_data is not None:
                 fast_res = _query_cached_table_data(
                     cached_data,
-                    selected_cols=selected_cols,
-                    filters=filters,
-                    force_empty=force_empty,
+                    selected_cols=prep.query_cols,
+                    filters=prep.effective_filters,
+                    force_empty=prep.force_empty,
                 )
                 if fast_res is not None:
-                    return fast_res
+                    return pad_missing_optional_columns(
+                        fast_res,
+                        requested_cols=prep.requested_cols,
+                        missing_dtypes=prep.missing_optional_dtypes,
+                    )
 
             active_conn = (
                 connection if connection is not None else self._session_connection
@@ -2094,14 +1993,20 @@ class ParquetRepository:
             owns_conn = active_conn is None
             con = duckdb.connect(":memory:") if active_conn is None else active_conn
             try:
-                return self._execute_table_query(
+                raw_df = self._execute_table_query(
                     con,
                     source_sql="read_parquet(?)",
                     source_params=[str(path)],
                     table_name=filename,
-                    columns=columns,
-                    filters=filters,
+                    columns=prep.query_cols,
+                    filters=prep.effective_filters,
                     known_columns=known_cols,
+                    force_empty=prep.force_empty,
+                )
+                return pad_missing_optional_columns(
+                    raw_df,
+                    requested_cols=prep.requested_cols,
+                    missing_dtypes=prep.missing_optional_dtypes,
                 )
             except (duckdb.Error, OSError) as exc:
                 raise ContractViolationError(

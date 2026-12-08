@@ -20,7 +20,7 @@ export const COMPLIANCE_LAW_REFERENCES_VI: readonly string[] = [
 ];
 
 export const PDPL_CONSENT_SUMMARY_VI =
-  "Dữ liệu cá nhân được tách bạch theo từng mục đích đồng ý (tài khoản cốt lõi, thông báo cảnh báo, và truy vấn LLM xuyên biên giới) theo Luật 91/2025/QH15.";
+  "Dữ liệu cá nhân được tách bạch theo từng mục đích đồng ý (tài khoản cốt lõi và thông báo cảnh báo rủi ro định lượng) theo Luật 91/2025/QH15.";
 
 export type TT99GateVerdict =
   | "INSUFFICIENT_TT99_SAMPLES"

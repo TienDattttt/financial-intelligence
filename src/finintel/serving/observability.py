@@ -59,7 +59,14 @@ SPAN_STORAGE_PUBLISH = "finintel.storage.publish_snapshot"
 SPAN_SERVING_QUERY = "finintel.serving.query"
 
 VALID_ENTRY_POINTS: frozenset[str] = frozenset(
-    {"http_api", "dagster_sensor", "dagster_schedule", "dagster_asset", "cli"}
+    {
+        "http_api",
+        "dagster_sensor",
+        "dagster_schedule",
+        "dagster_asset",
+        "cli",
+        "agent_worker",
+    }
 )
 VALID_INGESTION_OUTCOMES: frozenset[str] = frozenset(
     {"success", "quarantined", "rate_limited", "error"}

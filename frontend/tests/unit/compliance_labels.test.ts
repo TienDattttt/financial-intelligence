@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   COMPLIANCE_DISCLAIMER_VI,
   COMPLIANCE_LAW_REFERENCES_VI,
+  PDPL_CONSENT_SUMMARY_VI,
   RISK_TIER_LEGAL_LABEL_VI,
   TT99_GATE_VERDICT_LABELS,
   getTt99GateVerdictMeta,
@@ -59,6 +60,16 @@ describe("V3-03 NĐ 88/2014 & Luật CK 56/2024 Compliance Labels", () => {
     expect(getTt99GateVerdictMeta("DRIFT_BREACH").tone).toBe("high");
     expect(getTt99GateVerdictMeta("SHADOW_MONITORING").tone).toBe("mid");
     expect(getTt99GateVerdictMeta("INSUFFICIENT_TT99_SAMPLES").tone).toBe("neutral");
+  });
+
+  it("removes stale cross-border LLM consent wording from PDPL_CONSENT_SUMMARY_VI", () => {
+    expect(PDPL_CONSENT_SUMMARY_VI).toContain("91/2025/QH15");
+    expect(PDPL_CONSENT_SUMMARY_VI).toContain("tài khoản cốt lõi");
+    expect(PDPL_CONSENT_SUMMARY_VI).toContain("thông báo cảnh báo");
+    expect(PDPL_CONSENT_SUMMARY_VI).not.toMatch(
+      /truy\s+vấn\s+LLM|xuyên\s+biên\s+giới/i,
+    );
+    expect(PDPL_CONSENT_SUMMARY_VI).not.toMatch(FORBIDDEN_ND88_RE);
   });
 
   it("removes all forbidden NĐ 88/2014 phrases from domain-labels and saved-screens-store", () => {
