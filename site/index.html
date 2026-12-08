@@ -1,0 +1,2428 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinIntel — Bản đồ Kiến trúc 3D Tương tác</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+
+      --bg: #07090e;
+      --surface: rgba(13, 17, 26, 0.82);
+      --surface-solid: #0d111a;
+      --surface-elevated: rgba(20, 26, 39, 0.90);
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.17);
+      --text: #f3f6fb;
+      --text-secondary: #9aa7bd;
+      --text-muted: #68768f;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --amber: #f59e0b;
+      --emerald: #10b981;
+      --shadow-dock: 0 20px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+      --shadow-drawer: -20px 0 60px rgba(0, 0, 0, 0.55);
+      --label-bg: rgba(9, 12, 19, 0.78);
+      --label-border: rgba(255, 255, 255, 0.12);
+      --edge-2d: #334155;
+      --grid-2d: rgba(148, 163, 184, 0.14);
+    }
+
+    [data-theme="light"] {
+      --bg: #f3f5f8;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-solid: #ffffff;
+      --surface-elevated: rgba(248, 250, 252, 0.96);
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.11);
+      --amber: #d97706;
+      --emerald: #059669;
+      --shadow-dock: 0 16px 40px rgba(15, 23, 42, 0.10), 0 0 0 1px rgba(255, 255, 255, 0.8) inset;
+      --shadow-drawer: -18px 0 50px rgba(15, 23, 42, 0.12);
+      --label-bg: rgba(255, 255, 255, 0.88);
+      --label-border: rgba(15, 23, 42, 0.11);
+      --edge-2d: #94a3b8;
+      --grid-2d: rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      font-feature-settings: "cv02", "cv03", "cv04", "tnum";
+    }
+
+    /* Full-bleed spatial viewport */
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    #stage3d, #stage2d {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    #stage3d canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      outline: none;
+    }
+    #stage2d {
+      display: none;
+      cursor: grab;
+      background-color: var(--bg);
+      background-image: radial-gradient(var(--grid-2d) 1.25px, transparent 1.25px);
+      background-size: 26px 26px;
+    }
+    #stage2d:active { cursor: grabbing; }
+
+    /* CSS2D Crisp Retina Node Labels (anchored cleanly at pedestal front lip) */
+    .node-caption {
+      pointer-events: auto;
+      cursor: pointer;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--label-bg);
+      border: 1px solid var(--label-border);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      line-height: 1.2;
+      white-space: nowrap;
+      transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.18s ease, opacity 0.22s ease, background 0.18s ease;
+      user-select: none;
+    }
+    .node-caption:hover,
+    .node-caption.active {
+      border-color: var(--node-color, var(--accent));
+      transform: translateY(-2px) scale(1.03);
+    }
+    .node-caption .cap-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .node-caption .cap-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--node-color, var(--accent));
+      flex-shrink: 0;
+    }
+    .node-caption .cap-sub {
+      display: none;
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+    .node-caption.active .cap-sub,
+    .node-caption:hover .cap-sub {
+      display: block;
+    }
+    .node-caption.dimmed {
+      opacity: 0.18;
+      pointer-events: none;
+    }
+
+    /* Midpoint Protocol Pill on Active Conduits */
+    .edge-pill {
+      pointer-events: none;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    .edge-pill.visible {
+      opacity: 0.96;
+    }
+
+    /* Minimal Top-Left Brand Overlay (Interface Recedes) */
+    .brand-overlay {
+      position: fixed;
+      top: 18px;
+      left: 20px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 14px 8px 10px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: var(--shadow-dock);
+    }
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: #ffffff;
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .brand-divider {
+      width: 1px;
+      height: 12px;
+      background: var(--border-strong);
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-weight: 500;
+    }
+    .brand-stat {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    /* Minimal Top-Right Utility Controls */
+    .top-actions {
+      position: fixed;
+      top: 18px;
+      right: 20px;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: right 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    body.drawer-open .top-actions {
+      right: 400px;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+    }
+    .icon-btn:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+      background: var(--surface-elevated);
+    }
+    .icon-btn:focus-visible,
+    .dock-btn:focus-visible,
+    .seg-btn:focus-visible,
+    .filter-chip:focus-visible,
+    .neighbor-row:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .icon-btn svg, .dock-btn svg, .seg-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    /* Guided Flow Live Narration Strip (above bottom dock) */
+    .flow-hud {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%) translateY(12px);
+      z-index: 32;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      max-width: min(760px, calc(100vw - 32px));
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: var(--shadow-dock);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), left 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    body.drawer-open .flow-hud {
+      left: calc(50% - 190px);
+    }
+    .flow-hud.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+    .flow-steps {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .flow-step-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: all 0.16s ease;
+    }
+    .flow-step-dot.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #07090e;
+    }
+    .flow-step-dot.agent.active {
+      background: var(--amber);
+      border-color: var(--amber);
+      color: #07090e;
+    }
+    .flow-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .flow-route {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .flow-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.35;
+    }
+    .flow-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    /* Bottom-Center Floating Command Dock (Figma / Spline / Linear Discipline) */
+    .command-dock {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      z-index: 35;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-dock);
+      max-width: calc(100vw - 24px);
+      overflow-x: auto;
+      scrollbar-width: none;
+      transition: left 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    body.drawer-open .command-dock {
+      left: calc(50% - 190px);
+      max-width: calc(100vw - 412px);
+    }
+    .command-dock::-webkit-scrollbar { display: none; }
+
+    .dock-sep {
+      width: 1px;
+      height: 20px;
+      background: var(--border);
+      margin: 0 2px;
+      flex-shrink: 0;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 9px;
+      background: rgba(128, 140, 160, 0.12);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .seg-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .seg-btn.active {
+      background: var(--surface-solid);
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+    }
+
+    .dock-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 11px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      flex-shrink: 0;
+    }
+    .dock-btn:hover {
+      background: rgba(128, 140, 160, 0.14);
+      color: var(--text);
+    }
+    .dock-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .dock-btn.agent-active {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: rgba(245, 158, 11, 0.42);
+      color: var(--amber);
+      font-weight: 600;
+    }
+
+    /* Layer Filter Popover anchored above dock */
+    .layer-popover {
+      position: fixed;
+      left: 50%;
+      bottom: 74px;
+      transform: translateX(-50%) translateY(8px);
+      z-index: 34;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 12px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(16px);
+      box-shadow: var(--shadow-dock);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .layer-popover.open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateX(-50%) translateY(0);
+    }
+    .filter-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s ease;
+    }
+    .filter-chip:hover {
+      background: rgba(128, 140, 160, 0.14);
+      color: var(--text);
+    }
+    .filter-chip.active {
+      background: var(--surface-solid);
+      border-color: var(--border-strong);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .swatch {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+    }
+
+    /* Top-Left Subtle Context Hint directly below Brand Mark (zero dock clash) */
+    .hover-hint {
+      position: fixed;
+      left: 20px;
+      top: 72px;
+      z-index: 25;
+      font-size: 11px;
+      color: var(--text-muted);
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    @media (max-width: 900px) {
+      .hover-hint { display: none; }
+    }
+
+    /* Linear-style Slide-Over Inspector Drawer (Hidden on initial load!) */
+    aside#inspector {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 380px;
+      max-width: 92vw;
+      z-index: 40;
+      background: var(--surface);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border-left: 1px solid var(--border);
+      box-shadow: var(--shadow-drawer);
+      transform: translateX(102%);
+      transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    body.drawer-open aside#inspector {
+      transform: translateX(0);
+    }
+
+    .drawer-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 20px 20px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .drawer-identity {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .drawer-logo {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border-strong);
+      flex-shrink: 0;
+    }
+    .drawer-logo svg {
+      width: 22px;
+      height: 22px;
+    }
+    .drawer-title {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text);
+    }
+    .drawer-layer {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 4px;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-secondary);
+    }
+    .drawer-close {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .drawer-close:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    .drawer-desc {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.62;
+      color: var(--text-secondary);
+    }
+    .drawer-section {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .drawer-label {
+      margin: 0;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+    }
+    .tech-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tech-pill {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: rgba(128, 140, 160, 0.08);
+      color: var(--text);
+    }
+    .source-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .source-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--accent);
+      text-decoration: none;
+      padding: 5px 8px;
+      border-radius: 7px;
+      transition: background 0.14s ease;
+    }
+    .source-link:hover {
+      background: var(--accent-soft);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    .neighbor-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .neighbor-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 500;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .neighbor-row:hover {
+      border-color: var(--border-strong);
+      background: rgba(128, 140, 160, 0.10);
+    }
+    .neighbor-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .dir-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .proto-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: rgba(128, 140, 160, 0.12);
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+
+    /* Shortcuts popover */
+    .shortcuts-pop {
+      position: fixed;
+      top: 62px;
+      right: 20px;
+      z-index: 45;
+      width: 268px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-dock);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .shortcuts-pop.open { display: flex; }
+    .sc-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--text-secondary);
+    }
+    kbd {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: rgba(128, 140, 160, 0.12);
+      color: var(--text);
+    }
+
+    /* 2D SVG Canvas Styling */
+    svg#graph2d { width: 100%; height: 100%; display: block; }
+    .edge-path {
+      fill: none;
+      stroke: var(--edge-2d);
+      stroke-width: 1.6;
+      opacity: 0.45;
+      transition: stroke 0.2s, opacity 0.2s;
+    }
+    .edge-path.highlight {
+      stroke: var(--accent);
+      stroke-width: 2.5;
+      opacity: 1;
+      stroke-dasharray: 7 5;
+      animation: dashFlow 1.05s linear infinite;
+    }
+    .edge-path.dimmed { opacity: 0.10; }
+    @keyframes dashFlow { to { stroke-dashoffset: -24; } }
+
+    .node-group { cursor: grab; transition: opacity 0.2s; }
+    .node-group:active { cursor: grabbing; }
+    .node-group.dimmed { opacity: 0.18; }
+    .node-card-2d {
+      fill: var(--surface-solid);
+      stroke: var(--border-strong);
+      stroke-width: 1.25;
+      rx: 12;
+    }
+    .node-group.selected .node-card-2d {
+      stroke: var(--accent);
+      stroke-width: 2.2;
+    }
+    .node-title-2d {
+      fill: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .node-sub-2d {
+      fill: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+    @media (max-width: 720px) {
+      .brand-overlay { top: 12px; left: 12px; padding: 6px 10px; }
+      .brand-stat { display: none; }
+      .top-actions { top: 12px; right: 12px; }
+      .command-dock { bottom: 12px; }
+      .flow-hud { bottom: 72px; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.172.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage3d"></div>
+    <div id="stage2d">
+      <svg id="graph2d" viewBox="0 0 1380 860" aria-label="Bản đồ kiến trúc FinIntel 2D kéo thả">
+        <defs>
+          <marker id="arrow2d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+          </marker>
+          <marker id="arrow2dActive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+          </marker>
+        </defs>
+        <g id="viewport2d">
+          <g id="edgesLayer2d"></g>
+          <g id="nodesLayer2d"></g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <!-- Minimal Floating Brand Mark -->
+  <header class="brand-overlay">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+        <path d="M12 2L4 5.2v6.1c0 5.1 3.4 9.5 8 10.7 4.6-1.2 8-5.6 8-10.7V5.2L12 2z" stroke="#0f172a" stroke-width="2" />
+        <path d="M7.5 14.5l3.2-2.6 2.3 1.7 3.8-4.2" stroke="#10b981" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
+    <div class="brand-text">
+      <div class="brand-title">
+        <span>FinIntel</span>
+        <span class="brand-divider"></span>
+        <span class="brand-sub">Kiến trúc Hệ thống 3D</span>
+      </div>
+      <div class="brand-stat">18 dịch vụ · 24 kết nối · 4 tầng kiến trúc</div>
+    </div>
+  </header>
+
+  <!-- Minimal Top-Right Controls -->
+  <div class="top-actions">
+    <button class="icon-btn" id="btnTheme" aria-label="Đổi giao diện Sáng hoặc Tối" title="Đổi Sáng / Tối (T)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+      </svg>
+      <span id="themeLabel">Sáng</span>
+    </button>
+    <button class="icon-btn" id="btnHelp" aria-label="Phím tắt và hướng dẫn" title="Phím tắt">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"></circle>
+        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+      </svg>
+    </button>
+  </div>
+
+  <!-- Keyboard Shortcuts Popover -->
+  <div class="shortcuts-pop" id="shortcutsPop" role="dialog" aria-label="Phím tắt điều hướng">
+    <div class="sc-row"><span>Xoay không gian 3D</span><kbd>Kéo chuột trái</kbd></div>
+    <div class="sc-row"><span>Dịch chuyển / Phóng to</span><kbd>Chuột phải / Cuộn</kbd></div>
+    <div class="sc-row"><span>Chạy Luồng Tra cứu</span><kbd>1</kbd></div>
+    <div class="sc-row"><span>Chạy Luồng Điều tra AI</span><kbd>2</kbd></div>
+    <div class="sc-row"><span>Chuyển khối 3D kế tiếp</span><kbd>← / →</kbd></div>
+    <div class="sc-row"><span>Đổi 3D / 2D Kéo thả</span><kbd>M</kbd></div>
+    <div class="sc-row"><span>Đổi Sáng / Tối</span><kbd>T</kbd></div>
+    <div class="sc-row"><span>Đóng chi tiết / Đặt lại</span><kbd>Esc</kbd></div>
+  </div>
+
+  <!-- Layer Filter Popover -->
+  <div class="layer-popover" id="layerPopover" role="menu" aria-label="Lọc tầng kiến trúc">
+    <button class="filter-chip active" data-layer="all">Tất cả (18)</button>
+    <button class="filter-chip" data-layer="client"><span class="swatch" style="background:#38bdf8"></span>Giao diện &amp; B2B</button>
+    <button class="filter-chip" data-layer="edge"><span class="swatch" style="background:#14b8a6"></span>Cổng biên &amp; API</button>
+    <button class="filter-chip" data-layer="data"><span class="swatch" style="background:#818cf8"></span>Lakehouse &amp; ML</button>
+    <button class="filter-chip" data-layer="agent"><span class="swatch" style="background:#f59e0b"></span>Agent V4</button>
+    <button class="filter-chip" data-layer="infra"><span class="swatch" style="background:#94a3b8"></span>Hạ tầng</button>
+  </div>
+
+  <!-- Guided Flow Live Narration HUD -->
+  <div class="flow-hud" id="flowHud" role="status" aria-live="polite">
+    <div class="flow-steps" id="flowStepDots"></div>
+    <div class="flow-copy">
+      <div class="flow-route" id="flowRouteTitle"></div>
+      <div class="flow-desc" id="flowRouteDesc"></div>
+    </div>
+    <div class="flow-controls">
+      <button class="dock-btn" id="btnFollowCam" title="Tự động bay camera theo gói tin">Theo camera</button>
+      <button class="drawer-close" id="btnStopFlow" title="Dừng mô phỏng">Dừng</button>
+    </div>
+  </div>
+
+  <!-- Bottom-Left Subtle Context Hint -->
+  <div class="hover-hint" id="hoverHint">Di chuột lên biểu tượng 3D để soi kết nối · Bấm để mở hồ sơ mã nguồn</div>
+
+  <!-- Bottom-Center Floating Command Dock -->
+  <nav class="command-dock" aria-label="Điều khiển bản đồ kiến trúc">
+    <div class="seg-group" role="group" aria-label="Chế độ 3D hoặc 2D">
+      <button class="seg-btn active" id="btnMode3D" title="Không gian 3D Three.js (M)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"></path>
+          <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"></path>
+        </svg>
+        <span>3D</span>
+      </button>
+      <button class="seg-btn" id="btnMode2D" title="Bản đồ 2D Kéo thả (M)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+          <path d="M10 6.5h4M17.5 10v4"></path>
+        </svg>
+        <span>2D</span>
+      </button>
+    </div>
+
+    <span class="dock-sep"></span>
+
+    <button class="dock-btn" id="btnFlowRead" title="Chạy kịch bản tra cứu dữ liệu (1)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="6 4 20 12 6 20 6 4"></polygon>
+      </svg>
+      <span>Luồng Tra cứu</span>
+    </button>
+
+    <button class="dock-btn" id="btnFlowAgent" title="Chạy kịch bản Tác nhân Điều tra AI V4 (2)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
+      </svg>
+      <span>Luồng Điều tra AI</span>
+    </button>
+
+    <span class="dock-sep"></span>
+
+    <button class="dock-btn" id="btnLayerToggle" aria-expanded="false" aria-controls="layerPopover">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+        <polyline points="2 12 12 17 22 12"></polyline>
+        <polyline points="2 17 12 22 22 17"></polyline>
+      </svg>
+      <span id="layerToggleLabel">Tầng: Tất cả</span>
+    </button>
+
+    <button class="dock-btn" id="btnAutoRotate" title="Bật hoặc tắt tự xoay camera (Space)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+        <polyline points="21 3 21 9 15 9"></polyline>
+      </svg>
+      <span>Tự xoay</span>
+    </button>
+
+    <button class="dock-btn" id="btnResetCam" title="Đặt lại góc nhìn chuẩn (Esc)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path>
+      </svg>
+      <span>Đặt lại</span>
+    </button>
+  </nav>
+
+  <!-- Right Slide-Over Linear-Style Inspector Drawer (Collapsed by default) -->
+  <aside id="inspector" aria-label="Chi tiết phân hệ đã chọn"></aside>
+
+  <script type="module">
+    const REPO = "https://github.com/TienDattttt/financial-intelligence/tree/main/";
+    const ICON_PATHS = {"web":"M18.665 21.978C16.758 23.255 14.465 24 12 24 5.377 24 0 18.623 0 12S5.377 0 12 0s12 5.377 12 12c0 3.583-1.574 6.801-4.067 9.001L9.219 7.2H7.2v9.596h1.615V9.251l9.85 12.727Zm-3.332-8.533 1.6 2.061V7.2h-1.6v6.245Z","mobile":"M0 20.084c.043.53.23 1.063.718 1.778.58.849 1.576 1.315 2.303.567.49-.505 5.794-9.776 8.35-13.29a.761.761 0 011.248 0c2.556 3.514 7.86 12.785 8.35 13.29.727.748 1.723.282 2.303-.567.57-.835.728-1.42.728-2.046 0-.426-8.26-15.798-9.092-17.078-.8-1.23-1.044-1.498-2.397-1.542h-1.032c-1.353.044-1.597.311-2.398 1.542C8.267 3.991.33 18.758 0 19.77Z","b2b":"M7.5 3C5.6 3 4.5 4.1 4.5 6v3.2c0 1-.6 1.6-1.5 1.8v2c.9.2 1.5.8 1.5 1.8V18c0 1.9 1.1 3 3 3h1.3v-2.4H7.9c-.6 0-.9-.3-.9-1v-3.2c0-1.3-.6-2.1-1.6-2.4 1-.3 1.6-1.1 1.6-2.4V6.4c0-.7.3-1 .9-1h.9V3H7.5zm9 0h-1.3v2.4h.9c.6 0 .9.3.9 1v3.2c0 1.3.6 2.1 1.6 2.4-1 .3-1.6 1.1-1.6 2.4v3.2c0 .7-.3 1-.9 1h-.9V21h1.3c1.9 0 3-1.1 3-3v-3.2c0-1 .6-1.6 1.5-1.8v-2c-.9-.2-1.5-.8-1.5-1.8V6c0-1.9-1.1-3-3-3zM12 8.8L15.2 12 12 15.2 8.8 12 12 8.8z","caddy":"M11.094.47c-.842 0-1.696.092-2.552.288a11.37 11.37 0 0 0-4.87 2.423 10.632 10.632 0 0 0-2.36 2.826A10.132 10.132 0 0 0 .305 8.582c-.398 1.62-.4 3.336-.043 5.048.085.405.183.809.31 1.212a11.85 11.85 0 0 0 1.662 3.729 3.273 3.273 0 0 0-.086.427 3.323 3.323 0 0 0 2.848 3.71 3.279 3.279 0 0 0 1.947-.346c1.045.51 2.17.864 3.339 1.04a11.66 11.66 0 0 0 4.285-.155 11.566 11.566 0 0 0 4.936-2.485 10.643 10.643 0 0 0 2.352-2.894 11.164 11.164 0 0 0 1.356-4.424 11.214 11.214 0 0 0-.498-4.335c.175-.077.338-.175.486-.293a.444.444 89.992 0 0 .001 0c.402-.322.693-.794.777-1.342a2.146 2.146 0 0 0-1.79-2.434 2.115 2.115 0 0 0-1.205.171c-.038-.043-.078-.086-.113-.13a11.693 11.693 0 0 0-3.476-2.93 13.348 13.348 0 0 0-1.76-.81 13.55 13.55 0 0 0-2.06-.613A12.121 12.121 0 0 0 11.093.47Zm.714.328c.345-.004.688.01 1.028.042a9.892 9.892 0 0 1 2.743.639c.984.39 1.89.958 2.707 1.632.803.662 1.502 1.45 2.091 2.328.026.039.048.08.07.12a2.12 2.12 0 0 0-.435 2.646c-.158.114-.97.692-1.634 1.183-.414.308-.733.557-.733.557l.581.68s.296-.276.665-.638c.572-.562 1.229-1.233 1.395-1.403a2.122 2.122 0 0 0 1.907.677 11.229 11.229 0 0 1-.013 4.046 11.41 11.41 0 0 1-1.475 3.897 12.343 12.343 0 0 1-2.079 2.587c-1.19 1.125-2.633 2.022-4.306 2.531a10.826 10.826 0 0 1-3.973.484 11.04 11.04 0 0 1-3.057-.652 3.304 3.304 0 0 0 1.417-2.294 3.275 3.275 0 0 0-.294-1.842c.18-.162.403-.363.656-.6 1.015-.955 2.353-2.303 2.353-2.303l-.47-.599s-1.63.972-2.801 1.728c-.307.198-.573.378-.777.517a3.273 3.273 0 0 0-1.516-.611c-1.507-.198-2.927.672-3.487 2.017a10.323 10.323 0 0 1-.695-1.078A10.92 10.92 0 0 1 .728 14.8a10.35 10.35 0 0 1-.2-1.212c-.164-1.653.103-3.258.629-4.754a12.95 12.95 0 0 1 1.087-2.288c.57-.968 1.248-1.872 2.069-2.656A11.013 11.013 0 0 1 11.808.797Zm-.147 3.257a3.838 3.838 0 0 0-3.82 3.82v2.36h-.94c-.751 0-1.377.625-1.377 1.377v3.8h1.46v-3.718h9.354v6.264H10.02v1.46h6.4c.751 0 1.377-.625 1.377-1.377v-6.43c0-.751-.626-1.377-1.377-1.377h-.94v-2.36a3.838 3.838 0 0 0-3.82-3.819zm0 1.46a2.371 2.371 0 0 1 2.36 2.36v2.36H9.3v-2.36a2.372 2.372 0 0 1 2.36-2.36zm10.141.392a1.253 1.253 0 0 1 1.296 1.434c-.049.319-.217.59-.453.78-.266.213-.61.318-.968.264a1.253 1.253 0 0 1-1.045-1.42 1.255 1.255 0 0 1 1.17-1.058zM5.384 17.425a2.02 2.02 0 0 1 1.917 1.298c.116.3.159.628.114.967a2.015 2.015 0 0 1-2.249 1.728 2.016 2.016 0 0 1-1.727-2.25 2.017 2.017 0 0 1 1.945-1.743z","api":"M12 .0387C5.3729.0384.0003 5.3931 0 11.9988c-.001 6.6066 5.372 11.9628 12 11.9625 6.628.0003 12.001-5.3559 12-11.9625-.0003-6.6057-5.3729-11.9604-12-11.96m-.829 5.4153h7.55l-7.5805 5.3284h5.1828L5.279 18.5436q2.9466-6.5444 5.892-13.0896","valkey":"M22.71 13.145c-1.66 2.092-3.452 4.483-7.038 4.483-3.203 0-4.397-2.825-4.48-5.12.701 1.484 2.073 2.685 4.214 2.63 4.117-.133 6.94-3.852 6.94-7.239 0-4.05-3.022-6.972-8.268-6.972-3.752 0-8.4 1.428-11.455 3.685C2.59 6.937 3.885 9.958 4.35 9.626c2.648-1.904 4.748-3.13 6.784-3.744C8.12 9.244.886 17.05 0 18.425c.1 1.261 1.66 4.648 2.424 4.648.232 0 .431-.133.664-.365a100.49 100.49 0 0 0 5.54-6.765c.222 3.104 1.748 6.898 6.014 6.898 3.819 0 7.604-2.756 9.33-8.965.2-.764-.73-1.361-1.261-.73zm-4.349-5.013c0 1.959-1.926 2.922-3.685 2.922-.941 0-1.664-.247-2.235-.568 1.051-1.592 2.092-3.225 3.21-4.973 1.972.334 2.71 1.43 2.71 2.619z","alerts":"M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z","ingest":"M10.953 20.391c-.95-1.013-.978-1.057-.807-1.248.27-.304 11.811-10.868 11.977-10.964.143-.083 1.558.6 1.867.902.119.115-.8 1.098-5.817 6.218-3.277 3.345-6.021 6.095-6.097 6.112-.076.016-.582-.442-1.123-1.02zM8.333 17.7c-.511-.515-.835-.92-.803-1.003.058-.152 6.693-5.515 6.817-5.51.153.005 1.714 1.191 1.714 1.302 0 .116-6.67 6.073-6.8 6.073-.038 0-.456-.388-.928-.862zM5.91 15.227c-.4-.448-.652-.81-.598-.86.28-.26 3.164-2.26 3.26-2.26.154.002 1.547 1.196 1.547 1.327 0 .161-3.124 2.566-3.334 2.566-.1 0-.494-.348-.875-.773zm-1.988-2.04c-.574-.58-.642-.69-.512-.81.187-.174 9.357-6.094 9.545-6.162.146-.053 1.417.716 1.417.858 0 .102-9.401 6.685-9.63 6.744-.091.023-.435-.241-.82-.63zm6.117-.935c-.379-.314-.687-.626-.684-.692.002-.066.337-.354.743-.64.406-.285 2.227-1.587 4.046-2.894 1.82-1.307 3.383-2.376 3.474-2.376.245 0 1.485.717 1.445.835-.057.173-8.012 6.336-8.179 6.337-.086 0-.467-.256-.845-.57zm-7.963-.923c-.452-.478-.518-.593-.4-.701.103-.093 5.783-3.449 6.47-3.821.114-.062 1.318.807 1.28.922-.05.15-6.456 4.172-6.645 4.172-.09 0-.408-.257-.705-.572Zm13.735.038c-.416-.298-.772-.59-.792-.65-.028-.083 3.74-3.215 4.595-3.818.166-.118.297-.079 1.01.301.45.24.818.485.817.545-.002.152-4.487 4.098-4.7 4.135-.096.016-.515-.214-.93-.513zM.547 9.707 0 9.156l.243-.158c.133-.086 2.841-1.563 6.018-3.282l5.775-3.126.553.27c.303.15.552.322.552.384 0 .084-11.875 7.018-12.02 7.018-.015 0-.274-.249-.574-.553zm8.88-2.79c-.269-.2-.487-.418-.487-.483s1.083-.755 2.406-1.534l2.405-1.417.617.33c.34.18.617.363.617.406 0 .122-4.715 3.07-4.904 3.067-.092-.001-.387-.167-.655-.368Zm4.816-.612c-.325-.2-.589-.418-.588-.484.002-.112 1.64-1.209 1.909-1.279.123-.032 1.226.55 1.315.694.027.044-.031.15-.128.237-.333.296-1.7 1.202-1.81 1.199-.06-.002-.374-.167-.698-.367z","ducklake":"M12 0C5.363 0 0 5.363 0 12s5.363 12 12 12 12-5.363 12-12S18.637 0 12 0zM9.502 7.03a4.974 4.974 0 0 1 4.97 4.97 4.974 4.974 0 0 1-4.97 4.97A4.974 4.974 0 0 1 4.532 12a4.974 4.974 0 0 1 4.97-4.97zm6.563 3.183h2.351c.98 0 1.787.782 1.787 1.762s-.807 1.789-1.787 1.789h-2.351v-3.551z","analytics":"M11.858 0c-.978.005-1.913.088-2.736.234C6.7.662 6.26 1.558 6.26 3.21v2.182h5.725v.727H4.111c-1.664 0-3.121 1-3.577 2.903-.526 2.181-.549 3.542 0 5.82.407 1.694 1.379 2.902 3.043 2.902h1.969v-2.616c0-1.89 1.635-3.557 3.576-3.557h5.72c1.591 0 2.862-1.31 2.862-2.91v-5.45c0-1.553-1.309-2.718-2.863-2.977A18 18 0 0 0 11.858 0M8.762 1.755c.591 0 1.074.491 1.074 1.095 0 .601-.483 1.087-1.074 1.087A1.08 1.08 0 0 1 7.688 2.85c0-.604.48-1.095 1.074-1.095m9.656 4.364v2.543c0 1.971-1.671 3.63-3.577 3.63H9.122c-1.566 0-2.862 1.34-2.862 2.91v5.452c0 1.551 1.349 2.464 2.862 2.91 1.813.532 3.55.628 5.72 0 1.44-.418 2.862-1.258 2.862-2.91V18.47h-5.719v-.727h8.582c1.664 0 2.284-1.16 2.862-2.903.598-1.793.573-3.518 0-5.819-.41-1.656-1.196-2.903-2.862-2.903zm-3.216 13.807a1.08 1.08 0 0 1 1.074 1.088c0 .604-.48 1.094-1.074 1.094-.592 0-1.075-.49-1.075-1.094 0-.601.483-1.088 1.075-1.088","ml":"M12 2a3 3 0 100 6 3 3 0 000-6zm-1.1 6.8L6.2 13l1.5 1.5 3.2-3.2V14h2.2v-2.7l3.2 3.2 1.5-1.5-4.7-4.2h-2.2zM5 14a3 3 0 100 6 3 3 0 000-6zm7 2a3 3 0 100 6 3 3 0 000-6zm7-2a3 3 0 100 6 3 3 0 000-6z","stress":"M2.5 18.5h19V21h-19v-2.5zM4 11.5h3.4V17H4v-5.5zm6.3-4.2h3.4V17h-3.4V7.3zm6.3 2.5H20V17h-3.4V9.8zM3.2 8.4l4.5-3.9 4.2 2.4 5.2-4.6 1.6 1.8-6.4 5.7-4.3-2.5-3.2 2.8-1.6-1.7z","worker":"M5 19H10A5 5 0 115 14ZM19 14A5 5 0 1114 19H19ZM10 5A5 5 0 105 10V5ZM19 5V10A5 5 0 1014 5Z","pdf":"M5 2h9l6 6v13a1 1 0 01-1 1H5a1 1 0 01-1-1V3a1 1 0 011-1zm8.2 2v4.8H18L13.2 4zM7.5 11.5v2.2h9v-2.2h-9zm0 4.5v2.2h6.2V16H7.5z","llm":"M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81","certifier":"M12 1.8L3.2 5.4v6.2c0 5.4 3.7 10.1 8.8 11.4 5.1-1.3 8.8-6 8.8-11.4V5.4L12 1.8zm-1.1 14.3L6.8 12l1.6-1.6 2.5 2.5 5-5 1.6 1.6-6.6 6.6z","postgres":"M23.5594 14.7228a.5269.5269 0 0 0-.0563-.1191c-.139-.2632-.4768-.3418-1.0074-.2321-1.6533.3411-2.2935.1312-2.5256-.0191 1.342-2.0482 2.445-4.522 3.0411-6.8297.2714-1.0507.7982-3.5237.1222-4.7316a1.5641 1.5641 0 0 0-.1509-.235C21.6931.9086 19.8007.0248 17.5099.0005c-1.4947-.0158-2.7705.3461-3.1161.4794a9.449 9.449 0 0 0-.5159-.0816 8.044 8.044 0 0 0-1.3114-.1278c-1.1822-.0184-2.2038.2642-3.0498.8406-.8573-.3211-4.7888-1.645-7.2219.0788C.9359 2.1526.3086 3.8733.4302 6.3043c.0409.818.5069 3.334 1.2423 5.7436.4598 1.5065.9387 2.7019 1.4334 3.582.553.9942 1.1259 1.5933 1.7143 1.7895.4474.1491 1.1327.1441 1.8581-.7279.8012-.9635 1.5903-1.8258 1.9446-2.2069.4351.2355.9064.3625 1.39.3772a.0569.0569 0 0 0 .0004.0041 11.0312 11.0312 0 0 0-.2472.3054c-.3389.4302-.4094.5197-1.5002.7443-.3102.064-1.1344.2339-1.1464.8115-.0025.1224.0329.2309.0919.3268.2269.4231.9216.6097 1.015.6331 1.3345.3335 2.5044.092 3.3714-.6787-.017 2.231.0775 4.4174.3454 5.0874.2212.5529.7618 1.9045 2.4692 1.9043.2505 0 .5263-.0291.8296-.0941 1.7819-.3821 2.5557-1.1696 2.855-2.9059.1503-.8707.4016-2.8753.5388-4.1012.0169-.0703.0357-.1207.057-.1362.0007-.0005.0697-.0471.4272.0307a.3673.3673 0 0 0 .0443.0068l.2539.0223.0149.001c.8468.0384 1.9114-.1426 2.5312-.4308.6438-.2988 1.8057-1.0323 1.5951-1.6698zM2.371 11.8765c-.7435-2.4358-1.1779-4.8851-1.2123-5.5719-.1086-2.1714.4171-3.6829 1.5623-4.4927 1.8367-1.2986 4.8398-.5408 6.108-.13-.0032.0032-.0066.0061-.0098.0094-2.0238 2.044-1.9758 5.536-1.9708 5.7495-.0002.0823.0066.1989.0162.3593.0348.5873.0996 1.6804-.0735 2.9184-.1609 1.1504.1937 2.2764.9728 3.0892.0806.0841.1648.1631.2518.2374-.3468.3714-1.1004 1.1926-1.9025 2.1576-.5677.6825-.9597.5517-1.0886.5087-.3919-.1307-.813-.5871-1.2381-1.3223-.4796-.839-.9635-2.0317-1.4155-3.5126zm6.0072 5.0871c-.1711-.0428-.3271-.1132-.4322-.1772.0889-.0394.2374-.0902.4833-.1409 1.2833-.2641 1.4815-.4506 1.9143-1.0002.0992-.126.2116-.2687.3673-.4426a.3549.3549 0 0 0 .0737-.1298c.1708-.1513.2724-.1099.4369-.0417.156.0646.3078.26.3695.4752.0291.1016.0619.2945-.0452.4444-.9043 1.2658-2.2216 1.2494-3.1676 1.0128zm2.094-3.988-.0525.141c-.133.3566-.2567.6881-.3334 1.003-.6674-.0021-1.3168-.2872-1.8105-.8024-.6279-.6551-.9131-1.5664-.7825-2.5004.1828-1.3079.1153-2.4468.079-3.0586-.005-.0857-.0095-.1607-.0122-.2199.2957-.2621 1.6659-.9962 2.6429-.7724.4459.1022.7176.4057.8305.928.5846 2.7038.0774 3.8307-.3302 4.7363-.084.1866-.1633.3629-.2311.5454zm7.3637 4.5725c-.0169.1768-.0358.376-.0618.5959l-.146.4383a.3547.3547 0 0 0-.0182.1077c-.0059.4747-.054.6489-.115.8693-.0634.2292-.1353.4891-.1794 1.0575-.11 1.4143-.8782 2.2267-2.4172 2.5565-1.5155.3251-1.7843-.4968-2.0212-1.2217a6.5824 6.5824 0 0 0-.0769-.2266c-.2154-.5858-.1911-1.4119-.1574-2.5551.0165-.5612-.0249-1.9013-.3302-2.6462.0044-.2932.0106-.5909.019-.8918a.3529.3529 0 0 0-.0153-.1126 1.4927 1.4927 0 0 0-.0439-.208c-.1226-.4283-.4213-.7866-.7797-.9351-.1424-.059-.4038-.1672-.7178-.0869.067-.276.1831-.5875.309-.9249l.0529-.142c.0595-.16.134-.3257.213-.5012.4265-.9476 1.0106-2.2453.3766-5.1772-.2374-1.0981-1.0304-1.6343-2.2324-1.5098-.7207.0746-1.3799.3654-1.7088.5321a5.6716 5.6716 0 0 0-.1958.1041c.0918-1.1064.4386-3.1741 1.7357-4.4823a4.0306 4.0306 0 0 1 .3033-.276.3532.3532 0 0 0 .1447-.0644c.7524-.5706 1.6945-.8506 2.802-.8325.4091.0067.8017.0339 1.1742.081 1.939.3544 3.2439 1.4468 4.0359 2.3827.8143.9623 1.2552 1.9315 1.4312 2.4543-1.3232-.1346-2.2234.1268-2.6797.779-.9926 1.4189.543 4.1729 1.2811 5.4964.1353.2426.2522.4522.2889.5413.2403.5825.5515.9713.7787 1.2552.0696.087.1372.1714.1885.245-.4008.1155-1.1208.3825-1.0552 1.717-.0123.1563-.0423.4469-.0834.8148-.0461.2077-.0702.4603-.0994.7662zm.8905-1.6211c-.0405-.8316.2691-.9185.5967-1.0105a2.8566 2.8566 0 0 0 .135-.0406 1.202 1.202 0 0 0 .1342.103c.5703.3765 1.5823.4213 3.0068.1344-.2016.1769-.5189.3994-.9533.6011-.4098.1903-1.0957.333-1.7473.3636-.7197.0336-1.0859-.0807-1.1721-.151zm.5695-9.2712c-.0059.3508-.0542.6692-.1054 1.0017-.055.3576-.112.7274-.1264 1.1762-.0142.4368.0404.8909.0932 1.3301.1066.887.216 1.8003-.2075 2.7014a3.5272 3.5272 0 0 1-.1876-.3856c-.0527-.1276-.1669-.3326-.3251-.6162-.6156-1.1041-2.0574-3.6896-1.3193-4.7446.3795-.5427 1.3408-.5661 2.1781-.463zm.2284 7.0137a12.3762 12.3762 0 0 0-.0853-.1074l-.0355-.0444c.7262-1.1995.5842-2.3862.4578-3.4385-.0519-.4318-.1009-.8396-.0885-1.2226.0129-.4061.0666-.7543.1185-1.0911.0639-.415.1288-.8443.1109-1.3505.0134-.0531.0188-.1158.0118-.1902-.0457-.4855-.5999-1.938-1.7294-3.253-.6076-.7073-1.4896-1.4972-2.6889-2.0395.5251-.1066 1.2328-.2035 2.0244-.1859 2.0515.0456 3.6746.8135 4.8242 2.2824a.908.908 0 0 1 .0667.1002c.7231 1.3556-.2762 6.2751-2.9867 10.5405zm-8.8166-6.1162c-.025.1794-.3089.4225-.6211.4225a.5821.5821 0 0 1-.0809-.0056c-.1873-.026-.3765-.144-.5059-.3156-.0458-.0605-.1203-.178-.1055-.2844.0055-.0401.0261-.0985.0925-.1488.1182-.0894.3518-.1226.6096-.0867.3163.0441.6426.1938.6113.4186zm7.9305-.4114c.0111.0792-.049.201-.1531.3102-.0683.0717-.212.1961-.4079.2232a.5456.5456 0 0 1-.075.0052c-.2935 0-.5414-.2344-.5607-.3717-.024-.1765.2641-.3106.5611-.352.297-.0414.6111.0088.6356.1851z","obs":"M12 0C5.373 0 0 5.372 0 12c0 6.627 5.373 12 12 12s12-5.373 12-12c0-6.628-5.373-12-12-12zm0 22.46c-1.885 0-3.414-1.26-3.414-2.814h6.828c0 1.553-1.528 2.813-3.414 2.813zm5.64-3.745H6.36v-2.046h11.28v2.046zm-.04-3.098H6.391c-.037-.043-.075-.086-.111-.13-1.155-1.401-1.427-2.133-1.69-2.879-.005-.025 1.4.287 2.395.511 0 0 .513.119 1.262.255-.72-.843-1.147-1.915-1.147-3.01 0-2.406 1.845-4.508 1.18-6.207.648.053 1.34 1.367 1.387 3.422.689-.951.977-2.69.977-3.755 0-1.103.727-2.385 1.454-2.429-.648 1.069.168 1.984.894 4.256.272.854.237 2.29.447 3.201.07-1.892.395-4.652 1.595-5.605-.529 1.2.079 2.702.494 3.424.671 1.164 1.078 2.047 1.078 3.716a4.642 4.642 0 01-1.11 2.996c.792-.149 1.34-.283 1.34-.283l2.573-.502s-.374 1.538-1.81 3.019z"};
+
+    const LAYERS = {
+      client: { name: "1 · Giao diện & B2B", short: "GIAO DIỆN & B2B", color: "#38bdf8", hex: 0x38bdf8 },
+      edge:   { name: "2 · Cổng biên & API", short: "CỔNG BIÊN & API", color: "#14b8a6", hex: 0x14b8a6 },
+      data:   { name: "3 · Lakehouse & ML",  short: "LAKEHOUSE & ML",  color: "#818cf8", hex: 0x818cf8 },
+      agent:  { name: "4 · Forensic Agent V4", short: "FORENSIC AGENT V4", color: "#f59e0b", hex: 0xf59e0b },
+      infra:  { name: "5 · Hạ tầng & Quan sát", short: "HẠ TẦNG & OPS", color: "#94a3b8", hex: 0x94a3b8 }
+    };
+
+    // 18 Sculpted 3D Stack Icon Nodes with official brand colors (dark & light theme tuned!)
+    const INITIAL_NODES = [
+      {
+        id: "web", layer: "client",
+        brandDark: 0xf8fafc, brandLight: 0x0f172a, brandCss: "#38bdf8",
+        p3: [-16.2, 1.8, -7.2], x: 70, y: 110,
+        label: "Next.js 16", title: "Web App (Next.js 16)", sub: "React 19 · ECharts · Tailwind 4",
+        desc: "Ứng dụng web 22 màn hình: Tổng quan thị trường, Sàng lọc đa điều kiện, Hồ sơ doanh nghiệp 6 tab, Tear-Sheet A4, Ngăn kéo Tác nhân Điều tra V4 HITL, Stress-Test IMF và Hàng đợi QA.",
+        tech: ["Next.js 16", "React 19", "ECharts 6", "TanStack Query", "Playwright"],
+        paths: ["frontend/README.md", "frontend/src/app"]
+      },
+      {
+        id: "mobile", layer: "client",
+        brandDark: 0xe2e8f0, brandLight: 0x1e293b, brandCss: "#38bdf8",
+        p3: [-16.2, 1.8, 0.0], x: 70, y: 265,
+        label: "Expo SDK 58", title: "Mobile (Expo SDK 58)", sub: "React Native Skia · SecureStore",
+        desc: "Ứng dụng di động đa nền tảng iOS/Android gồm 15 màn hình với đồ thị Skia mượt 60 FPS, mở khóa sinh trắc học, đồng bộ Watchlist/Cảnh báo, phê duyệt HITL và xuất báo cáo Tear-Sheet PDF.",
+        tech: ["Expo SDK 58", "React Native 0.88", "Skia", "Expo Router", "Jest"],
+        paths: ["mobile/README.md", "mobile/app"]
+      },
+      {
+        id: "b2b", layer: "client",
+        brandDark: 0x38bdf8, brandLight: 0x0284c7, brandCss: "#0ea5e9",
+        p3: [-16.2, 1.8, 7.2], x: 70, y: 420,
+        label: "B2B Open API", title: "B2B Open API & Webhooks", sub: "API Key · HMAC-SHA256",
+        desc: "Cổng tích hợp hệ thống ngoài với khóa API ẩn secret, giới hạn tần suất công bằng (fair-use) và Webhook ký số HMAC-SHA256 chống giả mạo.",
+        tech: ["HMAC-SHA256", "Fair-Use Quota", "read:derived_risk"],
+        paths: ["src/finintel/api_gateway", "src/finintel/quota"]
+      },
+      {
+        id: "caddy", layer: "edge",
+        brandDark: 0x38bdf8, brandLight: 0x1f88c0, brandCss: "#1f88c0",
+        p3: [-5.4, 0.9, -9.0], x: 370, y: 165,
+        label: "Caddy 2 Proxy", title: "Caddy 2 Reverse Proxy", sub: "HTTPS tự động · Bảo vệ biên",
+        desc: "Tầng cổng biên định tuyến lưu lượng Web/API đồng nguồn, tự động cấp chứng chỉ TLS, gắn header bảo mật và chặn truy cập từ ngoài vào /metrics.",
+        tech: ["Caddy 2", "TLS Auto", "Security Headers"],
+        paths: ["config/gateway"]
+      },
+      {
+        id: "api", layer: "edge",
+        brandDark: 0x14b8a6, brandLight: 0x009688, brandCss: "#14b8a6",
+        p3: [-5.4, 0.9, -2.6], x: 370, y: 315,
+        label: "FastAPI + Granian", title: "FastAPI + Granian ASGI", sub: "/api/v1..v4 · ETag · HttpOnly",
+        desc: "Dịch vụ API phân tích hiệu năng cao phục vụ dữ liệu hồ sơ doanh nghiệp, sàng lọc, mô phỏng Stress-Test, xác thực PDPL 91/2025, danh mục theo dõi và điều phối phiên điều tra V4.",
+        tech: ["FastAPI 0.165", "Granian", "Pydantic v2", "Argon2id", "ETag 304"],
+        paths: ["src/README.md", "src/finintel/serving/api.py", "src/finintel/auth"]
+      },
+      {
+        id: "valkey", layer: "edge",
+        brandDark: 0xf43f5e, brandLight: 0xe11d48, brandCss: "#f43f5e",
+        p3: [-5.4, 0.9, 3.8], x: 370, y: 465,
+        label: "Valkey 8 Cache", title: "Valkey 8 Cache & CB", sub: "L2 Cache · Circuit Breaker",
+        desc: "Bộ nhớ đệm L2 gắn theo khóa snapshot bất biến giúp độ trễ warm p95 dưới 50 ms, đồng thời lưu trạng thái bộ ngắt mạch (Circuit Breaker) cho LLM.",
+        tech: ["Valkey 8", "Snapshot Cache", "Circuit Breaker 5/120s"],
+        paths: ["src/finintel/serving/cache.py", "src/finintel/agents/llm_adapter.py"]
+      },
+      {
+        id: "alerts", layer: "edge",
+        brandDark: 0x29b6f6, brandLight: 0x0284c7, brandCss: "#26a5e4",
+        p3: [-5.4, 0.9, 10.2], x: 370, y: 615,
+        label: "Alert Dispatcher", title: "Alert Dispatcher", sub: "Email · Telegram · Expo Push",
+        desc: "Tiến trình nền kiểm tra sự kiện cảnh báo sớm định kỳ, tôn trọng đồng thuận tách mục đích PDPL và tự động đưa cảnh báo nghiêm trọng vào hàng đợi điều tra AI.",
+        tech: ["Resend", "Telegram Bot", "Expo Push", "PDPL Consent"],
+        paths: ["src/finintel/alerts"]
+      },
+      {
+        id: "ingest", layer: "data",
+        brandDark: 0x60a5fa, brandLight: 0x2563eb, brandCss: "#3b82f6",
+        p3: [5.4, 0.9, -11.4], x: 685, y: 65,
+        label: "Polars · VAS", title: "Ingestion & Chuẩn hóa VAS", sub: "685 DN · Kiểm định QG1–QG4",
+        desc: "Thu thập BCTC và giá EOD tuân thủ kiểm soát tải nguồn, ánh xạ thống nhất Thông tư 200/2014 → 99/2025/TT-BTC và cách ly bản ghi lỗi vào hàng đợi QA.",
+        tech: ["Polars 1.35", "VAS TT200/TT99", "Quality Gates", "Quarantine"],
+        paths: ["src/finintel/ingestion", "src/finintel/normalization", "src/finintel/quality"]
+      },
+      {
+        id: "ducklake", layer: "data",
+        brandDark: 0xfacc15, brandLight: 0xca8a04, brandCss: "#eab308",
+        p3: [5.4, 0.9, -5.2], x: 685, y: 205,
+        label: "DuckLake · DuckDB", title: "DuckLake + Polars Lakehouse", sub: "4 Tầng · Snapshot Bất biến PIT",
+        desc: "Kho phân tích cột 4 tầng Bronze → Silver → Gold → ML gắn phiên bản snapshot nguyên tử và mốc Point-in-Time (PIT) triệt tiêu thiên lệch nhìn trước.",
+        tech: ["DuckDB 1.4.2", "DuckLake", "Parquet", "Point-in-Time"],
+        paths: ["src/finintel/storage", "src/finintel/pipeline"]
+      },
+      {
+        id: "analytics", layer: "data",
+        brandDark: 0x3b82f6, brandLight: 0x2563eb, brandCss: "#3b82f6",
+        p3: [5.4, 0.9, 1.0], x: 685, y: 345,
+        label: "39 Tỷ số VAS", title: "39 Tỷ số & 10 Cờ đỏ VAS", sub: "DuPont 5 nhân tố · Phân vị ICB",
+        desc: "Tính toàn bộ 39 tỷ số tài chính 5 trụ cột, phân vị ngành ICB, phân rã DuPont 5 nhân tố, lợi nhuận cốt lõi và 10 quy tắc phát hiện bất thường kế toán.",
+        tech: ["39 VAS Ratios", "10 Red Flags", "DuPont 5-Factor", "Lineage"],
+        paths: ["src/finintel/analytics", "src/finintel/transform"]
+      },
+      {
+        id: "ml", layer: "data",
+        brandDark: 0x818cf8, brandLight: 0x4f46e5, brandCss: "#6366f1",
+        p3: [5.4, 0.9, 7.2], x: 685, y: 485,
+        label: "XGBoost + SHAP", title: "ML XGBoost + TreeSHAP", sub: "28 biến đơn điệu · Platt R1–R5",
+        desc: "Mô hình dự báo xác suất kiệt quệ tài chính 1 năm dùng XGBoost ràng buộc đơn điệu + hiệu chỉnh Platt, phân nhóm R1–R5 và giải trình từng đặc trưng qua TreeSHAP.",
+        tech: ["XGBoost 2.1", "SHAP 0.49", "Platt Scaling", "Walk-Forward OOS"],
+        paths: ["src/finintel/ml"]
+      },
+      {
+        id: "stress", layer: "data",
+        brandDark: 0xa78bfa, brandLight: 0x7c3aed, brandCss: "#8b5cf6",
+        p3: [5.4, 0.9, 13.0], x: 685, y: 625,
+        label: "Stress-Test IMF", title: "Stress-Test IMF & DN Tư nhân", sub: "IMF WP/15/216 · Chấm điểm Excel",
+        desc: "Mô phỏng cú sốc lãi suất, doanh thu, biên lợi nhuận gộp và vốn lưu động theo IMF WP/15/216 cho cả 525 DN niêm yết và DN tư nhân tải lên tệp Excel VAS.",
+        tech: ["IMF WP/15/216", "Excel VAS Parser", "In-Memory Stress"],
+        paths: ["src/finintel/analytics/stress_test.py", "src/finintel/private_credit"]
+      },
+      {
+        id: "worker", layer: "agent",
+        brandDark: 0xf59e0b, brandLight: 0xd97706, brandCss: "#f59e0b",
+        p3: [16.2, 1.8, -9.2], x: 1020, y: 110,
+        label: "LangGraph V4", title: "Forensic Agent Worker (V4)", sub: "LangGraph PCE-DAG · SKIP LOCKED",
+        desc: "Worker điều tra chạy độc lập với quyền DB tối thiểu, ghim snapshot fail-closed, gom đồng thời 6 công cụ định lượng T1–T6 và đóng băng EvidenceLedger bất biến.",
+        tech: ["LangGraph 1.2", "Strict Msgpack", "PG Lease Queue", "T1–T6 Tools"],
+        paths: ["src/finintel/agents/worker.py", "src/finintel/agents/_graph_runtime.py"]
+      },
+      {
+        id: "pdf", layer: "agent",
+        brandDark: 0xfb923c, brandLight: 0xea580c, brandCss: "#f97316",
+        p3: [16.2, 1.8, -2.8], x: 1020, y: 255,
+        label: "PDF + PII Scrubber", title: "PDF Subprocess & PII Scrubber", sub: "PyMuPDF cách ly · Luật 91/2025",
+        desc: "Đọc văn bản công bố PDF từ danh mục PIT cố định trong tiến trình con giới hạn RAM/thời gian, lọc chữ ẩn chống XPIA và ẩn danh CCCD/SĐT/Email/STK Việt Nam cục bộ.",
+        tech: ["PyMuPDF 1.28", "SSRF Allowlist", "VN PII Scrubber", "Anti-XPIA"],
+        paths: ["src/finintel/agents/pdf_router.py", "src/finintel/agents/pii_scrubber.py"]
+      },
+      {
+        id: "llm", layer: "agent",
+        brandDark: 0xfbbf24, brandLight: 0xd97706, brandCss: "#f59e0b",
+        p3: [16.2, 1.8, 3.6], x: 1020, y: 400,
+        label: "CaMeL LLM", title: "CaMeL LLM Adapter (tools=[])", sub: "Groq gpt-oss 120B → 20B · Stub",
+        desc: "Cách ly CaMeL (tuyệt đối không gắn tool-calling vào LLM), ép đầu ra JSON Schema chuẩn Pydantic, tự động failover giữa các model và hạ cấp an toàn sang DETERMINISTIC_ONLY.",
+        tech: ["CaMeL tools=[]", "Groq gpt-oss", "Gemini / OpenAI", "JSON Schema"],
+        paths: ["src/finintel/agents/llm_adapter.py", "src/finintel/agents/budget.py"]
+      },
+      {
+        id: "certifier", layer: "agent",
+        brandDark: 0x10b981, brandLight: 0x059669, brandCss: "#10b981",
+        p3: [16.2, 1.8, 10.0], x: 1020, y: 545,
+        label: "Certifier 5 Cổng", title: "Symbolic Certifier 5 cổng + HITL", sub: "0 LLM · Chống bịa số & Tuân thủ",
+        desc: "Kiểm chứng tất định 5 lớp trước khi xuất kết quả: khớp số học, quét số văn xuôi VN, khớp trích dẫn PDF nguyên văn, kiểm PIT và lọc ngôn ngữ NĐ 88/2014 & Luật 56/2024; tạm dừng duyệt HITL.",
+        tech: ["5-Gate Verifier", "Compliance Guard", "HITL Interrupt", "OPS QA"],
+        paths: ["src/finintel/agents/verifier.py", "src/finintel/domain/compliance_guard.py"]
+      },
+      {
+        id: "postgres", layer: "infra",
+        brandDark: 0x60a5fa, brandLight: 0x2563eb, brandCss: "#4169e1",
+        p3: [10.8, -1.4, -14.2], x: 1020, y: 690,
+        label: "PostgreSQL 16", title: "PostgreSQL 16 (3 CSDL)", sub: "App · DuckLake Catalog · Dagster",
+        desc: "Lưu trữ dữ liệu tài khoản/watchlist/cảnh báo/phiên điều tra, danh mục DuckLake, trạng thái Dagster và checkpoint LangGraph kèm sao lưu định kỳ SHA-256.",
+        tech: ["PostgreSQL 16", "LangGraph Saver", "Least-Privilege", "Backup SHA-256"],
+        paths: ["config/migrations", "docker-compose.yml"]
+      },
+      {
+        id: "obs", layer: "infra",
+        brandDark: 0xf97316, brandLight: 0xea580c, brandCss: "#e6522c",
+        p3: [-22.6, -0.6, 3.8], x: 70, y: 590,
+        label: "Dagster · OTel", title: "Dagster & Observability", sub: "Prometheus · Tempo · Grafana",
+        desc: "Điều phối lịch cập nhật dữ liệu tự động qua Dagster kèm cụm giám sát tùy chọn Prometheus, Tempo (OpenTelemetry traces) và Grafana dashboard.",
+        tech: ["Dagster 1.13", "OpenTelemetry", "Prometheus", "Grafana 11"],
+        paths: ["src/finintel/orchestration", "config/prometheus.yml", "config/grafana"]
+      }
+    ];
+
+    const EDGES = [
+      { from: "web", to: "caddy", label: "HTTPS" },
+      { from: "mobile", to: "caddy", label: "HTTPS" },
+      { from: "b2b", to: "caddy", label: "API Key" },
+      { from: "caddy", to: "api", label: "Proxy" },
+      { from: "api", to: "valkey", label: "L2 Cache" },
+      { from: "api", to: "ducklake", label: "Read-Only" },
+      { from: "api", to: "stress", label: "IMF Stress" },
+      { from: "api", to: "postgres", label: "App & Runs" },
+      { from: "ingest", to: "ducklake", label: "Publish" },
+      { from: "ducklake", to: "analytics", label: "VAS 39/10" },
+      { from: "analytics", to: "ml", label: "28 Features" },
+      { from: "ml", to: "ducklake", label: "ML Scores" },
+      { from: "ducklake", to: "stress", label: "Snapshot" },
+      { from: "alerts", to: "postgres", label: "Enqueue V4" },
+      { from: "alerts", to: "b2b", label: "Notify" },
+      { from: "postgres", to: "worker", label: "Lease Run" },
+      { from: "ducklake", to: "worker", label: "T1–T6 RO" },
+      { from: "worker", to: "pdf", label: "T7 PDF" },
+      { from: "pdf", to: "llm", label: "Clean Text" },
+      { from: "worker", to: "llm", label: "Ledger JSON" },
+      { from: "llm", to: "certifier", label: "Draft JSON" },
+      { from: "certifier", to: "postgres", label: "Certified/HITL" },
+      { from: "obs", to: "ingest", label: "Schedule" },
+      { from: "obs", to: "api", label: "Metrics/OTel" }
+    ];
+
+    // Choreographed Multi-Hop Guided Story Flows
+    const GUIDED_FLOWS = {
+      read: {
+        kind: "read",
+        color: 0x38bdf8,
+        steps: [
+          { pairs: [["web", "caddy"], ["caddy", "api"]], route: "Next.js 16 → Caddy 2 → FastAPI", desc: "Yêu cầu HTTPS đồng nguồn kèm ETag và cookie HttpOnly đi qua cổng biên vào FastAPI." },
+          { pairs: [["api", "valkey"]], route: "FastAPI → Valkey 8 Cache", desc: "Tra cứu L2 cache theo khóa snapshot bất biến — trả phản hồi warm p95 dưới 50 ms." },
+          { pairs: [["api", "ducklake"]], route: "FastAPI → DuckLake (Read-Only)", desc: "Khi cache miss, API đọc snapshot Point-in-Time từ hồ dữ liệu DuckDB + Polars." },
+          { pairs: [["ducklake", "analytics"], ["analytics", "ml"]], route: "DuckLake → 39 Tỷ số VAS → XGBoost + SHAP", desc: "Tổng hợp 39 tỷ số 5 trụ cột, 10 cờ đỏ kế toán và điểm giải trình TreeSHAP R1–R5." },
+          { pairs: [["api", "stress"]], route: "FastAPI → Stress-Test IMF", desc: "Chạy mô phỏng cú sốc lãi suất & doanh thu in-memory theo khung IMF WP/15/216." }
+        ]
+      },
+      agent: {
+        kind: "agent",
+        color: 0xf59e0b,
+        steps: [
+          { pairs: [["web", "caddy"], ["caddy", "api"]], route: "Web / Mobile → Caddy 2 → FastAPI", desc: "Chuyên viên kích hoạt phiên điều tra doanh nghiệp qua cổng API bảo vệ biên." },
+          { pairs: [["api", "postgres"], ["postgres", "worker"]], route: "FastAPI → PostgreSQL 16 → LangGraph V4", desc: "Tạo lệnh điều tra mới; Worker tách quyền thuê job bằng SKIP LOCKED & ghim snapshot." },
+          { pairs: [["ducklake", "worker"]], route: "DuckLake → Forensic Worker (T1–T6 RO)", desc: "Gom đồng thời 6 công cụ định lượng từ DuckLake chỉ-đọc và đóng băng EvidenceLedger." },
+          { pairs: [["worker", "pdf"]], route: "Forensic Worker → PDF + PII Scrubber", desc: "Đọc BCTC PDF trong subprocess giới hạn RAM, lọc chữ ẩn chống XPIA & che PII cục bộ." },
+          { pairs: [["worker", "llm"], ["pdf", "llm"]], route: "Ledger + Clean Text → CaMeL LLM (tools=[])", desc: "Gọi Groq gpt-oss (120B → 20B) cách ly hoàn toàn tool-calling, ép cấu trúc JSON Schema." },
+          { pairs: [["llm", "certifier"], ["certifier", "postgres"]], route: "CaMeL LLM → Certifier 5 cổng → PostgreSQL (HITL)", desc: "Kiểm chứng số học, số văn xuôi VN, trích dẫn PDF & tuân thủ pháp lý trước khi tạm dừng duyệt HITL." }
+        ]
+      }
+    };
+
+    const NODE_MAP = new Map(INITIAL_NODES.map(n => [n.id, n]));
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    let viewMode = "3d";
+    let selectedId = null;
+    let hoveredId = null;
+    let activeLayer = "all";
+    let autoRotate = false;
+    let activeFlow = null; // { key, stepIdx, timer, followCam }
+    let followCam = false;
+
+    const inspector = document.getElementById("inspector");
+    const hoverHint = document.getElementById("hoverHint");
+    const flowHud = document.getElementById("flowHud");
+    const layerPopover = document.getElementById("layerPopover");
+    const shortcutsPop = document.getElementById("shortcutsPop");
+
+    function iconSvgMarkup(id, size = 20, fill = "currentColor") {
+      const d = ICON_PATHS[id] || ICON_PATHS.certifier;
+      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}" aria-hidden="true"><path d="${d}"/></svg>`;
+    }
+
+    function openInspector(id) {
+      const n = NODE_MAP.get(id);
+      if (!n) return;
+      const layer = LAYERS[n.layer];
+      const incoming = EDGES.filter(e => e.to === n.id);
+      const outgoing = EDGES.filter(e => e.from === n.id);
+      const isDark = document.documentElement.dataset.theme === "dark";
+      const iconHex = "#" + (isDark ? n.brandDark : n.brandLight).toString(16).padStart(6, "0");
+
+      inspector.innerHTML = `
+        <div class="drawer-head">
+          <div class="drawer-identity">
+            <div class="drawer-logo" style="background:${n.brandCss}18; border-color:${n.brandCss}44; color:${iconHex}">
+              ${iconSvgMarkup(n.id, 22, iconHex)}
+            </div>
+            <div>
+              <h2 class="drawer-title">${n.title}</h2>
+              <div class="drawer-layer">
+                <span class="swatch" style="background:${layer.color}"></span>
+                <span>${layer.name}</span>
+              </div>
+            </div>
+          </div>
+          <button class="drawer-close" id="btnCloseDrawer" aria-label="Đóng bảng chi tiết">ESC</button>
+        </div>
+        <div class="drawer-body">
+          <p class="drawer-desc">${n.desc}</p>
+
+          <div class="drawer-section">
+            <h3 class="drawer-label">Công nghệ &amp; cơ chế</h3>
+            <div class="tech-row">${n.tech.map(t => `<span class="tech-pill">${t}</span>`).join("")}</div>
+          </div>
+
+          <div class="drawer-section">
+            <h3 class="drawer-label">Mã nguồn trên GitHub</h3>
+            <div class="source-list">
+              ${n.paths.map(p => `<a class="source-link" href="${REPO}${p}" target="_blank" rel="noopener">↗ ${p}</a>`).join("")}
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <h3 class="drawer-label">Kết nối trực tiếp (${incoming.length} vào · ${outgoing.length} ra)</h3>
+            <div class="neighbor-list">
+              ${incoming.map(e => {
+                const src = NODE_MAP.get(e.from);
+                return `<button class="neighbor-row" data-jump="${src.id}">
+                  <span class="neighbor-left"><span class="dir-tag">VÀO</span><span>${src.label}</span></span>
+                  <span class="proto-tag">${e.label}</span>
+                </button>`;
+              }).join("")}
+              ${outgoing.map(e => {
+                const dst = NODE_MAP.get(e.to);
+                return `<button class="neighbor-row" data-jump="${dst.id}">
+                  <span class="neighbor-left"><span class="dir-tag">RA</span><span>${dst.label}</span></span>
+                  <span class="proto-tag">${e.label}</span>
+                </button>`;
+              }).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.body.classList.add("drawer-open");
+      document.getElementById("btnCloseDrawer").onclick = () => closeInspector();
+      inspector.querySelectorAll("[data-jump]").forEach(btn => {
+        btn.onclick = () => selectNodeGlobal(btn.dataset.jump, true);
+      });
+    }
+
+    function closeInspector() {
+      selectedId = null;
+      document.body.classList.remove("drawer-open");
+      render2D();
+      if (api3d) api3d.refreshVisuals();
+    }
+
+    // ==================== 2D SVG DRAGGABLE GRAPH ====================
+    const NODE_W = 266, NODE_H = 74;
+    let nodes2d = INITIAL_NODES.map(n => ({ ...n }));
+    let tf2d = { x: 24, y: 24, k: 0.94 };
+    const svg2d = document.getElementById("graph2d");
+    const viewport2d = document.getElementById("viewport2d");
+    const edgesLayer2d = document.getElementById("edgesLayer2d");
+    const nodesLayer2d = document.getElementById("nodesLayer2d");
+    const stage2d = document.getElementById("stage2d");
+
+    function render2D() {
+      const nMap = new Map(nodes2d.map(n => [n.id, n]));
+      const focusId = selectedId || hoveredId;
+      const connected = new Set();
+      if (focusId) {
+        connected.add(focusId);
+        EDGES.forEach(e => { if (e.from === focusId) connected.add(e.to); if (e.to === focusId) connected.add(e.from); });
+      }
+      const activePairs = new Set();
+      if (activeFlow) {
+        GUIDED_FLOWS[activeFlow.key].steps[activeFlow.stepIdx].pairs.forEach(p => activePairs.add(p[0] + "->" + p[1]));
+      }
+      const isDark = document.documentElement.dataset.theme === "dark";
+
+      edgesLayer2d.innerHTML = "";
+      EDGES.forEach((e, idx) => {
+        const a = nMap.get(e.from), b = nMap.get(e.to);
+        const vis = (activeLayer === "all" || (a.layer === activeLayer && b.layer === activeLayer));
+        const inFlow = activePairs.has(e.from + "->" + e.to);
+        const hi = inFlow || (focusId && (e.from === focusId || e.to === focusId));
+        const x1 = a.x + NODE_W / 2, y1 = a.y + NODE_H / 2;
+        const x2 = b.x + NODE_W / 2, y2 = b.y + NODE_H / 2;
+        const dx = x2 - x1;
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", `M ${x1} ${y1} C ${x1 + dx * 0.45} ${y1}, ${x2 - dx * 0.45} ${y2}, ${x2} ${y2}`);
+        p.setAttribute("class", `edge-path${hi ? " highlight" : ""}${(!vis || ((focusId || activeFlow) && !hi)) ? " dimmed" : ""}`);
+        p.setAttribute("marker-end", hi ? "url(#arrow2dActive)" : "url(#arrow2d)");
+        edgesLayer2d.appendChild(p);
+      });
+
+      nodesLayer2d.innerHTML = "";
+      nodes2d.forEach(n => {
+        const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+        const vis = activeLayer === "all" || n.layer === activeLayer;
+        const inFlow = activeFlow && GUIDED_FLOWS[activeFlow.key].steps[activeFlow.stepIdx].pairs.some(p => p[0] === n.id || p[1] === n.id);
+        const dim = !vis || (focusId && !connected.has(n.id)) || (activeFlow && !inFlow);
+        g.setAttribute("class", `node-group${n.id === selectedId ? " selected" : ""}${dim ? " dimmed" : ""}`);
+        g.setAttribute("transform", `translate(${n.x},${n.y})`);
+        const iconHex = "#" + (isDark ? n.brandDark : n.brandLight).toString(16).padStart(6, "0");
+        g.innerHTML = `
+          <rect width="${NODE_W}" height="${NODE_H}" class="node-card-2d" />
+          <rect x="12" y="15" width="44" height="44" rx="10" fill="${n.brandCss}1a" stroke="${n.brandCss}55" stroke-width="1" />
+          <g transform="translate(23, 26) scale(0.92)" fill="${iconHex}">
+            <path d="${ICON_PATHS[n.id]}" />
+          </g>
+          <text x="68" y="34" class="node-title-2d">${n.label}</text>
+          <text x="68" y="52" class="node-sub-2d">${n.sub.length > 31 ? n.sub.slice(0, 30) + "…" : n.sub}</text>
+        `;
+        g.addEventListener("pointerdown", evt => startDrag2D(evt, n));
+        nodesLayer2d.appendChild(g);
+      });
+      viewport2d.setAttribute("transform", `translate(${tf2d.x},${tf2d.y}) scale(${tf2d.k})`);
+    }
+
+    let drag2d = null;
+    function clientToSvg2D(evt) {
+      const pt = svg2d.createSVGPoint();
+      pt.x = evt.clientX; pt.y = evt.clientY;
+      return pt.matrixTransform(viewport2d.getScreenCTM().inverse());
+    }
+    function startDrag2D(evt, node) {
+      evt.stopPropagation();
+      const s = clientToSvg2D(evt);
+      drag2d = { type: "node", node, ox: node.x, oy: node.y, sx: s.x, sy: s.y, moved: false };
+    }
+    stage2d.addEventListener("pointerdown", evt => {
+      if (evt.target.closest(".node-group")) return;
+      drag2d = { type: "pan", sx: evt.clientX, sy: evt.clientY, ox: tf2d.x, oy: tf2d.y, moved: false };
+    });
+    window.addEventListener("pointermove", evt => {
+      if (!drag2d) return;
+      if (drag2d.type === "node") {
+        const cur = clientToSvg2D(evt);
+        const dx = cur.x - drag2d.sx, dy = cur.y - drag2d.sy;
+        if (Math.hypot(dx, dy) > 3) drag2d.moved = true;
+        drag2d.node.x = drag2d.ox + dx; drag2d.node.y = drag2d.oy + dy;
+        render2D();
+      } else {
+        const dx = evt.clientX - drag2d.sx, dy = evt.clientY - drag2d.sy;
+        if (Math.hypot(dx, dy) > 3) drag2d.moved = true;
+        tf2d.x = drag2d.ox + dx; tf2d.y = drag2d.oy + dy;
+        viewport2d.setAttribute("transform", `translate(${tf2d.x},${tf2d.y}) scale(${tf2d.k})`);
+      }
+    });
+    window.addEventListener("pointerup", () => {
+      if (!drag2d) return;
+      if (drag2d.type === "node" && !drag2d.moved) selectNodeGlobal(drag2d.node.id, false);
+      drag2d = null;
+    });
+    stage2d.addEventListener("wheel", evt => {
+      evt.preventDefault();
+      tf2d.k = Math.max(0.45, Math.min(2.1, tf2d.k * (evt.deltaY < 0 ? 1.09 : 0.92)));
+      viewport2d.setAttribute("transform", `translate(${tf2d.x},${tf2d.y}) scale(${tf2d.k})`);
+    }, { passive: false });
+
+    // ==================== PRECISION STUDIO 3D ENGINE ====================
+    let api3d = null;
+    async function init3D() {
+      const container = document.getElementById("stage3d");
+      const THREE = await import("three");
+      const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+      const { SVGLoader } = await import("three/addons/loaders/SVGLoader.js");
+      const { RoomEnvironment } = await import("three/addons/environments/RoomEnvironment.js");
+      const { CSS2DRenderer, CSS2DObject } = await import("three/addons/renderers/CSS2DRenderer.js");
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(36, container.clientWidth / container.clientHeight, 0.1, 320);
+      const DEFAULT_CAM = new THREE.Vector3(-4.5, 34.0, 44.5);
+      const DEFAULT_TARGET = new THREE.Vector3(0.2, 0.4, 1.2);
+      camera.position.copy(DEFAULT_CAM);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(container.clientWidth, container.clientHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+
+      // Native Retina CSS2D label renderer layered cleanly above WebGL
+      const labelRenderer = new CSS2DRenderer();
+      labelRenderer.setSize(container.clientWidth, container.clientHeight);
+      labelRenderer.domElement.style.position = "absolute";
+      labelRenderer.domElement.style.inset = "0";
+      labelRenderer.domElement.style.pointerEvents = "none";
+      container.appendChild(labelRenderer.domElement);
+
+      // Studio PBR Environment Lighting (RoomEnvironment via PMREM)
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = envTex;
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.065;
+      controls.maxPolarAngle = Math.PI * 0.47;
+      controls.minPolarAngle = 0.18;
+      controls.minDistance = 13;
+      controls.maxDistance = 88;
+      controls.target.copy(DEFAULT_TARGET);
+      controls.autoRotate = autoRotate;
+      controls.autoRotateSpeed = 0.52;
+
+      // Three-point Studio Architectural Lighting
+      const keyLight = new THREE.DirectionalLight(0xfffaf2, 1.55);
+      keyLight.position.set(22, 42, 26);
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(2048, 2048);
+      keyLight.shadow.camera.left = -36; keyLight.shadow.camera.right = 36;
+      keyLight.shadow.camera.top = 28; keyLight.shadow.camera.bottom = -28;
+      keyLight.shadow.bias = -0.0005;
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.72);
+      rimLight.position.set(-28, 18, -22);
+      scene.add(rimLight);
+
+      const warmRim = new THREE.DirectionalLight(0xf59e0b, 0.38);
+      warmRim.position.set(28, 14, -18);
+      scene.add(warmRim);
+
+      // Architectural Floor Grid + Soft Shadow Catcher Plane
+      let gridHelper = null;
+      const shadowFloor = new THREE.Mesh(
+        new THREE.PlaneGeometry(140, 140),
+        new THREE.ShadowMaterial({ opacity: 0.28 })
+      );
+      shadowFloor.rotation.x = -Math.PI / 2;
+      shadowFloor.position.y = -3.35;
+      shadowFloor.receiveShadow = true;
+      scene.add(shadowFloor);
+
+      // Helper: Rounded Rectangle 2D Shape for Chamfered Architectural Pedestals & Decks
+      function roundedRectShape(w, h, r) {
+        const s = new THREE.Shape();
+        const x = -w / 2, y = -h / 2;
+        s.moveTo(x + r, y);
+        s.lineTo(x + w - r, y);
+        s.quadraticCurveTo(x + w, y, x + w, y + r);
+        s.lineTo(x + w, y + h - r);
+        s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        s.lineTo(x + r, y + h);
+        s.quadraticCurveTo(x, y + h, x, y + h - r);
+        s.lineTo(x, y + r);
+        s.quadraticCurveTo(x, y, x + r, y);
+        return s;
+      }
+
+      // Helper: Floor-Printed Architectural Tier Plate Texture
+      function makeTierPlateMesh(text, accentHex, width) {
+        const cvs = document.createElement("canvas");
+        cvs.width = 512; cvs.height = 80;
+        const ctx = cvs.getContext("2d");
+        ctx.clearRect(0, 0, 512, 80);
+        ctx.fillStyle = accentHex;
+        ctx.beginPath();
+        ctx.arc(24, 40, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "600 28px 'JetBrains Mono', monospace";
+        ctx.fillText(text, 44, 50);
+        const tex = new THREE.CanvasTexture(cvs);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.85, depthWrite: false });
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, width * (80 / 512)), mat);
+        mesh.rotation.x = -Math.PI / 2;
+        return { mesh, tex, text, accentHex };
+      }
+
+      // 4 Elevated Smoked-Glass Architectural Tier Decks
+      const tierDeckSpecs = [
+        { key: "client", x: -16.2, y: 0.85, z: 0.0,  w: 7.4, d: 21.8, color: 0x38bdf8, css: "#38bdf8", title: "01 · GIAO DIỆN & B2B" },
+        { key: "edge",   x: -5.4,  y: -0.05, z: 0.6, w: 7.4, d: 26.8, color: 0x14b8a6, css: "#14b8a6", title: "02 · CỔNG BIÊN & API" },
+        { key: "data",   x: 5.4,   y: -0.05, z: 0.8, w: 7.6, d: 31.6, color: 0x818cf8, css: "#818cf8", title: "03 · LAKEHOUSE & ML" },
+        { key: "agent",  x: 16.2,  y: 0.85, z: 0.4,  w: 7.6, d: 26.8, color: 0xf59e0b, css: "#f59e0b", title: "04 · FORENSIC AGENT V4" }
+      ];
+      const tierDecks = [];
+      const tierPlates = [];
+
+      tierDeckSpecs.forEach(s => {
+        const deckShape = roundedRectShape(s.w, s.d, 0.7);
+        const geo = new THREE.ExtrudeGeometry(deckShape, {
+          depth: 0.22, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2
+        });
+        geo.rotateX(Math.PI / 2);
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: 0x121826,
+          roughness: 0.26,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.56,
+          clearcoat: 0.6
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.set(s.x, s.y, s.z);
+        mesh.receiveShadow = true;
+        scene.add(mesh);
+
+        // Crisp glowing perimeter frame rail on top edge
+        const rimPts = deckShape.getPoints(36).map(p => new THREE.Vector3(p.x, 0.03, p.y));
+        rimPts.push(rimPts[0].clone());
+        const rimGeo = new THREE.BufferGeometry().setFromPoints(rimPts);
+        const rimLine = new THREE.Line(rimGeo, new THREE.LineBasicMaterial({ color: s.color, transparent: true, opacity: 0.55 }));
+        rimLine.position.set(s.x, s.y, s.z);
+        scene.add(rimLine);
+
+        // Subtle architectural vertical corner pillars grounding the slab to the floor
+        const pillarH = s.y - (-3.35);
+        const pillarGeo = new THREE.CylinderGeometry(0.06, 0.06, pillarH, 8);
+        const pillarMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3, transparent: true, opacity: 0.45 });
+        [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sz]) => {
+          const p = new THREE.Mesh(pillarGeo, pillarMat);
+          p.position.set(s.x + sx * (s.w / 2 - 0.55), -3.35 + pillarH / 2, s.z + sz * (s.d / 2 - 0.55));
+          scene.add(p);
+        });
+
+        // Floor-printed architectural tier label at front lip
+        const plate = makeTierPlateMesh(s.title, s.css, 6.4);
+        plate.mesh.position.set(s.x, s.y + 0.04, s.z + s.d / 2 + 1.15);
+        scene.add(plate.mesh);
+        tierPlates.push(plate);
+        tierDecks.push({ spec: s, mesh, mat, rimLine });
+      });
+
+      // ==================== BUILD 18 SCULPTED 3D EXTRUDED STACK ICONS ====================
+      const svgLoader = new SVGLoader();
+      const pedestalShape = roundedRectShape(2.9, 2.9, 0.48);
+      const pedestalGeo = new THREE.ExtrudeGeometry(pedestalShape, {
+        depth: 0.34, bevelEnabled: true, bevelThickness: 0.07, bevelSize: 0.07, bevelSegments: 3
+      });
+      pedestalGeo.rotateX(Math.PI / 2);
+
+      // Subtle glowing base halo ring shape
+      const ringGeo = new THREE.RingGeometry(1.18, 1.34, 36);
+      ringGeo.rotateX(-Math.PI / 2);
+
+      function buildExtrudedIconGroup(iconId, hexColor) {
+        const d = ICON_PATHS[iconId] || ICON_PATHS.certifier;
+        const markup = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${d}" fill="#ffffff"/></svg>`;
+        const parsed = svgLoader.parse(markup);
+        const iconGroup = new THREE.Group();
+
+        // Dual-material machined extrusion: glossy brand face + darker anodized metallic bevel/cutout walls for razor-sharp hole contrast!
+        const iconMat = new THREE.MeshPhysicalMaterial({
+          color: hexColor,
+          metalness: 0.20,
+          roughness: 0.16,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.08,
+          emissive: hexColor,
+          emissiveIntensity: 0.14
+        });
+        const sideColor = new THREE.Color(hexColor).multiplyScalar(0.38);
+        const sideMat = new THREE.MeshStandardMaterial({
+          color: sideColor,
+          metalness: 0.62,
+          roughness: 0.30
+        });
+
+        const meshes = [];
+        parsed.paths.forEach(p => {
+          const shapes = SVGLoader.createShapes(p);
+          shapes.forEach(shape => {
+            try {
+              const g = new THREE.ExtrudeGeometry(shape, {
+                depth: 4.2,
+                bevelEnabled: true,
+                bevelThickness: 0.65,
+                bevelSize: 0.36,
+                bevelSegments: 3,
+                curveSegments: 10
+              });
+              const m = new THREE.Mesh(g, [iconMat, sideMat]);
+              m.castShadow = true;
+              m.receiveShadow = true;
+              iconGroup.add(m);
+              meshes.push(m);
+            } catch (_e) {
+              // Skip any degenerate micro-subpath safely
+            }
+          });
+        });
+
+        // Normalize icon bounding box to exact uniform sculptural height ~1.92 units & center pivot cleanly
+        const box = new THREE.Box3().setFromObject(iconGroup);
+        if (!box.isEmpty()) {
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+          const maxDim = Math.max(size.x, size.y, 1);
+          const scale = 1.92 / maxDim;
+          meshes.forEach(m => {
+            m.position.sub(center);
+          });
+          // Flip Y because SVG +Y points downward while Three.js +Y points upward
+          iconGroup.scale.set(scale, -scale, scale);
+        }
+        return { group: iconGroup, mat: iconMat, sideMat, meshes };
+      }
+
+      const nodeRig = new Map();
+      const pickables = [];
+
+      INITIAL_NODES.forEach(n => {
+        const root = new THREE.Group();
+        root.position.set(n.p3[0], n.p3[1], n.p3[2]);
+
+        // 1. Chamfered Architectural Pedestal Plinth
+        const pedMat = new THREE.MeshPhysicalMaterial({
+          color: 0x181f2e,
+          metalness: 0.35,
+          roughness: 0.28,
+          clearcoat: 0.4
+        });
+        const ped = new THREE.Mesh(pedestalGeo, pedMat);
+        ped.position.y = -0.58;
+        ped.castShadow = true;
+        ped.receiveShadow = true;
+        ped.userData = { id: n.id };
+        root.add(ped);
+        pickables.push(ped);
+
+        // 2. Subtle Luminous Pedestal Accent Ring
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: n.brandDark,
+          transparent: true,
+          opacity: 0.26,
+          side: THREE.DoubleSide
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.position.y = -0.50;
+        root.add(ring);
+
+        // 3. Real 3D Extruded Official Brand Sculpture hovering proudly above pedestal
+        const { group: iconMeshGroup, mat: iconMat, sideMat, meshes } = buildExtrudedIconGroup(n.id, n.brandDark);
+        const sculpturePivot = new THREE.Group();
+        sculpturePivot.position.y = 0.96;
+        // Slight sculptural architectural tilt so light catches the beveled top edge!
+        sculpturePivot.rotation.x = -0.14;
+        sculpturePivot.add(iconMeshGroup);
+        meshes.forEach(m => { m.userData = { id: n.id }; pickables.push(m); });
+        root.add(sculpturePivot);
+
+        // Invisible generous raycast hit cylinder so hovering/clicking is effortless even through icon holes!
+        const hitMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.45, 1.45, 2.5, 12),
+          new THREE.MeshBasicMaterial({ visible: false })
+        );
+        hitMesh.position.y = 0.65;
+        hitMesh.userData = { id: n.id };
+        root.add(hitMesh);
+        pickables.push(hitMesh);
+
+        // 4. Native Crisp Retina CSS2D Micro-Caption anchored tightly to pedestal front lip
+        const capEl = document.createElement("button");
+        capEl.type = "button";
+        capEl.className = "node-caption";
+        capEl.style.setProperty("--node-color", n.brandCss);
+        capEl.innerHTML = `
+          <span class="cap-row"><span class="cap-dot"></span><span>${n.label}</span></span>
+          <span class="cap-sub">${n.sub.split(" · ")[0]}</span>
+        `;
+        capEl.addEventListener("pointerenter", () => setHoverGlobal(n.id));
+        capEl.addEventListener("pointerleave", () => setHoverGlobal(null));
+        capEl.addEventListener("click", evt => { evt.stopPropagation(); selectNodeGlobal(n.id, true); });
+
+        const capObj = new CSS2DObject(capEl);
+        capObj.position.set(0, -0.82, 1.62);
+        root.add(capObj);
+
+        scene.add(root);
+        nodeRig.set(n.id, {
+          node: n,
+          root,
+          ped,
+          pedMat,
+          ring,
+          ringMat,
+          sculpturePivot,
+          iconMat,
+          sideMat,
+          capEl,
+          baseY: 0.96,
+          curLift: 0,
+          curRotY: 0,
+          pulseBoost: 0
+        });
+      });
+
+      // ==================== ARCHITECTURAL 3D CONDUITS & COMET PULSES ====================
+      const edgeRig = [];
+      const ambientComets = [];
+      let activeFlowComets = [];
+
+      const headGeo = new THREE.SphereGeometry(0.20, 12, 12);
+      const tailGeo1 = new THREE.SphereGeometry(0.13, 10, 10);
+      const tailGeo2 = new THREE.SphereGeometry(0.08, 8, 8);
+      const coneGeo = new THREE.ConeGeometry(0.19, 0.48, 10);
+      coneGeo.rotateX(Math.PI / 2);
+
+      function makeComet(hexColor, scale = 1.0) {
+        const g = new THREE.Group();
+        const head = new THREE.Mesh(headGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }));
+        const halo = new THREE.Mesh(
+          new THREE.SphereGeometry(0.32, 12, 12),
+          new THREE.MeshBasicMaterial({ color: hexColor, transparent: true, opacity: 0.42 })
+        );
+        const t1 = new THREE.Mesh(tailGeo1, new THREE.MeshBasicMaterial({ color: hexColor, transparent: true, opacity: 0.72 }));
+        const t2 = new THREE.Mesh(tailGeo2, new THREE.MeshBasicMaterial({ color: hexColor, transparent: true, opacity: 0.38 }));
+        g.add(head, halo);
+        g.scale.setScalar(scale);
+        scene.add(g, t1, t2);
+        return { head: g, t1, t2, scale };
+      }
+
+      function removeComet(c) {
+        scene.remove(c.head, c.t1, c.t2);
+      }
+
+      EDGES.forEach((e, idx) => {
+        const a = nodeRig.get(e.from), b = nodeRig.get(e.to);
+        if (!a || !b) return;
+        const p0 = new THREE.Vector3(a.node.p3[0], a.node.p3[1] - 0.52, a.node.p3[2]);
+        const p3 = new THREE.Vector3(b.node.p3[0], b.node.p3[1] - 0.52, b.node.p3[2]);
+
+        // Smooth architectural elevated bridge curve
+        const mid = p0.clone().lerp(p3, 0.5);
+        const dist = p0.distanceTo(p3);
+        const sameCol = Math.abs(p0.x - p3.x) < 1.0;
+        const archLift = sameCol ? 1.15 : Math.min(3.8, 1.2 + dist * 0.11);
+        const c1 = p0.clone().lerp(mid, 0.55); c1.y += archLift;
+        const c2 = p3.clone().lerp(mid, 0.55); c2.y += archLift;
+        if (sameCol) { c1.x += 2.65; c2.x += 2.65; }
+
+        const curve = new THREE.CubicBezierCurve3(p0, c1, c2, p3);
+        const tubeGeo = new THREE.TubeGeometry(curve, 34, 0.068, 8, false);
+        const baseColor = LAYERS[a.node.layer].hex;
+        const tubeMat = new THREE.MeshBasicMaterial({
+          color: baseColor,
+          transparent: true,
+          opacity: 0.24
+        });
+        const tube = new THREE.Mesh(tubeGeo, tubeMat);
+        scene.add(tube);
+
+        // Directional arrowhead near destination pedestal
+        const arrowT = 0.86;
+        const arrowPos = curve.getPoint(arrowT);
+        const arrowTan = curve.getTangent(arrowT);
+        const arrowMat = new THREE.MeshBasicMaterial({ color: baseColor, transparent: true, opacity: 0.45 });
+        const arrow = new THREE.Mesh(coneGeo, arrowMat);
+        arrow.position.copy(arrowPos);
+        arrow.lookAt(arrowPos.clone().add(arrowTan));
+        scene.add(arrow);
+
+        // Crisp CSS2D protocol pill shown ONLY when edge is highlighted
+        const pillEl = document.createElement("div");
+        pillEl.className = "edge-pill";
+        pillEl.textContent = e.label;
+        const pillObj = new CSS2DObject(pillEl);
+        pillObj.position.copy(curve.getPoint(0.5));
+        pillObj.position.y += 0.45;
+        if (sameCol) pillObj.position.x += 1.35;
+        scene.add(pillObj);
+
+        edgeRig.push({ edge: e, curve, tube, tubeMat, arrow, arrowMat, baseColor, pillEl });
+
+        // Gentle ambient pulse comets on select architectural trunks
+        if (idx % 3 === 0) {
+          const comet = makeComet(baseColor, 0.72);
+          ambientComets.push({ comet, curve, t: (idx * 0.19) % 1, speed: 0.18 + (idx % 3) * 0.04, edgeIdx: idx });
+        }
+      });
+
+      function updateCometOnCurve(item, dt) {
+        item.t = (item.t + dt * item.speed) % 1;
+        const pHead = item.curve.getPoint(item.t);
+        const pT1 = item.curve.getPoint(Math.max(0, item.t - 0.032));
+        const pT2 = item.curve.getPoint(Math.max(0, item.t - 0.068));
+        item.comet.head.position.copy(pHead);
+        item.comet.t1.position.copy(pT1);
+        item.comet.t2.position.copy(pT2);
+      }
+
+      // Theme Synchronization (Dark Carbon Studio vs Light Porcelain Swiss Studio)
+      function applyTheme3D() {
+        const isDark = document.documentElement.dataset.theme === "dark";
+        const bgHex = isDark ? 0x07090e : 0xf3f5f8;
+        scene.background = new THREE.Color(bgHex);
+        scene.fog = new THREE.FogExp2(bgHex, isDark ? 0.0068 : 0.0052);
+        shadowFloor.material.opacity = isDark ? 0.34 : 0.14;
+
+        if (gridHelper) scene.remove(gridHelper);
+        gridHelper = new THREE.GridHelper(
+          92, 46,
+          isDark ? 0x1e293b : 0xcbd5e1,
+          isDark ? 0x111827 : 0xe2e8f0
+        );
+        gridHelper.position.y = -3.34;
+        scene.add(gridHelper);
+
+        tierDecks.forEach(td => {
+          td.mat.color.setHex(isDark ? 0x101624 : 0xffffff);
+          td.mat.opacity = isDark ? 0.56 : 0.72;
+          td.rimLine.material.opacity = isDark ? 0.58 : 0.45;
+        });
+
+        tierPlates.forEach(tp => {
+          const cvs = tp.tex.image;
+          const ctx = cvs.getContext("2d");
+          ctx.clearRect(0, 0, cvs.width, cvs.height);
+          ctx.fillStyle = tp.accentHex;
+          ctx.beginPath();
+          ctx.arc(24, 40, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = isDark ? "#cbd5e1" : "#334155";
+          ctx.font = "600 28px 'JetBrains Mono', monospace";
+          ctx.fillText(tp.text, 44, 50);
+          tp.tex.needsUpdate = true;
+        });
+
+        nodeRig.forEach(rig => {
+          const col = isDark ? rig.node.brandDark : rig.node.brandLight;
+          rig.iconMat.color.setHex(col);
+          rig.iconMat.emissive.setHex(col);
+          rig.iconMat.emissiveIntensity = isDark ? 0.14 : 0.04;
+          rig.sideMat.color.setHex(col).multiplyScalar(isDark ? 0.38 : 0.55);
+          rig.pedMat.color.setHex(isDark ? 0x181f2e : 0xffffff);
+          rig.pedMat.metalness = isDark ? 0.36 : 0.06;
+          rig.pedMat.roughness = isDark ? 0.28 : 0.22;
+          rig.ringMat.color.setHex(col);
+        });
+      }
+
+      // Smooth Camera Flight Target
+      let camGoal = null;
+      let targetGoal = null;
+
+      function flyToNode(id, zoomDist = 16.5) {
+        const rig = nodeRig.get(id);
+        if (!rig) return;
+        const p = rig.root.position;
+        // Shift target slightly right so focused node sits centered in the open viewport left of the Inspector Drawer
+        targetGoal = new THREE.Vector3(p.x + 2.4, p.y + 0.5, p.z);
+        camGoal = new THREE.Vector3(p.x * 0.68 + 0.8, p.y + 10.2, p.z + zoomDist);
+        autoRotate = false;
+        document.getElementById("btnAutoRotate").classList.remove("active");
+      }
+
+      function flyToMidpoint(aId, bId) {
+        const a = nodeRig.get(aId), b = nodeRig.get(bId);
+        if (!a || !b) return;
+        const mid = a.root.position.clone().lerp(b.root.position, 0.5);
+        targetGoal = mid.clone();
+        camGoal = new THREE.Vector3(mid.x * 0.55 - 3.0, Math.max(15.5, mid.y + 14.5), mid.z + 24.5);
+      }
+
+      function refreshVisuals() {
+        const focusId = selectedId || hoveredId;
+        const connectedNodes = new Set();
+        if (focusId) {
+          connectedNodes.add(focusId);
+          EDGES.forEach(e => { if (e.from === focusId) connectedNodes.add(e.to); if (e.to === focusId) connectedNodes.add(e.from); });
+        }
+
+        const activeFlowPairs = new Set();
+        const flowNodes = new Set();
+        if (activeFlow) {
+          const step = GUIDED_FLOWS[activeFlow.key].steps[activeFlow.stepIdx];
+          step.pairs.forEach(p => {
+            activeFlowPairs.add(p[0] + "->" + p[1]);
+            flowNodes.add(p[0]);
+            flowNodes.add(p[1]);
+          });
+        }
+
+        const isDark = document.documentElement.dataset.theme === "dark";
+
+        nodeRig.forEach((rig, nid) => {
+          const layerOk = activeLayer === "all" || rig.node.layer === activeLayer;
+          const isPrimary = nid === selectedId || nid === hoveredId || flowNodes.has(nid);
+          const isRelated = (!focusId && !activeFlow) || connectedNodes.has(nid) || flowNodes.has(nid);
+          const bright = layerOk && isRelated;
+
+          rig.iconMat.transparent = !bright;
+          rig.iconMat.opacity = bright ? 1.0 : 0.16;
+          rig.sideMat.transparent = !bright;
+          rig.sideMat.opacity = bright ? 1.0 : 0.16;
+          rig.pedMat.transparent = !bright;
+          rig.pedMat.opacity = bright ? 1.0 : 0.18;
+          rig.iconMat.emissiveIntensity = isPrimary ? (isDark ? 0.42 : 0.14) : (bright ? (isDark ? 0.16 : 0.04) : 0.01);
+          rig.ringMat.opacity = isPrimary ? 0.88 : (bright ? 0.24 : 0.04);
+
+          rig.capEl.classList.toggle("active", isPrimary);
+          rig.capEl.classList.toggle("dimmed", !bright);
+        });
+
+        edgeRig.forEach((ent, idx) => {
+          const aL = nodeRig.get(ent.edge.from).node.layer;
+          const bL = nodeRig.get(ent.edge.to).node.layer;
+          const layerOk = activeLayer === "all" || (aL === activeLayer && bL === activeLayer);
+          const key = ent.edge.from + "->" + ent.edge.to;
+          const inFlow = activeFlowPairs.has(key);
+          const inHover = focusId && (ent.edge.from === focusId || ent.edge.to === focusId);
+          const hi = inFlow || inHover;
+
+          const activeColor = inFlow
+            ? GUIDED_FLOWS[activeFlow.key].color
+            : (inHover && ent.edge.to === focusId ? 0x38bdf8 : (inHover ? 0xf59e0b : ent.baseColor));
+
+          ent.tubeMat.color.setHex(activeColor);
+          ent.arrowMat.color.setHex(activeColor);
+          ent.tubeMat.opacity = !layerOk ? 0.03 : (hi ? 0.94 : ((focusId || activeFlow) ? 0.06 : 0.24));
+          ent.arrowMat.opacity = !layerOk ? 0.03 : (hi ? 1.0 : ((focusId || activeFlow) ? 0.06 : 0.36));
+          ent.pillEl.classList.toggle("visible", Boolean(hi && layerOk));
+        });
+      }
+
+      function spawnFlowComets(pairs, hexColor) {
+        activeFlowComets.forEach(c => removeComet(c.comet));
+        activeFlowComets = [];
+        const pairSet = new Set(pairs.map(p => p[0] + "->" + p[1]));
+        edgeRig.forEach(ent => {
+          if (pairSet.has(ent.edge.from + "->" + ent.edge.to)) {
+            for (let k = 0; k < 2; k++) {
+              activeFlowComets.push({
+                comet: makeComet(hexColor, 1.18),
+                curve: ent.curve,
+                t: k * 0.5,
+                speed: 0.62,
+                dstId: ent.edge.to
+              });
+            }
+            const dstRig = nodeRig.get(ent.edge.to);
+            if (dstRig) dstRig.pulseBoost = 1.0;
+          }
+        });
+      }
+
+      // Pointer Hover & Click Raycasting (with cursor feedback + touch support)
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2();
+      let downPos = null;
+
+      function updatePointerNdc(clientX, clientY) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      }
+
+      function pickNodeAtPointer() {
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(pickables, false);
+        return hits.length > 0 ? hits[0].object.userData.id : null;
+      }
+
+      renderer.domElement.addEventListener("pointermove", e => {
+        if (e.buttons !== 0) return;
+        updatePointerNdc(e.clientX, e.clientY);
+        const hitId = pickNodeAtPointer();
+        document.body.style.cursor = hitId ? "pointer" : "auto";
+        if (hitId !== hoveredId) setHoverGlobal(hitId);
+      });
+
+      renderer.domElement.addEventListener("pointerdown", e => {
+        downPos = { x: e.clientX, y: e.clientY };
+        camGoal = null; targetGoal = null;
+      });
+
+      renderer.domElement.addEventListener("pointerup", e => {
+        if (!downPos || Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) return;
+        updatePointerNdc(e.clientX, e.clientY);
+        const hitId = pickNodeAtPointer();
+        if (hitId) {
+          selectNodeGlobal(hitId, true);
+        } else if (selectedId) {
+          closeInspector();
+        }
+      });
+
+      renderer.domElement.addEventListener("touchstart", e => {
+        if (e.touches.length === 1) {
+          const t = e.touches[0];
+          downPos = { x: t.clientX, y: t.clientY };
+          updatePointerNdc(t.clientX, t.clientY);
+        }
+      }, { passive: true });
+
+      window.addEventListener("resize", () => {
+        if (!container.clientWidth || !container.clientHeight) return;
+        camera.aspect = container.clientWidth / container.clientHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        labelRenderer.setSize(container.clientWidth, container.clientHeight);
+      });
+
+      applyTheme3D();
+      refreshVisuals();
+
+      // Main Animation Loop (with deterministic capture mode hook)
+      const clock = new THREE.Clock();
+      const captureMode = new URLSearchParams(window.location.search).has("capture");
+      let simTime = 0;
+
+      function advanceScene(dt) {
+        simTime += dt;
+
+        // Tactile spring levitation + gentle hero hover rotation on 3D extruded icons
+        nodeRig.forEach((rig, nid) => {
+          const isHot = nid === hoveredId || nid === selectedId;
+          const inFlow = activeFlow && GUIDED_FLOWS[activeFlow.key].steps[activeFlow.stepIdx].pairs.some(p => p[0] === nid || p[1] === nid);
+          const targetLift = isHot ? 0.56 : (inFlow ? 0.36 : 0.0);
+          const bob = prefersReducedMotion ? 0 : Math.sin(simTime * 1.65 + nid.charCodeAt(0) * 0.7) * 0.07;
+
+          rig.curLift += (targetLift - rig.curLift) * Math.min(1, dt * 8.5);
+          rig.sculpturePivot.position.y = rig.baseY + rig.curLift + bob;
+
+          if (isHot || inFlow) {
+            rig.curRotY += dt * 0.85;
+          } else {
+            rig.curRotY *= Math.max(0, 1 - dt * 5.0);
+          }
+          rig.sculpturePivot.rotation.y = Math.sin(rig.curRotY) * 0.34;
+
+          if (rig.pulseBoost > 0.01) {
+            rig.pulseBoost *= Math.max(0, 1 - dt * 2.5);
+            rig.ring.scale.setScalar(1.0 + rig.pulseBoost * 0.22);
+          } else {
+            rig.ring.scale.setScalar(isHot ? 1.09 : 1.0);
+          }
+        });
+
+        // Animate ambient + active flow comet trails
+        ambientComets.forEach(item => {
+          const showAmbient = !activeFlow && !hoveredId && !selectedId;
+          item.comet.head.visible = showAmbient;
+          item.comet.t1.visible = showAmbient;
+          item.comet.t2.visible = showAmbient;
+          if (showAmbient) updateCometOnCurve(item, dt);
+        });
+        activeFlowComets.forEach(item => updateCometOnCurve(item, dt));
+
+        if (camGoal && targetGoal) {
+          camera.position.lerp(camGoal, 0.085);
+          controls.target.lerp(targetGoal, 0.095);
+          if (camera.position.distanceTo(camGoal) < 0.14) { camGoal = null; targetGoal = null; }
+        }
+        controls.autoRotate = autoRotate && !prefersReducedMotion;
+        controls.update();
+        renderer.render(scene, camera);
+        labelRenderer.render(scene, camera);
+      }
+
+      function animate() {
+        requestAnimationFrame(animate);
+        advanceScene(Math.min(clock.getDelta(), 0.05));
+      }
+      if (!captureMode) animate();
+      else advanceScene(0.016);
+
+      api3d = {
+        ready: true,
+        applyTheme: applyTheme3D,
+        refreshVisuals,
+        flyToNode,
+        flyToMidpoint,
+        spawnFlowComets,
+        clearFlowComets: () => {
+          activeFlowComets.forEach(c => removeComet(c.comet));
+          activeFlowComets = [];
+        },
+        resetCam: () => {
+          camGoal = DEFAULT_CAM.clone();
+          targetGoal = DEFAULT_TARGET.clone();
+        },
+        stepOrbit: (angleRad, elev = 28.5, radius = 45.0, dt = 0.10) => {
+          autoRotate = false;
+          controls.autoRotate = false;
+          camGoal = null; targetGoal = null;
+          camera.position.set(Math.sin(angleRad) * radius, elev, Math.cos(angleRad) * radius);
+          controls.target.copy(DEFAULT_TARGET);
+          advanceScene(dt);
+        }
+      };
+      window.__FININTEL_3D__ = api3d;
+    }
+
+    // ==================== GLOBAL INTERACTION & GUIDED FLOW STATE ====================
+    function setHoverGlobal(id) {
+      hoveredId = id;
+      if (id) {
+        const n = NODE_MAP.get(id);
+        hoverHint.textContent = `${n.title} — Bấm để xem chi tiết & mã nguồn GitHub`;
+      } else {
+        hoverHint.textContent = "Di chuột lên biểu tượng 3D để soi kết nối · Bấm để mở hồ sơ mã nguồn";
+      }
+      if (api3d) api3d.refreshVisuals();
+      if (viewMode === "2d") render2D();
+    }
+
+    function selectNodeGlobal(id, fly = true) {
+      stopGuidedFlow();
+      selectedId = id;
+      openInspector(id);
+      if (api3d) {
+        api3d.refreshVisuals();
+        if (fly) api3d.flyToNode(id);
+      }
+      render2D();
+    }
+
+    function renderFlowHud() {
+      if (!activeFlow) {
+        flowHud.classList.remove("open");
+        document.getElementById("btnFlowRead").classList.remove("active");
+        document.getElementById("btnFlowAgent").classList.remove("agent-active");
+        return;
+      }
+      const spec = GUIDED_FLOWS[activeFlow.key];
+      const step = spec.steps[activeFlow.stepIdx];
+      flowHud.classList.add("open");
+      document.getElementById("btnFlowRead").classList.toggle("active", activeFlow.key === "read");
+      document.getElementById("btnFlowAgent").classList.toggle("agent-active", activeFlow.key === "agent");
+
+      const dotsEl = document.getElementById("flowStepDots");
+      dotsEl.innerHTML = spec.steps.map((_, i) =>
+        `<button class="flow-step-dot ${spec.kind} ${i === activeFlow.stepIdx ? "active" : ""}" data-step="${i}" aria-label="Bước ${i + 1}">${i + 1}</button>`
+      ).join("");
+      dotsEl.querySelectorAll("[data-step]").forEach(btn => {
+        btn.onclick = () => jumpFlowStep(Number(btn.dataset.step));
+      });
+
+      document.getElementById("flowRouteTitle").textContent = `Bước ${activeFlow.stepIdx + 1}/${spec.steps.length} · ${step.route}`;
+      document.getElementById("flowRouteDesc").textContent = step.desc;
+    }
+
+    function applyFlowStep() {
+      if (!activeFlow) return;
+      const spec = GUIDED_FLOWS[activeFlow.key];
+      const step = spec.steps[activeFlow.stepIdx];
+      renderFlowHud();
+      if (api3d) {
+        api3d.refreshVisuals();
+        api3d.spawnFlowComets(step.pairs, spec.color);
+        if (followCam) {
+          const [aId, bId] = step.pairs[0];
+          api3d.flyToMidpoint(aId, bId);
+        }
+      }
+      render2D();
+    }
+
+    function jumpFlowStep(idx) {
+      if (!activeFlow) return;
+      const spec = GUIDED_FLOWS[activeFlow.key];
+      activeFlow.stepIdx = idx % spec.steps.length;
+      if (activeFlow.timer) clearInterval(activeFlow.timer);
+      applyFlowStep();
+      activeFlow.timer = setInterval(() => {
+        if (!activeFlow) return;
+        activeFlow.stepIdx = (activeFlow.stepIdx + 1) % spec.steps.length;
+        applyFlowStep();
+      }, 2800);
+    }
+
+    function startGuidedFlow(key) {
+      if (activeFlow && activeFlow.key === key) {
+        stopGuidedFlow();
+        return;
+      }
+      stopGuidedFlow();
+      closeInspector();
+      activeLayer = "all";
+      updateLayerUi();
+      activeFlow = { key, stepIdx: 0, timer: null };
+      jumpFlowStep(0);
+    }
+
+    function stopGuidedFlow() {
+      if (activeFlow && activeFlow.timer) clearInterval(activeFlow.timer);
+      activeFlow = null;
+      renderFlowHud();
+      if (api3d) {
+        api3d.clearFlowComets();
+        api3d.refreshVisuals();
+      }
+      render2D();
+    }
+
+    function setMode(mode) {
+      viewMode = mode;
+      document.getElementById("btnMode3D").classList.toggle("active", mode === "3d");
+      document.getElementById("btnMode2D").classList.toggle("active", mode === "2d");
+      document.getElementById("stage3d").style.display = mode === "3d" ? "block" : "none";
+      document.getElementById("stage2d").style.display = mode === "2d" ? "block" : "none";
+      document.getElementById("btnAutoRotate").style.display = mode === "3d" ? "inline-flex" : "none";
+      hoverHint.textContent = mode === "3d"
+        ? "Di chuột lên biểu tượng 3D để soi kết nối · Bấm để mở hồ sơ mã nguồn"
+        : "Kéo từng khối dịch vụ để sắp xếp · Cuộn chuột để zoom · Bấm để xem mã nguồn";
+      if (mode === "2d") render2D();
+    }
+
+    function updateLayerUi() {
+      const btn = document.getElementById("layerToggleLabel");
+      const mapName = { all: "Tất cả", client: "Giao diện", edge: "API & Biên", data: "Lakehouse", agent: "Agent V4", infra: "Hạ tầng" };
+      btn.textContent = "Tầng: " + (mapName[activeLayer] || "Tất cả");
+      layerPopover.querySelectorAll("[data-layer]").forEach(el => {
+        el.classList.toggle("active", el.dataset.layer === activeLayer);
+      });
+    }
+
+    // Wire Dock & Utility Controls
+    document.getElementById("btnMode3D").onclick = () => setMode("3d");
+    document.getElementById("btnMode2D").onclick = () => setMode("2d");
+    document.getElementById("btnFlowRead").onclick = () => startGuidedFlow("read");
+    document.getElementById("btnFlowAgent").onclick = () => startGuidedFlow("agent");
+    document.getElementById("btnStopFlow").onclick = () => stopGuidedFlow();
+
+    document.getElementById("btnFollowCam").onclick = e => {
+      followCam = !followCam;
+      e.currentTarget.classList.toggle("active", followCam);
+      if (followCam && activeFlow && api3d) {
+        const [aId, bId] = GUIDED_FLOWS[activeFlow.key].steps[activeFlow.stepIdx].pairs[0];
+        api3d.flyToMidpoint(aId, bId);
+      }
+    };
+
+    const btnLayerToggle = document.getElementById("btnLayerToggle");
+    btnLayerToggle.onclick = e => {
+      e.stopPropagation();
+      const open = layerPopover.classList.toggle("open");
+      btnLayerToggle.setAttribute("aria-expanded", String(open));
+    };
+    layerPopover.querySelectorAll("[data-layer]").forEach(chip => {
+      chip.onclick = () => {
+        activeLayer = chip.dataset.layer;
+        updateLayerUi();
+        layerPopover.classList.remove("open");
+        btnLayerToggle.setAttribute("aria-expanded", "false");
+        if (api3d) api3d.refreshVisuals();
+        render2D();
+      };
+    });
+
+    document.getElementById("btnAutoRotate").onclick = e => {
+      autoRotate = !autoRotate;
+      e.currentTarget.classList.toggle("active", autoRotate);
+    };
+
+    document.getElementById("btnResetCam").onclick = () => {
+      stopGuidedFlow();
+      closeInspector();
+      activeLayer = "all";
+      updateLayerUi();
+      if (api3d) {
+        api3d.resetCam();
+        api3d.refreshVisuals();
+      }
+      nodes2d = INITIAL_NODES.map(n => ({ ...n }));
+      tf2d = { x: 24, y: 24, k: 0.94 };
+      render2D();
+    };
+
+    document.getElementById("btnTheme").onclick = () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      document.getElementById("themeLabel").textContent = next === "dark" ? "Sáng" : "Tối";
+      if (api3d) {
+        api3d.applyTheme();
+        api3d.refreshVisuals();
+      }
+      if (selectedId) openInspector(selectedId);
+      render2D();
+    };
+
+    document.getElementById("btnHelp").onclick = e => {
+      e.stopPropagation();
+      shortcutsPop.classList.toggle("open");
+    };
+
+    window.addEventListener("click", e => {
+      if (!layerPopover.contains(e.target) && e.target !== btnLayerToggle) {
+        layerPopover.classList.remove("open");
+        btnLayerToggle.setAttribute("aria-expanded", "false");
+      }
+      if (!shortcutsPop.contains(e.target) && !e.target.closest("#btnHelp")) {
+        shortcutsPop.classList.remove("open");
+      }
+    });
+
+    // Keyboard Shortcuts
+    window.addEventListener("keydown", e => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.key === "Escape") {
+        shortcutsPop.classList.remove("open");
+        layerPopover.classList.remove("open");
+        if (selectedId) closeInspector();
+        else if (activeFlow) stopGuidedFlow();
+        else if (api3d) api3d.resetCam();
+      } else if (e.key === "1") {
+        startGuidedFlow("read");
+      } else if (e.key === "2") {
+        startGuidedFlow("agent");
+      } else if (e.key.toLowerCase() === "m") {
+        setMode(viewMode === "3d" ? "2d" : "3d");
+      } else if (e.key.toLowerCase() === "t") {
+        document.getElementById("btnTheme").click();
+      } else if (e.key === " ") {
+        e.preventDefault();
+        document.getElementById("btnAutoRotate").click();
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        const ids = INITIAL_NODES.map(n => n.id);
+        const cur = selectedId ? ids.indexOf(selectedId) : -1;
+        const nextIdx = e.key === "ArrowRight" ? (cur + 1) % ids.length : (cur - 1 + ids.length) % ids.length;
+        selectNodeGlobal(ids[nextIdx], true);
+      }
+    });
+
+    render2D();
+    init3D().catch(() => {
+      setMode("2d");
+    });
+  </script>
+</body>
+</html>
