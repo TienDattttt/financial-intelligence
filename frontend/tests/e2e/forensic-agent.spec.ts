@@ -127,7 +127,7 @@ async function mockOpsForensicRoutes(page: Page) {
     });
   });
 
-  await page.route("**/api/v4/agents/investigations", async (route) => {
+  await page.route(/\/api\/v4\/agents\/investigations(\?.*)?$/, async (route) => {
     const req = route.request();
     if (req.method() === "POST") {
       await route.fulfill({
@@ -413,9 +413,11 @@ test.describe("FinIntel V4 Forensic Agent Web E2E", () => {
     await expect(launchBtn).toBeVisible();
     await launchBtn.click();
 
-    const drawer = page.getByRole("dialog", { name: /Hồ sơ điều tra AI cho FPT/i });
+    const drawer = page.getByRole("dialog", { name: /Hồ sơ phân tích điều tra FPT/i });
     await expect(drawer).toBeVisible();
-    await expect(page.getByText(/Chờ chuyên viên rà soát/i)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Chờ chuyên viên rà soát/i }),
+    ).toBeVisible();
 
     // Check Light & Dark WCAG 2.2 AA with drawer open (0 critical/serious)
     for (const mode of ["light", "dark"] as const) {
@@ -476,7 +478,11 @@ test.describe("FinIntel V4 Forensic Agent Web E2E", () => {
     const aiTab = page.getByRole("tab", { name: "Giám sát AI" });
     await expect(aiTab).toBeVisible();
     await aiTab.click();
-    await expect(page.getByText(/FPT · Sai lệch chuyển đổi TT99/i)).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        name: /Chi tiết giám sát: FPT · Sai lệch chuyển đổi TT99/i,
+      }),
+    ).toBeVisible();
 
     const opsText = await page.evaluate(() => document.body.innerText ?? "");
     for (const pat of FORBIDDEN_TECHNICAL_LEAKS) {

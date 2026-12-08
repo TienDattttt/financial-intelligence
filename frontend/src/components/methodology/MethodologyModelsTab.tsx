@@ -460,7 +460,7 @@ export function MethodologyModelsTab({
               className="flex items-start gap-2.5 rounded-md border border-risk-mid/35 bg-risk-mid-soft px-3 py-2.5 text-xs text-ink"
             >
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-risk-mid" aria-hidden="true" />
-              <div className="space-y-1.5">
+              <div className="min-w-0 flex-1 space-y-1.5">
                 <p className="font-semibold text-risk-mid">{TT99_MARKET_ADVISORY_TITLE_VI}</p>
                 <p className="leading-5 text-ink-muted">{TT99_MARKET_ADVISORY_DESCRIPTION_VI}</p>
                 {advisoryFeatures.length > 0 ? (
@@ -470,7 +470,7 @@ export function MethodologyModelsTab({
                       return (
                         <Badge
                           key={feat}
-                          className="border border-risk-mid/30 bg-surface text-risk-mid"
+                          className="max-w-full flex-wrap whitespace-normal break-words border border-risk-mid/30 bg-surface text-risk-mid"
                         >
                           <span>{getMlFeatureLabel(feat)}</span>
                           {typeof featPsi === "number" && Number.isFinite(featPsi) ? (

@@ -131,6 +131,10 @@ export function AgentErrorBanner({
     apiErr?.status === 410 || apiErr?.errorCode === "SNAPSHOT_EXPIRED";
   const isConflict = apiErr?.status === 409;
   const isRateLimited = apiErr?.status === 429;
+  const detailText = apiErr
+    ? apiErr.detail
+    : "Không thể tải hoặc khởi tạo phiên điều tra.";
+  const alreadyHasRetryHint = /thử lại sau/i.test(detailText);
 
   return (
     <div
@@ -139,11 +143,9 @@ export function AgentErrorBanner({
     >
       <div className="flex items-start gap-2">
         <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <p className="font-medium">
-          {apiErr ? apiErr.detail : "Không thể tải hoặc khởi tạo phiên điều tra."}
-        </p>
+        <p className="font-medium">{detailText}</p>
       </div>
-      {isRateLimited && remainingSec > 0 ? (
+      {isRateLimited && remainingSec > 0 && !alreadyHasRetryHint ? (
         <p className="num text-[11px]">
           Vui lòng thử lại sau {remainingSec} giây.
         </p>

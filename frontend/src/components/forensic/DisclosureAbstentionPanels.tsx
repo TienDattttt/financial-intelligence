@@ -20,8 +20,10 @@ import {
   type PdfForensicExtract,
 } from "@/lib/agents-api";
 import {
+  formatAbstentionDetailVi,
   formatAbstentionDomainVi,
   formatAbstentionReasonVi,
+  formatPdfDocTypeVi,
   sanitizeForensicText,
 } from "@/lib/forensic-labels";
 import { cn } from "@/lib/utils";
@@ -50,7 +52,7 @@ export function PdfExtractPanel({ extract }: { extract: PdfForensicExtract | nul
           <span>Trích đoạn tài liệu công bố</span>
         </h3>
         <Badge className="border border-border bg-canvas text-[11px] text-ink-muted">
-          {modeLabel}
+          {formatPdfDocTypeVi(extract.doc_type)} · {modeLabel}
           {extract.routed_pages.length > 0
             ? ` · Trang ${extract.routed_pages.join(", ")}`
             : ""}
@@ -65,7 +67,7 @@ export function PdfExtractPanel({ extract }: { extract: PdfForensicExtract | nul
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-ink">
-                  Trang {q.page_number} · {sanitizeForensicText(q.topic)}
+                  Trang {q.page_number} · {formatPdfDocTypeVi(q.topic)}
                 </span>
                 {q.contradicts_numeric_ledger ? (
                   <Badge className={cn("border", FORENSIC_TONE_CLASS.high)}>
@@ -122,7 +124,11 @@ export function AbstentionsSection({
                 </span>
               </p>
               <p className="text-[11px] text-ink-muted">
-                {sanitizeForensicText(item.detail_vi)}
+                {formatAbstentionDetailVi(
+                  item.domain,
+                  item.reason_code,
+                  item.detail_vi,
+                )}
               </p>
             </div>
           </li>

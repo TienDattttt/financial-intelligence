@@ -10,7 +10,16 @@ import {
   OverlayStateProvider,
   useForensicDrawerActions,
 } from "@/components/providers/overlay-context";
-import { useInvalidateAuthAndWorkspace } from "@/hooks/use-auth-workspace";
+import {
+  AbstentionsSection,
+  PdfExtractPanel,
+} from "@/components/forensic/DisclosureAbstentionPanels";
+import { AgentErrorBanner } from "@/components/forensic/ForensicBadges";
+import {
+  AUTH_SESSION_QUERY_KEY,
+  useClearAuthSessionAndWorkspace,
+  useInvalidateAuthAndWorkspace,
+} from "@/hooks/use-auth-workspace";
 import {
   canUseForensicAgent,
   computeForensicPollInterval,
@@ -970,5 +979,121 @@ describe("V4 Forensic Agent Web Client, Hooks & UI", () => {
     await screen.findByText("Cầu đối chiếu Tiền mặt thuần TT99/2025");
     expect(dialog.textContent).not.toMatch(/[-–]\s*tỷ/);
     expect(dialog.textContent).toContain("0 tỷ");
+  });
+
+  it("humanizes abstention details and PDF doc_type/topic labels without raw snake_case or ALL_CAPS enums", () => {
+    render(
+      <div>
+        <PdfExtractPanel
+          extract={{
+            pdf_sha256: "a".repeat(64),
+            doc_type: "BCTC_WITH_EXPLANATION",
+            source_url: "https://cafefnew.mediacdn.vn/doc.pdf",
+            extraction_mode: "TEXT",
+            routed_pages: [1, 2],
+            pii_redactions_count: 0,
+            management_explanations_vi: [],
+            quotes: [
+              {
+                page_number: 1,
+                exact_quote_vi: "Chi phí lãi vay tăng trong kỳ.",
+                topic: "DISCLOSURE_EXPLANATION",
+                contradicts_numeric_ledger: false,
+              },
+            ],
+            abstention_reason: null,
+          }}
+        />
+        <AbstentionsSection
+          abstentions={[
+            {
+              domain: "fx_debt_exposure",
+              reason_code: "PORT_DATA_ABSENT",
+              detail_vi: "Miền dữ liệu fx_debt_exposure chưa có (PORT_DATA_ABSENT).",
+            },
+            {
+              domain: "corporate_bond_signals",
+              reason_code: "NOT_DISCLOSED",
+              detail_vi: "Miền dữ liệu corporate_bond_signals chưa công bố.",
+            },
+            {
+              domain: "merton_dtd",
+              reason_code: "NOT_DISCLOSED",
+              detail_vi: "Miền dữ liệu merton_dtd chưa công bố.",
+            },
+            {
+              domain: "disclosure_pdf",
+              reason_code: "SCANNED_PDF_PII_POLICY",
+              detail_vi: "PDF bị chặn (SCANNED_PDF_PII_POLICY).",
+            },
+          ]}
+        />
+      </div>,
+    );
+
+    const txt = document.body.textContent ?? "";
+    expect(txt).toContain("BCTC kèm công văn giải trình");
+    expect(txt).toContain("Giải trình công bố thông tin");
+    expect(txt).toContain("Dư nợ ngoại tệ");
+    expect(txt).toContain("Tín hiệu trái phiếu doanh nghiệp");
+    expect(txt).toContain("Chỉ số xác suất vỡ nợ cấu trúc Merton");
+    expect(txt).not.toMatch(
+      /\b(?:fx_debt_exposure|corporate_bond_signals|merton_dtd|SCANNED_PDF_PII_POLICY|PORT_DATA_ABSENT|DISCLOSURE_EXPLANATION|BCTC_WITH_EXPLANATION)\b/,
+    );
+  });
+
+  it("deduplicates cooldown retry-after copy in AgentErrorBanner and clears private queries on logout without 401 refetches", async () => {
+    const dupErr = new AgentApiError({
+      status: 429,
+      errorCode: "TICKER_COOLDOWN",
+      detail: "Mã FPT đang trong thời gian chờ. Vui lòng thử lại sau 240 giây.",
+      retryAfterSec: 240,
+    });
+    const { rerender } = render(<AgentErrorBanner error={dupErr} />);
+    const dupMatches = (screen.getByRole("alert").textContent ?? "").match(/thử lại sau/gi) ?? [];
+    expect(dupMatches).toHaveLength(1);
+
+    const plainErr = new AgentApiError({
+      status: 429,
+      errorCode: "USER_QUOTA_EXCEEDED",
+      detail: "Tài khoản đã đạt giới hạn lượt điều tra.",
+      retryAfterSec: 90,
+    });
+    rerender(<AgentErrorBanner error={plainErr} />);
+    expect(screen.getByRole("alert").textContent).toContain("Vui lòng thử lại sau 90 giây.");
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({}), { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(AUTH_SESSION_QUERY_KEY, {
+      authenticated: true,
+      auth_configured: true,
+      user: { user_id: "u1", email: "ops@finintel.local", role: "INTERNAL_OPS" },
+    });
+    client.setQueryData(["auth", "sessions"], { sessions: [{ session_id: "s1" }] });
+    client.setQueryData(["audit", "my-activity"], { items: [] });
+    client.setQueryData(["workspace", "watchlists"], { watchlists: [] });
+
+    let triggerClear: (() => Promise<void>) | null = null;
+    function LogoutHarness() {
+      const clearAuth = useClearAuthSessionAndWorkspace();
+      triggerClear = clearAuth;
+      return null;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <LogoutHarness />
+      </QueryClientProvider>,
+    );
+    await triggerClear!();
+    expect(client.getQueryData(AUTH_SESSION_QUERY_KEY)).toEqual({
+      authenticated: false,
+      auth_configured: true,
+      user: null,
+    });
+    expect(client.getQueryData(["auth", "sessions"])).toBeUndefined();
+    expect(client.getQueryData(["audit", "my-activity"])).toBeUndefined();
+    expect(client.getQueryData(["workspace", "watchlists"])).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

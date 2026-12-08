@@ -550,7 +550,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {isAuthenticated && authUser ? (
               <Link
                 href="/profile"
-                aria-label="Hồ sơ cá nhân"
+                aria-label={`Hồ sơ cá nhân — ${authUser.display_name || authUser.email.split("@")[0]}`}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2 text-xs font-medium text-ink transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <UserCheck className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />

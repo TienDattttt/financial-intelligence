@@ -82,15 +82,16 @@ export function NotificationBell({
         className="relative inline-flex size-8 items-center justify-center rounded-md border border-border bg-surface text-ink-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Bell className="size-4" aria-hidden="true" />
-        {isAuthenticated && unreadCount > 0 ? (
-          <span
-            data-testid="notification-unread-badge"
-            className="num absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-risk-high px-1 text-[10px] font-semibold leading-4 text-white"
-          >
-            {unreadCount > 99 ? "99+" : unreadCount}
-          </span>
-        ) : null}
       </button>
+      {isAuthenticated && unreadCount > 0 ? (
+        <span
+          data-testid="notification-unread-badge"
+          aria-hidden="true"
+          className="num pointer-events-none absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-risk-high px-1 text-[10px] font-semibold leading-4 text-white"
+        >
+          {unreadCount > 99 ? "99+" : unreadCount}
+        </span>
+      ) : null}
 
       {open ? (
         <div

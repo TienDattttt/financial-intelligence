@@ -394,6 +394,46 @@ export function useSavedScreensWorkspace() {
   };
 }
 
+const PRIVATE_AUTH_QUERY_PREFIXES: readonly (readonly string[])[] = [
+  WORKSPACE_WATCHLISTS_QUERY_KEY,
+  WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+  MY_QUOTA_QUERY_KEY,
+  ["auth", "sessions"],
+  ["audit", "my-activity"],
+  ["alerts"],
+  ["forensic-agent"],
+  ["workspace"],
+];
+
+export function useClearAuthSessionAndWorkspace() {
+  const queryClient = useOptionalQueryClient();
+  return async () => {
+    if (!queryClient) return;
+    queryClient.setQueryData(AUTH_SESSION_QUERY_KEY, (prev: unknown) => {
+      const configured =
+        typeof prev === "object" &&
+        prev !== null &&
+        "auth_configured" in prev &&
+        typeof (prev as { auth_configured?: unknown }).auth_configured === "boolean"
+          ? (prev as { auth_configured: boolean }).auth_configured
+          : true;
+      return {
+        authenticated: false,
+        auth_configured: configured,
+        user: null,
+      };
+    });
+    await Promise.all(
+      PRIVATE_AUTH_QUERY_PREFIXES.map((queryKey) =>
+        queryClient.cancelQueries({ queryKey }),
+      ),
+    );
+    for (const queryKey of PRIVATE_AUTH_QUERY_PREFIXES) {
+      queryClient.removeQueries({ queryKey });
+    }
+  };
+}
+
 export function useInvalidateAuthAndWorkspace() {
   const queryClient = useOptionalQueryClient();
   return async () => {
@@ -412,11 +452,11 @@ export function useInvalidateAuthAndWorkspace() {
 }
 
 export function useLogoutMutation() {
-  const invalidateAll = useInvalidateAuthAndWorkspace();
+  const clearAuth = useClearAuthSessionAndWorkspace();
   return useMutation({
     mutationFn: () => authApi.logout(),
     onSuccess: async () => {
-      await invalidateAll();
+      await clearAuth();
     },
   });
 }

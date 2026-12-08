@@ -159,8 +159,8 @@ const STEP_NODE_LABELS: Record<string, string> = {
 };
 
 const ABSTENTION_DOMAIN_LABELS: Record<string, string> = {
-  fx_debt_exposure: "Dư nợ ngoại tệ ròng",
-  merton_dtd: "Khoảng cách vỡ nợ cấu trúc (Merton DTD)",
+  fx_debt_exposure: "Dư nợ ngoại tệ",
+  merton_dtd: "Chỉ số xác suất vỡ nợ cấu trúc Merton",
   corporate_bond_signals: "Tín hiệu trái phiếu doanh nghiệp",
   disclosure_pdf: "Tài liệu giải trình PDF",
   SCANNED_PDF_PII_POLICY: "Tài liệu PDF dạng ảnh quét",
@@ -169,10 +169,37 @@ const ABSTENTION_DOMAIN_LABELS: Record<string, string> = {
 
 const ABSTENTION_REASON_LABELS: Record<string, string> = {
   NOT_DISCLOSED: "Chưa có dữ liệu công bố",
-  SCANNED_PDF_PII_POLICY: "Bảo vệ dữ liệu cá nhân (tắt đọc ảnh quét)",
+  PORT_DATA_ABSENT: "Chưa có dữ liệu mở rộng trong kỳ",
+  SCANNED_PDF_PII_POLICY: "Chính sách bảo mật dữ liệu (không trích xuất ảnh quét)",
   PDF_UNAVAILABLE: "Chưa khả dụng tại thời điểm tra cứu",
+  PDF_NO_CLAIMS: "Không phát sinh giải trình số liệu mới",
+  HTML_FALLBACK_EMPTY: "Chưa có văn bản công bố thay thế",
   MISSING_INPUT: "Thiếu chỉ tiêu đầu vào bắt buộc",
 };
+
+const PDF_DOC_TYPE_LABELS: Record<string, string> = {
+  DISCLOSURE_EXPLANATION: "Giải trình công bố thông tin",
+  BCTC_WITH_EXPLANATION: "BCTC kèm công văn giải trình",
+  EXPLANATION_LETTER: "Công văn giải trình",
+  FINANCIAL_STATEMENT: "Báo cáo tài chính",
+  NOTES: "Thuyết minh BCTC",
+  HTML_FALLBACK: "Văn bản công bố điện tử",
+};
+
+const RAW_ABSTENTION_TOKEN_REPLACEMENTS: readonly [RegExp, string][] = [
+  [/\bfx_debt_exposure\b/gi, "dữ liệu nợ ngoại tệ"],
+  [/\bcorporate_bond_signals\b/gi, "tín hiệu trái phiếu doanh nghiệp"],
+  [/\bmerton_dtd\b/gi, "chỉ số xác suất vỡ nợ cấu trúc Merton"],
+  [/\bdisclosure_pdf\b/gi, "tài liệu giải trình PDF"],
+  [/\bSCANNED_PDF_PII_POLICY\b/g, "chính sách bảo mật dữ liệu đối với PDF dạng ảnh quét"],
+  [/\bPDF_UNAVAILABLE\b/g, "tài liệu PDF chưa khả dụng"],
+  [/\bPORT_DATA_ABSENT\b/g, "chưa có dữ liệu mở rộng trong kỳ"],
+  [/\bNOT_DISCLOSED\b/g, "chưa được công bố"],
+  [/\bDISCLOSURE_EXPLANATION\b/g, "giải trình công bố thông tin"],
+  [/\bBCTC_WITH_EXPLANATION\b/g, "BCTC kèm công văn giải trình"],
+  [/\bEXPLANATION_LETTER\b/g, "công văn giải trình"],
+  [/\bFINANCIAL_STATEMENT\b/g, "báo cáo tài chính"],
+];
 
 export function formatStepTitleVi(step: InvestigationStepItem): string {
   if (step.tool_name && step.tool_name in STEP_TOOL_LABELS) {
@@ -226,11 +253,54 @@ export function summarizeStepResultVi(step: InvestigationStepItem): string {
 }
 
 export function formatAbstentionDomainVi(domain: string): string {
-  return ABSTENTION_DOMAIN_LABELS[domain] ?? sanitizeForensicText(domain, "Phạm vi dữ liệu");
+  const key = domain.trim();
+  return (
+    ABSTENTION_DOMAIN_LABELS[key] ??
+    ABSTENTION_DOMAIN_LABELS[key.toLowerCase()] ??
+    sanitizeForensicText(key, "Phạm vi dữ liệu")
+  );
 }
 
 export function formatAbstentionReasonVi(reason: string): string {
-  return ABSTENTION_REASON_LABELS[reason] ?? sanitizeForensicText(reason, "Thiếu dữ kiện");
+  const key = reason.trim();
+  return (
+    ABSTENTION_REASON_LABELS[key] ??
+    ABSTENTION_REASON_LABELS[key.toUpperCase()] ??
+    sanitizeForensicText(key, "Thiếu dữ kiện")
+  );
+}
+
+export function formatPdfDocTypeVi(docType: string | null | undefined): string {
+  const key = (docType ?? "").trim();
+  if (!key) return "Tài liệu công bố";
+  return (
+    PDF_DOC_TYPE_LABELS[key] ??
+    PDF_DOC_TYPE_LABELS[key.toUpperCase()] ??
+    sanitizeForensicText(key, "Tài liệu công bố")
+  );
+}
+
+export function formatAbstentionDetailVi(
+  domain: string,
+  reasonCode: string,
+  rawDetail?: string | null,
+): string {
+  const cleanReason = reasonCode.trim().toUpperCase();
+  if (cleanReason === "SCANNED_PDF_PII_POLICY") {
+    return "Tài liệu PDF dạng ảnh quét chưa hỗ trợ trích xuất văn bản theo chính sách bảo mật dữ liệu.";
+  }
+  let text = sanitizeForensicText(rawDetail, "");
+  for (const [pattern, replacement] of RAW_ABSTENTION_TOKEN_REPLACEMENTS) {
+    text = text.replace(pattern, replacement);
+  }
+  text = text
+    .replace(/\(\s*[,;:/-]*\s*\)/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+  if (text) return text;
+  const domVi = formatAbstentionDomainVi(domain).toLowerCase();
+  return `Chưa ghi nhận ${domVi} trong kỳ báo cáo hiện hành.`;
 }
 
 export function formatBillionsWithUnit(
