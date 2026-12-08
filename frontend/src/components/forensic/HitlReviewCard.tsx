@@ -130,6 +130,20 @@ export function HitlReviewCard({
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const intentRef = React.useRef<{ signature: string; key: string } | null>(null);
 
+  React.useEffect(() => {
+    intentRef.current = null;
+  }, [runId]);
+
+  React.useEffect(() => {
+    if (
+      submitError instanceof AgentApiError &&
+      submitError.status === 409 &&
+      submitError.errorCode === "IDEMPOTENCY_CONFLICT"
+    ) {
+      intentRef.current = null;
+    }
+  }, [submitError]);
+
   const canApproveOpsTicket = isInternalOps(userRole);
   const effectiveExpiry = expiresAt ?? interruptPayload.awaiting_human_expires_at;
   const proposedEsc = interruptPayload.proposed_ops_escalation;

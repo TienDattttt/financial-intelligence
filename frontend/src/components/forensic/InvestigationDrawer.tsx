@@ -32,8 +32,15 @@ import {
   useResumeForensicInvestigation,
   useStartForensicInvestigation,
 } from "@/hooks/use-forensic-agent";
-import { parseCertifiedDossier, parseInterruptPayload } from "@/lib/agents-api";
-import { setPinnedSnapshotId } from "@/lib/api-client";
+import {
+  AgentApiError,
+  parseCertifiedDossier,
+  parseInterruptPayload,
+} from "@/lib/agents-api";
+import {
+  clearObservedSnapshotId,
+  publishObservedSnapshotId,
+} from "@/lib/api-client";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/lib/compliance";
 import { RUN_STATUS_META, sanitizeForensicText } from "@/lib/forensic-labels";
 import { formatDateVi } from "@/lib/format";
@@ -70,7 +77,14 @@ export function InvestigationDrawer() {
   const resumeMutation = useResumeForensicInvestigation();
   const { reset: resetStartMutation } = startMutation;
   const { reset: resetResumeMutation } = resumeMutation;
+  const startGenRef = React.useRef(0);
+  const liveContextRef = React.useRef({ open, ticker });
   React.useEffect(() => {
+    liveContextRef.current = { open, ticker };
+  }, [open, ticker]);
+
+  React.useEffect(() => {
+    startGenRef.current += 1;
     resetStartMutation();
     resetResumeMutation();
   }, [ticker, triggerEventId, resetStartMutation, resetResumeMutation]);
@@ -85,24 +99,54 @@ export function InvestigationDrawer() {
 
   const handleStart = (opts?: { forceRefresh?: boolean; skipPin?: boolean }) => {
     if (!ticker) return;
+    const targetTicker = ticker;
+    const gen = ++startGenRef.current;
     startMutation.mutate(
       {
-        ticker, trigger_event_id: triggerEventId, include_pdf: includePdf, hitl_enabled: hitlEnabled,
-        force_refresh: opts?.forceRefresh ?? false, skipPinnedSnapshot: opts?.skipPin ?? false,
+        ticker: targetTicker,
+        trigger_event_id: triggerEventId,
+        include_pdf: includePdf,
+        hitl_enabled: hitlEnabled,
+        force_refresh: opts?.forceRefresh ?? false,
+        skipPinnedSnapshot: opts?.skipPin ?? false,
       },
-      { onSuccess: (created) => setDrawerRunId?.(created.run_id) },
+      {
+        onSuccess: (created) => {
+          if (
+            startGenRef.current !== gen ||
+            !liveContextRef.current.open ||
+            liveContextRef.current.ticker !== targetTicker
+          ) {
+            return;
+          }
+          if (created.snapshot_id) {
+            publishObservedSnapshotId(created.snapshot_id);
+          }
+          setDrawerRunId?.(created.run_id);
+        },
+      },
     );
   };
 
   const handleResetExpiredSnapshot = () => {
-    setPinnedSnapshotId(null);
+    clearObservedSnapshotId();
     void queryClient?.invalidateQueries({ queryKey: ["health"] });
     void queryClient?.invalidateQueries({ queryKey: ["meta-periods"] });
     startMutation.reset();
+    resumeMutation.reset();
     handleStart({ forceRefresh: false, skipPin: true });
   };
 
-  const activeError = startMutation.error ?? detailQuery.error ?? listQuery.error;
+  const resumeBannerError =
+    resumeMutation.error instanceof AgentApiError &&
+    (resumeMutation.error.status === 409 || resumeMutation.error.status === 401)
+      ? resumeMutation.error
+      : null;
+  const activeError =
+    startMutation.error ??
+    resumeBannerError ??
+    detailQuery.error ??
+    listQuery.error;
   const canForceRefresh =
     allowed && Boolean(detail) && isTerminalInvestigationStatus(detail?.status);
   const isWaitingWorker =
@@ -119,6 +163,7 @@ export function InvestigationDrawer() {
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
+          startGenRef.current += 1;
           startMutation.reset();
           resumeMutation.reset();
           closeDrawer?.();
@@ -218,7 +263,12 @@ export function InvestigationDrawer() {
                   <AgentErrorBanner
                     error={activeError}
                     onResetSnapshot={handleResetExpiredSnapshot}
-                    onRetrySync={() => void detailQuery.refetch()}
+                    onRetrySync={() => {
+                      startMutation.reset();
+                      resumeMutation.reset();
+                      void detailQuery.refetch();
+                      void listQuery.refetch();
+                    }}
                   />
                 ) : null}
 

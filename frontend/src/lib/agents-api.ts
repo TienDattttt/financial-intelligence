@@ -28,9 +28,9 @@ import {
 export * from "@/lib/agents-schemas";
 
 export const AGENT_DISCLOSURE_ALLOWED_HOSTS: ReadonlySet<string> = new Set([
-  "cafefnew.mediacdn.vn", "staticfile.hsx.vn", "hsx.vn", "hnx.vn",
-  "congbothongtin.ssc.gov.vn", "rdp.ssc.gov.vn", "static2.vietstock.vn",
-  "s.cafef.vn", "cafef.vn", "iq.vietcap.com.vn",
+  "cafefnew.mediacdn.vn", "staticfile.hsx.vn", "hsx.vn", "www.hsx.vn",
+  "hnx.vn", "www.hnx.vn", "congbothongtin.ssc.gov.vn", "rdp.ssc.gov.vn",
+  "static2.vietstock.vn", "s.cafef.vn", "cafef.vn", "iq.vietcap.com.vn",
 ]);
 
 const INTERNAL_LEAK_RE =
@@ -47,6 +47,7 @@ const ERROR_FALLBACK_VI: Record<AgentErrorCode, string> = {
   ROLE_FORBIDDEN: "Vai trò tài khoản hiện tại không có quyền thực hiện thao tác điều tra này.",
   EVENT_TICKER_MISMATCH: "Sự kiện cảnh báo không khớp với mã chứng khoán đang yêu cầu.",
   LEASE_EXHAUSTED: "Phiên điều tra đã vượt quá số lần thử lại cho phép trên hệ thống xử lý.",
+  HITL_TIMEOUT: "Phiên điều tra đã quá thời hạn 24 giờ chờ chuyên viên thẩm định.",
   TICKER_NOT_FOUND: "Không tìm thấy mã chứng khoán này trong bộ dữ liệu hiện hành.",
   RUN_NOT_FOUND: "Không tìm thấy phiên điều tra phân tích.",
   ESCALATION_NOT_FOUND: "Không tìm thấy mục giám sát vận hành tương ứng.",

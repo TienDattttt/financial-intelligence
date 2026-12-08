@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   Calculator,
@@ -109,24 +110,27 @@ export function AgentErrorBanner({
 }) {
   const apiErr = error instanceof AgentApiError ? error : null;
   const initialRetry = apiErr?.retryAfterSec ?? 0;
-  const [countdown, setCountdown] = React.useState<{ base: number; left: number }>({
-    base: initialRetry,
+  const [countdown, setCountdown] = React.useState<{
+    err: AgentApiError | Error;
+    left: number;
+  }>({
+    err: error,
     left: initialRetry,
   });
-  const remainingSec =
-    countdown.base === initialRetry ? countdown.left : initialRetry;
+  const remainingSec = countdown.err === error ? countdown.left : initialRetry;
 
   React.useEffect(() => {
     if (initialRetry <= 0) return;
     const id = window.setInterval(() => {
       setCountdown((prev) => {
-        const current = prev.base === initialRetry ? prev.left : initialRetry;
-        return { base: initialRetry, left: current > 1 ? current - 1 : 0 };
+        const current = prev.err === error ? prev.left : initialRetry;
+        return { err: error, left: current > 1 ? current - 1 : 0 };
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [initialRetry]);
+  }, [error, initialRetry]);
 
+  const isUnauthorized = apiErr?.status === 401;
   const isExpired =
     apiErr?.status === 410 || apiErr?.errorCode === "SNAPSHOT_EXPIRED";
   const isConflict = apiErr?.status === 409;
@@ -149,6 +153,14 @@ export function AgentErrorBanner({
         <p className="num text-[11px]">
           Vui lòng thử lại sau {remainingSec} giây.
         </p>
+      ) : null}
+      {isUnauthorized ? (
+        <Link
+          href="/auth/login"
+          className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-surface-hover"
+        >
+          Đăng nhập lại
+        </Link>
       ) : null}
       {isExpired && onResetSnapshot ? (
         <Button type="button" size="xs" variant="outline" onClick={onResetSnapshot}>

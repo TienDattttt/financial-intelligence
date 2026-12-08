@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import * as React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CertifiedDossierView } from "@/components/forensic/DossierSections";
 import { EscalationsTab } from "@/components/forensic/EscalationsTab";
 import { HitlReviewCard } from "@/components/forensic/HitlReviewCard";
 import { InvestigationDrawer } from "@/components/forensic/InvestigationDrawer";
@@ -32,9 +33,12 @@ import {
 import {
   AgentApiError,
   agentsApi,
+  getAgentErrorDetailVi,
   isSafeDisclosureUrl,
+  parseCertifiedDossier,
   type InterruptPayload,
 } from "@/lib/agents-api";
+import { sanitizeForensicText } from "@/lib/forensic-labels";
 import {
   resetObservedSnapshotRegistryForTests,
   setPinnedSnapshotId,
@@ -1095,5 +1099,215 @@ describe("V4 Forensic Agent Web Client, Hooks & UI", () => {
     expect(client.getQueryData(["audit", "my-activity"])).toBeUndefined();
     expect(client.getQueryData(["workspace", "watchlists"])).toBeUndefined();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("supports HITL_TIMEOUT error code, www.hsx.vn/www.hnx.vn hosts, and defensive compliance stripping in sanitizeForensicText", () => {
+    expect(getAgentErrorDetailVi("HITL_TIMEOUT")).toMatch(/24 giờ|hết hạn|quá thời hạn/i);
+    expect(isSafeDisclosureUrl("https://www.hsx.vn/Modules/Listed/Web/News/doc.pdf")).toBe(true);
+    expect(isSafeDisclosureUrl("https://www.hnx.vn/vi-vn/doc.pdf")).toBe(true);
+
+    const dirty = "Cảnh báo x\u200bếp hạng tín nhiệm nội bộ và khuyến nghị mua cổ phiếu.";
+    const clean = sanitizeForensicText(dirty);
+    expect(clean).not.toMatch(FORBIDDEN_LEGAL_RE);
+  });
+
+  it("renders recommended_checks_vi and formats irBreak === 0 without +0 bps in CertifiedDossierView", () => {
+    const parsedDossier = parseCertifiedDossier({
+      ...SAMPLE_DETAIL.dossier,
+      recommended_checks_vi: [
+        "Đối chiếu thuyết minh số 5 về tiền gửi có kỳ hạn.",
+        "snapshot_id",
+      ],
+      reverse_stress_summary: {
+        breakeven_interest_rate_shock_bps: 0,
+        breakeven_revenue_shock_pct: -0.1,
+      },
+    });
+    expect(parsedDossier).not.toBeNull();
+    render(<CertifiedDossierView dossier={parsedDossier!} />);
+    expect(screen.getByText(/Hạng mục cần đối chiếu tiếp theo/i)).toBeTruthy();
+    expect(screen.getByText(/Đối chiếu thuyết minh số 5 về tiền gửi có kỳ hạn/i)).toBeTruthy();
+    expect(screen.getByText(/0 bps \(đã chạm ngưỡng\)/i)).toBeTruthy();
+    expect(document.body.textContent ?? "").not.toContain("+0 bps");
+  });
+
+  it("resets HitlReviewCard idempotency key after 409 IDEMPOTENCY_CONFLICT and restarts AgentErrorBanner countdown on consecutive 429s", () => {
+    const onSubmit = vi.fn();
+    const { rerender } = render(
+      <HitlReviewCard
+        runId={RUN_ID}
+        ticker="FPT"
+        interruptPayload={SAMPLE_INTERRUPT}
+        userRole="RESEARCHER"
+        isSubmitting={false}
+        submitError={null}
+        onSubmit={onSubmit}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt & Chứng thực/i }));
+    const firstKey = onSubmit.mock.calls[0][1] as string;
+
+    // Same intent without conflict reuses the same key
+    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt & Chứng thực/i }));
+    expect(onSubmit.mock.calls[1][1]).toBe(firstKey);
+
+    // After 409 IDEMPOTENCY_CONFLICT, retrying MUST mint a fresh Idempotency-Key
+    rerender(
+      <HitlReviewCard
+        runId={RUN_ID}
+        ticker="FPT"
+        interruptPayload={SAMPLE_INTERRUPT}
+        userRole="RESEARCHER"
+        isSubmitting={false}
+        submitError={
+          new AgentApiError({
+            status: 409,
+            errorCode: "IDEMPOTENCY_CONFLICT",
+            detail: "Trùng khóa với tham số khác.",
+          })
+        }
+        onSubmit={onSubmit}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Phê duyệt & Chứng thực/i }));
+    const thirdKey = onSubmit.mock.calls[2][1] as string;
+    expect(thirdKey).not.toBe(firstKey);
+
+    vi.useFakeTimers();
+    try {
+      const errA = new AgentApiError({
+        status: 429,
+        errorCode: "USER_QUOTA_EXCEEDED",
+        detail: "Giới hạn lượt điều tra.",
+        retryAfterSec: 30,
+      });
+      const { rerender: rerenderBanner } = render(<AgentErrorBanner error={errA} />);
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(screen.getByText(/25 giây/)).toBeTruthy();
+
+      const errB = new AgentApiError({
+        status: 429,
+        errorCode: "USER_QUOTA_EXCEEDED",
+        detail: "Giới hạn lượt điều tra.",
+        retryAfterSec: 30,
+      });
+      rerenderBanner(<AgentErrorBanner error={errB} />);
+      expect(screen.getByText(/30 giây/)).toBeTruthy();
+
+      const err401 = new AgentApiError({
+        status: 401,
+        detail: "Vui lòng đăng nhập.",
+      });
+      rerenderBanner(<AgentErrorBanner error={err401} />);
+      expect(
+        screen.getByRole("link", { name: /Đăng nhập lại/i }).getAttribute("href"),
+      ).toBe("/auth/login");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("guards InvestigationDrawer against cross-ticker stale start resolution, allows 1000-char notes, and hides Ack button on CLOSED escalations", async () => {
+    let resolveFptStart!: (res: Response) => void;
+    const fptStartPromise = new Promise<Response>((resolve) => {
+      resolveFptStart = resolve;
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v3/auth/session") return makeSessionResponse("INTERNAL_OPS");
+      if (url === "/api/v4/agents/investigations" && init?.method === "POST") {
+        return fptStartPromise;
+      }
+      if (url.startsWith("/api/v4/agents/investigations")) {
+        return new Response(JSON.stringify({ items: [], total: 0, limit: 5, offset: 0 }), { status: 200 });
+      }
+      if (url.startsWith("/api/v4/agents/escalations")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                escalation_id: ESCALATION_ID,
+                run_id: RUN_ID,
+                ticker: "HPG",
+                snapshot_id: "snap_2026_q1",
+                approved_by_user_id: null,
+                approved_by_role: "INTERNAL_OPS",
+                category: "FILING_ANOMALY",
+                summary_vi: "Đã xử lý xong.",
+                evidence_refs: [],
+                status: "CLOSED",
+                resolution_note: "X".repeat(350),
+                resolved_by_user_id: null,
+                created_at: "2026-04-22T08:10:00Z",
+                updated_at: "2026-04-22T08:20:00Z",
+              },
+            ],
+            total: 1,
+            limit: 50,
+            offset: 0,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    function SwitchHarness() {
+      const { openForensicDrawer } = useForensicDrawerActions();
+      return (
+        <>
+          <button type="button" onClick={() => openForensicDrawer({ ticker: "FPT" })}>
+            Mở FPT
+          </button>
+          <button type="button" onClick={() => openForensicDrawer({ ticker: "HPG" })}>
+            Mở HPG
+          </button>
+          <InvestigationDrawer />
+        </>
+      );
+    }
+
+    const { unmount } = renderWithProviders(<SwitchHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Mở FPT" }));
+    const startBtn = await screen.findByRole("button", { name: /Bắt đầu điều tra AI/i });
+    fireEvent.click(startBtn);
+
+    // Switch drawer to HPG BEFORE FPT's POST resolves (button is aria-hidden behind modal)
+    fireEvent.click(screen.getByRole("button", { name: "Mở HPG", hidden: true }));
+    await screen.findByText(/Hồ sơ phân tích điều tra HPG/i);
+
+    // Now FPT's stale POST resolves — must NOT switch HPG drawer to FPT's run_id!
+    resolveFptStart(
+      new Response(
+        JSON.stringify({
+          run_id: RUN_ID,
+          ticker: "FPT",
+          snapshot_id: "snap_2026_q1",
+          as_of_date: "2026-03-31",
+          status: "PENDING",
+          execution_mode: "LLM_CERTIFIED",
+          cached: false,
+          trigger_type: "ON_DEMAND",
+          created_at: "2026-04-22T08:00:00Z",
+        }),
+        { status: 202 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u) === `/api/v4/agents/investigations/${RUN_ID}`),
+    ).toBe(false);
+    unmount();
+
+    // EscalationsTab: 1000-char limit & Ack button hidden when CLOSED
+    renderWithProviders(<EscalationsTab />);
+    await screen.findByRole("heading", { name: /Chi tiết giám sát: HPG/i });
+    const noteInput = screen.getByLabelText(/Ghi chú xử lý vận hành/i) as HTMLInputElement;
+    expect(noteInput.maxLength).toBe(1000);
+    expect(noteInput.value.length).toBe(350);
+    expect(screen.queryByRole("button", { name: /Xác nhận tiếp nhận/i })).toBeNull();
   });
 });

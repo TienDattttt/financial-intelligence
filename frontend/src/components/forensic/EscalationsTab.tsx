@@ -23,7 +23,7 @@ import {
 } from "@/lib/forensic-labels";
 import { cn } from "@/lib/utils";
 
-const MAX_NOTE_LEN = 200;
+const MAX_NOTE_LEN = 1000;
 
 export function EscalationsTab() {
   const { openForensicDrawer } = useForensicDrawerActions();
@@ -252,17 +252,19 @@ export function EscalationsTab() {
                 </label>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={
-                      patchMutation.isPending || activeItem.status === "ACKNOWLEDGED"
-                    }
-                    onClick={() => handlePatch("ACKNOWLEDGED")}
-                  >
-                    Xác nhận tiếp nhận
-                  </Button>
+                  {activeItem.status !== "CLOSED" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        patchMutation.isPending || activeItem.status === "ACKNOWLEDGED"
+                      }
+                      onClick={() => handlePatch("ACKNOWLEDGED")}
+                    >
+                      Xác nhận tiếp nhận
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     size="xs"

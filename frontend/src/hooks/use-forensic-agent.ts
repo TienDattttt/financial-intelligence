@@ -3,6 +3,7 @@
 import * as React from "react";
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
 import {
+  AUTH_SESSION_QUERY_KEY,
   useAuthSession,
   useOptionalQueryClient,
 } from "@/hooks/use-auth-workspace";
@@ -73,6 +74,14 @@ export function computeForensicPollInterval(
   return nowMs - pollStartedAtMs < 30_000 ? 2000 : 4000;
 }
 
+function useInvalidateSessionOn401(error: unknown, client: QueryClient | undefined) {
+  React.useEffect(() => {
+    if (error instanceof AgentApiError && error.status === 401 && client) {
+      void client.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY });
+    }
+  }, [client, error]);
+}
+
 export function useForensicInvestigations(
   filters: ListInvestigationsFilters,
   options?: { enabled?: boolean },
@@ -83,7 +92,7 @@ export function useForensicInvestigations(
     session.data?.authenticated === true &&
     canUseForensicAgent(session.data?.user?.role);
 
-  return useQuery(
+  const query = useQuery(
     {
       queryKey: [
         ...FORENSIC_AGENT_QUERY_KEY,
@@ -103,6 +112,8 @@ export function useForensicInvestigations(
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
+  useInvalidateSessionOn401(query.error, client);
+  return query;
 }
 
 export function useForensicInvestigation(
@@ -123,7 +134,7 @@ export function useForensicInvestigation(
     lastStatusRef.current = null;
   }, [runId]);
 
-  return useQuery(
+  const query = useQuery(
     {
       queryKey: [...FORENSIC_AGENT_QUERY_KEY, "investigation", runId],
       queryFn: ({ signal }) => agentsApi.getInvestigation(runId as string, signal),
@@ -134,12 +145,12 @@ export function useForensicInvestigation(
         (options?.enabled ?? true),
       retry: false,
       refetchIntervalInBackground: false,
-      refetchInterval: (query) => {
+      refetchInterval: (q) => {
         const now = Date.now();
         if (pollStartedAtRef.current === 0) {
           pollStartedAtRef.current = now;
         }
-        const status = query.state.data?.status;
+        const status = q.state.data?.status;
         if (
           status &&
           status !== lastStatusRef.current &&
@@ -152,7 +163,7 @@ export function useForensicInvestigation(
         }
         return computeForensicPollInterval(
           status,
-          query.state.error,
+          q.state.error,
           pollStartedAtRef.current,
           now,
         );
@@ -160,6 +171,8 @@ export function useForensicInvestigation(
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
+  useInvalidateSessionOn401(query.error, client);
+  return query;
 }
 
 export function useStartForensicInvestigation() {
@@ -173,6 +186,11 @@ export function useStartForensicInvestigation() {
         await client?.invalidateQueries({
           queryKey: [...FORENSIC_AGENT_QUERY_KEY, "investigations"],
         });
+      },
+      onError: (err) => {
+        if (err instanceof AgentApiError && err.status === 401 && client) {
+          void client.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY });
+        }
       },
     },
     client ?? FALLBACK_QUERY_CLIENT,
@@ -207,6 +225,11 @@ export function useResumeForensicInvestigation() {
           }),
         ]);
       },
+      onError: (err) => {
+        if (err instanceof AgentApiError && err.status === 401 && client) {
+          void client.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY });
+        }
+      },
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
@@ -222,7 +245,7 @@ export function useForensicEscalations(
     session.data?.authenticated === true &&
     isInternalOps(session.data?.user?.role);
 
-  return useQuery(
+  const query = useQuery(
     {
       queryKey: [
         ...FORENSIC_AGENT_QUERY_KEY,
@@ -239,6 +262,8 @@ export function useForensicEscalations(
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
+  useInvalidateSessionOn401(query.error, client);
+  return query;
 }
 
 export function usePatchForensicEscalation() {
@@ -252,6 +277,11 @@ export function usePatchForensicEscalation() {
         await client?.invalidateQueries({
           queryKey: [...FORENSIC_AGENT_QUERY_KEY, "escalations"],
         });
+      },
+      onError: (err) => {
+        if (err instanceof AgentApiError && err.status === 401 && client) {
+          void client.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY });
+        }
       },
     },
     client ?? FALLBACK_QUERY_CLIENT,

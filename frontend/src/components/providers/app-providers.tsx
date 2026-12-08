@@ -46,6 +46,7 @@ export interface AppContextValue {
   setPeriodEndDate: (dateStr: string | null) => void;
   periodView: PeriodView;
   snapshotId: string | null;
+  resetObservedSnapshot: () => void;
   cacheSnapshotKey: string;
   hasSeparateData: boolean;
   publishedAt: string | null;
@@ -194,7 +195,14 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     return subscribeObservedSnapshotId((nextSnapId) => {
-      if (nextSnapId && nextSnapId !== activeSnapshotRef.current) {
+      if (!nextSnapId) {
+        activeSnapshotRef.current = null;
+        setObservedSnapshotId(null);
+        void queryClient.invalidateQueries({ queryKey: ["health"] });
+        void queryClient.invalidateQueries({ queryKey: ["meta-periods"] });
+        return;
+      }
+      if (nextSnapId !== activeSnapshotRef.current) {
         activeSnapshotRef.current = nextSnapId;
         setObservedSnapshotId(nextSnapId);
         void queryClient.invalidateQueries({ queryKey: ["health"] });
@@ -267,6 +275,14 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
     setSourceTarget(null);
   }, []);
 
+  const resetObservedSnapshot = useCallback(() => {
+    activeSnapshotRef.current = null;
+    setObservedSnapshotId(null);
+    setPinnedSnapshotId(null);
+    void queryClient.invalidateQueries({ queryKey: ["health"] });
+    void queryClient.invalidateQueries({ queryKey: ["meta-periods"] });
+  }, [queryClient]);
+
   const periodView: PeriodView = periodType === "ANNUAL" ? "Annual" : "TTM";
 
   const value = useMemo<AppContextValue>(
@@ -280,6 +296,7 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       setPeriodEndDate: setSelectedPeriodEndDate,
       periodView,
       snapshotId,
+      resetObservedSnapshot,
       cacheSnapshotKey,
       hasSeparateData,
       publishedAt: metaPeriods.data?.published_at ?? null,
@@ -308,6 +325,7 @@ function AppStateInner({ children }: { children: React.ReactNode }) {
       periodView,
       queryPeriodEndDate,
       resolvedTheme,
+      resetObservedSnapshot,
       setPeriodType,
       setStatementScope,
       setThemePreference,
@@ -331,6 +349,10 @@ export function useAppState(): AppContextValue {
     throw new Error("useAppState must be used within AppProviders");
   }
   return ctx;
+}
+
+export function useOptionalAppState(): AppContextValue | null {
+  return useContext(AppContext);
 }
 
 export function AppProviders({ children }: { children: React.ReactNode }) {

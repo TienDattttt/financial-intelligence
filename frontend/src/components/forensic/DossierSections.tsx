@@ -191,7 +191,13 @@ export function StressSummaryPanel({
         <div className="rounded border border-border bg-surface p-2">
           <dt className="text-[11px] text-ink-muted">Ngưỡng vỡ ICR (lãi suất)</dt>
           <dd className="num mt-0.5 font-semibold text-ink">
-            {irBreak !== null ? `+${formatNumber(irBreak, 0)} bps` : "Chưa chạm ngưỡng"}
+            {irBreak === null
+              ? "Chưa chạm ngưỡng"
+              : irBreak === 0
+                ? "0 bps (đã chạm ngưỡng)"
+                : irBreak > 0
+                  ? `+${formatNumber(irBreak, 0)} bps`
+                  : `${formatNumber(irBreak, 0)} bps`}
           </dd>
         </div>
         <div className="rounded border border-border bg-surface p-2">
@@ -229,6 +235,10 @@ export function StressSummaryPanel({
 }
 
 export function CertifiedDossierView({ dossier }: { dossier: CertifiedForensicDossier }) {
+  const cleanChecks = dossier.recommended_checks_vi
+    .map((item) => sanitizeForensicText(item, ""))
+    .filter(Boolean);
+
   return (
     <div className="space-y-4">
       <section
@@ -250,6 +260,21 @@ export function CertifiedDossierView({ dossier }: { dossier: CertifiedForensicDo
       />
       <PdfExtractPanel extract={dossier.pdf_extract} />
       <AbstentionsSection abstentions={dossier.abstentions} />
+      {cleanChecks.length > 0 ? (
+        <section
+          aria-labelledby="forensic-checks-heading"
+          className="space-y-1.5 rounded-md border border-border bg-canvas p-3 text-xs"
+        >
+          <h3 id="forensic-checks-heading" className="font-semibold text-ink">
+            Hạng mục cần đối chiếu tiếp theo
+          </h3>
+          <ul className="list-disc space-y-1 pl-4 leading-5 text-ink-muted">
+            {cleanChecks.map((check, idx) => (
+              <li key={idx}>{check}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
     </div>
   );
 }
