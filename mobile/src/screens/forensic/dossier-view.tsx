@@ -1,7 +1,11 @@
 import React from "react";
 import { StyleSheet, Text, View } from "react-native";
 
-import type { CertifiedForensicDossier, ExecutionMode } from "@/api/queries/forensic-agent-types";
+import type {
+  AtomicClaim,
+  CertifiedForensicDossier,
+  ExecutionMode,
+} from "@/api/queries/forensic-agent-types";
 import { CheckCircleIcon, LegalFooter } from "@/components";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatDateVi } from "@/utils/format-vn";
@@ -15,6 +19,105 @@ import {
   sanitizeForensicTextVi,
   type SemanticTone,
 } from "./forensic-helpers";
+
+export function AtomicClaimsList({
+  claims,
+  headingPrefix = "Luận điểm định lượng đã chứng thực",
+}: {
+  readonly claims: readonly AtomicClaim[];
+  readonly headingPrefix?: string;
+}): React.ReactElement | null {
+  const { colors, radius, spacing, typography } = useTheme();
+  if (claims.length === 0) return null;
+
+  return (
+    <View testID="forensic-claims-list" style={{ gap: spacing[2] }}>
+      <Text
+        style={{
+          color: colors.ink.primary,
+          fontFamily: typography.fontFamily.sansPrimary,
+          fontSize: typography.scale.sectionTitle.fontSize,
+          fontWeight: "700",
+        }}
+      >
+        {`${headingPrefix} (${claims.length})`}
+      </Text>
+      {claims.map((claim) => {
+        const valText = formatClaimValueVi(claim.claimed_value, claim.unit, claim.metric_key);
+        return (
+          <View
+            key={claim.claim_id}
+            testID={`forensic-claim-${claim.claim_id}`}
+            style={[
+              styles.card,
+              {
+                backgroundColor: colors.surface.surface,
+                borderColor: colors.border.default,
+                borderRadius: radius.md,
+                padding: spacing[3],
+                gap: spacing[1],
+              },
+            ]}
+          >
+            <View style={[styles.claimTopRow, { gap: spacing[2] }]}>
+              <Text
+                style={{
+                  color: colors.brand.accentInk,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                  fontWeight: "700",
+                }}
+              >
+                {CLAIM_CATEGORY_LABEL_VI[claim.category] ?? "Chỉ tiêu phân tích"}
+              </Text>
+              {valText ? (
+                <Text
+                  selectable
+                  style={[
+                    TABULAR_NUMS_STYLE,
+                    {
+                      color: colors.ink.primary,
+                      fontFamily: typography.fontFamily.monoPrimary,
+                      fontSize: typography.scale.monoCell.fontSize,
+                      fontWeight: "700",
+                    },
+                  ]}
+                >
+                  {valText}
+                </Text>
+              ) : null}
+            </View>
+            <Text
+              selectable
+              style={{
+                color: colors.ink.primary,
+                fontFamily: typography.fontFamily.sansPrimary,
+                fontSize: typography.scale.bodyCompact.fontSize,
+                lineHeight: typography.scale.bodyCompact.lineHeight,
+              }}
+            >
+              {sanitizeForensicTextVi(claim.statement_vi)}
+            </Text>
+            {claim.exact_quote_vi ? (
+              <Text
+                selectable
+                style={{
+                  color: colors.ink.muted,
+                  fontFamily: typography.fontFamily.sansPrimary,
+                  fontSize: typography.scale.caption.fontSize,
+                  lineHeight: typography.scale.caption.lineHeight,
+                  fontStyle: "italic",
+                }}
+              >
+                {`“${sanitizeForensicTextVi(claim.exact_quote_vi)}”`}
+              </Text>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
 
 export interface DossierViewProps {
   readonly dossier: CertifiedForensicDossier;
@@ -91,42 +194,7 @@ export function DossierView({
         humanStressResult={dossier.human_stress_result}
       />
 
-      {dossier.claims.length > 0 ? (
-        <View testID="forensic-claims-list" style={{ gap: spacing[2] }}>
-          <Text style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.sectionTitle.fontSize, fontWeight: "700" }}>
-            {`Luận điểm định lượng đã chứng thực (${dossier.claims.length})`}
-          </Text>
-          {dossier.claims.map((claim) => {
-            const valText = formatClaimValueVi(claim.claimed_value, claim.unit);
-            return (
-              <View
-                key={claim.claim_id}
-                testID={`forensic-claim-${claim.claim_id}`}
-                style={[styles.card, { backgroundColor: colors.surface.surface, borderColor: colors.border.default, borderRadius: radius.md, padding: spacing[3], gap: spacing[1] }]}
-              >
-                <View style={[styles.claimTopRow, { gap: spacing[2] }]}>
-                  <Text style={{ color: colors.brand.accentInk, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, fontWeight: "700" }}>
-                    {CLAIM_CATEGORY_LABEL_VI[claim.category] ?? "Chỉ tiêu phân tích"}
-                  </Text>
-                  {valText ? (
-                    <Text selectable style={[TABULAR_NUMS_STYLE, { color: colors.ink.primary, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.monoCell.fontSize, fontWeight: "700" }]}>
-                      {valText}
-                    </Text>
-                  ) : null}
-                </View>
-                <Text selectable style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.bodyCompact.fontSize, lineHeight: typography.scale.bodyCompact.lineHeight }}>
-                  {sanitizeForensicTextVi(claim.statement_vi)}
-                </Text>
-                {claim.exact_quote_vi ? (
-                  <Text selectable style={{ color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.caption.fontSize, lineHeight: typography.scale.caption.lineHeight, fontStyle: "italic" }}>
-                    {`“${sanitizeForensicTextVi(claim.exact_quote_vi)}”`}
-                  </Text>
-                ) : null}
-              </View>
-            );
-          })}
-        </View>
-      ) : null}
+      <AtomicClaimsList claims={dossier.claims} />
 
       {dossier.pdf_extract ? <PdfExtractCard extract={dossier.pdf_extract} /> : null}
       <AbstentionsSection abstentions={dossier.abstentions} />

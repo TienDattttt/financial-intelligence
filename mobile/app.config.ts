@@ -34,6 +34,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     ios: {
       supportsTablet: true,
       bundleIdentifier: "vn.finintel.mobile",
+      deploymentTarget: "16.4",
       associatedDomains: [`applinks:${webDomain}`],
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
@@ -85,6 +86,11 @@ export default ({ config }: ConfigContext): ExpoConfig => {
               host: webDomain,
               pathPrefix: "/alerts",
             },
+            {
+              scheme: "https",
+              host: webDomain,
+              pathPrefix: "/investigations",
+            },
           ],
           category: ["BROWSABLE", "DEFAULT"],
         },
@@ -101,10 +107,10 @@ export default ({ config }: ConfigContext): ExpoConfig => {
         "expo-build-properties",
         {
           android: {
-            compileSdkVersion: 35,
-            targetSdkVersion: 35,
-            buildToolsVersion: "35.0.0",
-            enableProguardInReleaseBuilds: true,
+            compileSdkVersion: 37,
+            targetSdkVersion: 36,
+            buildToolsVersion: "37.0.0",
+            enableMinifyInReleaseBuilds: true,
             enableShrinkResourcesInReleaseBuilds: true,
           },
         },

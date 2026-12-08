@@ -54,7 +54,19 @@ export function StressSummaryCard({
   const reverseMetrics: readonly { readonly label: string; readonly value: string }[] = [
     ...(baselineIcr !== null ? [{ label: "ICR cơ sở", value: formatMultipleVi(baselineIcr, 2) }] : []),
     ...(probeIcr !== null ? [{ label: "ICR kịch bản chuẩn", value: formatMultipleVi(probeIcr, 2) }] : []),
-    ...(irBreakeven !== null ? [{ label: "Ngưỡng sốc lãi suất", value: `+${formatIntegerVi(irBreakeven)} bps` }] : []),
+    ...(irBreakeven !== null
+      ? [
+          {
+            label: "Ngưỡng sốc lãi suất",
+            value:
+              irBreakeven === 0
+                ? "0 bps (đã chạm ngưỡng)"
+                : irBreakeven > 0
+                  ? `+${formatIntegerVi(irBreakeven)} bps`
+                  : `${formatIntegerVi(irBreakeven)} bps`,
+          },
+        ]
+      : []),
     ...(revBreakeven !== null ? [{ label: "Ngưỡng sốc doanh thu", value: formatPercentVi(revBreakeven, { decimals: 1 }) }] : []),
   ];
 

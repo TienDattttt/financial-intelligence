@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import React, { useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type {
   InterruptPayload,
@@ -16,12 +16,22 @@ import {
 } from "./forensic-helpers";
 import { decimalToPercentInput, validateStressInputs } from "./forensic-parsers";
 
+function toggleNumericSign(raw: string): string {
+  const cleaned = raw.trim().replace(/\u2212/g, "-");
+  if (!cleaned || cleaned === "0") return "-";
+  if (cleaned === "-") return "";
+  if (cleaned.startsWith("-")) return cleaned.slice(1);
+  if (cleaned.startsWith("+")) return `-${cleaned.slice(1)}`;
+  return `-${cleaned}`;
+}
+
 export interface HitlReviewCardProps {
   readonly payload: InterruptPayload | null;
   readonly expiresAt?: string | null;
   readonly userRole: UserRole | null | undefined;
   readonly submitting: boolean;
   readonly errorMessage?: string | null;
+  readonly inSheet?: boolean;
   readonly onSubmit: (request: ResumeInvestigationRequest) => void;
   readonly testID?: string;
 }
@@ -32,12 +42,15 @@ export function HitlReviewCard({
   userRole,
   submitting,
   errorMessage,
+  inSheet = false,
   onSubmit,
   testID = "forensic-hitl-review-card",
 }: HitlReviewCardProps): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const baseShocks = payload?.proposed_stress_shocks ?? null;
+  const syncSignature = `${baseShocks?.revenue_shock_pct ?? 0}|${baseShocks?.gross_margin_shock_pp ?? 0}|${baseShocks?.interest_rate_shock_bps ?? 0}|${payload?.proposed_ops_escalation?.category ?? ""}`;
 
+  const [prevSignature, setPrevSignature] = useState<string>(syncSignature);
   const [revenuePctText, setRevenuePctText] = useState<string>(() =>
     decimalToPercentInput(baseShocks?.revenue_shock_pct ?? 0),
   );
@@ -50,23 +63,56 @@ export function HitlReviewCard({
   const [approveEscalation, setApproveEscalation] = useState<boolean>(false);
   const [fieldErrors, setFieldErrors] = useState<{ rev?: string; gm?: string; rate?: string }>({});
 
-  useEffect(() => {
+  if (prevSignature !== syncSignature) {
+    setPrevSignature(syncSignature);
     setRevenuePctText(decimalToPercentInput(baseShocks?.revenue_shock_pct ?? 0));
     setGrossMarginPpText(decimalToPercentInput(baseShocks?.gross_margin_shock_pp ?? 0));
     setInterestRateBpsText(String(baseShocks?.interest_rate_shock_bps ?? 0));
     setApproveEscalation(false);
     setFieldErrors({});
-  }, [
-    baseShocks?.revenue_shock_pct,
-    baseShocks?.gross_margin_shock_pp,
-    baseShocks?.interest_rate_shock_bps,
-    payload?.proposed_ops_escalation?.category,
-  ]);
+  }
 
   const isInternalOps = userRole === "INTERNAL_OPS";
   const canApproveEscalation = isInternalOps && Boolean(payload?.proposed_ops_escalation);
   const effectiveExpiry = expiresAt ?? payload?.awaiting_human_expires_at ?? null;
-  const numKeyboardType = Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad";
+  // Android decimal-pad omits the '-' minus key on Gboard/Samsung; use default keyboard + ± toggle.
+  const numKeyboardType = Platform.OS === "ios" ? "numbers-and-punctuation" : "default";
+
+  const renderSignToggle = (
+    btnTestID: string,
+    label: string,
+    setter: React.Dispatch<React.SetStateAction<string>>,
+  ) => (
+    <Pressable
+      testID={btnTestID}
+      disabled={submitting}
+      accessibilityRole="button"
+      accessibilityLabel={`Đổi dấu âm/dương cho ${label}`}
+      onPress={() => setter((prev) => toggleNumericSign(prev))}
+      style={({ pressed }) => [
+        styles.signBtn,
+        {
+          backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surfaceMuted,
+          borderColor: colors.border.strong,
+          borderRadius: radius.sm,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          TABULAR_NUMS_STYLE,
+          {
+            color: colors.brand.accentInk,
+            fontFamily: typography.fontFamily.monoPrimary,
+            fontSize: typography.scale.caption.fontSize,
+            fontWeight: "700",
+          },
+        ]}
+      >
+        +/−
+      </Text>
+    </Pressable>
+  );
 
   const handleApprove = () => {
     if (submitting) return;
@@ -148,6 +194,8 @@ export function HitlReviewCard({
           onChangeText={setRevenuePctText}
           keyboardType={numKeyboardType}
           monospace
+          inSheet={inSheet}
+          rightAction={renderSignToggle("hitl-toggle-sign-rev", "biến động doanh thu", setRevenuePctText)}
           placeholder="VD: -20"
           helperText="Phạm vi hợp lệ: −80% đến +50%"
           errorText={fieldErrors.rev}
@@ -159,6 +207,8 @@ export function HitlReviewCard({
           onChangeText={setGrossMarginPpText}
           keyboardType={numKeyboardType}
           monospace
+          inSheet={inSheet}
+          rightAction={renderSignToggle("hitl-toggle-sign-gm", "biến động biên gộp", setGrossMarginPpText)}
           placeholder="VD: -5"
           helperText="Phạm vi hợp lệ: −50 đến +20 điểm %"
           errorText={fieldErrors.gm}
@@ -170,6 +220,8 @@ export function HitlReviewCard({
           onChangeText={setInterestRateBpsText}
           keyboardType={numKeyboardType}
           monospace
+          inSheet={inSheet}
+          rightAction={renderSignToggle("hitl-toggle-sign-rate", "biến động lãi suất", setInterestRateBpsText)}
           placeholder="VD: 250"
           helperText="Phạm vi hợp lệ: −500 đến +1.500 bps"
           errorText={fieldErrors.rate}
@@ -248,4 +300,13 @@ const styles = StyleSheet.create({
   card: { borderWidth: 1, borderCurve: "continuous" },
   headerRow: { flexDirection: "row", alignItems: "flex-start" },
   secondaryRow: { flexDirection: "row", alignItems: "center" },
+  signBtn: {
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    minHeight: 28,
+    justifyContent: "center",
+    alignItems: "center",
+    borderCurve: "continuous",
+  },
 });

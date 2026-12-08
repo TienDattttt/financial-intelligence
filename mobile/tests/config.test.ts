@@ -58,6 +58,7 @@ describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
     const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: undefined });
 
     expect(cfg.ios?.bundleIdentifier).toBe("vn.finintel.mobile");
+    expect(cfg.ios?.deploymentTarget).toBe("16.4");
     expect(cfg.ios?.infoPlist?.ITSAppUsesNonExemptEncryption).toBe(false);
     expect(typeof cfg.ios?.infoPlist?.NSFaceIDUsageDescription).toBe("string");
     expect((cfg.ios?.infoPlist?.NSFaceIDUsageDescription as string).trim().length).toBeGreaterThan(10);
@@ -88,17 +89,35 @@ describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
     expect(customDomainCfg.ios?.associatedDomains).toEqual(["applinks:staging.finintel.vn"]);
   });
 
-  it("configures Android package, Target API 35+, and strictly scoped App Links (never /*)", () => {
+  it("configures Android package, SDK 58 compile/target APIs (37/36), R8 minify, and strictly scoped App Links (never /*)", () => {
     const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: "app.finintel.vn" });
 
     expect(cfg.android?.package).toBe("vn.finintel.mobile");
 
     const buildPropsPlugin = (cfg.plugins ?? []).find(
-      (entry): entry is [string, { android?: { targetSdkVersion?: number } }] =>
-        Array.isArray(entry) && entry[0] === "expo-build-properties",
+      (
+        entry,
+      ): entry is [
+        string,
+        {
+          android?: {
+            compileSdkVersion?: number;
+            targetSdkVersion?: number;
+            buildToolsVersion?: string;
+            enableMinifyInReleaseBuilds?: boolean;
+            enableShrinkResourcesInReleaseBuilds?: boolean;
+            enableProguardInReleaseBuilds?: boolean;
+          };
+        },
+      ] => Array.isArray(entry) && entry[0] === "expo-build-properties",
     );
     expect(buildPropsPlugin).toBeDefined();
-    expect(buildPropsPlugin?.[1].android?.targetSdkVersion).toBeGreaterThanOrEqual(35);
+    expect(buildPropsPlugin?.[1].android?.compileSdkVersion).toBe(37);
+    expect(buildPropsPlugin?.[1].android?.targetSdkVersion).toBeGreaterThanOrEqual(36);
+    expect(buildPropsPlugin?.[1].android?.buildToolsVersion).toBe("37.0.0");
+    expect(buildPropsPlugin?.[1].android?.enableMinifyInReleaseBuilds).toBe(true);
+    expect(buildPropsPlugin?.[1].android?.enableShrinkResourcesInReleaseBuilds).toBe(true);
+    expect(buildPropsPlugin?.[1].android?.enableProguardInReleaseBuilds).toBeUndefined();
 
     const filters = cfg.android?.intentFilters ?? [];
     expect(filters.length).toBeGreaterThan(0);
@@ -114,7 +133,7 @@ describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
       .filter(Boolean);
 
     expect(paths).toEqual(
-      expect.arrayContaining(["/companies", "/auth/reset-password", "/alerts"]),
+      expect.arrayContaining(["/companies", "/auth/reset-password", "/alerts", "/investigations"]),
     );
     for (const entry of allDataEntries) {
       expect(entry.scheme).toBe("https");

@@ -1,6 +1,7 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
+import { ApiError } from "@/api/client";
 import {
   generateIdempotencyKey,
   useForensicInvestigationQuery,
@@ -11,10 +12,12 @@ import { useSession } from "@/auth/session-provider";
 import { Button, ErrorRetry, LegalFooter, SkeletonShimmer, useToast } from "@/components";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE } from "@/utils/format-vn";
-import { DossierView } from "./dossier-view";
+import { AbstentionsSection } from "./dossier-sections";
+import { AtomicClaimsList, DossierView } from "./dossier-view";
 import {
   RUN_STATUS_META,
   formatDateTimeVi,
+  formatErrorCodeDetailVi,
   formatExecutionModeLabelVi,
   formatForensicErrorVi,
   type SemanticTone,
@@ -25,6 +28,7 @@ import { ToolTraceList } from "./tool-trace-list";
 
 export interface InvestigationBodyProps {
   readonly runId: string;
+  readonly inSheet?: boolean;
   readonly onOpenFullScreen?: () => void;
   readonly onStartNew?: () => void;
   readonly onForceRefresh?: () => void;
@@ -33,6 +37,7 @@ export interface InvestigationBodyProps {
 
 export function InvestigationBody({
   runId,
+  inSheet = false,
   onOpenFullScreen,
   onStartNew,
   onForceRefresh,
@@ -46,6 +51,10 @@ export function InvestigationBody({
   const resumeMutation = useResumeForensicInvestigationMutation();
   const [resumeError, setResumeError] = useState<string | null>(null);
   const lastSubmitRef = useRef<{ sig: string; key: string } | null>(null);
+
+  useEffect(() => {
+    lastSubmitRef.current = null;
+  }, [runId]);
 
   const detail = detailQuery.data;
   const parsedDossier = useMemo(() => parseCertifiedDossier(detail?.dossier), [detail?.dossier]);
@@ -73,6 +82,13 @@ export function InvestigationBody({
           "success",
         );
       } catch (err) {
+        if (
+          err instanceof ApiError &&
+          err.status === 409 &&
+          err.errorCode === "IDEMPOTENCY_CONFLICT"
+        ) {
+          lastSubmitRef.current = null;
+        }
         const msg = formatForensicErrorVi(err);
         setResumeError(msg);
         showToast(msg, "error");
@@ -213,17 +229,29 @@ export function InvestigationBody({
       ) : null}
 
       {detail.status === "AWAITING_HUMAN" ? (
-        <HitlReviewCard
-          key={detail.run_id}
-          payload={parsedInterrupt}
-          expiresAt={detail.awaiting_human_expires_at}
-          userRole={session.user?.role}
-          submitting={resumeMutation.isPending}
-          errorMessage={resumeError}
-          onSubmit={(req) => {
-            void handleResume(req);
-          }}
-        />
+        <>
+          <HitlReviewCard
+            key={detail.run_id}
+            payload={parsedInterrupt}
+            expiresAt={detail.awaiting_human_expires_at}
+            userRole={session.user?.role}
+            submitting={resumeMutation.isPending}
+            errorMessage={resumeError}
+            inSheet={inSheet}
+            onSubmit={(req) => {
+              void handleResume(req);
+            }}
+          />
+          {parsedInterrupt ? (
+            <>
+              <AtomicClaimsList
+                claims={parsedInterrupt.claims}
+                headingPrefix="Luận điểm sơ bộ đã kiểm chứng"
+              />
+              <AbstentionsSection abstentions={parsedInterrupt.abstentions} />
+            </>
+          ) : null}
+        </>
       ) : null}
 
       {parsedDossier ? (
@@ -238,7 +266,8 @@ export function InvestigationBody({
           <Text style={{ color: colors.ink.muted, fontFamily: typography.fontFamily.sansPrimary, fontSize: typography.scale.bodyCompact.fontSize }}>
             {detail.status === "CANCELLED"
               ? "Bạn có thể khởi tạo phiên điều tra mới khi cần phân tích lại."
-              : "Hệ thống chưa thể hoàn tất bước kiểm chứng. Vui lòng thử tạo phiên điều tra mới sau ít phút."}
+              : formatErrorCodeDetailVi(detail.error_code) ??
+                "Hệ thống chưa thể hoàn tất bước kiểm chứng. Vui lòng thử tạo phiên điều tra mới sau ít phút."}
           </Text>
         </View>
       ) : null}

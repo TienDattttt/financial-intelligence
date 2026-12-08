@@ -168,6 +168,7 @@ export function CompanyDossierScreen({
   if (prevTickerForSource !== normalizedTicker) {
     setPrevTickerForSource(normalizedTicker);
     setSourceRequest(null);
+    setForensicSheetOpen(false);
   }
   useEffect(() => { if (validTicker) setLastTicker(normalizedTicker); }, [normalizedTicker, setLastTicker, validTicker]);
 
@@ -826,13 +827,11 @@ export function CompanyDossierScreen({
           filings={filings}
           onClose={closeSourceDrawer}
         />
-        {forensicSheetOpen ? (
-          <InvestigationSheet
-            visible={forensicSheetOpen}
-            ticker={normalizedTicker}
-            onClose={() => setForensicSheetOpen(false)}
-          />
-        ) : null}
+        <InvestigationSheet
+          visible={forensicSheetOpen}
+          ticker={normalizedTicker}
+          onClose={() => setForensicSheetOpen(false)}
+        />
       </View>
     </SourceDrawerContext.Provider>
   );

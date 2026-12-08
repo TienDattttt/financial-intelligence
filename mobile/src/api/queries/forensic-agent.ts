@@ -56,6 +56,10 @@ export function hasAllowedRole(
 }
 
 export function generateIdempotencyKey(prefix = "mob"): string {
+  const randomUuid = globalThis.crypto?.randomUUID?.();
+  if (typeof randomUuid === "string" && randomUuid.length > 0) {
+    return `${prefix}-${randomUuid}`;
+  }
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
@@ -66,7 +70,9 @@ export function computeForensicPollIntervalMs(
   isAppActive: boolean,
 ): number | false {
   if (!isAppActive) return false;
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) return false;
+  if (error instanceof ApiError && (error.status === 0 || (error.status >= 400 && error.status < 500))) {
+    return false;
+  }
   if (status && FORENSIC_POLL_STOP_STATUSES.has(status)) return false;
   return elapsedMs < FORENSIC_FAST_POLL_WINDOW_MS ? FORENSIC_FAST_POLL_MS : FORENSIC_SLOW_POLL_MS;
 }
@@ -203,9 +209,11 @@ export function useForensicInvestigationQuery(
   const canAccess =
     session.status === "authenticated" && hasAllowedRole(session.user?.role, FORENSIC_ANALYST_ROLES);
   const cleanRunId = typeof runId === "string" ? runId.trim() : "";
-  const pollStartAtRef = useRef<number>(Date.now());
+  const pollStartAtRef = useRef<number>(0);
+  const lastStatusRef = useRef<RunStatus | undefined>(undefined);
   useEffect(() => {
     pollStartAtRef.current = Date.now();
+    lastStatusRef.current = undefined;
   }, [cleanRunId]);
 
   return useQuery<InvestigationDetailResponse>({
@@ -214,13 +222,29 @@ export function useForensicInvestigationQuery(
     enabled: canAccess && Boolean(cleanRunId) && (options?.enabled ?? true),
     retry: false,
     staleTime: 0,
-    refetchInterval: (query) =>
-      computeForensicPollIntervalMs(
-        query.state.data?.status,
+    refetchInterval: (query) => {
+      const now = Date.now();
+      if (pollStartAtRef.current === 0) {
+        pollStartAtRef.current = now;
+      }
+      const status = query.state.data?.status;
+      if (
+        status &&
+        status !== lastStatusRef.current &&
+        (status === "PENDING" || status === "RESUME_PENDING")
+      ) {
+        pollStartAtRef.current = now;
+      }
+      if (status) {
+        lastStatusRef.current = status;
+      }
+      return computeForensicPollIntervalMs(
+        status,
         query.state.error,
-        Date.now() - pollStartAtRef.current,
+        now - pollStartAtRef.current,
         isAppActive,
-      ),
+      );
+    },
   });
 }
 

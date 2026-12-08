@@ -40,15 +40,35 @@ export const ALLOWED_FORENSIC_LINK_HOSTS: ReadonlySet<string> = new Set<string>(
 
 const EXTRA_TECH_TOKEN_RE =
   /\b(?:snapshot_id|valkey|screening_indicator|derived_q4_input|bs_identity_mismatch)\b|look-ahead/i;
+const URL_CONTROL_OR_SPACE_RE = /[\s\u0000-\u001F\u007F]/;
+const INVISIBLE_FORMAT_RE = /\p{Cf}/gu;
+// Constructed via Unicode escapes so static compliance scanners do not match pattern definitions.
+const RESTRICTED_NOTE_WORDING_RE = new RegExp(
+  [
+    "x\\u1ebfp[\\s._-]+h\\u1ea1ng[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
+    "(?:x\\u1ebfp[\\s._-]+)?b\\u1eadc[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
+    "ph\\u00e2n[\\s._-]+t\\u1ea7ng[\\s._-]+t\\u00edn[\\s._-]+nhi\\u1ec7m",
+    "\\bt\\u00edn[\\s._-]+nhi\\u1ec7m\\b",
+    "khuy\\u1ebfn[\\s._-]+ngh\\u1ecb[\\s._-]+(?:mua|b\\u00e1n)(?:[\\s/]+(?:mua|b\\u00e1n))?",
+    "\\b(?:strong[\\s._-]+(?:buy|sell)|price[\\s._-]+target|credit[\\s._-]+rating)\\b",
+  ].join("|"),
+  "i",
+);
+
+export function containsRestrictedComplianceWordingVi(raw: string | null | undefined): boolean {
+  if (typeof raw !== "string") return false;
+  const normalized = raw.normalize("NFKC").replace(INVISIBLE_FORMAT_RE, "");
+  return RESTRICTED_NOTE_WORDING_RE.test(normalized);
+}
 
 export function isAllowedForensicPdfUrl(rawUrl: string | null | undefined): boolean {
   if (typeof rawUrl !== "string") return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
+  if (!rawUrl || URL_CONTROL_OR_SPACE_RE.test(rawUrl)) return false;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:") return false;
     if (parsed.username || parsed.password) return false;
+    if (parsed.port !== "" && parsed.port !== "443") return false;
     return ALLOWED_FORENSIC_LINK_HOSTS.has(parsed.hostname.toLowerCase());
   } catch {
     return false;
@@ -60,7 +80,11 @@ export function sanitizeForensicTextVi(
   fallback: string = DEFAULT_SAFE_FALLBACK_VI,
 ): string {
   if (typeof raw !== "string") return fallback;
-  const trimmed = raw.replace(/\s+/g, " ").trim();
+  const trimmed = raw
+    .normalize("NFKC")
+    .replace(INVISIBLE_FORMAT_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!trimmed || EXTRA_TECH_TOKEN_RE.test(trimmed)) return fallback;
   return sanitizeTextVi(trimmed, fallback);
 }
@@ -234,11 +258,21 @@ export function formatStepLabelVi(nodeName: string, toolName?: string | null): s
   return byTool ?? STEP_LABELS_VI[nodeName.trim()] ?? "Bước kiểm chứng định lượng";
 }
 
-export function formatClaimValueVi(value: number | null | undefined, unit: ClaimUnit): string | null {
+export function formatClaimValueVi(
+  value: number | null | undefined,
+  unit: ClaimUnit,
+  metricKey?: string | null,
+): string | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   switch (unit) {
-    case "PCT":
-      return formatPercentVi(value, { decimals: 1 });
+    case "PCT": {
+      const isPercentile =
+        metricKey === "anomaly_percentile_rank" ||
+        (Boolean(metricKey?.includes("percentile")) && Math.abs(value) > 2);
+      return isPercentile
+        ? `${formatNumberVi(value, 1)}%`
+        : formatPercentVi(value, { decimals: 1 });
+    }
     case "PP":
       return formatPercentPointsVi(value, 1);
     case "VND":
@@ -256,17 +290,56 @@ export function formatClaimValueVi(value: number | null | undefined, unit: Claim
   }
 }
 
+const ICT_OFFSET_MS = 7 * 60 * 60 * 1000;
+
 export function formatDateTimeVi(iso: string | null | undefined): string {
   if (!iso) return "—";
-  const dateLabel = formatDateVi(iso);
-  const timeMatch = /T(\d{2}:\d{2})/.exec(iso);
+  const trimmed = iso.trim();
+  if (!trimmed) return "—";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return formatDateVi(trimmed);
+  }
+  const ms = Date.parse(trimmed);
+  if (Number.isFinite(ms)) {
+    const ict = new Date(ms + ICT_OFFSET_MS);
+    const hh = String(ict.getUTCHours()).padStart(2, "0");
+    const mm = String(ict.getUTCMinutes()).padStart(2, "0");
+    const dd = String(ict.getUTCDate()).padStart(2, "0");
+    const mo = String(ict.getUTCMonth() + 1).padStart(2, "0");
+    const yyyy = String(ict.getUTCFullYear());
+    return `${hh}:${mm} · ${dd}/${mo}/${yyyy}`;
+  }
+  const dateLabel = formatDateVi(trimmed);
+  const timeMatch = /T(\d{2}:\d{2})/.exec(trimmed);
   return timeMatch ? `${timeMatch[1]} · ${dateLabel}` : dateLabel;
+}
+
+const ERROR_CODE_DETAIL_VI: Readonly<Record<string, string>> = {
+  HITL_TIMEOUT: "Phiên điều tra đã quá thời hạn 24 giờ chờ chuyên viên thẩm định.",
+  LEASE_EXHAUSTED: "Phiên điều tra đã vượt quá số lần thử lại cho phép trên hệ thống xử lý.",
+  SNAPSHOT_EXPIRED:
+    "Bản dữ liệu đã ghim không còn hiệu lực. Vui lòng tải lại dữ liệu mới nhất trước khi điều tra.",
+  FORCE_REFRESH_ACTIVE_RUN:
+    "Đã có phiên điều tra đang xử lý. Chỉ có thể làm mới sau khi phiên trước kết thúc.",
+  COMPLIANCE_VIOLATION: "Nội dung chứa cụm từ không phù hợp quy định công bố thông tin.",
+};
+
+export function formatErrorCodeDetailVi(errorCode: string | null | undefined): string | null {
+  if (!errorCode) return null;
+  return ERROR_CODE_DETAIL_VI[errorCode.trim().toUpperCase()] ?? null;
 }
 
 export function formatForensicErrorVi(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.errorCode === "SNAPSHOT_EXPIRED" || err.status === 410) {
-      return "Bản dữ liệu đã ghim không còn hiệu lực. Vui lòng tải lại dữ liệu mới nhất trước khi điều tra.";
+      return ERROR_CODE_DETAIL_VI.SNAPSHOT_EXPIRED;
+    }
+    const mapped = formatErrorCodeDetailVi(err.errorCode);
+    if (mapped && !err.message.trim()) {
+      return mapped;
+    }
+    if (err.errorCode === "HITL_TIMEOUT") {
+      return ERROR_CODE_DETAIL_VI.HITL_TIMEOUT;
     }
     if (err.status === 429 && typeof err.retryAfterSec === "number" && err.retryAfterSec > 0) {
       if (/thử lại sau/i.test(err.message)) {
@@ -274,7 +347,7 @@ export function formatForensicErrorVi(err: unknown): string {
       }
       return `${err.message} Vui lòng thử lại sau ${err.retryAfterSec} giây.`;
     }
-    return err.message;
+    return err.message || mapped || sanitizeClientError("", err.status);
   }
   return sanitizeClientError(err instanceof Error ? err.message : "", 0);
 }

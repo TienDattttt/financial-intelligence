@@ -2,7 +2,7 @@ import React from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { AbstentionItem, PdfForensicExtract } from "@/api/queries/forensic-agent-types";
-import { AlertTriangleIcon, FileCheckIcon } from "@/components";
+import { AlertTriangleIcon, FileCheckIcon, useToast } from "@/components";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatMultipleVi, formatNumberVi, formatVndBillionsVi } from "@/utils/format-vn";
 import {
@@ -111,11 +111,14 @@ export function Tt99BridgeCard({
 
 export function PdfExtractCard({ extract }: { readonly extract: PdfForensicExtract }): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
+  const { showToast } = useToast();
   const safePdfUrl = extract.source_url && isAllowedForensicPdfUrl(extract.source_url) ? extract.source_url.trim() : null;
 
   const handleOpenSource = () => {
     if (!safePdfUrl || !isAllowedForensicPdfUrl(safePdfUrl)) return;
-    void Linking.openURL(safePdfUrl).catch(() => undefined);
+    void Linking.openURL(safePdfUrl).catch(() => {
+      showToast("Không thể mở liên kết tài liệu trên thiết bị này.", "error");
+    });
   };
 
   return (

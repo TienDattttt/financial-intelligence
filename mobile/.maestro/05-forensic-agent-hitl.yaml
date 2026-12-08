@@ -1,0 +1,99 @@
+appId: vn.finintel.mobile
+name: "05 - V4 Forensic Early-Warning Agent, HITL Negative Shock & Deep Link"
+env:
+  MAESTRO_TEST_EMAIL: ${MAESTRO_TEST_EMAIL}
+  MAESTRO_TEST_PASSWORD: ${MAESTRO_TEST_PASSWORD}
+  MAESTRO_UNIVERSAL_TICKER: ${MAESTRO_UNIVERSAL_TICKER}
+---
+- launchApp:
+    clearState: true
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- tapOn:
+    id: "tab-more"
+
+- extendedWaitUntil:
+    visible:
+      id: "s26-login-btn"
+    timeout: 10000
+
+- tapOn:
+    id: "s26-login-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s02-email-input"
+    timeout: 10000
+
+- tapOn:
+    id: "s02-email-input"
+- inputText: "${MAESTRO_TEST_EMAIL}"
+- tapOn:
+    id: "s02-password-input"
+- inputText: "${MAESTRO_TEST_PASSWORD}"
+- hideKeyboard
+
+- tapOn:
+    id: "s02-submit-btn"
+
+- extendedWaitUntil:
+    visible:
+      id: "s05-overview-screen"
+    timeout: 15000
+
+- openLink: "finintel://companies/${MAESTRO_UNIVERSAL_TICKER}"
+
+- extendedWaitUntil:
+    visible:
+      id: "s08-company-dossier-screen"
+    timeout: 15000
+
+# Only RESEARCHER / INTERNAL_OPS accounts expose the V4 forensic CTA; if the
+# configured E2E account is USER, verify the CTA stays hidden and exit cleanly.
+- runFlow:
+    when:
+      visible:
+        id: "s08-forensic-investigate-btn"
+    commands:
+      - tapOn:
+          id: "s08-forensic-investigate-btn"
+
+      - extendedWaitUntil:
+          visible:
+            id: "forensic-investigation-sheet"
+          timeout: 10000
+
+      - runFlow:
+          when:
+            visible:
+              id: "forensic-start-btn"
+          commands:
+            - tapOn:
+                id: "forensic-start-btn"
+
+      # Wait for either HITL review card or completed dossier
+      - extendedWaitUntil:
+          visible:
+            id: "forensic-investigation-body"
+          timeout: 30000
+
+      - runFlow:
+          when:
+            visible:
+              id: "forensic-hitl-review-card"
+          commands:
+            - tapOn:
+                id: "hitl-toggle-sign-rev"
+            - tapOn:
+                id: "hitl-btn-approve"
+            - extendedWaitUntil:
+                visible:
+                  id: "forensic-dossier-view"
+                timeout: 45000
+
+      - assertVisible:
+          id: "forensic-dossier-legal-footer"

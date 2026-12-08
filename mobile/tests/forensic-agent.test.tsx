@@ -33,9 +33,14 @@ import {
 } from "@/notifications/push-route";
 import { DossierView } from "@/screens/forensic/dossier-view";
 import {
+  formatClaimValueVi,
+  formatDateTimeVi,
   formatForensicErrorVi,
   isAllowedForensicPdfUrl,
+  sanitizeForensicTextVi,
 } from "@/screens/forensic/forensic-helpers";
+import { parseCertifiedDossier, parseInterruptPayload } from "@/screens/forensic/forensic-parsers";
+import { StressSummaryCard } from "@/screens/forensic/stress-summary-card";
 import { HitlReviewCard } from "@/screens/forensic/hitl-review-card";
 import { InvestigationScreen } from "@/screens/forensic/investigation-screen";
 import { InvestigationSheet } from "@/screens/forensic/investigation-sheet";
@@ -865,5 +870,177 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
     expect(view.getByText("Giải trình công bố thông tin")).toBeTruthy();
     expect(view.queryByText(/fx_debt_exposure|corporate_bond_signals|SCANNED_PDF_PII_POLICY|PORT_DATA_ABSENT|DISCLOSURE_EXPLANATION|BCTC_WITH_EXPLANATION/)).toBeNull();
     await view.unmount();
+  });
+
+  it("formats percentiles without 100x blowup, converts UTC to ICT+7, hardens URL/push/parser validation, and supports HITL_TIMEOUT & offline poll stop", async () => {
+    // MOB-1: 100x percentile bug fix
+    expect(formatClaimValueVi(94.5, "PCT", "anomaly_percentile_rank")).toBe("94,5%");
+    expect(formatClaimValueVi(0.42, "PCT", "cash_ratio")).toBe("42,0%");
+
+    // MOB-2: UTC+7 ICT conversion (08:00Z -> 15:00 ICT)
+    expect(formatDateTimeVi("2026-12-08T08:00:00Z")).toBe("15:00 · 08/12/2026");
+
+    // MOB-3: Runtime parser validation drops malformed items cleanly
+    const parsedDossier = parseCertifiedDossier({
+      executive_summary_vi: "Tóm tắt an toàn.",
+      verifier_status: "CERTIFIED",
+      claims: [
+        { claim_id: "ok", category: "NUMERIC_RATIO", statement_vi: "OK", unit: "RATIO", evidence_ref: "T1.x" },
+        { broken: true },
+        null,
+      ],
+      abstentions: [
+        { domain: "fx_debt_exposure", reason_code: "NOT_DISCLOSED", detail_vi: "Không có." },
+        { domain: 123 },
+      ],
+      pdf_extract: { bad: true },
+      proposed_ops_escalation: { category: "UNKNOWN_ENUM", summary_vi: "bad" },
+    });
+    expect(parsedDossier?.claims).toHaveLength(1);
+    expect(parsedDossier?.abstentions).toHaveLength(1);
+    expect(parsedDossier?.pdf_extract).toBeNull();
+    expect(parsedDossier?.proposed_ops_escalation).toBeNull();
+
+    const parsedInterrupt = parseInterruptPayload({
+      preliminary_summary_vi: "Sơ bộ.",
+      claims: [{ bad: 1 }],
+      abstentions: [{ bad: 2 }],
+      proposed_stress_shocks: { revenue_shock_pct: -0.1 },
+    });
+    expect(parsedInterrupt?.claims).toEqual([]);
+    expect(parsedInterrupt?.abstentions).toEqual([]);
+
+    // MOB-7: offline poll stop + HITL_TIMEOUT Vietnamese copy
+    expect(computeForensicPollIntervalMs("RUNNING", new ApiError(0, "Offline"), 5_000, true)).toBe(false);
+    expect(formatForensicErrorVi(new ApiError(409, "", "HITL_TIMEOUT"))).toMatch(/24 giờ|quá thời hạn/i);
+
+    // MOB-8: URL port/control-char hardening, invisible Cf compliance stripping, strict UUID push route
+    expect(isAllowedForensicPdfUrl("https://cafefnew.mediacdn.vn:8443/doc.pdf")).toBe(false);
+    expect(isAllowedForensicPdfUrl("https://cafefnew.mediacdn.vn/doc.pdf\n")).toBe(false);
+    const sanitizedObfuscated = sanitizeForensicTextVi(
+      "x\u200b\u1ebfp h\u1ea1ng t\u00edn nhi\u1ec7m",
+      "SAFE_FALLBACK",
+    );
+    expect(sanitizedObfuscated).not.toMatch(/x\u1ebfp\s+h\u1ea1ng|t\u00edn\s+nhi\u1ec7m/i);
+    expect(sanitizeForensicTextVi("BS_CASH_AND_EQUIVALENTS", "SAFE_FALLBACK")).toBe("SAFE_FALLBACK");
+    expect(isSafeInternalPushRoute("/investigations/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
+
+    // MOB-8: StressSummaryCard irBreak === 0 renders without "+0 bps"
+    const stressView = await renderWithProviders(
+      <StressSummaryCard
+        reverseStressSummary={{ evaluable: true, breakeven_interest_rate_shock_bps: 0 }}
+      />,
+    );
+    expect(stressView.getByText("0 bps (đã chạm ngưỡng)")).toBeTruthy();
+    await stressView.unmount();
+  });
+
+  it("supports sign-toggle in HitlReviewCard, renders AWAITING_HUMAN claims/abstentions, resets key on 409 IDEMPOTENCY_CONFLICT, and blocks restricted escalation notes", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeRoleSession("INTERNAL_OPS"));
+
+    // MOB-4: HitlReviewCard sign toggle button allows negative shock entry on Android without '-' key
+    const onSubmit = jest.fn();
+    const cardView = await renderWithProviders(
+      <HitlReviewCard
+        payload={{
+          ...SAMPLE_INTERRUPT,
+          proposed_stress_shocks: {
+            ...SAMPLE_INTERRUPT.proposed_stress_shocks,
+            revenue_shock_pct: 0.15,
+          },
+        }}
+        userRole="RESEARCHER"
+        submitting={false}
+        onSubmit={onSubmit}
+      />,
+    );
+    await fireEvent.press(cardView.getByTestId("hitl-toggle-sign-rev"));
+    expect(cardView.getByTestId("hitl-input-revenue-pct").props.value).toBe("-15");
+    await cardView.unmount();
+
+    // MOB-6: AWAITING_HUMAN renders pre-verified claims/abstentions & 409 IDEMPOTENCY_CONFLICT mints new key
+    const resumeKeys: string[] = [];
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/resume") && init?.method === "POST") {
+        const key = new Headers(init.headers).get("Idempotency-Key") ?? "";
+        resumeKeys.push(key);
+        if (resumeKeys.length === 1) {
+          return makeJsonResponse(409, {
+            detail: "Trùng khóa với tham số khác.",
+            error_code: "IDEMPOTENCY_CONFLICT",
+          });
+        }
+        return makeJsonResponse(202, {
+          run_id: SAMPLE_RUN_ID,
+          status: "RESUME_PENDING",
+          action: "APPROVE",
+          idempotent_replay: false,
+          updated_at: "2026-12-08T08:05:00Z",
+          completed_at: null,
+        });
+      }
+      if (url.includes(`/api/v4/agents/investigations/${SAMPLE_RUN_ID}`)) {
+        return makeJsonResponse(200, {
+          run_id: SAMPLE_RUN_ID,
+          ticker: "DGC",
+          snapshot_id: "snap-1",
+          as_of_date: "2026-03-31",
+          trigger_type: "ON_DEMAND",
+          trigger_event_id: null,
+          trigger_event_ids: [],
+          include_pdf: true,
+          hitl_enabled: true,
+          execution_mode: "LLM_CERTIFIED",
+          status: "AWAITING_HUMAN",
+          attempt_count: 1,
+          max_attempts: 3,
+          awaiting_human_expires_at: "2026-12-09T10:30:00Z",
+          interrupt_payload: {
+            ...SAMPLE_INTERRUPT,
+            claims: [SAMPLE_DOSSIER.claims[0]],
+            abstentions: SAMPLE_DOSSIER.abstentions,
+          },
+          dossier: null,
+          steps: [],
+          token_usage: { model_id: null, prompt_version: "v1", input_tokens: 0, output_tokens: 0, estimated_cost_usd: 0, elapsed_ms: 10 },
+          verifier_status: null,
+          compliance_passed: null,
+          error_code: null,
+          compliance_disclaimer_vi: "Tham khảo định lượng.",
+          created_at: "2026-12-08T08:00:00Z",
+          updated_at: "2026-12-08T08:00:01Z",
+          completed_at: null,
+        });
+      }
+      if (url.includes("/api/v4/agents/escalations") && (!init?.method || init.method === "GET")) {
+        return makeJsonResponse(200, { items: [SAMPLE_ESCALATION], total: 1, limit: 30, offset: 0 });
+      }
+      return makeJsonResponse(200, { items: [], total: 0, limit: 20, offset: 0 });
+    }) as typeof fetch;
+
+    const screenView = await renderWithProviders(<InvestigationScreen runId={SAMPLE_RUN_ID} />);
+    await screenView.findByTestId("forensic-hitl-review-card");
+    expect(screenView.getByTestId("forensic-claim-C1")).toBeTruthy();
+    expect(screenView.getByTestId("forensic-abstentions-section")).toBeTruthy();
+
+    await fireEvent.press(screenView.getByTestId("hitl-btn-approve"));
+    await waitFor(() => expect(resumeKeys).toHaveLength(1));
+    await fireEvent.press(screenView.getByTestId("hitl-btn-approve"));
+    await waitFor(() => expect(resumeKeys).toHaveLength(2));
+    expect(resumeKeys[1]).not.toBe(resumeKeys[0]);
+    await screenView.unmount();
+
+    // MOB-8: EscalationsTab allows 1000 chars and blocks restricted compliance wording
+    const escView = await renderWithProviders(<EscalationsTab enabled />);
+    const noteField = await escView.findByTestId(`s25-escalation-note-${SAMPLE_ESC_ID}`);
+    expect(noteField.props.maxLength).toBe(1000);
+    await fireEvent.changeText(noteField, "khuy\u1ebfn ngh\u1ecb mua m\u1ea1nh");
+    await fireEvent.press(escView.getByTestId(`s25-escalation-ack-${SAMPLE_ESC_ID}`));
+    const patchCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([, init]) => (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(patchCalls).toHaveLength(0);
+    await escView.unmount();
   });
 });

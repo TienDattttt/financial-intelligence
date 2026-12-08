@@ -63,15 +63,27 @@ export function InvestigationSheet({
   const [startError, setStartError] = useState<string | null>(null);
   const [isSnapshotExpired, setIsSnapshotExpired] = useState(false);
 
-  useEffect(() => {
+  const resetSignature = `${ticker}|${triggerEventId ?? ""}|${initialRunId ?? ""}|${visible ? "1" : "0"}`;
+  const [prevResetSig, setPrevResetSig] = useState<string>(resetSignature);
+  if (prevResetSig !== resetSignature) {
+    setPrevResetSig(resetSignature);
     setActiveRunId(initialRunId ?? null);
     setStartError(null);
     setIsSnapshotExpired(false);
-  }, [initialRunId, ticker, triggerEventId, visible]);
+  }
+
+  const startGenRef = useRef<number>(0);
+  const liveCtxRef = useRef<{ visible: boolean; ticker: string }>({ visible, ticker });
+  useEffect(() => {
+    liveCtxRef.current = { visible, ticker };
+    startGenRef.current += 1;
+  }, [ticker, triggerEventId, visible]);
 
   useEffect(() => {
     if (visible) {
       sheetRef.current?.present();
+    } else {
+      sheetRef.current?.dismiss();
     }
   }, [visible]);
 
@@ -84,16 +96,28 @@ export function InvestigationSheet({
   const handleStart = useCallback(
     async (forceRefresh = false) => {
       if (startMutation.isPending) return;
+      const targetTicker = ticker;
+      const gen = ++startGenRef.current;
       setStartError(null);
       setIsSnapshotExpired(false);
       try {
         const created = await startMutation.mutateAsync({
-          ticker,
+          ticker: targetTicker,
           trigger_event_id: triggerEventId ?? null,
           include_pdf: includePdf,
           hitl_enabled: hitlEnabled,
           force_refresh: forceRefresh,
         });
+        if (
+          startGenRef.current !== gen ||
+          !liveCtxRef.current.visible ||
+          liveCtxRef.current.ticker !== targetTicker
+        ) {
+          return;
+        }
+        if (created.snapshot_id) {
+          setPinnedSnapshotId(created.snapshot_id);
+        }
         setActiveRunId(created.run_id);
         showToast(
           created.cached
@@ -102,13 +126,13 @@ export function InvestigationSheet({
           "success",
         );
       } catch (err) {
+        if (startGenRef.current !== gen) return;
         const expired =
           err instanceof ApiError &&
           (err.status === 410 || err.errorCode === "SNAPSHOT_EXPIRED");
         setIsSnapshotExpired(expired);
         const msg = formatForensicErrorVi(err);
         setStartError(msg);
-        if (forceRefresh) setActiveRunId(null);
         showToast(msg, "error");
       }
     },
@@ -120,6 +144,8 @@ export function InvestigationSheet({
     setStartError(null);
     setIsSnapshotExpired(false);
     await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["health"] }),
+      queryClient.invalidateQueries({ queryKey: ["meta-periods"] }),
       queryClient.invalidateQueries({ queryKey: ["overview"] }),
       queryClient.invalidateQueries({ queryKey: ["company", ticker.trim().toUpperCase()] }),
       queryClient.invalidateQueries({ queryKey: FORENSIC_INVESTIGATIONS_KEY }),
@@ -129,13 +155,11 @@ export function InvestigationSheet({
 
   const handleOpenFullScreen = useCallback(() => {
     if (!activeRunId) return;
+    const targetRunId = activeRunId;
+    sheetRef.current?.dismiss();
     onClose();
-    router.push(`/investigations/${encodeURIComponent(activeRunId)}` as Href);
+    router.push(`/investigations/${encodeURIComponent(targetRunId)}` as Href);
   }, [activeRunId, onClose, router]);
-
-  if (!visible) {
-    return null;
-  }
 
   const recentRuns = listQuery.data?.items ?? [];
 
@@ -158,9 +182,10 @@ export function InvestigationSheet({
           gap: spacing[3],
         }}
       >
-        {activeRunId ? (
+        {!visible ? null : activeRunId ? (
           <InvestigationBody
             runId={activeRunId}
+            inSheet
             onOpenFullScreen={handleOpenFullScreen}
             onStartNew={() => setActiveRunId(null)}
             onForceRefresh={() => {

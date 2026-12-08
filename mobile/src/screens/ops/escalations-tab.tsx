@@ -13,6 +13,7 @@ import { Button, EmptyState, ErrorRetry, FormField, SkeletonShimmer, useToast } 
 import {
   ESCALATION_CATEGORY_LABEL_VI,
   ESCALATION_STATUS_META,
+  containsRestrictedComplianceWordingVi,
   formatDateTimeVi,
   formatForensicErrorVi,
   sanitizeForensicTextVi,
@@ -60,8 +61,16 @@ export function EscalationsTab({ enabled }: EscalationsTabProps): React.ReactEle
       if (pendingEscalationId !== null) return;
       const hasDraft = Object.prototype.hasOwnProperty.call(notesById, item.escalation_id);
       const rawNote = hasDraft ? notesById[item.escalation_id] : (item.resolution_note ?? "");
-      const cleanNote = rawNote.trim().slice(0, 200);
-      const note = cleanNote ? sanitizeForensicTextVi(cleanNote, cleanNote) : null;
+      const cleanNote = rawNote.trim().slice(0, 1000);
+      const sanitizedNote = cleanNote ? sanitizeForensicTextVi(cleanNote, "") : null;
+      if (cleanNote && (containsRestrictedComplianceWordingVi(cleanNote) || !sanitizedNote)) {
+        showToast(
+          "Ghi chú chứa cụm từ không phù hợp quy định công bố thông tin. Vui lòng điều chỉnh trước khi gửi.",
+          "error",
+        );
+        return;
+      }
+      const note = sanitizedNote;
       setPendingEscalationId(item.escalation_id);
       try {
         await patchMutation.mutateAsync({
@@ -188,11 +197,11 @@ export function EscalationsTab({ enabled }: EscalationsTabProps): React.ReactEle
                     testID={`s25-escalation-note-${item.escalation_id}`}
                     label="Ghi chú xử lý"
                     value={draftNote}
-                    maxLength={200}
+                    maxLength={1000}
                     onChangeText={(txt) =>
                       setNotesById((prev) => ({ ...prev, [item.escalation_id]: txt }))
                     }
-                    placeholder="Nhập ghi chú đối chiếu nội bộ (tối đa 200 ký tự)..."
+                    placeholder="Nhập ghi chú đối chiếu nội bộ (tối đa 1.000 ký tự)..."
                   />
                   <View style={[styles.actionRow, { gap: spacing[2] }]}>
                     {item.status === "OPEN" ? (
