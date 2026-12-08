@@ -118,16 +118,23 @@ set -a
 source "$ENV_FILE"
 set +a
 
-for required_var in FININTEL_PG_PASSWORD FININTEL_APP_PUBLIC_URL FININTEL_CORS_ORIGINS; do
+for required_var in FININTEL_PG_PASSWORD FININTEL_AGENT_PG_PASSWORD FININTEL_DUCKLAKE_RO_PASSWORD FININTEL_APP_PUBLIC_URL FININTEL_CORS_ORIGINS; do
   if [[ -z "${!required_var:-}" ]]; then
     echo "ERROR: Required variable $required_var is missing in $ENV_FILE." >&2
     exit 1
   fi
 done
 
+if [[ "${FININTEL_AGENT_LLM_PROVIDER:-gemini}" == "gemini" ]] && [[ -z "${GEMINI_API_KEY:-}" ]]; then
+  log "WARNING: FININTEL_AGENT_LLM_PROVIDER=gemini but GEMINI_API_KEY is empty; agent-worker will degrade to DETERMINISTIC_ONLY."
+fi
+
 DATA_DIR="${FININTEL_HOST_DATA_ROOT:-./data}"
 if [[ ! -d "$DATA_DIR" ]]; then
   mkdir -p "$DATA_DIR"
+fi
+if [[ ! -f "${DATA_DIR}/regulatory_ledger/disclosure_pdf_catalog.parquet" ]]; then
+  log "WARNING: ${DATA_DIR}/regulatory_ledger/disclosure_pdf_catalog.parquet not found; PDF T7 extraction will fall back to HTML/abstain."
 fi
 
 if [[ "$SKIP_PULL" -eq 0 ]] && [[ -d ".git" ]]; then
@@ -157,6 +164,22 @@ docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps
 if [[ "$BOOT_OK" -ne 1 ]]; then
   echo "ERROR: API did not become ready within timeout." >&2
   docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --tail=80 api app-migrate postgres
+  exit 1
+fi
+
+log "Waiting for agent-worker heartbeat readiness..."
+WORKER_OK=0
+for _ in $(seq 1 24); do
+  if docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" exec -T agent-worker \
+    /app/.venv/bin/python -c "import os, time; st = os.stat('/tmp/finintel_agent_heartbeat'); raise SystemExit(0 if (time.time() - st.st_mtime) < 90 else 1)" >/dev/null 2>&1; then
+    WORKER_OK=1
+    break
+  fi
+  sleep 5
+done
+if [[ "$WORKER_OK" -ne 1 ]]; then
+  echo "ERROR: agent-worker did not become healthy within timeout." >&2
+  docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" logs --tail=80 agent-worker app-migrate postgres
   exit 1
 fi
 

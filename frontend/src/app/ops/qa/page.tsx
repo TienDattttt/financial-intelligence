@@ -4,17 +4,19 @@ import * as React from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, FileWarning, RefreshCw, ShieldAlert } from "lucide-react";
+import { EscalationsTab } from "@/components/forensic/EscalationsTab";
 import { PageSkeleton } from "@/components/layout/StateBlocks";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/primitives";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAuthSession } from "@/hooks/use-auth-workspace";
 import { opsApi } from "@/lib/auth-api";
 import { formatDateVi } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { OpsQuarantineTicketItem } from "@/types/api";
 
-type OpsTab = "qa-queue" | "lifecycle";
+type OpsTab = "qa-queue" | "lifecycle" | "escalations";
 
 const STATUS_BADGE: Record<OpsQuarantineTicketItem["status"], string> = {
   OPEN: "border-red-500/40 bg-red-50/80 text-red-800 dark:bg-red-950/40 dark:text-red-200",
@@ -232,28 +234,22 @@ export default function OpsQaPage() {
             Hàng đợi cách ly BCTC và nhật ký sự kiện doanh nghiệp — Mọi thao tác đính chính đều ghi nối phiên bản bất biến và lưu vết kiểm toán.
           </p>
         </div>
-        <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setTab("qa-queue")}
-            className={cn(
-              "rounded-md px-3 py-1.5 font-medium",
-              tab === "qa-queue" ? "bg-primary text-primary-foreground" : "text-ink-muted",
-            )}
-          >
-            Hàng đợi QA ({queueQuery.data?.total ?? 0})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("lifecycle")}
-            className={cn(
-              "rounded-md px-3 py-1.5 font-medium",
-              tab === "lifecycle" ? "bg-primary text-primary-foreground" : "text-ink-muted",
-            )}
-          >
-            Vòng đời niêm yết
-          </button>
-        </div>
+        <SegmentedControl
+          ariaLabel="Chế độ xem kiểm duyệt vận hành"
+          value={tab}
+          onChange={setTab}
+          variant="pill"
+          idPrefix="ops-qa"
+          controlsPanelId={(t) => `ops-qa-panel-${t}`}
+          options={[
+            {
+              value: "qa-queue",
+              label: `Hàng đợi QA (${queueQuery.data?.total ?? 0})`,
+            },
+            { value: "lifecycle", label: "Vòng đời niêm yết" },
+            { value: "escalations", label: "Giám sát AI" },
+          ]}
+        />
       </div>
 
       {actionMsg ? (
@@ -268,7 +264,14 @@ export default function OpsQaPage() {
         </div>
       ) : null}
 
-      {tab === "qa-queue" ? (
+      <div
+        id={`ops-qa-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`ops-qa-tab-${tab}`}
+      >
+      {tab === "escalations" ? (
+        <EscalationsTab />
+      ) : tab === "qa-queue" ? (
         <div className="grid gap-4 lg:grid-cols-12">
           <Card className="lg:col-span-5">
             <CardHeader className="flex flex-row items-center justify-between gap-2 py-2.5">
@@ -593,6 +596,7 @@ export default function OpsQaPage() {
           </Card>
         </div>
       )}
+      </div>
     </div>
   );
 }

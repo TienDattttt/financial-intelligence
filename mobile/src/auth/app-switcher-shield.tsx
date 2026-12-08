@@ -36,7 +36,7 @@ export function AppSwitcherShield({
       importantForAccessibility="yes"
       accessibilityLabel="Màn hình bảo vệ quyền riêng tư FinIntel"
       style={[
-        useModal ? styles.modalFill : StyleSheet.absoluteFillObject,
+        useModal ? styles.modalFill : StyleSheet.absoluteFill,
         styles.overlay,
         {
           backgroundColor: colors.surface.canvas,

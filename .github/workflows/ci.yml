@@ -117,26 +117,35 @@ jobs:
           python-version: "3.11"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Install locked Platform dependencies
-        run: uv sync --locked --group ml --group platform --dev
+      - name: Install locked Platform & Agent dependencies
+        run: uv sync --locked --group ml --group platform --group agents --dev
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
       - name: Check formatting & lint
         run: uv run --no-sync ruff format --check src scripts tests && uv run --no-sync ruff check src scripts tests
       - name: Strict static typecheck
-        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py
+        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py scripts/export_openapi.py scripts/smoke_agent_live_llm.py
       - name: Run live Postgres + Valkey integration & V3 suites (0 skips allowed)
         run: >-
           uv run --no-sync pytest -v -rs --fail-on-skip
           tests/integration/
+          tests/unit/test_phase0_core_remediations.py
+          tests/unit/test_phase0_serving_and_ports.py
           tests/unit/test_v3_identity_workspace.py
           tests/unit/test_v3_early_warning_alerts.py
+          tests/unit/test_v3_vps_alert_runner.py
           tests/unit/test_v3_analyst_ops.py
           tests/unit/test_v3_b2b_api.py
           tests/unit/test_v3_private_hitl.py
           tests/unit/test_v3_fair_use_quota.py
           tests/unit/test_v3_export_tearsheet.py
           tests/unit/test_v3_infra_ha_storage.py
+          tests/unit/test_agent_api_store_budget.py
+          tests/unit/test_agent_import_isolation.py
+          tests/unit/test_agent_engine_verifier_pdf.py
+          tests/unit/test_agent_phase7_regressions.py
+          tests/unit/test_v4_go_live_hardening.py
+          tests/evals/agent_eval_suite.py
 
   frontend-checks:
     name: Frontend Next.js (ubuntu-latest)
@@ -171,6 +180,8 @@ jobs:
     env:
       FININTEL_PG_USER: finintel
       FININTEL_PG_PASSWORD: ci_e2e_pg_password_2026
+      FININTEL_AGENT_PG_PASSWORD: ci_e2e_agent_pg_password_2026
+      FININTEL_DUCKLAKE_RO_PASSWORD: ci_e2e_ducklake_ro_password_2026
       FININTEL_GRAFANA_PASSWORD: ci_e2e_grafana_password_2026
       FININTEL_FRONTEND_URL: http://localhost
     steps:
@@ -207,6 +218,15 @@ jobs:
           done
           docker compose ps
           [ "$boot_ok" -eq 1 ]
+          worker_ok=0
+          for i in $(seq 1 24); do
+            if docker compose exec -T agent-worker /app/.venv/bin/python -c "import os, time; st = os.stat('/tmp/finintel_agent_heartbeat'); raise SystemExit(0 if (time.time() - st.st_mtime) < 90 else 1)" >/dev/null 2>&1; then
+              worker_ok=1
+              break
+            fi
+            sleep 3
+          done
+          [ "$worker_ok" -eq 1 ]
           [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/metrics)" = "403" ]
           [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/internal/probe)" = "403" ]
       - name: Ensure real FPT DuckLake snapshot is published if checkout has no golden snapshot

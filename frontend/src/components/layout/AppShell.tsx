@@ -25,9 +25,11 @@ import {
   X,
 } from "lucide-react";
 import { NotificationBell } from "@/components/alerts/NotificationBell";
+import { InvestigationDrawer } from "@/components/forensic/InvestigationDrawer";
 import { CommandSearch } from "@/components/layout/CommandSearch";
 import { SourceDrawer } from "@/components/layout/SourceDrawer";
 import { useAppState } from "@/components/providers/app-providers";
+import { useForensicDrawerActions } from "@/components/providers/overlay-context";
 import { Select } from "@/components/ui/primitives";
 import { useAuthSession, useServerWatchlists } from "@/hooks/use-auth-workspace";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
@@ -115,9 +117,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setThemePreference,
   } = useAppState();
 
+  const { closeForensicDrawer } = useForensicDrawerActions();
+
   React.useEffect(() => {
     closeSourceDrawer();
-  }, [pathname, closeSourceDrawer]);
+    closeForensicDrawer();
+  }, [pathname, closeSourceDrawer, closeForensicDrawer]);
 
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = React.useState(false);
@@ -545,7 +550,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             {isAuthenticated && authUser ? (
               <Link
                 href="/profile"
-                aria-label="Hồ sơ cá nhân"
+                aria-label={`Hồ sơ cá nhân — ${authUser.display_name || authUser.email.split("@")[0]}`}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-2 text-xs font-medium text-ink transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <UserCheck className="size-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
@@ -650,6 +655,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <CommandSearch />
       <SourceDrawer />
+      <InvestigationDrawer />
     </div>
   );
 }

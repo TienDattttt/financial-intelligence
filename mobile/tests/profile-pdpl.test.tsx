@@ -4,7 +4,7 @@ import React from "react";
 import { Linking, Pressable, Text } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
 
@@ -115,7 +115,7 @@ jest.mock("expo-local-authentication", () => ({
   authenticateAsync: jest.fn(async () => ({ success: true })),
 }));
 
-jest.mock("expo-file-system", () => ({
+jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///mock-docs/",
   cacheDirectory: "file:///mock-cache/",
   EncodingType: { UTF8: "utf8", Base64: "base64" },
@@ -317,19 +317,19 @@ function SessionStatusProbe(): React.ReactElement {
   );
 }
 
-async function unlockIfSeeded(screen: ReturnType<typeof render>) {
+async function unlockIfSeeded(screen: Awaited<ReturnType<typeof render>>) {
   await waitFor(() => {
     expect(screen.getByTestId("test-unlock-session-btn")).toBeTruthy();
   });
   await act(async () => {
-    fireEvent.press(screen.getByTestId("test-unlock-session-btn"));
+    await fireEvent.press(screen.getByTestId("test-unlock-session-btn"));
   });
 }
 
-function renderProfileWithRealSession(queryClient = createTestQueryClient()) {
+async function renderProfileWithRealSession(queryClient = createTestQueryClient()) {
   return {
     queryClient,
-    ...render(
+    ...await render(
       <ThemeProvider initialPreference="light">
         <GlobalContextProvider>
           <NetworkProvider>
@@ -406,7 +406,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     const fetchSpy = jest.fn();
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    const screen = renderProfileWithRealSession();
+    const screen = await renderProfileWithRealSession();
 
     await waitFor(() => {
       expect(screen.getByTestId("s24-guest-card")).toBeTruthy();
@@ -416,11 +416,11 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     expect(screen.getByText(COMPLIANCE_DISCLAIMER_VI)).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    fireEvent.press(screen.getByTestId("s24-guest-login-btn"));
+    await fireEvent.press(screen.getByTestId("s24-guest-login-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(auth)/login");
 
-    fireEvent.press(screen.getByTestId("s24-link-privacy"));
-    fireEvent.press(screen.getByTestId("s24-link-account-deletion"));
+    await fireEvent.press(screen.getByTestId("s24-link-privacy"));
+    await fireEvent.press(screen.getByTestId("s24-link-account-deletion"));
 
     expect(openUrlSpy).toHaveBeenCalledWith("https://portal.finintel.vn/privacy");
     expect(openUrlSpy).toHaveBeenCalledWith("https://portal.finintel.vn/account-deletion");
@@ -480,7 +480,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       return Promise.resolve(makeJsonResponse({ detail: "Not mocked" }, 500));
     }) as unknown as typeof fetch;
 
-    const screen = renderProfileWithRealSession();
+    const screen = await renderProfileWithRealSession();
     await unlockIfSeeded(screen);
 
     await waitFor(() => {
@@ -497,7 +497,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     }
 
     // Toggle ALERT_NOTIFICATIONS consent -> PATCH /api/v3/auth/me
-    fireEvent(screen.getByTestId("s24-consent-alert-switch"), "valueChange", true);
+    await fireEvent(screen.getByTestId("s24-consent-alert-switch"), "valueChange", true);
     await waitFor(() => {
       const patchCall = calls.find((c) => c.url.endsWith("/api/v3/auth/me") && c.method === "PATCH");
       expect(patchCall).toBeTruthy();
@@ -508,7 +508,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
 
     // Revoke remote iPhone · iOS session -> gated behind 2-step DestructiveConfirmDialog
     await act(async () => {
-      fireEvent.press(
+      await fireEvent.press(
         screen.getByTestId("s24-revoke-session-bbbbbbbb-1111-2222-3333-444444444444"),
       );
     });
@@ -521,9 +521,9 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       ),
     ).toBe(false);
 
-    fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-step1-btn"));
+    await fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-step1-btn"));
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-confirm-btn"));
+      await fireEvent.press(screen.getByTestId("s24-revoke-session-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(
@@ -580,7 +580,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       return Promise.resolve(makeJsonResponse({}, 200));
     }) as unknown as typeof fetch;
 
-    const screen = renderProfileWithRealSession();
+    const screen = await renderProfileWithRealSession();
     await unlockIfSeeded(screen);
 
     await waitFor(() => {
@@ -588,7 +588,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     });
 
     // 1) Successful export writes finintel-personal-data-export.json & calls Sharing.shareAsync
-    fireEvent.press(screen.getByTestId("s24-pdpl-export-btn"));
+    await fireEvent.press(screen.getByTestId("s24-pdpl-export-btn"));
 
     await waitFor(() => {
       expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
@@ -603,7 +603,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     });
 
     // 2) Second export hits 429 rate limit -> renders clean Vietnamese toast
-    fireEvent.press(screen.getByTestId("s24-pdpl-export-btn"));
+    await fireEvent.press(screen.getByTestId("s24-pdpl-export-btn"));
 
     await waitFor(() => {
       expect(screen.getByTestId("toast-snackbar")).toBeTruthy();
@@ -727,7 +727,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       return Promise.resolve(makeJsonResponse({}, 200));
     }) as unknown as typeof fetch;
 
-    const screen = renderProfileWithRealSession(queryClient);
+    const screen = await renderProfileWithRealSession(queryClient);
     await unlockIfSeeded(screen);
 
     await waitFor(() => {
@@ -737,17 +737,17 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
 
     // Wrong password on DELETE /api/v3/auth/me -> 401 inline error, NO token refresh, session stays authenticated
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-delete-account-btn"));
+      await fireEvent.press(screen.getByTestId("s24-delete-account-btn"));
     });
     expect(screen.getByTestId("s24-delete-dialog")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s24-delete-dialog-step1-btn"));
-    fireEvent.changeText(
+    await fireEvent.press(screen.getByTestId("s24-delete-dialog-step1-btn"));
+    await fireEvent.changeText(
       screen.getByTestId("s24-delete-dialog-password-input"),
       "WrongPass!2026",
     );
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-delete-dialog-confirm-btn"));
+      await fireEvent.press(screen.getByTestId("s24-delete-dialog-confirm-btn"));
     });
 
     await waitFor(() => {
@@ -758,12 +758,12 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     expect(screen.getByTestId("session-status-probe").props.children).toBe("authenticated");
 
     // Correct password -> DELETE /api/v3/auth/me succeeds and wipes session
-    fireEvent.changeText(
+    await fireEvent.changeText(
       screen.getByTestId("s24-delete-dialog-password-input"),
       "MatKhauManh!2026",
     );
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-delete-dialog-confirm-btn"));
+      await fireEvent.press(screen.getByTestId("s24-delete-dialog-confirm-btn"));
     });
 
     await waitFor(() => {
@@ -821,7 +821,7 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       return Promise.resolve(makeJsonResponse({}, 200));
     }) as unknown as typeof fetch;
 
-    const screen = renderProfileWithRealSession();
+    const screen = await renderProfileWithRealSession();
     await unlockIfSeeded(screen);
 
     await waitFor(() => {
@@ -833,14 +833,14 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
 
     // Activity log shows first 8 items initially, then reveals items 9-10 on toggle
     expect(screen.queryByTestId("s24-activity-row-910")).toBeNull();
-    fireEvent.press(screen.getByTestId("s24-activity-toggle-all"));
+    await fireEvent.press(screen.getByTestId("s24-activity-toggle-all"));
     expect(screen.getByTestId("s24-activity-row-910")).toBeTruthy();
 
-    fireEvent.changeText(screen.getByTestId("s24-current-password-input"), "OldPass!2026");
-    fireEvent.changeText(screen.getByTestId("s24-new-password-input"), "NewStrongPass!2026");
-    fireEvent.changeText(screen.getByTestId("s24-confirm-new-password-input"), "NewStrongPass!2026");
+    await fireEvent.changeText(screen.getByTestId("s24-current-password-input"), "OldPass!2026");
+    await fireEvent.changeText(screen.getByTestId("s24-new-password-input"), "NewStrongPass!2026");
+    await fireEvent.changeText(screen.getByTestId("s24-confirm-new-password-input"), "NewStrongPass!2026");
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-change-password-btn"));
+      await fireEvent.press(screen.getByTestId("s24-change-password-btn"));
     });
     await waitFor(() => {
       expect(passwordChangePayload).toEqual({ current_password: "OldPass!2026", new_password: "NewStrongPass!2026" });
@@ -848,13 +848,13 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
 
     // Logout all devices -> gated behind 2-step DestructiveConfirmDialog
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-logout-all-btn"));
+      await fireEvent.press(screen.getByTestId("s24-logout-all-btn"));
     });
     expect(screen.getByTestId("s24-logout-all-dialog")).toBeTruthy();
     expect(logoutAllCalled).toBe(false);
-    fireEvent.press(screen.getByTestId("s24-logout-all-dialog-step1-btn"));
+    await fireEvent.press(screen.getByTestId("s24-logout-all-dialog-step1-btn"));
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s24-logout-all-dialog-confirm-btn"));
+      await fireEvent.press(screen.getByTestId("s24-logout-all-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(logoutAllCalled).toBe(true);
@@ -863,15 +863,15 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
     expect(mockRouter.replace).toHaveBeenCalledWith("/(tabs)");
 
     // Single-device sign out ("Đăng xuất thiết bị này") in Identity card
-    screen.unmount();
+    await screen.unmount();
     seedAuthenticatedSessionStorage(profile);
-    const singleScreen = renderProfileWithRealSession();
+    const singleScreen = await renderProfileWithRealSession();
     await unlockIfSeeded(singleScreen);
     await waitFor(() => {
       expect(singleScreen.getByTestId("s24-signout-device-btn")).toBeTruthy();
     });
     await act(async () => {
-      fireEvent.press(singleScreen.getByTestId("s24-signout-device-btn"));
+      await fireEvent.press(singleScreen.getByTestId("s24-signout-device-btn"));
     });
     await waitFor(() => {
       expect(singleLogoutCalled).toBe(true);

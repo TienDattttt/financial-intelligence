@@ -65,7 +65,9 @@ export default function TabsLayout(): React.ReactElement {
           title: "Tổng quan",
           tabBarAccessibilityLabel: "Tổng quan, thẻ 1 trên 5",
           tabBarButtonTestID: "tab-overview",
-          tabBarIcon: ({ color }) => <OverviewIcon size={20} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <OverviewIcon size={20} color={typeof color === "string" ? color : colors.ink.muted} />
+          ),
         }}
         listeners={{
           tabPress: () => {
@@ -80,7 +82,9 @@ export default function TabsLayout(): React.ReactElement {
           title: "Sàng lọc",
           tabBarAccessibilityLabel: "Sàng lọc, thẻ 2 trên 5",
           tabBarButtonTestID: "tab-screener",
-          tabBarIcon: ({ color }) => <ScreenerIcon size={20} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <ScreenerIcon size={20} color={typeof color === "string" ? color : colors.ink.muted} />
+          ),
         }}
         listeners={{
           tabPress: () => {
@@ -95,7 +99,9 @@ export default function TabsLayout(): React.ReactElement {
           title: "Hồ sơ",
           tabBarAccessibilityLabel: "Hồ sơ doanh nghiệp, thẻ 3 trên 5",
           tabBarButtonTestID: "tab-company-entry",
-          tabBarIcon: ({ color }) => <CompanyIcon size={20} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <CompanyIcon size={20} color={typeof color === "string" ? color : colors.ink.muted} />
+          ),
         }}
         listeners={{
           tabPress: (e) => {
@@ -112,7 +118,9 @@ export default function TabsLayout(): React.ReactElement {
           title: "Theo dõi",
           tabBarAccessibilityLabel: "Theo dõi, thẻ 4 trên 5",
           tabBarButtonTestID: "tab-watchlist",
-          tabBarIcon: ({ color }) => <WatchlistIcon size={20} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <WatchlistIcon size={20} color={typeof color === "string" ? color : colors.ink.muted} />
+          ),
         }}
         listeners={{
           tabPress: () => {
@@ -127,7 +135,9 @@ export default function TabsLayout(): React.ReactElement {
           title: "Thêm",
           tabBarAccessibilityLabel: "Thêm, thẻ 5 trên 5",
           tabBarButtonTestID: "tab-more",
-          tabBarIcon: ({ color }) => <MoreIcon size={20} color={color} />,
+          tabBarIcon: ({ color }) => (
+            <MoreIcon size={20} color={typeof color === "string" ? color : colors.ink.muted} />
+          ),
         }}
         listeners={{
           tabPress: () => {

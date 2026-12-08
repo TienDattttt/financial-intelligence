@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Literal, Protocol
@@ -304,6 +305,13 @@ class InMemoryAppStore:
         self._handoffs: dict[UUID, WorkspaceHandoffRecord] = {}
         self._audit_logs: list[AuditLogRecord] = []
         self._next_audit_id = 1
+        self._pre_delete_hooks: list[Callable[[UUID, datetime], object]] = []
+
+    def register_pre_delete_hook(
+        self, hook: Callable[[UUID, datetime], object]
+    ) -> None:
+        with self._lock:
+            self._pre_delete_hooks.append(hook)
 
     def create_user(
         self,
@@ -622,8 +630,9 @@ class InMemoryAppStore:
     def erase_user_and_anonymize_audit(
         self, *, user_id: UUID, erased_at: datetime
     ) -> None:
-        _ = erased_at
         with self._lock:
+            for hook in list(self._pre_delete_hooks):
+                hook(user_id, erased_at)
             erased_user = self._users.pop(user_id, None)
             email_sha256 = erased_user.email_sha256 if erased_user is not None else None
             self._consents.pop(user_id, None)

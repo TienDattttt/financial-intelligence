@@ -155,11 +155,11 @@ const OOS_FALLBACK_ITEMS: ScreenerItem[] = [
   }),
 ];
 
-function renderWithProviders(ui: React.ReactElement, theme: "light" | "dark" = "light") {
+async function renderWithProviders(ui: React.ReactElement, theme: "light" | "dark" = "light") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
   });
-  return render(
+  return await render(
     <ThemeProvider initialPreference={theme}>
       <GlobalContextProvider>
         <NetworkProvider>
@@ -174,10 +174,39 @@ function renderWithProviders(ui: React.ReactElement, theme: "light" | "dark" = "
   );
 }
 
+type JsonTreeNode = {
+  type?: string;
+  props?: Record<string, unknown>;
+  children?: (JsonTreeNode | string)[] | null;
+};
+
+function findJsonNodesByType(
+  root: unknown,
+  nodeType: string,
+): JsonTreeNode[] {
+  const out: JsonTreeNode[] = [];
+  const visit = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const el = node as JsonTreeNode;
+    if (el.type === nodeType) {
+      out.push(el);
+    }
+    if (Array.isArray(el.children)) {
+      for (const child of el.children) visit(child);
+    }
+  };
+  visit(root);
+  return out;
+}
+
 describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
-  it("binds ScreenerScatterSkia point colors strictly to Light and Dark risk theme tokens and supports spatial tap hit-testing", () => {
+  it("binds ScreenerScatterSkia point colors strictly to Light and Dark risk theme tokens and supports spatial tap hit-testing", async () => {
     const onSelectTicker = jest.fn();
-    const lightView = renderWithProviders(
+    const lightView = await renderWithProviders(
       <ScreenerScatterSkia
         testID="scatter-theme-test"
         items={CALIBRATED_ITEMS}
@@ -186,23 +215,21 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
       "light",
     );
 
-    const lightCircles = lightView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
+    const lightCircles = lightView.getAllByTestId("skia-circle");
     expect(lightCircles.length).toBeGreaterThanOrEqual(4);
     const lightColors = lightCircles.map((c) => c.props.color);
     expect(lightColors).toContain(LIGHT_COLORS.risk.low);
     expect(lightColors).toContain(LIGHT_COLORS.risk.high);
 
     const firstCircle = lightCircles[0];
-    fireEvent.press(lightView.getByTestId("scatter-theme-test-canvas-press"), {
+    await fireEvent.press(lightView.getByTestId("scatter-theme-test-canvas-press"), {
       nativeEvent: { locationX: firstCircle.props.cx, locationY: firstCircle.props.cy },
     });
     expect(lightView.getByTestId("scatter-selected-card")).toBeTruthy();
-    fireEvent.press(lightView.getByTestId("scatter-open-company-btn"));
+    await fireEvent.press(lightView.getByTestId("scatter-open-company-btn"));
     expect(onSelectTicker).toHaveBeenCalledWith("DGC");
 
-    const darkView = renderWithProviders(
+    const darkView = await renderWithProviders(
       <ScreenerScatterSkia
         testID="scatter-theme-test"
         items={CALIBRATED_ITEMS}
@@ -210,15 +237,13 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
       />,
       "dark",
     );
-    const darkCircles = darkView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
+    const darkCircles = darkView.getAllByTestId("skia-circle");
     const darkColors = darkCircles.map((c) => c.props.color);
     expect(darkColors).toContain(DARK_COLORS.risk.low);
     expect(darkColors).toContain(DARK_COLORS.risk.high);
   });
 
-  it("switches ScreenerScatterSkia to Piotroski F-Score Y-axis and altman_zone colors when calibrated_distress_prob is null across snapshot", () => {
+  it("switches ScreenerScatterSkia to Piotroski F-Score Y-axis and altman_zone colors when calibrated_distress_prob is null across snapshot", async () => {
     const calibratedGrid = computeScatterPlotData(
       CALIBRATED_ITEMS,
       "altman_z_double_prime",
@@ -267,7 +292,7 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
       "Vùng nguy cơ",
     ]);
 
-    const fallbackView = renderWithProviders(
+    const fallbackView = await renderWithProviders(
       <ScreenerScatterSkia
         testID="scatter-fallback-test"
         items={OOS_FALLBACK_ITEMS}
@@ -279,19 +304,17 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     expect(fallbackView.getByText("Vùng xám")).toBeTruthy();
     expect(fallbackView.getByText("Vùng nguy cơ")).toBeTruthy();
 
-    const circles = fallbackView.UNSAFE_getAllByType(View).filter(
-      (node) => node.props.testID === "skia-circle",
-    );
+    const circles = fallbackView.getAllByTestId("skia-circle");
     expect(circles.length).toBe(3);
-    fireEvent.press(fallbackView.getByTestId("scatter-fallback-test-canvas-press"), {
+    await fireEvent.press(fallbackView.getByTestId("scatter-fallback-test-canvas-press"), {
       nativeEvent: { locationX: circles[0].props.cx, locationY: circles[0].props.cy },
     });
     expect(fallbackView.getByText("F-Score: 8/9")).toBeTruthy();
   });
 
-  it("supports Web DOM clientX/clientY hit-testing and OOS F-Score fallback rendering on ScreenerScatterSkiaWeb", () => {
+  it("supports Web DOM clientX/clientY hit-testing and OOS F-Score fallback rendering on ScreenerScatterSkiaWeb", async () => {
     const onSelectTicker = jest.fn();
-    const webView = renderWithProviders(
+    const webView = await renderWithProviders(
       <ScreenerScatterSkiaWeb
         testID="scatter-web-test"
         items={CALIBRATED_ITEMS}
@@ -299,13 +322,21 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
       />,
     );
 
-    const svgCircles = webView.UNSAFE_getAllByProps({ fill: LIGHT_COLORS.risk.low });
-    expect(svgCircles.length).toBeGreaterThanOrEqual(1);
-    const targetCircle = svgCircles[0];
-    const cx = Number(targetCircle.props.cx);
-    const cy = Number(targetCircle.props.cy);
+    const expectedCalibratedGrid = computeScatterPlotData(
+      CALIBRATED_ITEMS,
+      "altman_z_double_prime",
+      327,
+      SCATTER_PLOT_HEIGHT,
+      LIGHT_COLORS,
+    );
+    const svgCircles = findJsonNodesByType(webView.root, "RNSVGCircle");
+    expect(svgCircles.length).toBeGreaterThanOrEqual(CALIBRATED_ITEMS.length);
+    const dgcPt = expectedCalibratedGrid.points.find((pt) => pt.item.ticker === "DGC");
+    expect(dgcPt).toBeDefined();
+    const cx = dgcPt!.cx;
+    const cy = dgcPt!.cy;
 
-    fireEvent.press(webView.getByTestId("scatter-web-test-canvas-press"), {
+    await fireEvent(webView.getByTestId("scatter-web-test-canvas-press"), "press", {
       nativeEvent: {},
       clientX: 100 + cx,
       clientY: 200 + cy,
@@ -315,11 +346,11 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     });
 
     expect(webView.getByTestId("scatter-selected-card")).toBeTruthy();
-    fireEvent.press(webView.getByTestId("scatter-open-company-btn"));
+    await fireEvent.press(webView.getByTestId("scatter-open-company-btn"));
     expect(onSelectTicker).toHaveBeenCalledWith("DGC");
 
     // Direct Web OOS fallback test
-    const webOosView = renderWithProviders(
+    const webOosView = await renderWithProviders(
       <ScreenerScatterSkiaWeb
         testID="scatter-web-oos-test"
         items={OOS_FALLBACK_ITEMS}
@@ -331,17 +362,25 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     expect(webOosView.getByText("Vùng xám")).toBeTruthy();
     expect(webOosView.getByText("Vùng nguy cơ")).toBeTruthy();
 
-    const oosSafeCircle = webOosView.UNSAFE_getAllByProps({ fill: LIGHT_COLORS.risk.low })[0];
-    fireEvent.press(webOosView.getByTestId("scatter-web-oos-test-canvas-press"), {
+    const expectedOosGrid = computeScatterPlotData(
+      OOS_FALLBACK_ITEMS,
+      "altman_z_double_prime",
+      327,
+      SCATTER_PLOT_HEIGHT,
+      LIGHT_COLORS,
+    );
+    const oosSafePt = expectedOosGrid.points.find((pt) => pt.color === LIGHT_COLORS.risk.low);
+    expect(oosSafePt).toBeDefined();
+    await fireEvent.press(webOosView.getByTestId("scatter-web-oos-test-canvas-press"), {
       nativeEvent: {
-        locationX: Number(oosSafeCircle.props.cx),
-        locationY: Number(oosSafeCircle.props.cy),
+        locationX: oosSafePt!.cx,
+        locationY: oosSafePt!.cy,
       },
     });
     expect(webOosView.getByText("F-Score: 8/9")).toBeTruthy();
   });
 
-  it("supports 18 selectable metrics on both X and Y axes, X ⇄ Y axis swap, dashed reference thresholds, and enriched inspect card", () => {
+  it("supports 18 selectable metrics on both X and Y axes, X ⇄ Y axis swap, dashed reference thresholds, and enriched inspect card", async () => {
     expect(SCATTER_METRICS).toHaveLength(18);
 
     const enrichedItems: ScreenerItem[] = [
@@ -370,7 +409,7 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     );
     expect(mScoreVsFScore.referenceLines.map((r) => r.label)).toEqual(["−1,78", "F=4", "F=7"]);
 
-    const view = renderWithProviders(
+    const view = await renderWithProviders(
       <ScreenerScatterSkia
         testID="scatter-18-test"
         items={enrichedItems}
@@ -383,8 +422,8 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     expect(view.getByText("2,60")).toBeTruthy();
 
     // Tap circle -> inspect card shows sector, Top % / An toàn %, × nền, and red flags
-    const circles = view.UNSAFE_getAllByType(View).filter((node) => node.props.testID === "skia-circle");
-    fireEvent.press(view.getByTestId("scatter-18-test-canvas-press"), {
+    const circles = view.getAllByTestId("skia-circle");
+    await fireEvent.press(view.getByTestId("scatter-18-test-canvas-press"), {
       nativeEvent: { locationX: circles[0].props.cx, locationY: circles[0].props.cy },
     });
     expect(view.getByText("Công nghệ thông tin")).toBeTruthy();
@@ -392,13 +431,13 @@ describe("S06 ScreenerScatterSkia & ScreenerScatterSkiaWeb", () => {
     expect(view.getByText("1 cờ đỏ")).toBeTruthy();
 
     // Switch editing axis to Y -> pick Piotroski F-Score -> verify F=4 and F=7 reference lines
-    fireEvent.press(view.getByTestId("scatter-axis-y-btn"));
-    fireEvent.press(view.getByTestId("scatter-y-metric-piotroski_f_score"));
+    await fireEvent.press(view.getByTestId("scatter-axis-y-btn"));
+    await fireEvent.press(view.getByTestId("scatter-y-metric-piotroski_f_score"));
     expect(view.getByText("F=4")).toBeTruthy();
     expect(view.getByText("F=7")).toBeTruthy();
 
     // Swap X ⇄ Y axes
-    fireEvent.press(view.getByTestId("scatter-swap-axes-btn"));
+    await fireEvent.press(view.getByTestId("scatter-swap-axes-btn"));
     expect(view.getByText("X: Piotroski F-Score")).toBeTruthy();
     expect(view.getByText("Y: Altman Z″")).toBeTruthy();
   });

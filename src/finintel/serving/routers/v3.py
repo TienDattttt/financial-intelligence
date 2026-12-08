@@ -12,14 +12,16 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from finintel.serving._api_helpers import (
     StressBulkheadMiddleware,
 )
 from finintel.serving.dependencies import (
     SecurityHeadersMiddleware,
+    SnapshotPinExpiredError,
     resolve_cors_allow_credentials,
     resolve_cors_origins,
 )
@@ -39,6 +41,16 @@ def configure_app_middlewares(
     api.add_middleware(StressBulkheadMiddleware)
     attach_observability(api)
 
+    @api.exception_handler(SnapshotPinExpiredError)
+    def _handle_snapshot_pin_expired(
+        _request: Request, exc: SnapshotPinExpiredError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=410,
+            content={"detail": exc.detail_vi, "error_code": exc.error_code},
+            headers={"Cache-Control": "no-store"},
+        )
+
     # Deny-by-default CORS: only attach CORSMiddleware when explicit origins are configured.
     if allowed_origins:
         api.add_middleware(
@@ -50,14 +62,17 @@ def configure_app_middlewares(
                 "Authorization",
                 "If-None-Match",
                 "Content-Type",
+                "Idempotency-Key",
                 "X-Confirm-Password",
                 "X-Request-ID",
                 "X-Requested-With",
                 "X-Pin-Snapshot-ID",
+                "X-Pin-Snapshot-Strict",
             ],
             expose_headers=[
                 "ETag",
                 "Cache-Control",
+                "Retry-After",
                 "X-Request-ID",
                 "X-Snapshot-ID",
                 "X-Dagster-Run-ID",
@@ -68,7 +83,8 @@ def configure_app_middlewares(
 
 
 def mount_v3_routers(api: FastAPI, *, valkey_url: str | None = None) -> None:
-    """Lazy-import and mount all V3 domain routers onto the FastAPI application."""
+    """Lazy-import and mount all V3/V4 domain routers onto the FastAPI application."""
+    from finintel.agents.router import mount_agent_router
     from finintel.alerts.router import mount_alerts_router
     from finintel.api_gateway.router import mount_api_gateway_router
     from finintel.auth.router import mount_identity_workspace_routers
@@ -86,3 +102,4 @@ def mount_v3_routers(api: FastAPI, *, valkey_url: str | None = None) -> None:
     mount_ops_routers(api)
     mount_api_gateway_router(api, valkey_url=valkey_url)
     mount_private_hitl_routers(api)
+    mount_agent_router(api)

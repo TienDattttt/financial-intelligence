@@ -35,7 +35,7 @@ export function ScreenerScatterSkia({
   const [editingAxis, setEditingAxis] = useState<"x" | "y">("x");
   const [chartWidth, setChartWidth] = useState<number>(327);
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
-  const plotBoxRef = useRef<View | null>(null);
+  const plotBoxRef = useRef<React.ComponentRef<typeof View> | null>(null);
 
   const handleSelectPoint = useCallback((ticker: string) => {
     void triggerFilterToggleHaptic();

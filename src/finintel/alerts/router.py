@@ -54,6 +54,7 @@ def _to_notif_item(rec: UserNotificationRecord) -> "AlertNotificationItem":
 
     return AlertNotificationItem(
         notification_id=rec.notification_id,
+        event_id=rec.event_id,
         ticker=rec.ticker,
         event_type=rec.event_type,
         severity=rec.severity,

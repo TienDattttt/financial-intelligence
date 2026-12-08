@@ -27,6 +27,7 @@ import { SourcesTab } from "@/components/company/SourcesTab";
 import { DataCoverageNotice } from "@/components/financial/DataCoverageNotice";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
+import { useForensicDrawerActions } from "@/components/providers/overlay-context";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -47,7 +48,8 @@ import {
 import { formatCreditTrio } from "@/lib/domain-labels";
 import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPeriodLabel } from "@/lib/format";
-import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { useAuthSession, useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { canUseForensicAgent } from "@/hooks/use-forensic-agent";
 import {
   getDensityServerSnapshot,
   getDensitySnapshot,
@@ -102,6 +104,11 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   const { palette } = useChartTheme();
 
   const watchlist = useWatchlistWorkspace();
+  const authSession = useAuthSession();
+  const { openForensicDrawer } = useForensicDrawerActions();
+  const canInvestigate =
+    authSession.data?.authenticated === true &&
+    canUseForensicAgent(authSession.data?.user?.role);
   const density = React.useSyncExternalStore(
     subscribePreferences,
     getDensitySnapshot,
@@ -641,6 +648,8 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
         activeTab={activeTab}
         onChangeTab={(tab) => setTabAndParams(tab)}
         onPrefetchTab={(tab) => prefetchCompanyTab(profile.ticker, tab, metricParam)}
+        canInvestigate={canInvestigate}
+        onOpenForensicDrawer={() => openForensicDrawer({ ticker: profile.ticker })}
       />
 
       {watchlist.error ? (

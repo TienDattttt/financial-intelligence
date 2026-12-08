@@ -273,8 +273,9 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
           resolveMarkerRead = resolve;
         }),
     );
+    (openDatabaseAsync as jest.Mock).mockResolvedValueOnce(db);
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -317,7 +318,7 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       }),
     });
 
-    const secondRender = render(
+    const secondRender = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -439,7 +440,7 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -456,11 +457,11 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       expect(getByTestId("session-status").props.children).toBe("guest");
     });
 
-    fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
-    fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
+    await fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
+    await fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
 
     await act(async () => {
-      fireEvent.press(getByTestId("s02-submit-btn"));
+      await fireEvent.press(getByTestId("s02-submit-btn"));
     });
 
     await waitFor(() => {
@@ -518,7 +519,7 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -535,23 +536,23 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       expect(getByTestId("session-status").props.children).toBe("guest");
     });
 
-    fireEvent.changeText(getByTestId("s03-display-name-input"), "Nguyễn Minh Tuấn");
-    fireEvent.changeText(getByTestId("s03-email-input"), "analyst@finintel.vn");
-    fireEvent.changeText(getByTestId("s03-password-input"), "FinIntelSecure!2026");
+    await fireEvent.changeText(getByTestId("s03-display-name-input"), "Nguyễn Minh Tuấn");
+    await fireEvent.changeText(getByTestId("s03-email-input"), "analyst@finintel.vn");
+    await fireEvent.changeText(getByTestId("s03-password-input"), "FinIntelSecure!2026");
 
     // Attempting submit before checking required ACCOUNT_CORE consent is blocked locally
     await act(async () => {
-      fireEvent.press(getByTestId("s03-submit-btn"));
+      await fireEvent.press(getByTestId("s03-submit-btn"));
     });
     expect(callOrder).toHaveLength(0);
     expect(getByTestId("s03-error-banner")).toBeTruthy();
 
     // Check both PDPL checkboxes separately
-    fireEvent.press(getByTestId("s03-consent-account-core"));
-    fireEvent.press(getByTestId("s03-consent-alert-notifications"));
+    await fireEvent.press(getByTestId("s03-consent-account-core"));
+    await fireEvent.press(getByTestId("s03-consent-alert-notifications"));
 
     await act(async () => {
-      fireEvent.press(getByTestId("s03-submit-btn"));
+      await fireEvent.press(getByTestId("s03-submit-btn"));
     });
 
     await waitFor(() => {
@@ -604,7 +605,7 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       return makeJsonResponse(202, { status: "ACCEPTED", message: "Đã gửi" });
     }) as typeof fetch;
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -613,10 +614,10 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
     );
 
     expect(getByTestId("s04-token-input").props.value).toBe(fortyThreeCharToken);
-    fireEvent.changeText(getByTestId("s04-new-password-input"), "NewFinIntel!2026");
+    await fireEvent.changeText(getByTestId("s04-new-password-input"), "NewFinIntel!2026");
 
     await act(async () => {
-      fireEvent.press(getByTestId("s04-confirm-submit-btn"));
+      await fireEvent.press(getByTestId("s04-confirm-submit-btn"));
     });
 
     await waitFor(() => {
@@ -626,23 +627,23 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
 
   it("S02 login header back and guest continue respect router.canGoBack() and fallback to '/'", async () => {
     mockRouter.canGoBack.mockReturnValue(true);
-    const withHistory = render(
+    const withHistory = await render(
       React.createElement(
         ThemeProvider,
         null,
         React.createElement(SessionProvider, null, React.createElement(LoginScreen)),
       ),
     );
-    fireEvent.press(withHistory.getByTestId("s02-back-btn"));
-    fireEvent.press(withHistory.getByTestId("s02-guest-btn"));
+    await fireEvent.press(withHistory.getByTestId("s02-back-btn"));
+    await fireEvent.press(withHistory.getByTestId("s02-guest-btn"));
     expect(mockRouter.back).toHaveBeenCalledTimes(2);
     expect(mockRouter.replace).not.toHaveBeenCalled();
-    withHistory.unmount();
+    await withHistory.unmount();
 
     mockRouter.back.mockClear();
     mockRouter.replace.mockClear();
     mockRouter.canGoBack.mockReturnValue(false);
-    const rootLaunch = render(
+    const rootLaunch = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -650,9 +651,9 @@ describe("Auth Lifecycle, Reinstall Keychain Guard, Biometrics & S01–S04", () 
       ),
     );
     expect(rootLaunch.queryByTestId("s02-back-btn")).toBeNull();
-    fireEvent.press(rootLaunch.getByTestId("s02-guest-btn"));
+    await fireEvent.press(rootLaunch.getByTestId("s02-guest-btn"));
     expect(mockRouter.replace).toHaveBeenCalledWith("/");
-    rootLaunch.unmount();
+    await rootLaunch.unmount();
   });
 
   it("contains zero hardcoded hex colors in mobile/src/auth and mobile/src/screens/auth", () => {

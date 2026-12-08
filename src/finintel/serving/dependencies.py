@@ -30,7 +30,7 @@ from typing import cast
 from urllib.parse import urlparse
 
 import duckdb
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -60,6 +60,13 @@ DEFAULT_STRESS_MAX_CONCURRENCY = 4
 DEFAULT_STRESS_SEMAPHORE_TIMEOUT = 5.0
 DEFAULT_SNAPSHOT_SYNC_INTERVAL_SECONDS = 3.0
 PIN_SNAPSHOT_HEADER_NAME = "X-Pin-Snapshot-ID"
+PIN_SNAPSHOT_STRICT_HEADER_NAME = "X-Pin-Snapshot-Strict"
+SNAPSHOT_EXPIRED_ERROR_CODE = "SNAPSHOT_EXPIRED"
+SNAPSHOT_EXPIRED_DETAIL_VI = (
+    "Ảnh chụp dữ liệu được ghim đã hết hạn hoặc không còn tồn tại; "
+    "vui lòng tải lại ảnh chụp mới nhất."
+)
+_STRICT_PIN_TRUTHY_VALUES: frozenset[str] = frozenset({"1", "true", "yes"})
 _UNPINNED_PATHS = frozenset({"/api/v1/health", "/health/live", "/health/ready"})
 DEFAULT_CSP_POLICY = (
     "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; "
@@ -590,25 +597,77 @@ def get_db_cursor(request: Request) -> Iterator[duckdb.DuckDBPyConnection]:
         cursor.close()
 
 
+class SnapshotPinExpiredError(HTTPException):
+    """Fail-closed HTTP 410 Gone raised when a strictly pinned snapshot is unavailable."""
+
+    def __init__(
+        self,
+        *,
+        detail_vi: str = SNAPSHOT_EXPIRED_DETAIL_VI,
+        error_code: str = SNAPSHOT_EXPIRED_ERROR_CODE,
+    ) -> None:
+        self.detail_vi = detail_vi
+        self.error_code = error_code
+        super().__init__(
+            status_code=410,
+            detail={"detail": detail_vi, "error_code": error_code},
+        )
+
+
+def _is_strict_snapshot_pin_header(raw: str | None) -> bool:
+    if raw is None:
+        return False
+    return raw.strip().lower() in _STRICT_PIN_TRUTHY_VALUES
+
+
+def require_pinned_snapshot_strict(
+    repository: ParquetRepository,
+    snapshot_id: str | None,
+    *,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> ParquetRepository:
+    """Pin ``snapshot_id`` fail-closed, raising HTTP 410 ``SNAPSHOT_EXPIRED`` if absent."""
+    raw = snapshot_id.strip() if isinstance(snapshot_id, str) else ""
+    if not raw:
+        raise SnapshotPinExpiredError()
+    pinned_repo = repository.pin_snapshot(raw, connection=connection)
+    if pinned_repo is None:
+        raise SnapshotPinExpiredError()
+    return pinned_repo
+
+
 def get_query_service(request: Request) -> DashboardQueryService:
     """Return active or header-pinned ``DashboardQueryService`` without blocking on pointer sync."""
     base_service = cast(DashboardQueryService, request.app.state.query_service)
     if request.url.path not in _UNPINNED_PATHS:
         raw_pin = request.headers.get(PIN_SNAPSHOT_HEADER_NAME)
-        if raw_pin and raw_pin.strip():
-            conn = getattr(request.app.state, "duckdb_conn", None)
-            cursor = (
-                conn.cursor() if isinstance(conn, duckdb.DuckDBPyConnection) else None
+        if raw_pin is not None:
+            strict_pin = _is_strict_snapshot_pin_header(
+                request.headers.get(PIN_SNAPSHOT_STRICT_HEADER_NAME)
             )
-            try:
-                pinned_repo = base_service.repository.pin_snapshot(
-                    raw_pin, connection=cursor
+            if raw_pin.strip() or strict_pin:
+                conn = getattr(request.app.state, "duckdb_conn", None)
+                cursor = (
+                    conn.cursor()
+                    if isinstance(conn, duckdb.DuckDBPyConnection)
+                    else None
                 )
-            finally:
-                if cursor is not None:
-                    cursor.close()
-            if pinned_repo is not None:
-                return DashboardQueryService(pinned_repo)
+                try:
+                    if strict_pin:
+                        pinned_repo: ParquetRepository | None = (
+                            require_pinned_snapshot_strict(
+                                base_service.repository, raw_pin, connection=cursor
+                            )
+                        )
+                    else:
+                        pinned_repo = base_service.repository.pin_snapshot(
+                            raw_pin, connection=cursor
+                        )
+                finally:
+                    if cursor is not None:
+                        cursor.close()
+                if pinned_repo is not None:
+                    return DashboardQueryService(pinned_repo)
     return base_service
 
 

@@ -425,7 +425,7 @@ export function WalkForwardCharts({
       : "2021–2025";
 
   const controls = (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
       <div className="inline-flex rounded-lg border border-border bg-canvas p-0.5 text-[11px]">
         <button
           type="button"
@@ -454,7 +454,7 @@ export function WalkForwardCharts({
         aria-label="Chọn chỉ số đánh giá Walk-Forward"
         value={metric}
         onChange={(e) => setMetric(e.target.value as WalkForwardMetricKey)}
-        className="h-7 text-xs"
+        className="h-7 max-w-full text-xs"
       >
         {Object.entries(WALK_FORWARD_METRIC_META).map(([k, cfg]) => (
           <option key={k} value={k}>

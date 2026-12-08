@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -116,12 +116,14 @@ export function PinnedDataTable<T>({
     getRowSubtitle,
     renderPinnedCell,
   });
-  latestPropsRef.current = {
-    keyExtractor,
-    getRowTitle,
-    getRowSubtitle,
-    renderPinnedCell,
-  };
+  useEffect(() => {
+    latestPropsRef.current = {
+      keyExtractor,
+      getRowTitle,
+      getRowSubtitle,
+      renderPinnedCell,
+    };
+  }, [getRowSubtitle, getRowTitle, keyExtractor, renderPinnedCell]);
 
   const stableKeyExtractor = useCallback(
     (row: T, index: number) => latestPropsRef.current.keyExtractor(row, index),
@@ -711,9 +713,9 @@ export function PinnedDataTable<T>({
                     fontWeight: "700",
                   }}
                 >
-                  {detailRow ? latestPropsRef.current.getRowTitle(detailRow) : ""}
+                  {detailRow ? getRowTitle(detailRow) : ""}
                 </Text>
-                {detailRow && latestPropsRef.current.getRowSubtitle?.(detailRow) ? (
+                {detailRow && getRowSubtitle?.(detailRow) ? (
                   <Text
                     style={{
                       color: colors.ink.muted,
@@ -723,7 +725,7 @@ export function PinnedDataTable<T>({
                       marginTop: 2,
                     }}
                   >
-                    {latestPropsRef.current.getRowSubtitle(detailRow)}
+                    {getRowSubtitle(detailRow)}
                   </Text>
                 ) : null}
               </View>

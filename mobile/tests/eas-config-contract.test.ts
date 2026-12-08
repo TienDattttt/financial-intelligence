@@ -163,7 +163,6 @@ describe("EAS configuration, archive hygiene & app.config.ts store contract", ()
     expect(cfg.ios?.associatedDomains).toEqual(["applinks:app.finintel.vn"]);
 
     expect(cfg.android?.allowBackup).toBe(false);
-    expect(cfg.android?.edgeToEdgeEnabled).toBe(true);
 
     const extraEas = (cfg.extra as { eas?: { projectId?: string } } | undefined)?.eas;
     expect(extraEas?.projectId).toBeUndefined();

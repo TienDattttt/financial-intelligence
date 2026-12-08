@@ -28,6 +28,7 @@ import {
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatDateVi } from "@/utils/format-vn";
 import { triggerErrorHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
+import { useAlertForensicLauncher } from "@/screens/forensic/alert-forensic-action";
 
 type InboxFilter = "all" | "unread";
 
@@ -40,6 +41,7 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const [filter, setFilter] = useState<InboxFilter>("all");
+  const forensic = useAlertForensicLauncher(enabled);
 
   const notificationsQuery = useAlertNotificationsQuery({
     unreadOnly: filter === "unread",
@@ -353,6 +355,8 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
                   </Text>
                 </Pressable>
 
+                {forensic.renderCardAction(item)}
+
                 {!item.is_read ? (
                   <View
                     style={[
@@ -402,6 +406,7 @@ export function AlertsInboxTab({ enabled }: AlertsInboxTabProps): React.ReactEle
           })}
         </View>
       )}
+      {forensic.sheetElement}
     </View>
   );
 }

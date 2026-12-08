@@ -10,6 +10,7 @@ export const PRIVATE_QUERY_PREFIXES = [
   "hitl",
   "quota",
   "audit",
+  "forensic-agent",
 ] as const;
 
 export const PUBLIC_PERSISTABLE_QUERY_PREFIXES = [

@@ -261,6 +261,7 @@ export const SAMPLE_MODEL_CARD: ModelCardResponse = {
     breached_psi_features: [],
     breached_missing_features: [],
     non_finite_features: [],
+    market_regime_advisory: false,
     summary_vi: "Đang theo dõi song song TT99/2025 với 120 hồ sơ; PSI dưới ngưỡng 0,25.",
   },
   case_studies: [

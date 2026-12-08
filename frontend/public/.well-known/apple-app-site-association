@@ -10,7 +10,8 @@
         "paths": [
           "/companies/*",
           "/auth/reset-password*",
-          "/alerts*"
+          "/alerts*",
+          "/investigations*"
         ],
         "components": [
           {
@@ -24,6 +25,10 @@
           {
             "/": "/alerts*",
             "comment": "Deep link to alerts inbox and rules; /privacy and /account-deletion remain Web-only."
+          },
+          {
+            "/": "/investigations*",
+            "comment": "Deep link to V4 Forensic Early-Warning Agent investigation detail screen."
           }
         ]
       }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -606,49 +606,50 @@ export function useScreenerFilters(
   const [filters, setFilters] = useState<ScreenerFiltersState>(() =>
     createInitialScreenerFilters(initialSectorOrParams),
   );
-  const prevRouteRef = useRef<{ signature: string; parsed: ParsedRouteFilters }>({
+  const [prevRouteState, setPrevRouteState] = useState<{
+    signature: string;
+    parsed: ParsedRouteFilters;
+  }>({
     signature: routeSignature,
     parsed: parsedRoute,
   });
 
-  useEffect(() => {
-    if (routeSignature === prevRouteRef.current.signature) return;
-    const prev = prevRouteRef.current.parsed;
-    prevRouteRef.current = { signature: routeSignature, parsed: parsedRoute };
+  if (routeSignature !== prevRouteState.signature) {
+    const prev = prevRouteState.parsed;
+    setPrevRouteState({ signature: routeSignature, parsed: parsedRoute });
 
     if (hasAnyParsedRouteFilter(parsedRoute)) {
       setFilters(createInitialScreenerFilters(initialSectorOrParams));
-      return;
+    } else {
+      setFilters((curr) => ({
+        ...curr,
+        icbCodeLevel2: prev.icbCodeLevel2 && curr.icbCodeLevel2 === prev.icbCodeLevel2 ? null : curr.icbCodeLevel2,
+        exchange: prev.exchange && curr.exchange === prev.exchange ? null : curr.exchange,
+        q: prev.q && curr.q === prev.q ? "" : curr.q,
+        altmanZone: prev.altmanZone && curr.altmanZone === prev.altmanZone ? null : curr.altmanZone,
+        beneishFlag: prev.beneishFlag && curr.beneishFlag === prev.beneishFlag ? null : curr.beneishFlag,
+        minFScore: prev.minFScore !== null && curr.minFScore === prev.minFScore ? null : curr.minFScore,
+        riskTiers: prev.riskTiers.length > 0 && curr.riskTiers.join(",") === prev.riskTiers.join(",") ? [] : curr.riskTiers,
+        minRedFlags: prev.minRedFlags !== null && curr.minRedFlags === prev.minRedFlags ? null : curr.minRedFlags,
+        maxRedFlags: prev.maxRedFlags !== null && curr.maxRedFlags === prev.maxRedFlags ? null : curr.maxRedFlags,
+        minDistressProbPct: prev.minDistressProbPct !== null && curr.minDistressProbPct === prev.minDistressProbPct ? null : curr.minDistressProbPct,
+        maxDistressProbPct: prev.maxDistressProbPct !== null && curr.maxDistressProbPct === prev.maxDistressProbPct ? null : curr.maxDistressProbPct,
+        anomalyFlag: prev.anomalyFlag !== null && curr.anomalyFlag === prev.anomalyFlag ? null : curr.anomalyFlag,
+        clusterId: prev.clusterId !== null && curr.clusterId === prev.clusterId ? null : curr.clusterId,
+      }));
     }
-
-    setFilters((curr) => ({
-      ...curr,
-      icbCodeLevel2: prev.icbCodeLevel2 && curr.icbCodeLevel2 === prev.icbCodeLevel2 ? null : curr.icbCodeLevel2,
-      exchange: prev.exchange && curr.exchange === prev.exchange ? null : curr.exchange,
-      q: prev.q && curr.q === prev.q ? "" : curr.q,
-      altmanZone: prev.altmanZone && curr.altmanZone === prev.altmanZone ? null : curr.altmanZone,
-      beneishFlag: prev.beneishFlag && curr.beneishFlag === prev.beneishFlag ? null : curr.beneishFlag,
-      minFScore: prev.minFScore !== null && curr.minFScore === prev.minFScore ? null : curr.minFScore,
-      riskTiers: prev.riskTiers.length > 0 && curr.riskTiers.join(",") === prev.riskTiers.join(",") ? [] : curr.riskTiers,
-      minRedFlags: prev.minRedFlags !== null && curr.minRedFlags === prev.minRedFlags ? null : curr.minRedFlags,
-      maxRedFlags: prev.maxRedFlags !== null && curr.maxRedFlags === prev.maxRedFlags ? null : curr.maxRedFlags,
-      minDistressProbPct: prev.minDistressProbPct !== null && curr.minDistressProbPct === prev.minDistressProbPct ? null : curr.minDistressProbPct,
-      maxDistressProbPct: prev.maxDistressProbPct !== null && curr.maxDistressProbPct === prev.maxDistressProbPct ? null : curr.maxDistressProbPct,
-      anomalyFlag: prev.anomalyFlag !== null && curr.anomalyFlag === prev.anomalyFlag ? null : curr.anomalyFlag,
-      clusterId: prev.clusterId !== null && curr.clusterId === prev.clusterId ? null : curr.clusterId,
-    }));
-  }, [initialSectorOrParams, parsedRoute, routeSignature]);
+  }
 
   const setSearchQuery = useCallback((q: string) => {
     const clamped = q.slice(0, SCREENER_SEARCH_MAX_LENGTH);
     setFilters((curr) => (curr.q === clamped ? curr : { ...curr, q: clamped }));
-  }, []);
+  }, [setFilters]);
 
   const applyFilters = useCallback(
     (next: ScreenerFiltersState) => {
       const nextSector = normalizeSectorCode(next.icbCodeLevel2);
       const nextRiskTiers = normalizeRiskTiers(next.riskTiers);
-      const prev = prevRouteRef.current.parsed;
+      const prev = prevRouteState.parsed;
       const routeChanged =
         nextSector !== prev.icbCodeLevel2 ||
         next.exchange !== prev.exchange ||
@@ -668,19 +669,19 @@ export function useScreenerFilters(
       }
       setFilters({ ...next, icbCodeLevel2: nextSector, riskTiers: nextRiskTiers });
     },
-    [onClearRouteParams, onClearSectorParam],
+    [onClearRouteParams, onClearSectorParam, prevRouteState.parsed, setFilters],
   );
 
   const resetFilters = useCallback(() => {
     if (onClearRouteParams) onClearRouteParams();
     else onClearSectorParam?.();
     setFilters(DEFAULT_SCREENER_FILTERS);
-  }, [onClearRouteParams, onClearSectorParam]);
+  }, [onClearRouteParams, onClearSectorParam, setFilters]);
 
   const clearSector = useCallback(() => {
     onClearSectorParam?.();
     setFilters((curr) => ({ ...curr, icbCodeLevel2: null }));
-  }, [onClearSectorParam]);
+  }, [onClearSectorParam, setFilters]);
 
   const setSort = useCallback((sortBy: ScreenerSortBy, sortDir?: ScreenerSortDir) => {
     setFilters((curr) => {
@@ -688,7 +689,7 @@ export function useScreenerFilters(
       if (curr.sortBy === sortBy) return { ...curr, sortDir: curr.sortDir === "desc" ? "asc" : "desc" };
       return { ...curr, sortBy, sortDir: sortBy === "ticker" ? "asc" : "desc" };
     });
-  }, []);
+  }, [setFilters]);
 
   return { filters, setSearchQuery, applyFilters, resetFilters, clearSector, setSort };
 }

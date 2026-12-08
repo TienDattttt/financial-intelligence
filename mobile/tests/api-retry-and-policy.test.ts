@@ -120,7 +120,7 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
     await clearWebPersistedCacheStorage();
   });
 
-  it("enforces strict public allowlist and rejects all 9 private domain prefixes", () => {
+  it("enforces strict public allowlist and rejects all 10 private domain prefixes", () => {
     expect(PRIVATE_QUERY_PREFIXES).toEqual([
       "auth",
       "workspace",
@@ -131,6 +131,7 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
       "hitl",
       "quota",
       "audit",
+      "forensic-agent",
     ]);
 
     for (const priv of PRIVATE_QUERY_PREFIXES) {
@@ -580,7 +581,7 @@ describe("NetworkProvider & useNetworkStatus", () => {
       isInternetReachable: true,
     });
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(NetworkProvider, null, React.createElement(NetworkProbe)),
     );
 
@@ -591,7 +592,7 @@ describe("NetworkProvider & useNetworkStatus", () => {
     expect(getByTestId("net-offline").props.children).toBe("false");
     expect(onlineManager.isOnline()).toBe(true);
 
-    act(() => {
+    await act(() => {
       listener?.({
         type: "none",
         isConnected: false,

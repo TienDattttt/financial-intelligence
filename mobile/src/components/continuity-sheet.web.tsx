@@ -142,7 +142,7 @@ export function ContinuitySheet({
           onPress={handleDismiss}
           accessibilityRole="button"
           accessibilityLabel="Đóng bảng chi tiết"
-          style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.surface.scrim }]}
+          style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface.scrim }]}
         />
 
         <KeyboardAvoidingView

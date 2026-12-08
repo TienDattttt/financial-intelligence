@@ -95,6 +95,7 @@ def _upsert_watermarks_atomic(
     snapshot_id: str,
     ducklake_version: int | None,
     ext_baseline_json: str,
+    enqueue_agent_alerts: bool = False,
 ) -> None:
     sql = """
         INSERT INTO alert_dispatch_watermark (
@@ -109,6 +110,12 @@ def _upsert_watermarks_atomic(
     with conn.transaction():
         conn.execute(sql, (dispatcher_key, snapshot_id, ducklake_version))
         conn.execute(sql, (EXT_BASELINE_KEY, ext_baseline_json, ducklake_version))
+        if enqueue_agent_alerts:
+            from finintel.agents.alert_enqueue import (
+                enqueue_alert_investigations_in_tx,
+            )
+
+            enqueue_alert_investigations_in_tx(conn, snapshot_id=snapshot_id)
 
 
 def _invoke_dispatcher_factory(
@@ -338,6 +345,7 @@ def run_once(
             snapshot_id=latest.snapshot_id,
             ducklake_version=latest.ducklake_version,
             ext_baseline_json=next_ext_baseline_json,
+            enqueue_agent_alerts=True,
         )
         logger.info(
             "vps_alert_cycle_dispatched",

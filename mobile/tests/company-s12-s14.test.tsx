@@ -4,7 +4,7 @@ import React from "react";
 import { AccessibilityInfo, Dimensions } from "react-native";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 
@@ -99,7 +99,7 @@ jest.mock("expo-sharing", () => ({
   shareAsync: jest.fn(async () => undefined),
 }));
 
-jest.mock("expo-file-system", () => ({
+jest.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "file:///cache/",
   documentDirectory: "file:///docs/",
   EncodingType: { UTF8: "utf8", Base64: "base64" },
@@ -187,12 +187,12 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   preference: "light" | "dark" = "light",
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={preference}>
       <GlobalContextProvider
         initialLastTicker="DGC"
@@ -293,7 +293,7 @@ const RICH_FILINGS = {
   ],
 };
 
-function makeXlsxBytes(): Uint8Array {
+function makeXlsxBytes(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
 }
 
@@ -325,12 +325,12 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     jest.restoreAllMocks();
   });
 
-  it("renders ShapWaterfallSvg diverging bars with Light/Dark tokens, Vietnamese accessibilityLabel, and zero NaN", () => {
+  it("renders ShapWaterfallSvg diverging bars with Light/Dark tokens, Vietnamese accessibilityLabel, and zero NaN", async () => {
     const ml = SAMPLE_DGC_PROFILE.ml_scores[0];
     const drivers = buildShapWaterfallDrivers(ml.shap_top_drivers);
     expect(drivers.length).toBe(2);
 
-    const lightScreen = renderWithProviders(
+    const lightScreen = await renderWithProviders(
       <ShapWaterfallSvg
         testID="test-shap"
         drivers={drivers}
@@ -348,7 +348,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(lightScreen.getByTestId("test-shap-bar-1")).toBeTruthy();
     expect(JSON.stringify(lightScreen.toJSON())).not.toContain("NaN");
 
-    const darkEmpty = renderWithProviders(
+    const darkEmpty = await renderWithProviders(
       <ShapWaterfallSvg
         testID="test-shap-empty"
         drivers={[
@@ -388,7 +388,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" initialTab="model" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="DGC" initialTab="model" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s12-shap-waterfall-chart")).toBeTruthy();
@@ -410,38 +410,38 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       right: 4,
     });
 
-    fireEvent.press(screen.getByTestId("s08-model-inspect-btn"));
+    await fireEvent.press(screen.getByTestId("s08-model-inspect-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
     // Non-catalog anomaly driver MUST open kind: "model" with 0 /lineage calls (preventing 422)
-    fireEvent.press(screen.getByTestId("s12-anomaly-driver-1"));
+    await fireEvent.press(screen.getByTestId("s12-anomaly-driver-1"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
     // Catalog-eligible anomaly driver (roe_total) opens /lineage cleanly
-    fireEvent.press(screen.getByTestId("s12-anomaly-driver-0"));
+    await fireEvent.press(screen.getByTestId("s12-anomaly-driver-0"));
     await waitFor(() => {
       expect(lineageCalls.length).toBe(1);
     });
     expect(lineageCalls[0]).toContain("/api/v1/companies/DGC/lineage?ratio_name=roe_total");
 
     // Zero-debt Merton fallback state renders clearly
-    const zeroDebtScreen = renderWithProviders(
+    const zeroDebtScreen = await renderWithProviders(
       <ModelTab
         ticker="DGC"
         periodType="QUARTER"
@@ -465,9 +465,9 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it("renders S13 FilingsTab with audit opinion, restatement reason, PIT dates, and ZERO fake PDF links", () => {
+  it("renders S13 FilingsTab with audit opinion, restatement reason, PIT dates, and ZERO fake PDF links", async () => {
     const onOpenSource = jest.fn();
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <FilingsTab
         ticker="DGC"
         periodType="QUARTER"
@@ -500,11 +500,11 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       left: 4,
       right: 4,
     });
-    fireEvent.press(screen.getByTestId("s13-filter-restated"));
+    await fireEvent.press(screen.getByTestId("s13-filter-restated"));
     expect(screen.queryByText(/FILING-DGC-2026Q1/)).toBeNull();
     expect(screen.getByText(/FILING-DGC-2025Q4-REV/)).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s08-filing-row-0"));
+    await fireEvent.press(screen.getByTestId("s08-filing-row-0"));
     expect(onOpenSource).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "statement_row",
@@ -736,15 +736,15 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const guestScreen = renderWithProviders(<TearSheetRoute />, "dark");
+    const guestScreen = await renderWithProviders(<TearSheetRoute />, "dark");
 
     await waitFor(() => {
       expect(guestScreen.getByTestId("s14-tear-sheet-preview")).toBeTruthy();
       expect(guestScreen.getByTestId("s14-pit-valuation-strip")).toBeTruthy();
       expect(guestScreen.getByTestId("s14-shap-narrative")).toBeTruthy();
       expect(guestScreen.getByTestId("s14-red-flags-list")).toBeTruthy();
+      expect(guestScreen.getByText(/DGC \(HOSE\)/)).toBeTruthy();
     });
-    expect(guestScreen.getByText(/DGC \(HOSE\)/)).toBeTruthy();
     expect(guestScreen.getByText(/Hóa chất · Hóa chất cơ bản/)).toBeTruthy();
     expect(within(guestScreen.getByTestId("s14-pit-valuation-strip")).getByText("Giá thực tế")).toBeTruthy();
     expect(within(guestScreen.getByTestId("s14-pit-valuation-strip")).getByText("Vốn hóa PIT")).toBeTruthy();
@@ -755,18 +755,18 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(JSON.stringify(previewStyle)).toContain(LIGHT_COLORS.surface.surface);
 
     // PDF export works for Guest
-    fireEvent.press(guestScreen.getByTestId("s14-export-pdf-btn"));
+    await fireEvent.press(guestScreen.getByTestId("s14-export-pdf-btn"));
     await waitFor(() => {
       expect(Print.printToFileAsync).toHaveBeenCalledTimes(1);
     });
 
     // Guest XLSX CTA navigates to /(auth)/login
     expect(guestScreen.getByTestId("s14-xlsx-auth-cta")).toBeTruthy();
-    fireEvent.press(guestScreen.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(guestScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(guestScreen.getByTestId("toast-snackbar")).toBeTruthy();
     });
-    fireEvent.press(guestScreen.getByTestId("s14-xlsx-login-btn"));
+    await fireEvent.press(guestScreen.getByTestId("s14-xlsx-login-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(auth)/login");
 
     // Authenticated error codes 429, 503, 401 & 200 success
@@ -811,27 +811,27 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       return makeJsonResponse(404, {});
     }) as typeof fetch;
 
-    const authScreen = renderWithProviders(<TearSheetScreen ticker="DGC" />, "light");
+    const authScreen = await renderWithProviders(<TearSheetScreen ticker="DGC" />, "light");
     await waitFor(() => {
       expect(authScreen.getByTestId("s14-export-xlsx-btn")).toBeTruthy();
     });
 
     // 429 Quota toast (no raw HTTP status leaks)
-    fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/hạn mức/i)).toBeTruthy();
     });
     expect(authScreen.queryByText(/HTTP 429/)).toBeNull();
 
     // 503 Bulkhead toast & banner (no raw HTTP status leaks)
-    fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(within(authScreen.getByTestId("toast-snackbar")).getByText(/bận/i)).toBeTruthy();
     });
     expect(authScreen.queryByText(/HTTP 503/)).toBeNull();
 
     // 401 Auth CTA (no raw HTTP status leaks)
-    fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(authScreen.getByTestId("s14-xlsx-login-btn")).toBeTruthy();
     });
@@ -839,11 +839,11 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
 
     // Deep-linked Tear-Sheet back fallback replaces to /companies/DGC when !router.canGoBack()
     mockRouter.canGoBack.mockReturnValueOnce(false);
-    fireEvent.press(authScreen.getByTestId("top-bar-back-btn"));
+    await fireEvent.press(authScreen.getByTestId("top-bar-back-btn"));
     expect(mockRouter.replace).toHaveBeenCalledWith("/companies/DGC");
 
     // 200 Success
-    fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(authScreen.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(
         within(authScreen.getByTestId("toast-snackbar")).getByText(/finintel-DGC-2026Q1\.xlsx/),
@@ -861,7 +861,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       return makeJsonResponse(404, {});
     }) as typeof fetch;
 
-    const vcbScreen = renderWithProviders(<TearSheetScreen ticker="VCB" />);
+    const vcbScreen = await renderWithProviders(<TearSheetScreen ticker="VCB" />);
     await waitFor(() => {
       expect(vcbScreen.getByTestId("s08-financial-institution-notice")).toBeTruthy();
     });
@@ -879,7 +879,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(resolveHtmlFallbackFilename("../dgc?x=1")).toBe("finintel-DGCX1-tear-sheet.html");
 
     const onRetryFilings = jest.fn();
-    const filingsError = renderWithProviders(
+    const filingsError = await renderWithProviders(
       <FilingsTab
         ticker="DGC"
         periodType="QUARTER"
@@ -891,10 +891,10 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
         onOpenSource={jest.fn()}
       />,
     );
-    fireEvent.press(filingsError.getByText("Thử lại"));
+    await fireEvent.press(filingsError.getByText("Thử lại"));
     expect(onRetryFilings).toHaveBeenCalledTimes(1);
 
-    const filingsEmpty = renderWithProviders(
+    const filingsEmpty = await renderWithProviders(
       <FilingsTab
         ticker="DGC"
         periodType="QUARTER"
@@ -909,7 +909,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
 
     const onRetryMerton = jest.fn();
     const onRetryAnomaly = jest.fn();
-    const modelError = renderWithProviders(
+    const modelError = await renderWithProviders(
       <ModelTab
         ticker="DGC"
         periodType="QUARTER"
@@ -929,12 +929,12 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       />,
     );
     expect(modelError.getByTestId("s12-shap-waterfall-chart")).toBeTruthy();
-    fireEvent.press(modelError.getByTestId("s12-merton-error-retry"));
-    fireEvent.press(modelError.getByTestId("s12-anomaly-error-retry"));
+    await fireEvent.press(modelError.getByTestId("s12-merton-error-retry"));
+    await fireEvent.press(modelError.getByTestId("s12-anomaly-error-retry"));
     expect(onRetryMerton).toHaveBeenCalledTimes(1);
     expect(onRetryAnomaly).toHaveBeenCalledTimes(1);
 
-    const invalidTearSheet = renderWithProviders(<TearSheetScreen ticker="invalid!" />);
+    const invalidTearSheet = await renderWithProviders(<TearSheetScreen ticker="invalid!" />);
     expect(invalidTearSheet.getByText("Mã chứng khoán không hợp lệ")).toBeTruthy();
 
     // Negative-equity flags on ratio row & Merton pb_flag render "N/A · VCSH âm" in both HTML & Preview
@@ -993,7 +993,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const negPreview = renderWithProviders(<TearSheetScreen ticker="DGC" />);
+    const negPreview = await renderWithProviders(<TearSheetScreen ticker="DGC" />);
     await waitFor(() => {
       expect(negPreview.getAllByText(/N\/A · VCSH âm/).length).toBeGreaterThanOrEqual(2);
     });
@@ -1003,7 +1003,7 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
     expect(negPreview.getByText("Bình thường")).toBeTruthy();
     expect(negPreview.getByText("Bình thường").props.numberOfLines).toBe(2);
 
-    fireEvent.press(negPreview.getByTestId("s14-export-xlsx-btn"));
+    await fireEvent.press(negPreview.getByTestId("s14-export-xlsx-btn"));
     await waitFor(() => {
       expect(negPreview.getByTestId("toast-snackbar")).toBeTruthy();
     });

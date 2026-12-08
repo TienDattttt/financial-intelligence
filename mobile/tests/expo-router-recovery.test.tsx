@@ -138,8 +138,8 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
   });
 
   describe("NotFoundScreen & NotFoundRoute", () => {
-    it("renders Vietnamese 404 screen and navigates home or back", () => {
-      const screen = render(
+    it("renders Vietnamese 404 screen and navigates home or back", async () => {
+      const screen = await render(
         <ThemeProvider initialPreference="light">
           <NotFoundScreen />
         </ThemeProvider>,
@@ -148,18 +148,18 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
       expect(screen.getByTestId("route-not-found-screen")).toBeTruthy();
       expect(screen.getByText("Không tìm thấy trang")).toBeTruthy();
 
-      fireEvent.press(screen.getByTestId("route-not-found-home-btn"));
+      await fireEvent.press(screen.getByTestId("route-not-found-home-btn"));
       expect(mockRouter.replace).toHaveBeenCalledWith("/");
 
-      fireEvent.press(screen.getByTestId("route-not-found-back-btn"));
+      await fireEvent.press(screen.getByTestId("route-not-found-back-btn"));
       expect(mockRouter.back).toHaveBeenCalledTimes(1);
-      screen.unmount();
+      await screen.unmount();
     });
 
-    it("hides back button when router cannot go back and renders via +not-found route", () => {
+    it("hides back button when router cannot go back and renders via +not-found route", async () => {
       mockRouter.canGoBack.mockReturnValue(false);
 
-      const screen = render(
+      const screen = await render(
         <ThemeProvider initialPreference="dark">
           <NotFoundRoute />
         </ThemeProvider>,
@@ -167,12 +167,12 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
 
       expect(screen.getByTestId("route-not-found-screen")).toBeTruthy();
       expect(screen.queryByTestId("route-not-found-back-btn")).toBeNull();
-      screen.unmount();
+      await screen.unmount();
     });
   });
 
   describe("RouteErrorBoundary", () => {
-    it("renders cleanly without ThemeProvider and handles retry + home CTA with or without router context", () => {
+    it("renders cleanly without ThemeProvider and handles retry + home CTA with or without router context", async () => {
       const openUrlSpy = jest
         .spyOn(Linking, "openURL")
         .mockResolvedValueOnce(undefined)
@@ -180,27 +180,27 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
       const retry = jest.fn(async () => undefined);
 
       try {
-        const screen = render(
+        const screen = await render(
           <RouteErrorBoundary error={new Error("")} retry={retry} />,
         );
 
         expect(screen.getByTestId("route-error-boundary")).toBeTruthy();
         expect(screen.getByText(DEFAULT_ROUTE_ERROR_MESSAGE_VI)).toBeTruthy();
 
-        fireEvent.press(screen.getByTestId("route-error-retry-btn"));
+        await fireEvent.press(screen.getByTestId("route-error-retry-btn"));
         expect(retry).toHaveBeenCalledTimes(1);
 
-        fireEvent.press(screen.getByTestId("route-error-home-btn"));
+        await fireEvent.press(screen.getByTestId("route-error-home-btn"));
         expect(mockRouter.replace).toHaveBeenCalledWith("/");
 
         mockRouter.replace.mockImplementationOnce(() => {
           throw new Error("Navigation container unmounted");
         });
-        expect(() => {
-          fireEvent.press(screen.getByTestId("route-error-home-btn"));
-        }).not.toThrow();
+        await expect(
+          fireEvent.press(screen.getByTestId("route-error-home-btn")),
+        ).resolves.toBeUndefined();
         expect(openUrlSpy).toHaveBeenCalledWith("finintel://");
-        screen.unmount();
+        await screen.unmount();
 
         // Simulate router context missing completely (useRouter throws during render)
         mockUseRouter.mockImplementation(() => {
@@ -210,13 +210,13 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
           .spyOn(console, "error")
           .mockImplementation(() => undefined);
         try {
-          const detachedScreen = render(
+          const detachedScreen = await render(
             <RouteErrorBoundary error={new Error("Runtime crash")} retry={retry} />,
           );
           expect(detachedScreen.getByTestId("route-error-boundary")).toBeTruthy();
-          fireEvent.press(detachedScreen.getByTestId("route-error-home-btn"));
+          await fireEvent.press(detachedScreen.getByTestId("route-error-home-btn"));
           expect(openUrlSpy).toHaveBeenLastCalledWith("finintel://");
-          detachedScreen.unmount();
+          await detachedScreen.unmount();
         } finally {
           consoleErrorSpy.mockRestore();
         }
@@ -225,7 +225,7 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
       }
     });
 
-    it("always displays safe Vietnamese copy and never exposes raw English JS, SQLite, token, or path errors", () => {
+    it("always displays safe Vietnamese copy and never exposes raw English JS, SQLite, token, or path errors", async () => {
       const retry = jest.fn(async () => undefined);
       const sensitiveErrors = [
         "Cannot read properties of undefined (reading 'ticker')",
@@ -239,7 +239,7 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
       ];
 
       for (const rawMsg of sensitiveErrors) {
-        const screen = render(
+        const screen = await render(
           <RouteErrorBoundary error={new Error(rawMsg)} retry={retry} />,
         );
         const messageText = String(
@@ -247,7 +247,7 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
         );
         expect(messageText).toBe(DEFAULT_ROUTE_ERROR_MESSAGE_VI);
         expect(messageText).not.toContain(rawMsg);
-        screen.unmount();
+        await screen.unmount();
       }
     });
   });

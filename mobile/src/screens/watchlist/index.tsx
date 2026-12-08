@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -121,11 +121,9 @@ export function WatchlistScreen(): React.ReactElement {
     return watchlists.find((w) => w.is_default) ?? watchlists[0] ?? null;
   }, [selectedWatchlistId, watchlists]);
 
-  useEffect(() => {
-    if (activeWatchlist && activeWatchlist.watchlist_id !== selectedWatchlistId) {
-      setSelectedWatchlistId(activeWatchlist.watchlist_id);
-    }
-  }, [activeWatchlist, selectedWatchlistId]);
+  if (activeWatchlist && activeWatchlist.watchlist_id !== selectedWatchlistId) {
+    setSelectedWatchlistId(activeWatchlist.watchlist_id);
+  }
 
   const activeTickers = useMemo(
     () => activeWatchlist?.items ?? [],
@@ -172,15 +170,11 @@ export function WatchlistScreen(): React.ReactElement {
     return combined;
   }, [activeWatchlist, lastTicker, watchlists]);
 
-  useEffect(() => {
-    if (noteCandidateTickers.length === 0) {
-      if (selectedNoteTicker !== null) setSelectedNoteTicker(null);
-      return;
-    }
-    if (!selectedNoteTicker || !noteCandidateTickers.includes(selectedNoteTicker)) {
-      setSelectedNoteTicker(noteCandidateTickers[0] ?? null);
-    }
-  }, [noteCandidateTickers, selectedNoteTicker]);
+  if (noteCandidateTickers.length === 0) {
+    if (selectedNoteTicker !== null) setSelectedNoteTicker(null);
+  } else if (!selectedNoteTicker || !noteCandidateTickers.includes(selectedNoteTicker)) {
+    setSelectedNoteTicker(noteCandidateTickers[0] ?? null);
+  }
 
   const watchlistTabs = useMemo<readonly TabOption<string>[]>(
     () =>

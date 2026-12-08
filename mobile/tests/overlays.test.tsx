@@ -198,8 +198,8 @@ function makeMockSession(): SessionModule.SessionContextValue {
   };
 }
 
-function renderOverlaysApp(queryClient: QueryClient) {
-  return render(
+async function renderOverlaysApp(queryClient: QueryClient) {
+  return await render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider initialPreference="light">
         <GlobalContextProvider>
@@ -288,10 +288,10 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     }) as typeof fetch;
 
     const queryClient = makeQueryClient();
-    const screen = renderOverlaysApp(queryClient);
+    const screen = await renderOverlaysApp(queryClient);
 
     // Open O02 via ContinuityTopBar ⌘K search button
-    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    await fireEvent.press(screen.getByTestId("top-bar-search-btn"));
     expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
     expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
 
@@ -308,7 +308,7 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     // Type "DGC" into BottomSheetTextInput
     const searchInput = screen.getByTestId("o02-search-input");
     expect(searchInput.props["data-bottom-sheet-input"]).toBe("true");
-    fireEvent.changeText(searchInput, "DGC");
+    await fireEvent.changeText(searchInput, "DGC");
 
     // During 200ms debounce, loading skeleton must show and EmptyState must NOT flash
     expect(screen.getByTestId("o02-issuers-loading")).toBeTruthy();
@@ -330,15 +330,15 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(fetchCalls.every((u) => !u.includes("limit=685"))).toBe(true);
 
     const dgcRow = await screen.findByTestId("o02-issuer-DGC");
-    fireEvent.press(dgcRow);
+    await fireEvent.press(dgcRow);
 
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/DGC");
     expect(screen.getByTestId("ctx-last-ticker").props.children).toBe("DGC");
     expect(screen.getByTestId("overlay-search-open").props.children).toBe("false");
 
     // Re-open O02 and tap a module shortcut (e.g. stress-test)
-    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
-    fireEvent.press(screen.getByTestId("o02-module-stress-test"));
+    await fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    await fireEvent.press(screen.getByTestId("o02-module-stress-test"));
     expect(mockRouter.push).toHaveBeenCalledWith("/stress-test");
   });
 
@@ -385,10 +385,10 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     }) as typeof fetch;
 
     const queryClient = makeQueryClient();
-    const screen = renderOverlaysApp(queryClient);
+    const screen = await renderOverlaysApp(queryClient);
 
     // Tap ContextPill on ContinuityTopBar -> opens O01
-    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    await fireEvent.press(screen.getByTestId("top-bar-context-pill"));
     expect(screen.getByTestId("overlay-context-open").props.children).toBe("true");
 
     await waitFor(() => {
@@ -409,13 +409,13 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(screen.getByTestId("ctx-fresh-bctc").props.children).toBe("2026-09-30");
 
     // Toggle scope CONSOLIDATED -> SEPARATE
-    fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
+    await fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
     expect(screen.getByTestId("ctx-scope").props.children).toBe("SEPARATE");
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
     // Select a period ("2026-03-31" from SEPARATE QUARTER)
     const q1PeriodBtn = await screen.findByTestId("o01-period-2026-03-31");
-    fireEvent.press(q1PeriodBtn);
+    await fireEvent.press(q1PeriodBtn);
     expect(screen.getByTestId("ctx-period-end").props.children).toBe("2026-03-31");
     expect(screen.getByTestId("ctx-period-label").props.children).toBe("Q1/2026");
 
@@ -428,18 +428,18 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     ).toBeTruthy();
 
     // Toggle back to CONSOLIDATED and switch period type to ANNUAL
-    fireEvent.press(screen.getByTestId("o01-scope-CONSOLIDATED"));
+    await fireEvent.press(screen.getByTestId("o01-scope-CONSOLIDATED"));
     expect(screen.getByTestId("ctx-scope").props.children).toBe("CONSOLIDATED");
-    fireEvent.press(screen.getByTestId("o01-period-type-ANNUAL"));
+    await fireEvent.press(screen.getByTestId("o01-period-type-ANNUAL"));
     expect(screen.getByTestId("ctx-period-type").props.children).toBe("ANNUAL");
 
     const annualBtn = await screen.findByTestId("o01-period-2025-12-31");
-    fireEvent.press(annualBtn);
+    await fireEvent.press(annualBtn);
     expect(screen.getByTestId("ctx-period-label").props.children).toBe("Năm 2025");
 
     // Apply CTA is pinned in bottom footer bar outside scroll area and closes sheet
     expect(screen.getByTestId("o01-footer-bar")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("o01-apply-btn"));
+    await fireEvent.press(screen.getByTestId("o01-apply-btn"));
     expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
   });
 
@@ -484,21 +484,21 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     }) as typeof fetch;
 
     const queryClient = makeQueryClient();
-    const screen = renderOverlaysApp(queryClient);
+    const screen = await renderOverlaysApp(queryClient);
 
     // Open O01 -> error -> retry -> success
-    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    await fireEvent.press(screen.getByTestId("top-bar-context-pill"));
     const metaErr = await screen.findByTestId("o01-periods-error");
     expect(metaErr).toBeTruthy();
 
     failMeta = false;
-    fireEvent.press(screen.getByTestId("o01-periods-error-retry"));
+    await fireEvent.press(screen.getByTestId("o01-periods-error-retry"));
     await waitFor(() => {
       expect(screen.getByTestId("o01-period-2026-09-30")).toBeTruthy();
     });
 
     // Opening O02 while O01 is open closes O01 automatically
-    fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+    await fireEvent.press(screen.getByTestId("top-bar-search-btn"));
     expect(screen.getByTestId("overlay-context-open").props.children).toBe("false");
     expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
 
@@ -506,8 +506,8 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(issuersErr).toBeTruthy();
 
     failIssuers = false;
-    fireEvent.press(screen.getByTestId("o02-issuers-error-retry"));
-    fireEvent.changeText(screen.getByTestId("o02-search-input"), "VCB");
+    await fireEvent.press(screen.getByTestId("o02-issuers-error-retry"));
+    await fireEvent.changeText(screen.getByTestId("o02-search-input"), "VCB");
     await act(async () => {
       jest.advanceTimersByTime(200);
       await Promise.resolve();
@@ -551,11 +551,11 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     queryClient.setQueryData(["overview", "latest"], { total_issuers: 685 });
     const invalidateSpy = jest.spyOn(queryClient, "invalidateQueries");
 
-    const screen = renderOverlaysApp(queryClient);
+    const screen = await renderOverlaysApp(queryClient);
 
-    fireEvent.press(screen.getByTestId("top-bar-context-pill"));
+    await fireEvent.press(screen.getByTestId("top-bar-context-pill"));
     const q2Btn = await screen.findByTestId("o01-period-2026-06-30");
-    fireEvent.press(q2Btn);
+    await fireEvent.press(q2Btn);
     expect(screen.getByTestId("ctx-period-end").props.children).toBe("2026-06-30");
 
     // Verify invalidation excludes ["meta", ...] and targets non-meta queries
@@ -567,11 +567,11 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     expect(lastCallArg?.predicate?.({ queryKey: ["meta", "periods"] })).toBe(false);
 
     // Switching to SEPARATE (which has 0 QUARTER periods) must reset periodEndDate to null ("Mới nhất")
-    fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
+    await fireEvent.press(screen.getByTestId("o01-scope-SEPARATE"));
     expect(screen.getByTestId("ctx-scope").props.children).toBe("SEPARATE");
     expect(screen.getByTestId("ctx-period-end").props.children).toBe("NULL");
     expect(screen.getByTestId("ctx-period-label").props.children).toBe("Mới nhất");
-    screen.unmount();
+    await screen.unmount();
 
     // Unmounted sheets guard + closeAllOverlays() + Web Cmd+K listener
     Object.defineProperty(Platform, "OS", { configurable: true, value: "web" });
@@ -602,7 +602,7 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
         );
       }
 
-      const probeScreen = render(
+      const probeScreen = await render(
         <ThemeProvider initialPreference="light">
           <GlobalContextProvider>
             <OverlayProvider>
@@ -613,23 +613,23 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
       );
 
       // Without mounted sheets, openContextSheet / openCommandSearch / Cmd+K must NOT mark state open
-      fireEvent.press(probeScreen.getByTestId("probe-open-ctx"));
-      fireEvent.press(probeScreen.getByTestId("probe-open-search"));
+      await fireEvent.press(probeScreen.getByTestId("probe-open-ctx"));
+      await fireEvent.press(probeScreen.getByTestId("probe-open-search"));
       expect(probeScreen.getByTestId("probe-ctx-open").props.children).toBe("false");
       expect(probeScreen.getByTestId("probe-search-open").props.children).toBe("false");
 
       const preventDefault = jest.fn();
-      act(() => {
+      await act(() => {
         for (const cb of keyListeners.keydown ?? []) {
           cb({ metaKey: true, key: "k", preventDefault });
         }
       });
       expect(preventDefault).toHaveBeenCalledTimes(1);
       expect(probeScreen.getByTestId("probe-search-open").props.children).toBe("false");
-      probeScreen.unmount();
+      await probeScreen.unmount();
 
       // With mounted sheets, Cmd+K toggles CommandSearch open/closed and closeAllOverlays resets open state
-      const mountedProbeScreen = render(
+      const mountedProbeScreen = await render(
         <QueryClientProvider client={makeQueryClient()}>
           <ThemeProvider initialPreference="light">
             <GlobalContextProvider>
@@ -645,20 +645,20 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
         </QueryClientProvider>,
       );
 
-      act(() => {
+      await act(() => {
         for (const cb of keyListeners.keydown ?? []) {
           cb({ metaKey: true, key: "k", preventDefault });
         }
       });
       expect(mountedProbeScreen.getByTestId("probe-search-open").props.children).toBe("true");
-      fireEvent.press(mountedProbeScreen.getByTestId("probe-close-all"));
+      await fireEvent.press(mountedProbeScreen.getByTestId("probe-close-all"));
       expect(mountedProbeScreen.getByTestId("probe-search-open").props.children).toBe("false");
       expect(mountedProbeScreen.getByTestId("probe-ctx-open").props.children).toBe("false");
-      mountedProbeScreen.unmount();
+      await mountedProbeScreen.unmount();
 
       // With mounted WebContinuitySheet, detent height + maxHeight match selected snapPoints
       const webSheetRef = React.createRef<ContinuitySheetRef>();
-      const webScreen = render(
+      const webScreen = await render(
         <ThemeProvider initialPreference="light">
           <WebContinuitySheet
             testID="web-detent-sheet"
@@ -671,26 +671,26 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
         </ThemeProvider>,
       );
 
-      act(() => {
+      await act(() => {
         webSheetRef.current?.present();
       });
       const initialCardStyle = StyleSheet.flatten(webScreen.getByTestId("web-detent-sheet").props.style);
       expect(initialCardStyle.height).toBe("58%");
       expect(initialCardStyle.maxHeight).toBe("58%");
 
-      act(() => {
+      await act(() => {
         webSheetRef.current?.snapToIndex?.(2);
       });
       const fullCardStyle = StyleSheet.flatten(webScreen.getByTestId("web-detent-sheet").props.style);
       expect(fullCardStyle.height).toBe("92%");
       expect(fullCardStyle.maxHeight).toBe("92%");
-      webScreen.unmount();
+      await webScreen.unmount();
     } finally {
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   });
 
-  it("keeps OverlayActionsContext consumers render-stable when overlay open state toggles and fixes Tài khoản shortcut copy", () => {
+  it("keeps OverlayActionsContext consumers render-stable when overlay open state toggles and fixes Tài khoản shortcut copy", async () => {
     const profileShortcut = FININTEL_MODULE_SHORTCUTS.find((m) => m.id === "profile");
     expect(profileShortcut?.subtitle).toBe("Phiên đăng nhập, bảo mật & quyền dữ liệu");
     expect(profileShortcut?.subtitle).not.toContain("giao diện");
@@ -712,7 +712,7 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     });
 
     const queryClient = makeQueryClient();
-    const screen = render(
+    const screen = await render(
       <QueryClientProvider client={queryClient}>
         <ThemeProvider initialPreference="light">
           <GlobalContextProvider>
@@ -730,12 +730,12 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
     );
 
     const initialRenders = actionsRenderCount;
-    fireEvent.press(screen.getByTestId("action-only-open-search"));
+    await fireEvent.press(screen.getByTestId("action-only-open-search"));
     expect(screen.getByTestId("overlay-search-open").props.children).toBe("true");
-    fireEvent.press(screen.getByTestId("action-only-close-all"));
+    await fireEvent.press(screen.getByTestId("action-only-close-all"));
     expect(screen.getByTestId("overlay-search-open").props.children).toBe("false");
     expect(actionsRenderCount).toBe(initialRenders);
-    screen.unmount();
+    await screen.unmount();
   });
 
   it("exposes standalone query hooks and enforces <= 1,000 LOC, zero hex colors, zero suppressions, and clean VN compliance", () => {

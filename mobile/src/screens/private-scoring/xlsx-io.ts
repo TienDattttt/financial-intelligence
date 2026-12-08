@@ -1,5 +1,10 @@
 import * as DocumentPicker from "expo-document-picker";
-import * as FileSystem from "expo-file-system";
+import {
+  EncodingType,
+  cacheDirectory,
+  documentDirectory,
+  writeAsStringAsync,
+} from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
 import { apiRequestBinary } from "@/api/client";
@@ -30,7 +35,7 @@ export async function downloadPrivateCreditTemplate(
   );
 
   const filename = resolveTemplateFilename(taxonomy, binaryRes.filename);
-  const baseDir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  const baseDir = cacheDirectory ?? documentDirectory;
   if (!baseDir) {
     throw new Error("Không truy cập được thư mục lưu trữ tạm trên thiết bị.");
   }
@@ -38,8 +43,8 @@ export async function downloadPrivateCreditTemplate(
   const fileUri = `${normalizedDir}${filename}`;
   const base64Data = arrayBufferToBase64(binaryRes.data);
 
-  await FileSystem.writeAsStringAsync(fileUri, base64Data, {
-    encoding: FileSystem.EncodingType.Base64,
+  await writeAsStringAsync(fileUri, base64Data, {
+    encoding: EncodingType.Base64,
   });
 
   const canShare = await Sharing.isAvailableAsync();

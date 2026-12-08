@@ -359,7 +359,7 @@ async function renderWithProvidersAsync(
   element: React.ReactElement,
   options?: { initialLastTicker?: string; initialTheme?: "light" | "dark" },
 ) {
-  const result = render(
+  const result = await render(
     <ThemeProvider initialPreference={options?.initialTheme ?? "light"}>
       <GlobalContextProvider initialLastTicker={options?.initialLastTicker ?? "DGC"}>
         <NetworkProvider>
@@ -421,7 +421,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(companyTab?.listeners?.tabPress).toBeDefined();
 
     const preventDefault = jest.fn();
-    act(() => {
+    await act(() => {
       companyTab?.listeners?.tabPress?.({ preventDefault });
     });
 
@@ -498,7 +498,8 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
 
     // Android does not wrap with iOS FullWindowOverlay and binds hardware BackHandler while open
     Object.defineProperty(Platform, "OS", { configurable: true, value: "android" });
-    const androidBackRef: { current: (() => boolean | null | undefined) | null } = {
+    type BackHandlerCb = Parameters<typeof BackHandler.addEventListener>[1];
+    const androidBackRef: { current: BackHandlerCb | null } = {
       current: null,
     };
     const backRemoveMock = jest.fn();
@@ -518,12 +519,12 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(lastCapturedBottomSheetProps?.containerComponent).toBeUndefined();
     expect(androidRender.queryByTestId("full-window-overlay")).toBeNull();
 
-    act(() => {
+    await act(() => {
       lastCapturedBottomSheetProps?.onChange?.(1);
     });
     expect(backAddSpy).toHaveBeenCalledWith("hardwareBackPress", expect.any(Function));
-    act(() => {
-      expect(androidBackRef.current?.()).toBe(true);
+    await act(() => {
+      expect(androidBackRef.current?.({} as Parameters<BackHandlerCb>[0])).toBe(true);
     });
     expect(onAndroidDismiss).toHaveBeenCalledTimes(1);
     backAddSpy.mockRestore();
@@ -543,27 +544,27 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     );
     expect(webRender.queryByTestId("web-sheet-body")).toBeNull();
     // Dismissing while already closed must NOT fire onDismiss
-    act(() => {
+    await act(() => {
       webSheetRef.current?.dismiss();
     });
     expect(onWebDismiss).not.toHaveBeenCalled();
 
-    act(() => {
+    await act(() => {
       webSheetRef.current?.present();
     });
     expect(webRender.getByTestId("web-sheet-body")).toBeTruthy();
     expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("58%");
-    fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
+    await fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
     expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("92%");
-    fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
+    await fireEvent.press(webRender.getByTestId("web-test-sheet-handle-btn"));
     expect(StyleSheet.flatten(webRender.getByTestId("web-test-sheet").props.style).height).toBe("58%");
 
-    act(() => {
+    await act(() => {
       webSheetRef.current?.dismiss();
     });
     expect(onWebDismiss).toHaveBeenCalledTimes(1);
     // Repeated dismiss after close must NOT double-fire onDismiss
-    act(() => {
+    await act(() => {
       webSheetRef.current?.dismiss();
     });
     expect(onWebDismiss).toHaveBeenCalledTimes(1);
@@ -609,7 +610,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
 
     // OfflineStaleBanner hidden when online, visible when isConnected === false
     expect(view.queryByTestId("offline-banner")).toBeNull();
-    act(() => {
+    await act(() => {
       netInfoListener?.({
         type: NetInfoStateType.none,
         isConnected: false,
@@ -623,14 +624,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(NetInfo.fetch).toHaveBeenCalled();
 
     // Numeric multiple delta (+1,5×) preserves IBM Plex Mono
-    view.unmount();
+    await view.unmount();
     const numericMulTile = await renderWithProvidersAsync(
       <KpiMetricTile testID="kpi-mul" label="Đòn bẩy" value="2,4×" deltaText="+1,5×" />,
     );
     expect(
       StyleSheet.flatten(numericMulTile.getByTestId("kpi-mul-delta").props.style).fontFamily,
     ).toBe("IBM Plex Mono");
-    numericMulTile.unmount();
+    await numericMulTile.unmount();
   });
 
   it("renders Buttons, FormField (password toggle, reset token, numeric direct-edit, PDPL checkbox), TopBar, ContextPill, DesktopHandoffBanner, CompanyListCard, Tabs, System States, Toast, ConfirmDialog, Icons, and VN formatters", async () => {
@@ -776,7 +777,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     );
 
     expect(screen.getByText("99+")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("top-bar-back-btn"));
+    await fireEvent.press(screen.getByTestId("top-bar-back-btn"));
     expect(onBack).toHaveBeenCalledTimes(1);
 
     // Fix 2 & 3: Search button touch target >= 44pt on standard/large phones, and alertBadge light/dark contrast
@@ -794,7 +795,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     const lightBadgeStyle = StyleSheet.flatten(lightBadge.props.style);
     expect(lightBadgeStyle.backgroundColor).toBe(LIGHT_COLORS.risk.highSoft);
 
-    fireEvent.press(screen.getByTestId("primary-btn"));
+    await fireEvent.press(screen.getByTestId("primary-btn"));
     expect(onButtonPress).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("loading-btn").props.accessibilityState).toMatchObject({
       disabled: true,
@@ -803,57 +804,57 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
 
     // Password visibility toggle
     expect(screen.getByTestId("pwd-input").props.secureTextEntry).toBe(true);
-    fireEvent.press(screen.getByTestId("pwd-input-toggle-visibility"));
+    await fireEvent.press(screen.getByTestId("pwd-input-toggle-visibility"));
     expect(screen.getByTestId("pwd-input").props.secureTextEntry).toBe(false);
 
     // Numeric direct-edit stepper & Fix 5: clearing to empty string does NOT commit 0, and blur+endEditing deduplicates
-    fireEvent.press(screen.getByTestId("stress-shock-input-inc"));
+    await fireEvent.press(screen.getByTestId("stress-shock-input-inc"));
     expect(onValueChange).toHaveBeenCalledWith(-10);
     onValueChange.mockClear();
     const numericInput = screen.getByTestId("stress-shock-input-input");
-    fireEvent.changeText(numericInput, "");
-    fireEvent(numericInput, "blur");
-    fireEvent(numericInput, "endEditing");
+    await fireEvent.changeText(numericInput, "");
+    await fireEvent(numericInput, "blur");
+    await fireEvent(numericInput, "endEditing");
     expect(onValueChange).not.toHaveBeenCalled();
 
     // Valid edit firing both endEditing and blur commits once
-    fireEvent.changeText(numericInput, "25");
-    fireEvent(numericInput, "endEditing");
-    fireEvent(numericInput, "blur");
+    await fireEvent.changeText(numericInput, "25");
+    await fireEvent(numericInput, "endEditing");
+    await fireEvent(numericInput, "blur");
     expect(onValueChange).toHaveBeenCalledTimes(1);
     expect(onValueChange).toHaveBeenCalledWith(25);
 
     // Segmented tab change triggers callback + haptic
-    fireEvent.press(screen.getByTestId("stmt-tabs-BS"));
+    await fireEvent.press(screen.getByTestId("stmt-tabs-BS"));
     expect(onTabChange).toHaveBeenCalledWith("BS");
 
-    fireEvent.press(screen.getByTestId("card-dgc-compare"));
+    await fireEvent.press(screen.getByTestId("card-dgc-compare"));
     expect(onToggleCompare).toHaveBeenCalledTimes(1);
 
     // Negative equity backend flag renders exact label without client math
     expect(screen.getAllByText(/N\/A · VCSH âm/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByTestId("tt99-banner")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("error-box-retry"));
+    await fireEvent.press(screen.getByTestId("error-box-retry"));
     expect(onRetry).toHaveBeenCalledTimes(1);
 
     // Toast displays sanitized message and can dismiss
-    fireEvent.press(screen.getByTestId("trigger-toast-btn"));
+    await fireEvent.press(screen.getByTestId("trigger-toast-btn"));
     expect(screen.getByText("Đã lưu thay đổi")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("toast-dismiss-btn"));
+    await fireEvent.press(screen.getByTestId("toast-dismiss-btn"));
     expect(screen.queryByTestId("toast-snackbar")).toBeNull();
 
     // 2-step DestructiveConfirmDialog
-    fireEvent.press(screen.getByTestId("confirm-dialog-step1-btn"));
-    fireEvent.changeText(screen.getByTestId("confirm-dialog-password-input"), "MyPass!2026");
+    await fireEvent.press(screen.getByTestId("confirm-dialog-step1-btn"));
+    await fireEvent.changeText(screen.getByTestId("confirm-dialog-password-input"), "MyPass!2026");
     await act(async () => {
-      fireEvent.press(screen.getByTestId("confirm-dialog-confirm-btn"));
+      await fireEvent.press(screen.getByTestId("confirm-dialog-confirm-btn"));
     });
     expect(onConfirmDestructive).toHaveBeenCalledWith("MyPass!2026");
 
     // Verify alertBadge WCAG AA contrast in Dark Mode (highSoft fill + risk.high text)
     // and SegmentedTabs active pill tinted fill in Dark Mode (brand.accentSoft)
-    screen.unmount();
+    await screen.unmount();
     const darkTopBar = await renderWithProvidersAsync(
       <View>
         <ContinuityTopBar variant="root" unreadAlertsCount={5} />
@@ -879,7 +880,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     );
     expect(darkActiveSegStyle.backgroundColor).toBe(DARK_COLORS.brand.accentSoft);
     expect(darkActiveSegStyle.borderColor).toBe(DARK_COLORS.brand.accentInk);
-    darkTopBar.unmount();
+    await darkTopBar.unmount();
 
     // Fix 4: CompanyListCard has no nested Pressable; pressing Compare does NOT fire card onPress
     const onCardPress = jest.fn();
@@ -893,12 +894,12 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
         onToggleCompare={onCompareCardOnly}
       />,
     );
-    fireEvent.press(cardView.getByTestId("card-fpt-compare"));
+    await fireEvent.press(cardView.getByTestId("card-fpt-compare"));
     expect(onCompareCardOnly).toHaveBeenCalledTimes(1);
     expect(onCardPress).not.toHaveBeenCalled();
-    fireEvent.press(cardView.getByTestId("card-fpt-press"));
+    await fireEvent.press(cardView.getByTestId("card-fpt-press"));
     expect(onCardPress).toHaveBeenCalledTimes(1);
-    cardView.unmount();
+    await cardView.unmount();
 
     // VN Formatters + Haptics
     expect(formatNumberVi(-1.42, 2)).toBe("−1,42");
@@ -926,17 +927,18 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     mockFontsLoaded = false;
     useSessionSpy.mockReturnValue(makeMockSession({ status: "loading", isLoading: true }));
 
-    const loadingRoot = render(<RootLayout />);
+    const loadingRoot = await render(<RootLayout />);
     await act(async () => {
       await Promise.resolve();
     });
     expect(SplashScreen.preventAutoHideAsync).toHaveBeenCalled();
     expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
-    loadingRoot.unmount();
+    await loadingRoot.unmount();
 
     // Case 2: Fonts loaded & session === "locked" -> SplashScreen hides, S01 UnlockScreen mounts,
     // all bottom sheets dismiss, Android back is intercepted, and offline banner stays hidden
-    const lockBackRef: { current: (() => boolean | null | undefined) | null } = {
+    type LockBackHandlerCb = Parameters<typeof BackHandler.addEventListener>[1];
+    const lockBackRef: { current: LockBackHandlerCb | null } = {
       current: null,
     };
     const lockBackSpy = jest
@@ -959,7 +961,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       }),
     );
 
-    const lockedRoot = render(<RootLayout />);
+    const lockedRoot = await render(<RootLayout />);
     await waitFor(() => {
       expect(SplashScreen.hideAsync).toHaveBeenCalled();
     });
@@ -967,14 +969,14 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(lockedRoot.queryByTestId("root-offline-stale-banner")).toBeNull();
     expect(mockDismissAllBottomSheets).toHaveBeenCalled();
     expect(lockBackSpy).toHaveBeenCalledWith("hardwareBackPress", expect.any(Function));
-    expect(lockBackRef.current?.()).toBe(true);
-    lockedRoot.unmount();
+    expect(lockBackRef.current?.({} as Parameters<LockBackHandlerCb>[0])).toBe(true);
+    await lockedRoot.unmount();
     lockBackSpy.mockRestore();
 
     // Case 3: Offline + unlocked (guest/authenticated) -> OfflineStaleBanner renders in normal flow (no absolute overlap)
     // at floatingCompareBar zIndex (45 < scrim 60 / sheet 70 / modal 80)
     useSessionSpy.mockReturnValue(makeMockSession({ status: "guest" }));
-    const unlockedOfflineRoot = render(<RootLayout />);
+    const unlockedOfflineRoot = await render(<RootLayout />);
     await waitFor(() => {
       expect(unlockedOfflineRoot.getByTestId("root-offline-stale-banner")).toBeTruthy();
     });
@@ -983,7 +985,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
     expect(offlineWrapStyle.position).not.toBe("absolute");
     expect(offlineWrapStyle.zIndex).toBe(Z_INDEX.floatingCompareBar);
     expect(offlineWrapStyle.zIndex).toBeLessThan(Z_INDEX.scrim);
-    unlockedOfflineRoot.unmount();
+    await unlockedOfflineRoot.unmount();
 
     // Case 4: Online + unlocked -> root-offline-overlay is not rendered at all
     mockNetInfoState = {
@@ -992,18 +994,18 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       isInternetReachable: true,
       details: { isConnectionExpensive: false },
     };
-    const unlockedOnlineRoot = render(<RootLayout />);
+    const unlockedOnlineRoot = await render(<RootLayout />);
     await act(async () => {
       await Promise.resolve();
     });
     expect(unlockedOnlineRoot.queryByTestId("root-offline-overlay")).toBeNull();
-    unlockedOnlineRoot.unmount();
+    await unlockedOnlineRoot.unmount();
 
     // Verify phone viewports (375px / 390px) omit ⌘K keycap, keep 44x44 search icon,
     // hide ContextPill by default on push headers to prevent title crushing, and add Android 48dp hitSlop
     const origWindow = Dimensions.get("window");
     try {
-      act(() => {
+      await act(() => {
         Dimensions.set({ window: { width: 390, height: 844, scale: 2, fontScale: 1 } });
       });
       const phonePushBar = await renderWithProvidersAsync(
@@ -1011,7 +1013,7 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       );
       expect(phonePushBar.queryByTestId("top-bar-context-pill")).toBeNull();
       expect(phonePushBar.queryByText("⌘K")).toBeNull();
-      phonePushBar.unmount();
+      await phonePushBar.unmount();
 
       Object.defineProperty(Platform, "OS", { configurable: true, value: "android" });
       const androidPushBar = await renderWithProvidersAsync(
@@ -1024,10 +1026,10 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
         left: 2,
         right: 2,
       });
-      androidPushBar.unmount();
+      await androidPushBar.unmount();
       Object.defineProperty(Platform, "OS", { configurable: true, value: "ios" });
 
-      act(() => {
+      await act(() => {
         Dimensions.set({ window: { width: 375, height: 812, scale: 2, fontScale: 1 } });
       });
       const compactTopBar = await renderWithProvidersAsync(<ContinuityTopBar variant="root" />);
@@ -1039,9 +1041,9 @@ describe("Plan 2 Task 5: Continuity Shell, Root Layout & All 18 UI Primitives (E
       expect(compactSearchStyle.height).toBe(44);
       expect(compactSearchStyle.width).toBe(44);
       expect(compactTopBar.queryByText("⌘K")).toBeNull();
-      compactTopBar.unmount();
+      await compactTopBar.unmount();
     } finally {
-      act(() => {
+      await act(() => {
         Dimensions.set({ window: origWindow });
       });
     }

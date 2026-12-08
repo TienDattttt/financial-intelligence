@@ -13,6 +13,7 @@ import {
 
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatNumberVi } from "@/utils/format-vn";
+import { ContinuitySheetTextInput } from "./continuity-sheet";
 import { CheckMarkIcon, CloseIcon, EyeToggleIcon } from "./icons";
 
 export type FormFieldVariant = "text" | "password" | "resetToken";
@@ -24,6 +25,7 @@ export interface FormFieldProps extends Omit<TextInputProps, "style"> {
   readonly helperText?: string;
   readonly rightAction?: React.ReactNode;
   readonly monospace?: boolean;
+  readonly inSheet?: boolean;
   readonly containerStyle?: StyleProp<ViewStyle>;
   readonly onClear?: () => void;
 }
@@ -35,6 +37,7 @@ export function FormField({
   helperText,
   rightAction,
   monospace = false,
+  inSheet = false,
   containerStyle,
   onClear,
   value,
@@ -77,6 +80,8 @@ export function FormField({
       ? colors.brand.accentInk
       : colors.border.strong;
 
+  const InputComponent = inSheet ? ContinuitySheetTextInput : TextInput;
+
   return (
     <View style={[{ gap: spacing["1_5"] }, containerStyle]}>
       <View style={styles.labelRow}>
@@ -104,7 +109,7 @@ export function FormField({
           },
         ]}
       >
-        <TextInput
+        <InputComponent
           {...inputProps}
           testID={testID}
           value={value}
@@ -578,6 +583,9 @@ export function PdplCheckbox({
       testID={testID}
       disabled={disabled}
       onPress={onToggle}
+      role="checkbox"
+      aria-checked={checked}
+      aria-disabled={disabled}
       accessibilityRole="checkbox"
       accessibilityLabel={accessibilityLabel ?? title}
       accessibilityState={{ checked, disabled }}

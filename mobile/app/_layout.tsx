@@ -161,7 +161,7 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
             testID="root-biometric-lock-gate"
             accessibilityViewIsModal
             style={[
-              StyleSheet.absoluteFillObject,
+              StyleSheet.absoluteFill,
               {
                 backgroundColor: colors.surface.canvas,
                 zIndex: zIndex.modal,

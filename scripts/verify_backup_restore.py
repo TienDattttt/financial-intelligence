@@ -42,6 +42,12 @@ _REQUIRED_APP_TABLES: tuple[tuple[str, str], ...] = (
     ("public", "watchlists"),
     ("public", "saved_screens"),
     ("public", "api_keys"),
+    ("public", "forensic_investigation_runs"),
+    ("public", "forensic_investigation_steps"),
+    ("public", "forensic_pdf_extracts"),
+    ("public", "forensic_ops_escalations"),
+    ("public", "forensic_budget_ledger"),
+    ("public", "forensic_budget_reservations"),
     ("pipeline_state", "pipeline_runs"),
     ("pipeline_state", "active_snapshot"),
 )
@@ -166,12 +172,41 @@ def _inspect_restored_finintel_app(conn: object) -> dict[str, object]:
         ).fetchone()
         table_counts[f"{schema_name}.{table_name}"] = int(row[0]) if row else 0
 
+    schema_exists = conn.execute(
+        "SELECT 1 FROM information_schema.schemata WHERE schema_name = 'langgraph_checkpoints'"
+    ).fetchone()
+    if schema_exists is None:
+        raise RuntimeError(
+            "Restored finintel_app is missing required schema langgraph_checkpoints."
+        )
+    v4_migration = (
+        Path(__file__).resolve().parent.parent
+        / "config"
+        / "migrations"
+        / "app_v4_001_forensic_agent.sql"
+    )
+    if v4_migration.is_file():
+        with conn.cursor() as cur:
+            cur.execute(v4_migration.read_text(encoding="utf-8"))
+        conn.commit()
+    public_exec = conn.execute(
+        """
+        SELECT has_function_privilege('public', 'public.check_active_ops_user(uuid)', 'EXECUTE')
+        WHERE to_regprocedure('public.check_active_ops_user(uuid)') IS NOT NULL
+        """
+    ).fetchone()
+    if public_exec is not None and bool(public_exec[0]):
+        raise RuntimeError(
+            "Restored finintel_app grants EXECUTE on public.check_active_ops_user(uuid) to PUBLIC."
+        )
+
     ptr_row = conn.execute(
         "SELECT snapshot_id, run_id, published_at "
         "FROM pipeline_state.active_snapshot WHERE singleton = 1"
     ).fetchone()
     return {
         "row_counts": table_counts,
+        "langgraph_checkpoints_schema": True,
         "active_snapshot": {
             "snapshot_id": ptr_row[0],
             "run_id": ptr_row[1],

@@ -9,7 +9,7 @@ dependencies = [
     "polars==1.35.2",
     "pyarrow==22.0.0",
     "pyyaml==6.0.3",
-    "tenacity==9.2.1",
+    "tenacity==9.1.4",
     "vnstock-oapi==0.1.2",
     "prometheus-client==0.26.0",
     "httpx==0.28.1",
@@ -62,6 +62,16 @@ platform = [
 ]
 ocr = [
     "easyocr==1.7.2",
+]
+agents = [
+    "langgraph==1.2.25",
+    "langgraph-checkpoint==4.3.2",
+    "langgraph-checkpoint-postgres==3.2.1",
+    "psycopg-pool==3.3.3",
+    "langchain-core==1.9.2",
+    "langchain-google-genai==4.5.4",
+    "langchain-openai==1.8.8",
+    "pymupdf==1.28.2",
 ]
 
 [tool.uv]

@@ -43,19 +43,31 @@ type TokensJson = {
   };
 };
 
-// Compile-time assertions verifying live OpenAPI routes and Phase 0 mobile fields
+// Compile-time assertions verifying live OpenAPI routes, Phase 0 mobile fields, and V4 Forensic Agent routes
 type _MobileLoginRoute = paths["/api/v3/auth/mobile/login"];
 type _PdplExportRoute = paths["/api/v3/auth/me/export"];
 type _AlertDevicesRoute = paths["/api/v3/alerts/devices"];
 type _WorkspaceHandoffRoute = paths["/api/v3/workspace/handoff"];
 type _ScreenerRoeTotalFlag = components["schemas"]["ScreenerItem"]["roe_total_flag"];
+type _AlertEventIdField = components["schemas"]["AlertNotificationItem"]["event_id"];
+type _V4InvestigationsRoute = paths["/api/v4/agents/investigations"];
+type _V4InvestigationDetailRoute = paths["/api/v4/agents/investigations/{run_id}"];
+type _V4InvestigationResumeRoute = paths["/api/v4/agents/investigations/{run_id}/resume"];
+type _V4EscalationsRoute = paths["/api/v4/agents/escalations"];
+type _V4EscalationPatchRoute = paths["/api/v4/agents/escalations/{escalation_id}"];
 const _typeCheckSentinel: [
   _MobileLoginRoute extends object ? true : never,
   _PdplExportRoute extends object ? true : never,
   _AlertDevicesRoute extends object ? true : never,
   _WorkspaceHandoffRoute extends object ? true : never,
   _ScreenerRoeTotalFlag extends string | null | undefined ? true : never,
-] = [true, true, true, true, true];
+  _AlertEventIdField extends string | null | undefined ? true : never,
+  _V4InvestigationsRoute extends object ? true : never,
+  _V4InvestigationDetailRoute extends object ? true : never,
+  _V4InvestigationResumeRoute extends object ? true : never,
+  _V4EscalationsRoute extends object ? true : never,
+  _V4EscalationPatchRoute extends object ? true : never,
+] = [true, true, true, true, true, true, true, true, true, true, true];
 void _typeCheckSentinel;
 
 function ThemeProbe() {
@@ -153,14 +165,19 @@ describe("Token sync pipeline & generated artifacts", () => {
     expect(content).toContain('"/api/v3/alerts/devices"');
     expect(content).toContain('"/api/v3/workspace/handoff"');
     expect(content).toContain("roe_total_flag");
+    expect(content).toContain('"/api/v4/agents/investigations"');
+    expect(content).toContain('"/api/v4/agents/investigations/{run_id}"');
+    expect(content).toContain('"/api/v4/agents/investigations/{run_id}/resume"');
+    expect(content).toContain('"/api/v4/agents/escalations"');
+    expect(content).toContain('"/api/v4/agents/escalations/{escalation_id}"');
   });
 });
 
 describe("ThemeProvider & GlobalContextProvider", () => {
-  it("resolves Light/Dark/System modes and switches brand primary token", () => {
+  it("resolves Light/Dark/System modes and switches brand primary token", async () => {
     jest.spyOn(Appearance, "getColorScheme").mockReturnValue("light");
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(ThemeProvider, null, React.createElement(ThemeProbe)),
     );
 
@@ -172,22 +189,22 @@ describe("ThemeProvider & GlobalContextProvider", () => {
     expect(getByTestId("theme-min-width").props.children).toBe("72");
     expect(["true", "false"]).toContain(getByTestId("theme-reduced").props.children);
 
-    act(() => {
-      fireEvent.press(getByTestId("set-dark"));
+    await act(async () => {
+      await fireEvent.press(getByTestId("set-dark"));
     });
     expect(getByTestId("theme-pref").props.children).toBe("dark");
     expect(getByTestId("theme-mode").props.children).toBe("dark");
     expect(getByTestId("theme-primary").props.children).toBe("#1d4ed8");
 
-    act(() => {
-      fireEvent.press(getByTestId("set-light"));
+    await act(async () => {
+      await fireEvent.press(getByTestId("set-light"));
     });
     expect(getByTestId("theme-mode").props.children).toBe("light");
     expect(getByTestId("theme-primary").props.children).toBe("#163a5f");
   });
 
-  it("provides GlobalContext defaults (DGC, CONSOLIDATED) and updates scope, period, and lastTicker", () => {
-    const { getByTestId } = render(
+  it("provides GlobalContext defaults (DGC, CONSOLIDATED) and updates scope, period, and lastTicker", async () => {
+    const { getByTestId } = await render(
       React.createElement(GlobalContextProvider, null, React.createElement(GlobalContextProbe)),
     );
 
@@ -196,10 +213,10 @@ describe("ThemeProvider & GlobalContextProvider", () => {
     expect(getByTestId("ctx-ticker").props.children).toBe("DGC");
     expect(getByTestId("ctx-freshness").props.children).toBe("NULL");
 
-    act(() => {
-      fireEvent.press(getByTestId("act-scope"));
-      fireEvent.press(getByTestId("act-period"));
-      fireEvent.press(getByTestId("act-ticker"));
+    await act(async () => {
+      await fireEvent.press(getByTestId("act-scope"));
+      await fireEvent.press(getByTestId("act-period"));
+      await fireEvent.press(getByTestId("act-ticker"));
     });
 
     expect(getByTestId("ctx-scope").props.children).toBe("SEPARATE");

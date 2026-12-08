@@ -128,12 +128,12 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   preference: "light" | "dark" = "light",
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={preference}>
       <GlobalContextProvider
         initialLastTicker="DGC"
@@ -360,19 +360,19 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       );
     }) as unknown as typeof fetch;
 
-    const { getByTestId, queryByTestId, findByTestId } = renderWithProviders(<StressTestScreen />);
+    const { getByTestId, queryByTestId, findByTestId } = await renderWithProviders(<StressTestScreen />);
 
     await findByTestId("s20-stress-summary");
     expect(capturedRequests).toHaveLength(1);
 
     for (let i = 0; i < 3; i += 1) {
-      fireEvent.press(getByTestId("s20-shock-revenue-dec"));
+      await fireEvent.press(getByTestId("s20-shock-revenue-dec"));
       await act(async () => {
         jest.advanceTimersByTime(12);
       });
     }
     for (let i = 0; i < 7; i += 1) {
-      fireEvent.press(getByTestId("s20-shock-margin-dec"));
+      await fireEvent.press(getByTestId("s20-shock-margin-dec"));
       await act(async () => {
         jest.advanceTimersByTime(12);
       });
@@ -393,7 +393,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     expect(secondReq?.body.gross_margin_shock_pp).toBe(-0.07);
     expect(secondReq?.signal?.aborted).toBe(false);
 
-    fireEvent.press(getByTestId("s20-shock-rate-inc"));
+    await fireEvent.press(getByTestId("s20-shock-rate-inc"));
     await act(async () => {
       jest.advanceTimersByTime(280);
     });
@@ -522,16 +522,16 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getAllByText, getByText, queryByTestId, queryByText } = renderWithProviders(
+    const { getByTestId, findByTestId, getAllByText, getByText, queryByTestId, queryByText } = await renderWithProviders(
       <StressTestScreen />,
     );
 
     await findByTestId("s20-stress-summary");
 
-    fireEvent.press(getByTestId("s20-pin-scenario-a-btn"));
+    await fireEvent.press(getByTestId("s20-pin-scenario-a-btn"));
     await findByTestId("s20-unpin-scenario-a-btn");
 
-    fireEvent.press(getByTestId("s20-shock-revenue-dec"));
+    await fireEvent.press(getByTestId("s20-shock-revenue-dec"));
     await act(async () => {
       jest.advanceTimersByTime(280);
     });
@@ -543,12 +543,12 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     expect(getByText(/1,80× \(-0,90×\)|1,80× \(−0,90×\)/)).toBeTruthy();
 
     // Verify Scenario A vs B diff sub-tabs (Sector Delta & Issuer Diff: Mới ở B)
-    fireEvent.press(getByTestId("s20-diff-tab-issuers"));
+    await fireEvent.press(getByTestId("s20-diff-tab-issuers"));
     expect(getByTestId("s20-diff-issuer-HPG")).toBeTruthy();
     expect(getByText("Mới ở B")).toBeTruthy();
-    fireEvent.press(getByTestId("s20-diff-tab-sectors"));
+    await fireEvent.press(getByTestId("s20-diff-tab-sectors"));
 
-    fireEvent.press(getByTestId("s20-shock-rate-inc"));
+    await fireEvent.press(getByTestId("s20-shock-rate-inc"));
     await act(async () => {
       jest.advanceTimersByTime(280);
     });
@@ -556,15 +556,15 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     await findByTestId("s20-bulkhead-503-banner");
     expect(queryByText(/HTTP 503|4 luồng/)).toBeNull();
     expect(bodies[0]?.scenario_name).toBe("Kịch bản tùy chỉnh");
-    fireEvent.press(getByTestId("s20-bulkhead-503-retry"));
+    await fireEvent.press(getByTestId("s20-bulkhead-503-retry"));
     await waitFor(() => {
       expect(queryByTestId("s20-bulkhead-503-banner")).toBeNull();
     });
   });
 
-  it("StressImpactSvg renders bars with Light/Dark theme tokens and Vietnamese accessibilityLabel", () => {
+  it("StressImpactSvg renders bars with Light/Dark theme tokens and Vietnamese accessibilityLabel", async () => {
     const sectors = makeStressResponse().sector_summary;
-    const { getByTestId } = renderWithProviders(
+    const { getByTestId } = await renderWithProviders(
       <StressImpactSvg testID="stress-svg" sectors={sectors} />,
       "dark",
     );
@@ -610,12 +610,12 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       );
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId } = renderWithProviders(<StressTestScreen />);
+    const { getByTestId, findByTestId } = await renderWithProviders(<StressTestScreen />);
     await findByTestId("s20-stress-summary");
 
     const revInput = getByTestId("s20-shock-revenue-input");
-    fireEvent.changeText(revInput, "-999");
-    fireEvent(revInput, "endEditing");
+    await fireEvent.changeText(revInput, "-999");
+    await fireEvent(revInput, "endEditing");
 
     await act(async () => {
       jest.advanceTimersByTime(280);
@@ -694,7 +694,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       );
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, queryByTestId, getByText, queryByText } = renderWithProviders(
+    const { getByTestId, findByTestId, queryByTestId, getByText, queryByText } = await renderWithProviders(
       <StressTestScreen />,
     );
     await findByTestId("s20-stress-summary");
@@ -709,14 +709,14 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
     expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
 
     // Expand working capital (DSO/DIO) & FX section and increment FX & DSO
-    fireEvent.press(getByTestId("s20-toggle-wc-fx-btn"));
-    fireEvent.press(getByTestId("s20-shock-fx-inc"));
+    await fireEvent.press(getByTestId("s20-toggle-wc-fx-btn"));
+    await fireEvent.press(getByTestId("s20-shock-fx-inc"));
     await findByTestId("s20-fx-undisclosed-banner");
     expect(getByText("Chưa có doanh nghiệp công bố dư nợ ngoại tệ (PIT)")).toBeTruthy();
     expect(getByText(/dư nợ ngoại tệ ròng/)).toBeTruthy();
     expect(queryByText(/net_fx_debt_vnd/)).toBeNull();
 
-    fireEvent.press(getByTestId("s20-shock-dso-inc"));
+    await fireEvent.press(getByTestId("s20-shock-dso-inc"));
     await act(async () => {
       jest.advanceTimersByTime(280);
     });
@@ -724,7 +724,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       expect(sentBodies.some((b) => b.fx_depreciation_pct === 0.05 && b.dso_shock_days === 15)).toBe(true);
     });
 
-    fireEvent.press(getByTestId("s20-reset-fx-btn"));
+    await fireEvent.press(getByTestId("s20-reset-fx-btn"));
     await waitFor(() => {
       expect(queryByTestId("s20-fx-undisclosed-banner")).toBeNull();
     });
@@ -732,7 +732,7 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
 
     // Apply severe preset (rate = 600 bps) -> extreme warning banner visible
     const countBeforeSevere = sentBodies.length;
-    fireEvent.press(getByTestId("s20-preset-severe"));
+    await fireEvent.press(getByTestId("s20-preset-severe"));
     await waitFor(() => {
       expect(sentBodies.length).toBeGreaterThan(countBeforeSevere);
     });
@@ -808,28 +808,28 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, queryByTestId } = renderWithProviders(<StressTestScreen />);
+    const { getByTestId, findByTestId, queryByTestId } = await renderWithProviders(<StressTestScreen />);
     await findByTestId("s20-stress-summary");
 
     // Top-8 toggle expands all 10 sectors; tapping a sector cross-filters with removable chip
     await findByTestId("s20-stress-impact-toggle-all");
-    fireEvent.press(getByTestId("s20-stress-impact-toggle-all"));
-    fireEvent.press(getByTestId("s20-stress-impact-row-1900"));
+    await fireEvent.press(getByTestId("s20-stress-impact-toggle-all"));
+    await fireEvent.press(getByTestId("s20-stress-impact-row-1900"));
     await findByTestId("s20-clear-sector-filter");
     expect(getByTestId("s20-issuer-row-HPG")).toBeTruthy();
 
-    fireEvent.press(getByTestId("s20-clear-sector-filter"));
+    await fireEvent.press(getByTestId("s20-clear-sector-filter"));
     expect(queryByTestId("s20-clear-sector-filter")).toBeNull();
 
     // Switch to 1 DN scope -> renders single-company 4-row before/after card and sends tickers
-    fireEvent.press(getByTestId("s20-scope-company"));
+    await fireEvent.press(getByTestId("s20-scope-company"));
     await findByTestId("s20-single-company-impact");
     await waitFor(() => {
       expect(sentBodies.some((b) => Array.isArray(b.tickers) && b.tickers.length === 1)).toBe(true);
     });
 
     // Switch to Danh mục (WATCHLIST) scope -> loads cloud watchlist tickers and runs stress-test for them
-    fireEvent.press(getByTestId("s20-scope-watchlist"));
+    await fireEvent.press(getByTestId("s20-scope-watchlist"));
     await waitFor(() => {
       expect(
         sentBodies.some(

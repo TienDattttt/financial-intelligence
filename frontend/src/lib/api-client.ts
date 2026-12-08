@@ -75,6 +75,39 @@ export function setPinnedSnapshotId(snapshotId: string | null): void {
   pinnedSnapshotId = cleaned || null;
 }
 
+export function clearObservedSnapshotId(): void {
+  pinnedSnapshotId = null;
+  for (const record of snapshotSubscribers) {
+    if (record.timer !== null) {
+      clearTimeout(record.timer);
+      record.timer = null;
+    }
+    record.pending = null;
+    record.lastDelivered = null;
+    record.callback("");
+  }
+}
+
+export function publishObservedSnapshotId(snapshotId: string | null): void {
+  const cleaned = typeof snapshotId === "string" ? snapshotId.trim() : "";
+  if (!cleaned) {
+    clearObservedSnapshotId();
+    return;
+  }
+  pinnedSnapshotId = cleaned;
+  for (const record of snapshotSubscribers) {
+    if (record.timer !== null) {
+      clearTimeout(record.timer);
+      record.timer = null;
+    }
+    record.pending = null;
+    if (record.lastDelivered !== cleaned) {
+      record.lastDelivered = cleaned;
+      record.callback(cleaned);
+    }
+  }
+}
+
 export function subscribeObservedSnapshotId(
   callback: (snapshotId: string) => void,
   debounceMs = 150,

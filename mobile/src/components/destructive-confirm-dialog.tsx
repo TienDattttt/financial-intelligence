@@ -59,14 +59,16 @@ export function DestructiveConfirmDialog({
   const [step, setStep] = useState<1 | 2>(1);
   const [password, setPassword] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const [prevVisible, setPrevVisible] = useState(visible);
 
-  useEffect(() => {
+  if (prevVisible !== visible) {
+    setPrevVisible(visible);
     if (!visible) {
       setStep(1);
       setPassword("");
       setLocalError(null);
     }
-  }, [visible]);
+  }
 
   useEffect(() => {
     if (!inlineOverlay || !visible || Platform.OS !== "android") {
@@ -107,7 +109,7 @@ export function DestructiveConfirmDialog({
   const overlayContent = (
     <View
       style={[
-        inlineOverlay ? StyleSheet.absoluteFillObject : null,
+        inlineOverlay ? StyleSheet.absoluteFill : null,
         styles.overlay,
         {
           backgroundColor: colors.surface.scrim,
@@ -120,7 +122,7 @@ export function DestructiveConfirmDialog({
         onPress={loading ? undefined : onCancel}
         accessibilityRole="button"
         accessibilityLabel="Đóng hộp thoại"
-        style={StyleSheet.absoluteFillObject}
+        style={StyleSheet.absoluteFill}
       />
 
       <KeyboardAvoidingView

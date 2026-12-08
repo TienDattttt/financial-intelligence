@@ -280,7 +280,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -298,18 +298,18 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       expect(getByTestId("session-status").props.children).toBe("guest");
     });
 
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("inactive"));
     });
     expect(getByTestId("privacy-shield").props.children).toBe("false");
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("active"));
     });
 
-    fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
-    fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
+    await fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
+    await fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
     await act(async () => {
-      fireEvent.press(getByTestId("s02-submit-btn"));
+      await fireEvent.press(getByTestId("s02-submit-btn"));
     });
 
     await waitFor(() => {
@@ -322,7 +322,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
     const storedAfterRefresh = mockSecureStore.get(AUTH_SESSION_STORAGE_KEY)?.value ?? "";
     expect(storedAfterRefresh).toContain("rotated-session-token-2");
 
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("inactive"));
     });
     expect(
@@ -330,28 +330,28 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
     ).toBe("true");
     expect(getByTestId("app-switcher-shield")).toBeTruthy();
 
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("background"));
     });
     nowMs += 30_000;
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("active"));
     });
     expect(getByTestId("privacy-shield").props.children).toBe("false");
     expect(getByTestId("session-status").props.children).toBe("authenticated");
 
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("background"));
     });
     nowMs += 61_000;
-    act(() => {
+    await act(() => {
       appStateListeners.forEach((cb) => cb("active"));
     });
     expect(getByTestId("privacy-shield").props.children).toBe("false");
     expect(getByTestId("session-status").props.children).toBe("locked");
 
     await act(async () => {
-      fireEvent.press(getByTestId("s01-biometric-unlock-btn"));
+      await fireEvent.press(getByTestId("s01-biometric-unlock-btn"));
     });
     expect(LocalAuthentication.authenticateAsync).toHaveBeenCalledWith(
       expect.objectContaining({ disableDeviceFallback: false }),
@@ -365,7 +365,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
 
     // Tapping switch-account opens 2-step DestructiveConfirmDialog before revoking session
     await act(async () => {
-      fireEvent.press(getByTestId("s01-switch-account-btn"));
+      await fireEvent.press(getByTestId("s01-switch-account-btn"));
     });
     expect(getByTestId("s01-switch-account-dialog")).toBeTruthy();
     expect(
@@ -373,14 +373,14 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
     ).toBe("authenticated");
 
     await act(async () => {
-      fireEvent.press(getByTestId("s01-switch-account-dialog-step1-btn"));
+      await fireEvent.press(getByTestId("s01-switch-account-dialog-step1-btn"));
     });
     expect(
       getByTestId("session-status", { includeHiddenElements: true }).props.children,
     ).toBe("authenticated");
 
     await act(async () => {
-      fireEvent.press(getByTestId("s01-switch-account-dialog-confirm-btn"));
+      await fireEvent.press(getByTestId("s01-switch-account-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(getByTestId("session-status").props.children).toBe("guest");
@@ -433,7 +433,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -450,10 +450,10 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       expect(getByTestId("session-status").props.children).toBe("guest");
     });
 
-    fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
-    fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
+    await fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
+    await fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
     await act(async () => {
-      fireEvent.press(getByTestId("s02-submit-btn"));
+      await fireEvent.press(getByTestId("s02-submit-btn"));
     });
 
     await waitFor(() => {
@@ -523,7 +523,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       current: null,
     };
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -540,10 +540,10 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       expect(getByTestId("session-status").props.children).toBe("guest");
     });
 
-    fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
-    fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
+    await fireEvent.changeText(getByTestId("s02-email-input"), "analyst@finintel.vn");
+    await fireEvent.changeText(getByTestId("s02-password-input"), "FinIntelSecure!2026");
     await act(async () => {
-      fireEvent.press(getByTestId("s02-submit-btn"));
+      await fireEvent.press(getByTestId("s02-submit-btn"));
     });
 
     await waitFor(() => {
@@ -552,7 +552,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
     expect(mockSecureStore.get(AUTH_SESSION_STORAGE_KEY)?.value).toContain("token-before-signout");
 
     let inFlightRequest!: Promise<unknown>;
-    act(() => {
+    await act(() => {
       inFlightRequest = apiRequest("/api/v3/workspace/watchlists").catch((err) => err);
     });
 
@@ -754,7 +754,7 @@ describe("Auth Session Security, Privacy Shield, Refresh Races & Web Storage", (
       current: null,
     };
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(
         ThemeProvider,
         null,

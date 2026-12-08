@@ -52,7 +52,7 @@ function ToastHarness() {
 }
 
 async function renderWithTheme(node: React.ReactElement) {
-  const rendered = render(<ThemeProvider initialPreference="light">{node}</ThemeProvider>);
+  const rendered = await render(<ThemeProvider initialPreference="light">{node}</ThemeProvider>);
   await act(async () => {
     await Promise.resolve();
   });
@@ -97,14 +97,14 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
         busy: false,
       });
 
-      fireEvent(btn, "pressIn");
-      fireEvent(btn, "pressOut");
-      fireEvent.press(btn);
+      await fireEvent(btn, "pressIn");
+      await fireEvent(btn, "pressOut");
+      await fireEvent.press(btn);
       expect(onPress).toHaveBeenCalledTimes(1);
 
       // Press in and unmount mid-animation -> cancelAnimation cleans up without throwing
-      fireEvent(btn, "pressIn");
-      expect(() => screen.unmount()).not.toThrow();
+      await fireEvent(btn, "pressIn");
+      await expect(screen.unmount()).resolves.toBeUndefined();
     });
 
     it("blocks press when disabled or loading", async () => {
@@ -138,16 +138,16 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
         busy: true,
       });
 
-      fireEvent(disabledBtn, "pressIn");
-      fireEvent(disabledBtn, "pressOut");
-      fireEvent.press(disabledBtn);
+      await fireEvent(disabledBtn, "pressIn");
+      await fireEvent(disabledBtn, "pressOut");
+      await fireEvent.press(disabledBtn);
 
-      fireEvent(loadingBtn, "pressIn");
-      fireEvent(loadingBtn, "pressOut");
-      fireEvent.press(loadingBtn);
+      await fireEvent(loadingBtn, "pressIn");
+      await fireEvent(loadingBtn, "pressOut");
+      await fireEvent.press(loadingBtn);
 
       expect(onPress).not.toHaveBeenCalled();
-      screen.unmount();
+      await screen.unmount();
     });
 
     it("supports reduced-motion path cleanly without throwing", async () => {
@@ -159,12 +159,12 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       );
 
       const btn = screen.getByTestId("motion-btn-reduced");
-      fireEvent(btn, "pressIn");
-      fireEvent(btn, "pressOut");
-      fireEvent.press(btn);
+      await fireEvent(btn, "pressIn");
+      await fireEvent(btn, "pressOut");
+      await fireEvent.press(btn);
 
       expect(onPress).toHaveBeenCalledTimes(1);
-      screen.unmount();
+      await screen.unmount();
     });
   });
 
@@ -189,7 +189,7 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
 
       expect(getToastTimerHandles()).toHaveLength(0);
 
-      fireEvent.press(screen.getByTestId("trigger-info-toast"));
+      await fireEvent.press(screen.getByTestId("trigger-info-toast"));
       const snackbar = screen.getByTestId("toast-snackbar");
       expect(snackbar.props.accessibilityRole).toBe("alert");
       expect(snackbar.props.accessibilityLiveRegion).toBe("polite");
@@ -199,7 +199,7 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(handlesAfterFirst).toHaveLength(1);
 
       // Replacing active toast clears previous timer and schedules a single fresh timer
-      fireEvent.press(screen.getByTestId("trigger-error-toast"));
+      await fireEvent.press(screen.getByTestId("trigger-error-toast"));
       expect(within(screen.getByTestId("toast-snackbar")).getByText("Máy chủ tạm bận")).toBeTruthy();
       expect(clearTimeoutSpy).toHaveBeenCalledWith(handlesAfterFirst[0]);
 
@@ -207,7 +207,7 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(handlesAfterSecond).toHaveLength(2);
 
       // Manual dismiss removes snackbar and cancels pending auto-dismiss timer
-      fireEvent.press(screen.getByTestId("toast-dismiss-btn"));
+      await fireEvent.press(screen.getByTestId("toast-dismiss-btn"));
       expect(screen.queryByTestId("toast-snackbar")).toBeNull();
       expect(clearTimeoutSpy).toHaveBeenCalledWith(handlesAfterSecond[1]);
 
@@ -216,7 +216,7 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       });
       expect(screen.queryByTestId("toast-snackbar")).toBeNull();
 
-      screen.unmount();
+      await screen.unmount();
     });
 
     it("auto-dismisses after 3200ms and clears timers on unmount with zero leaks", async () => {
@@ -230,7 +230,7 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
         </ToastProvider>,
       );
 
-      fireEvent.press(screen.getByTestId("trigger-success-toast"));
+      await fireEvent.press(screen.getByTestId("trigger-success-toast"));
       expect(within(screen.getByTestId("toast-snackbar")).getByText("Đồng bộ hoàn tất")).toBeTruthy();
 
       await act(async () => {
@@ -244,14 +244,14 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(screen.queryByTestId("toast-snackbar")).toBeNull();
 
       // Trigger another toast and unmount before auto-dismiss -> timer handle is cleared
-      fireEvent.press(screen.getByTestId("trigger-info-toast"));
+      await fireEvent.press(screen.getByTestId("trigger-info-toast"));
       const toastTimers = setTimeoutSpy.mock.calls
         .map((call, idx) => ({ delay: call[1], result: setTimeoutSpy.mock.results[idx]?.value }))
         .filter((entry) => entry.delay === 3200);
       expect(toastTimers).toHaveLength(2);
       const pendingHandle = toastTimers[1].result;
 
-      screen.unmount();
+      await screen.unmount();
       expect(clearTimeoutSpy).toHaveBeenCalledWith(pendingHandle);
 
       // Advancing past 3200ms after unmount does not trigger any state update or error
@@ -269,15 +269,15 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
         </ToastProvider>,
       );
 
-      fireEvent.press(screen.getByTestId("trigger-success-toast"));
+      await fireEvent.press(screen.getByTestId("trigger-success-toast"));
       await waitFor(() => {
         expect(screen.getByTestId("toast-snackbar")).toBeTruthy();
       });
       expect(within(screen.getByTestId("toast-snackbar")).getByText("Đồng bộ hoàn tất")).toBeTruthy();
 
-      fireEvent.press(screen.getByTestId("manual-dismiss-toast"));
+      await fireEvent.press(screen.getByTestId("manual-dismiss-toast"));
       expect(screen.queryByTestId("toast-snackbar")).toBeNull();
-      screen.unmount();
+      await screen.unmount();
     });
   });
 
@@ -297,25 +297,25 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(screen.queryByTestId("motion-rf-row-body")).toBeNull();
 
       // Expand
-      fireEvent.press(toggleBtn);
+      await fireEvent.press(toggleBtn);
       expect(screen.getByTestId("motion-rf-row-toggle").props.accessibilityState).toMatchObject({
         expanded: true,
       });
       expect(screen.getByTestId("motion-rf-row-body")).toBeTruthy();
 
       // Inspect source
-      fireEvent.press(screen.getByTestId("motion-rf-row-source-btn"));
+      await fireEvent.press(screen.getByTestId("motion-rf-row-source-btn"));
       expect(onInspectSource).toHaveBeenCalledTimes(1);
       expect(onInspectSource).toHaveBeenCalledWith(SAMPLE_FLAG);
 
       // Collapse
-      fireEvent.press(screen.getByTestId("motion-rf-row-toggle"));
+      await fireEvent.press(screen.getByTestId("motion-rf-row-toggle"));
       expect(screen.getByTestId("motion-rf-row-toggle").props.accessibilityState).toMatchObject({
         expanded: false,
       });
       expect(screen.queryByTestId("motion-rf-row-body")).toBeNull();
 
-      screen.unmount();
+      await screen.unmount();
     });
 
     it("supports defaultExpanded and reduced-motion path cleanly without throwing", async () => {
@@ -335,18 +335,18 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
       expect(toggleBtn.props.accessibilityState).toMatchObject({ expanded: true });
       expect(screen.getByTestId("motion-rf-reduced-body")).toBeTruthy();
 
-      fireEvent.press(toggleBtn);
+      await fireEvent.press(toggleBtn);
       expect(screen.getByTestId("motion-rf-reduced-toggle").props.accessibilityState).toMatchObject({
         expanded: false,
       });
       expect(screen.queryByTestId("motion-rf-reduced-body")).toBeNull();
 
-      fireEvent.press(toggleBtn);
+      await fireEvent.press(toggleBtn);
       expect(screen.getByTestId("motion-rf-reduced-toggle").props.accessibilityState).toMatchObject({
         expanded: true,
       });
 
-      screen.unmount();
+      await screen.unmount();
     });
   });
 
@@ -390,6 +390,6 @@ describe("Motion Craft: Button, ToastSnackbar, and RedFlagAccordionRow", () => {
 
     expect(addListenerSpy).toHaveBeenCalledTimes(1);
     expect(isReduceSpy).toHaveBeenCalledTimes(1);
-    screen.unmount();
+    await screen.unmount();
   });
 });

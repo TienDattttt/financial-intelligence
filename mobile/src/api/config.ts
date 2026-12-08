@@ -3,6 +3,8 @@ export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8010";
 export const MOBILE_CSRF_HEADER_NAME = "X-Requested-With";
 export const MOBILE_CSRF_HEADER_VALUE = "FinIntel-Mobile";
 export const PIN_SNAPSHOT_HEADER_NAME = "X-Pin-Snapshot-ID";
+export const PIN_SNAPSHOT_STRICT_HEADER_NAME = "X-Pin-Snapshot-Strict";
+export const IDEMPOTENCY_KEY_HEADER_NAME = "Idempotency-Key";
 export const RESPONSE_SNAPSHOT_HEADER_NAME = "X-Snapshot-ID";
 
 /**

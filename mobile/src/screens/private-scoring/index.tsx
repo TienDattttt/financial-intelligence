@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useState } from "react";
+import React, { useCallback, useContext, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -171,11 +171,13 @@ function PrivateScoringContent(): React.ReactElement {
   const scoreMutation = useScorePrivateCreditMutation();
   const deleteMutation = useDeletePrivateCreditDossierMutation();
 
-  useEffect(() => {
+  const [prevDossierDetail, setPrevDossierDetail] = useState(dossierDetailQuery.data);
+  if (dossierDetailQuery.data !== prevDossierDetail) {
+    setPrevDossierDetail(dossierDetailQuery.data);
     if (dossierDetailQuery.data?.qg1) {
       setParsedPreview(dossierDetailQuery.data);
     }
-  }, [dossierDetailQuery.data]);
+  }
 
   const handleDownloadTemplate = useCallback(async () => {
     if (downloadingTemplate) return;

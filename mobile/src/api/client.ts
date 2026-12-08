@@ -1,7 +1,9 @@
 import {
+  IDEMPOTENCY_KEY_HEADER_NAME,
   MOBILE_CSRF_HEADER_NAME,
   MOBILE_CSRF_HEADER_VALUE,
   PIN_SNAPSHOT_HEADER_NAME,
+  PIN_SNAPSHOT_STRICT_HEADER_NAME,
   RESPONSE_SNAPSHOT_HEADER_NAME,
   resolveApiBaseUrl,
 } from "./config";
@@ -24,6 +26,8 @@ const AUTH_NO_REFRESH_PATHS = new Set<string>([
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly errorCode?: string;
+  readonly retryAfterSec?: number | null;
   readonly snapshotId?: string | null;
 
   constructor(
@@ -31,14 +35,19 @@ export class ApiError extends Error {
     message: string,
     code?: string,
     snapshotId?: string | null,
+    retryAfterSec?: number | null,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.errorCode = code;
     this.snapshotId = snapshotId;
+    this.retryAfterSec = retryAfterSec ?? null;
   }
 }
+
+export const ApiClientError = ApiError;
 
 export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
   if (
@@ -63,6 +72,9 @@ export interface ApiAuthHandlers {
 
 export interface ApiRequestOptions {
   skipSnapshotPin?: boolean;
+  strictSnapshotPin?: boolean;
+  noRetry?: boolean;
+  idempotencyKey?: string;
   skipAuthRefresh?: boolean;
   baseUrl?: string;
 }
@@ -366,19 +378,57 @@ export async function refreshAccessTokenSingleFlight(
   return outcome.token;
 }
 
-async function parseErrorDetail(res: Response): Promise<string> {
+function parseRetryAfterHeader(res: Response): number | null {
+  const raw = res.headers.get("Retry-After");
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number.parseInt(trimmed, 10);
+    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    return Math.max(0, Math.ceil((parsedDate - Date.now()) / 1000));
+  }
+  return null;
+}
+
+async function parseErrorPayload(res: Response): Promise<{
+  readonly detail: string;
+  readonly errorCode?: string;
+  readonly retryAfterSec: number | null;
+}> {
+  let detail = "";
+  let errorCode: string | undefined;
+  let retryAfterSec = parseRetryAfterHeader(res);
   try {
-    const payload = (await res.json()) as { detail?: unknown; message?: unknown };
+    const payload = (await res.json()) as {
+      detail?: unknown;
+      message?: unknown;
+      error_code?: unknown;
+      retry_after_seconds?: unknown;
+    };
     if (typeof payload.detail === "string") {
-      return payload.detail;
+      detail = payload.detail;
+    } else if (typeof payload.message === "string") {
+      detail = payload.message;
     }
-    if (typeof payload.message === "string") {
-      return payload.message;
+    if (typeof payload.error_code === "string" && payload.error_code.trim()) {
+      errorCode = payload.error_code.trim();
+    }
+    if (
+      retryAfterSec === null &&
+      typeof payload.retry_after_seconds === "number" &&
+      Number.isFinite(payload.retry_after_seconds) &&
+      payload.retry_after_seconds >= 0
+    ) {
+      retryAfterSec = Math.ceil(payload.retry_after_seconds);
     }
   } catch {
     // Non-JSON or empty body falls back to status message in sanitizer.
   }
-  return "";
+  return { detail, errorCode, retryAfterSec };
 }
 
 function parseContentDispositionFilename(header: string | null): string | null {
@@ -467,6 +517,10 @@ async function executeRequest<T>(
     );
   }
   headers.set(MOBILE_CSRF_HEADER_NAME, MOBILE_CSRF_HEADER_VALUE);
+  const cleanedIdempotencyKey = opts?.idempotencyKey?.trim();
+  if (cleanedIdempotencyKey) {
+    headers.set(IDEMPOTENCY_KEY_HEADER_NAME, cleanedIdempotencyKey);
+  }
 
   if (typeof FormData !== "undefined" && init?.body instanceof FormData) {
     headers.delete("Content-Type");
@@ -497,6 +551,9 @@ async function executeRequest<T>(
   } else {
     headers.delete(PIN_SNAPSHOT_HEADER_NAME);
   }
+  if (opts?.strictSnapshotPin) {
+    headers.set(PIN_SNAPSHOT_STRICT_HEADER_NAME, "1");
+  }
   const requestMethod = (init?.method ?? "GET").trim().toUpperCase();
   const isIdempotentRead = requestMethod === "GET" || requestMethod === "HEAD";
 
@@ -521,8 +578,11 @@ async function executeRequest<T>(
   const observedSnap = observeResponseSnapshotHeader(res);
 
   // Stale-snapshot GC rollover recovery: clear pin and retry once transparently.
-  // Restrict 404 rollover retry to idempotent GET/HEAD reads; always handle explicit 410.
+  // Restrict 404 rollover retry to idempotent GET/HEAD reads; disable entirely when
+  // `strictSnapshotPin` or `noRetry` is requested (fail-closed V4 snapshot pinning).
   if (
+    !opts?.strictSnapshotPin &&
+    !opts?.noRetry &&
     sentPinnedSnapshotId !== null &&
     !state.hasRetriedSnapshotPin &&
     (res.status === 410 || (res.status === 404 && isIdempotentRead))
@@ -568,12 +628,13 @@ async function executeRequest<T>(
   }
 
   if (!res.ok) {
-    const detail = await parseErrorDetail(res);
+    const parsedError = await parseErrorPayload(res);
     throw new ApiError(
       res.status,
-      sanitizeClientError(detail, res.status),
-      undefined,
+      sanitizeClientError(parsedError.detail, res.status),
+      parsedError.errorCode,
       observedSnap,
+      parsedError.retryAfterSec,
     );
   }
 

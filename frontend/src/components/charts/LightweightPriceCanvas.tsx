@@ -763,8 +763,8 @@ function LightweightPriceCanvasInner({
               variant="outline"
               size="xs"
               onClick={handleFitContent}
-              title="Thu gọn toàn bộ chuỗi giá vào khung nhìn"
-              aria-label="Khớp toàn bộ chuỗi giá"
+              title="Vừa khung toàn bộ chuỗi giá vào khung nhìn"
+              aria-label="Vừa khung toàn bộ chuỗi giá"
             >
               <Maximize2 className="size-3" />
               <span className="hidden sm:inline">Vừa khung</span>

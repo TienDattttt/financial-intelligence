@@ -53,6 +53,7 @@ import {
   QaTicketCard,
   QuarantineListView,
 } from "./qa-parts";
+import { EscalationsTab } from "./escalations-tab";
 
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
 
@@ -62,7 +63,7 @@ function formatErrorVi(err: unknown): string {
     : sanitizeClientError(err instanceof Error ? err.message : "", 0);
 }
 
-type OpsTab = "queue" | "quarantine" | "hitl" | "audit" | "lifecycle";
+type OpsTab = "queue" | "quarantine" | "hitl" | "audit" | "lifecycle" | "escalations";
 type LifecycleEventType = OpsIssuerSyncRequest["event_type"];
 type LifecycleExchange = OpsIssuerSyncRequest["exchange"];
 
@@ -72,6 +73,7 @@ const OPS_TABS: readonly TabOption<OpsTab>[] = [
   { key: "hitl", label: "HITL", testID: "s25-tab-hitl" },
   { key: "audit", label: "Nhật ký", testID: "s25-tab-audit" },
   { key: "lifecycle", label: "Vòng đời", testID: "s25-tab-lifecycle" },
+  { key: "escalations", label: "Chuyển cấp AI", testID: "s25-tab-escalations" },
 ];
 
 const STATUS_FILTERS: readonly {
@@ -791,6 +793,10 @@ function OpsQaContent(): React.ReactElement {
             onSubmitSync={handleSubmitLifecycleSync}
           />
         )
+      ) : null}
+
+      {activeTab === "escalations" ? (
+        <EscalationsTab enabled={activeTab === "escalations"} />
       ) : null}
 
       <DestructiveConfirmDialog

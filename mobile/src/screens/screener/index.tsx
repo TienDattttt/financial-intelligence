@@ -313,7 +313,9 @@ export function ScreenerScreen({
   );
 
   const selectedTickersRef = useRef<string[]>(selectedTickers);
-  selectedTickersRef.current = selectedTickers;
+  useEffect(() => {
+    selectedTickersRef.current = selectedTickers;
+  }, [selectedTickers]);
 
   const handleToggleCompare = useCallback(
     (ticker: string) => {

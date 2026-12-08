@@ -16,6 +16,7 @@ _EXPO_PUSH_TOKEN_RE = re.compile(r"^Expo(?:nent)?PushToken\[[^\s\[\]]{1,180}\]$"
 
 class AlertNotificationItem(BaseModel):
     notification_id: UUID
+    event_id: UUID | None = None
     ticker: str
     event_type: AlertEventType
     severity: AlertSeverity

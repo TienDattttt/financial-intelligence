@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
@@ -42,12 +42,14 @@ export function ResetPasswordScreen(): React.ReactElement {
   const [requestMessage, setRequestMessage] = useState<string | null>(null);
   const [confirmMessage, setConfirmMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [prevParamToken, setPrevParamToken] = useState(paramToken);
 
-  useEffect(() => {
+  if (prevParamToken !== paramToken) {
+    setPrevParamToken(paramToken);
     if (paramToken) {
       setResetToken(paramToken);
     }
-  }, [paramToken]);
+  }
 
   const handleBack = useCallback(() => {
     if (router.canGoBack()) {

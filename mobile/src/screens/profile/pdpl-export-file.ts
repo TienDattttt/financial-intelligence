@@ -1,4 +1,9 @@
-import * as FileSystem from "expo-file-system";
+import {
+  EncodingType,
+  cacheDirectory,
+  documentDirectory,
+  writeAsStringAsync,
+} from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 
 export const PDPL_EXPORT_FILENAME = "finintel-personal-data-export.json";
@@ -11,7 +16,7 @@ export type PdplExportOutcome =
 export async function exportPdplJsonFile(
   payload: unknown,
 ): Promise<PdplExportOutcome> {
-  const baseDir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
+  const baseDir = documentDirectory ?? cacheDirectory;
   if (!baseDir) {
     throw new Error("Không truy cập được thư mục lưu trữ trên thiết bị.");
   }
@@ -20,8 +25,8 @@ export async function exportPdplJsonFile(
   const fileUri = `${normalizedDir}${PDPL_EXPORT_FILENAME}`;
   const jsonText = JSON.stringify(payload, null, 2);
 
-  await FileSystem.writeAsStringAsync(fileUri, jsonText, {
-    encoding: FileSystem.EncodingType.UTF8,
+  await writeAsStringAsync(fileUri, jsonText, {
+    encoding: EncodingType.UTF8,
   });
 
   const canShare = await Sharing.isAvailableAsync();

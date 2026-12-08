@@ -142,12 +142,12 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   preference: "light" | "dark" = "light",
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={preference}>
       <GlobalContextProvider
         initialLastTicker="DGC"
@@ -242,8 +242,8 @@ const STATEMENTS_MIXED_TT99: CompanyStatementsResponse = {
 };
 
 describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
-  it("guards 0, 1, flat, and null points in SparklineSvg without NaN and provides Vietnamese accessibilityLabel", () => {
-    const multiScreen = renderWithProviders(
+  it("guards 0, 1, flat, and null points in SparklineSvg without NaN and provides Vietnamese accessibilityLabel", async () => {
+    const multiScreen = await renderWithProviders(
       <SparklineSvg
         testID="spark-multi"
         points={[0.04, null, 0.025, 0.018]}
@@ -257,7 +257,7 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     );
     expect(JSON.stringify(multiScreen.toJSON())).not.toContain("NaN");
 
-    const flatScreen = renderWithProviders(
+    const flatScreen = await renderWithProviders(
       <SparklineSvg
         testID="spark-flat"
         points={[0.05, 0.05, 0.05]}
@@ -268,7 +268,7 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(flatScreen.getByTestId("spark-flat")).toBeTruthy();
     expect(JSON.stringify(flatScreen.toJSON())).not.toContain("NaN");
 
-    const singleScreen = renderWithProviders(
+    const singleScreen = await renderWithProviders(
       <SparklineSvg
         testID="spark-single"
         points={[0.018]}
@@ -278,7 +278,7 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(singleScreen.getByTestId("spark-single")).toBeTruthy();
     expect(JSON.stringify(singleScreen.toJSON())).not.toContain("NaN");
 
-    const emptyScreen = renderWithProviders(
+    const emptyScreen = await renderWithProviders(
       <SparklineSvg
         testID="spark-empty"
         points={[null, undefined]}
@@ -288,8 +288,8 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(emptyScreen.getByTestId("spark-empty-empty")).toBeTruthy();
   });
 
-  it("renders BondWallSvg column bars with debt data and graceful empty state when NO_BONDS", () => {
-    const withDebt = renderWithProviders(
+  it("renders BondWallSvg column bars with debt data and graceful empty state when NO_BONDS", async () => {
+    const withDebt = await renderWithProviders(
       <BondWallSvg testID="bond-wall" bondSignals={BOND_WITH_DEBT} />,
     );
     expect(withDebt.getByTestId("bond-wall-svg")).toBeTruthy();
@@ -300,14 +300,14 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
       "trái phiếu",
     );
 
-    const noDebt = renderWithProviders(
+    const noDebt = await renderWithProviders(
       <BondWallSvg testID="bond-wall-none" bondSignals={SAMPLE_DGC_BOND} />,
       "dark",
     );
     expect(noDebt.getByTestId("bond-wall-none-empty")).toBeTruthy();
     expect(noDebt.queryByTestId("bond-wall-none-svg")).toBeNull();
 
-    const delayedDebt = renderWithProviders(
+    const delayedDebt = await renderWithProviders(
       <BondWallSvg
         testID="bond-wall-delay"
         bondSignals={{
@@ -321,7 +321,7 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(delayedDebt.getByText("Ghi nhận chậm thanh toán")).toBeTruthy();
     expect(delayedDebt.getByTestId("bond-wall-delay").props.accessible).toBeUndefined();
 
-    const missingCashDebt = renderWithProviders(
+    const missingCashDebt = await renderWithProviders(
       <BondWallSvg
         testID="bond-wall-missing-cash"
         bondSignals={{
@@ -337,7 +337,7 @@ describe("Chart Primitives: SparklineSvg & BondWallSvg", () => {
     expect(missingCashDebt.queryByText("0 tỷ")).toBeNull();
     expect(JSON.stringify(missingCashDebt.toJSON())).not.toContain("NaN");
 
-    const nanInfDebt = renderWithProviders(
+    const nanInfDebt = await renderWithProviders(
       <BondWallSvg
         testID="bond-wall-nan"
         bondSignals={{
@@ -392,7 +392,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       return fetchMock(input, init);
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-overview-panel")).toBeTruthy();
@@ -405,19 +405,19 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     expect(screen.getByTestId("s08-kpi-beneish")).toBeTruthy();
     expect(screen.getByTestId("s08-kpi-fscore")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s08-kpi-1ypd"));
+    await fireEvent.press(screen.getByTestId("s08-kpi-1ypd"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/xgb_mono_platt_v2\.4/)).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
-    fireEvent.press(screen.getByTestId("s08-kpi-beneish"));
+    await fireEvent.press(screen.getByTestId("s08-kpi-beneish"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(
@@ -426,13 +426,13 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     });
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s08-overview-tear-sheet-btn"));
+    await fireEvent.press(screen.getByTestId("s08-overview-tear-sheet-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/DGC/tear-sheet");
   });
 
-  it("renders NegativeEquityNote on S08 when backend flags NEGATIVE_OR_ZERO_EQUITY", () => {
+  it("renders NegativeEquityNote on S08 when backend flags NEGATIVE_OR_ZERO_EQUITY", async () => {
     const onOpenSource = jest.fn();
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <OverviewTab
         ticker="DGC"
         periodLabel="Q1/2026"
@@ -457,8 +457,8 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     expect(within(screen.getByTestId("s08-kpi-roe-total")).getByText("N/A · VCSH âm")).toBeTruthy();
   });
 
-  it("shows NO TT99 banner for 2026-03-31 period tagged TT200 and renders TT99 bridge banner when comparable_across_taxonomy is false", () => {
-    const clean2026Screen = renderWithProviders(
+  it("shows NO TT99 banner for 2026-03-31 period tagged TT200 and renders TT99 bridge banner when comparable_across_taxonomy is false", async () => {
+    const clean2026Screen = await renderWithProviders(
       <StatementsTab
         statementType="INCOME_STATEMENT"
         onChangeStatementType={jest.fn()}
@@ -477,7 +477,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       clean2026Screen.getByTestId("s09-statements-table-col-header-2026-03-31").props.style,
     ).toEqual(expect.arrayContaining([expect.objectContaining({ width: 96 })]));
 
-    const mixedScreen = renderWithProviders(
+    const mixedScreen = await renderWithProviders(
       <StatementsTab
         statementType="INCOME_STATEMENT"
         onChangeStatementType={jest.fn()}
@@ -506,7 +506,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     });
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <CompanyDossierScreen ticker="DGC" initialTab="statements" />,
     );
 
@@ -523,31 +523,31 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     ).toBeTruthy();
 
     // Switch metric display mode to QoQ %
-    fireEvent.press(screen.getByTestId("s09-mode-pct"));
+    await fireEvent.press(screen.getByTestId("s09-mode-pct"));
     expect(
       within(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).getByText("+8,4%"),
     ).toBeTruthy();
 
     // Switch back to value mode and open Dynamic Type 200% detail modal -> S15 SourceDrawer
-    fireEvent.press(screen.getByTestId("s09-mode-value"));
-    fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
+    await fireEvent.press(screen.getByTestId("s09-mode-value"));
+    await fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
     expect(screen.getByTestId("s09-statements-table-detail-modal")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s09-statements-table-detail-open-company"));
+    await fireEvent.press(screen.getByTestId("s09-statements-table-detail-open-company"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/Mã TT200: 10/)).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
 
     // Toggle to Balance Sheet (BS) and Cash Flow (CF)
-    fireEvent.press(screen.getByTestId("s09-stmt-balance"));
+    await fireEvent.press(screen.getByTestId("s09-stmt-balance"));
     await waitFor(() => {
       expect(statementUrls.some((u) => u.includes("statement_type=BALANCE_SHEET"))).toBe(true);
     });
-    fireEvent.press(screen.getByTestId("s09-stmt-cashflow"));
+    await fireEvent.press(screen.getByTestId("s09-stmt-cashflow"));
     await waitFor(() => {
       expect(statementUrls.some((u) => u.includes("statement_type=CASH_FLOW"))).toBe(true);
     });
@@ -573,7 +573,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     }
   });
 
-  it("renders Beneish alert flags, 0-point sparkline fallback, ascending period normalization, and 375px 200% Dynamic Type layout", () => {
+  it("renders Beneish alert flags, 0-point sparkline fallback, ascending period normalization, and 375px 200% Dynamic Type layout", async () => {
     jest.spyOn(Dimensions, "get").mockReturnValue({
       width: 375,
       height: 667,
@@ -581,7 +581,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       fontScale: 2,
     });
 
-    const highRiskOverview = renderWithProviders(
+    const highRiskOverview = await renderWithProviders(
       <OverviewTab
         ticker="DGC"
         periodLabel="Q1/2026"
@@ -608,7 +608,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     ).toBeTruthy();
     expect(highRiskOverview.getByText("Chưa đủ dữ liệu kỳ")).toBeTruthy();
 
-    const missingInputOverview = renderWithProviders(
+    const missingInputOverview = await renderWithProviders(
       <OverviewTab
         ticker="DGC"
         periodLabel="Q1/2026"
@@ -638,7 +638,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       ...STATEMENTS_MIXED_TT99,
       periods: [...STATEMENTS_MIXED_TT99.periods].reverse(),
     };
-    const compactStatements = renderWithProviders(
+    const compactStatements = await renderWithProviders(
       <StatementsTab
         statementType="INCOME_STATEMENT"
         onChangeStatementType={jest.fn()}
@@ -660,7 +660,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     // Concise % QoQ / % YoY labels prevent truncation at 375px/390px
     expect(within(compactStatements.getByTestId("s09-mode-pct")).getByText("% QoQ")).toBeTruthy();
 
-    const annualStatements = renderWithProviders(
+    const annualStatements = await renderWithProviders(
       <StatementsTab
         statementType="INCOME_STATEMENT"
         onChangeStatementType={jest.fn()}
@@ -692,7 +692,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     const { fetchMock } = createDgcFetchMock();
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
     await waitFor(() => {
       expect(screen.getByTestId("s08-watchlist-toggle-btn")).toBeTruthy();
     });
@@ -700,14 +700,14 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     const toggleBtn = screen.getByTestId("s08-watchlist-toggle-btn");
     expect(toggleBtn.props.accessibilityState).toMatchObject({ selected: false });
 
-    fireEvent.press(toggleBtn);
+    await fireEvent.press(toggleBtn);
     await waitFor(() => {
       expect(screen.getByTestId("s08-watchlist-toggle-btn").props.accessibilityState).toMatchObject({
         selected: true,
       });
     });
 
-    fireEvent.press(screen.getByTestId("s08-watchlist-toggle-btn"));
+    await fireEvent.press(screen.getByTestId("s08-watchlist-toggle-btn"));
     await waitFor(() => {
       expect(screen.getByTestId("s08-watchlist-toggle-btn").props.accessibilityState).toMatchObject({
         selected: false,
@@ -715,7 +715,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     });
 
     const { FinancialInstitutionNotice } = require("@/screens/company/dossier-header") as typeof import("@/screens/company/dossier-header");
-    const excludedNotice = renderWithProviders(
+    const excludedNotice = await renderWithProviders(
       <FinancialInstitutionNotice
         ticker="VCB"
         onGoScreener={jest.fn()}
@@ -725,7 +725,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     expect(excludedNotice.queryByText(/CORPORATE/)).toBeNull();
   });
 
-  it("renders interactive PriceRiskOverlaySvg, GrowthComboSvg, CapitalStructureSvg, StatementTrendBarSvg, and BondWallSvg source link", () => {
+  it("renders interactive PriceRiskOverlaySvg, GrowthComboSvg, CapitalStructureSvg, StatementTrendBarSvg, and BondWallSvg source link", async () => {
     const openUrlSpy = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
     const makeWindow = (endDate: string, endClose: number, returnPct: number) => ({
       start_trade_date: "2025-03-15",
@@ -812,7 +812,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       },
     };
 
-    const priceChart = renderWithProviders(
+    const priceChart = await renderWithProviders(
       <PriceRiskOverlaySvg testID="price-overlay" ticker="DGC" overlay={richOverlay} />,
     );
     expect(priceChart.getByTestId("price-overlay-svg")).toBeTruthy();
@@ -822,20 +822,20 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     expect(JSON.stringify(priceChart.toJSON())).not.toContain("NaN");
 
     // Timeframe switch & tap bucket inspection (aligned to 2025-03-15 R4 marker)
-    fireEvent.press(priceChart.getByTestId("price-overlay-tf-ALL"));
-    fireEvent.press(priceChart.getByTestId("price-overlay-bucket-2"));
+    await fireEvent.press(priceChart.getByTestId("price-overlay-tf-ALL"));
+    await fireEvent.press(priceChart.getByTestId("price-overlay-bucket-2"));
     expect(priceChart.getByTestId("price-overlay-marker-banner")).toBeTruthy();
     expect(priceChart.getByTestId("price-overlay-reset-btn")).toBeTruthy();
-    fireEvent.press(priceChart.getByTestId("price-overlay-reset-btn"));
+    await fireEvent.press(priceChart.getByTestId("price-overlay-reset-btn"));
 
-    const emptyOverlay = renderWithProviders(
+    const emptyOverlay = await renderWithProviders(
       <PriceRiskOverlaySvg testID="price-overlay-none" ticker="DGC" overlay={{ ...richOverlay, price_series: [] }} />,
     );
     expect(emptyOverlay.getByTestId("price-overlay-none-empty")).toBeTruthy();
 
     // GrowthComboSvg with TTM/Quarterly toggle + tap HUD
     const onChangeView = jest.fn();
-    const growthScreen = renderWithProviders(
+    const growthScreen = await renderWithProviders(
       <GrowthComboSvg
         testID="growth-combo"
         ticker="DGC"
@@ -851,12 +851,12 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     );
     expect(growthScreen.getByTestId("growth-combo-svg")).toBeTruthy();
     expect(JSON.stringify(growthScreen.toJSON())).not.toContain("NaN");
-    fireEvent.press(growthScreen.getByTestId("growth-combo-view-quarterly"));
+    await fireEvent.press(growthScreen.getByTestId("growth-combo-view-quarterly"));
     expect(onChangeView).toHaveBeenCalledWith("Quarterly");
-    fireEvent.press(growthScreen.getByTestId("growth-combo-col-0"));
+    await fireEvent.press(growthScreen.getByTestId("growth-combo-col-0"));
 
     // CapitalStructureSvg stacked bars + ratio + tap HUD
-    const capScreen = renderWithProviders(
+    const capScreen = await renderWithProviders(
       <CapitalStructureSvg
         testID="cap-struct"
         ticker="DGC"
@@ -869,11 +869,11 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     );
     expect(capScreen.getByTestId("cap-struct-svg")).toBeTruthy();
     expect(capScreen.getByText(/Nợ \/ Tổng TS/)).toBeTruthy();
-    fireEvent.press(capScreen.getByTestId("cap-struct-col-0"));
+    await fireEvent.press(capScreen.getByTestId("cap-struct-col-0"));
     expect(JSON.stringify(capScreen.toJSON())).not.toContain("NaN");
 
     // StatementTrendBarSvg positive/negative + TT99 boundary
-    const trendScreen = renderWithProviders(
+    const trendScreen = await renderWithProviders(
       <StatementTrendBarSvg
         testID="stmt-trend"
         unitLabel="Tỷ đồng"
@@ -885,21 +885,21 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       />,
     );
     expect(trendScreen.getByTestId("stmt-trend-svg")).toBeTruthy();
-    fireEvent.press(trendScreen.getByTestId("stmt-trend-col-0"));
+    await fireEvent.press(trendScreen.getByTestId("stmt-trend-col-0"));
     expect(trendScreen.getByText("-120,0 tỷ")).toBeTruthy();
     expect(JSON.stringify(trendScreen.toJSON())).not.toContain("NaN");
 
     // BondWallSvg external https:// source link opens Linking.openURL
-    const bondWithLink = renderWithProviders(
+    const bondWithLink = await renderWithProviders(
       <BondWallSvg
         testID="bond-link"
         bondSignals={{ ...BOND_WITH_DEBT, source_url: "https://cbonds.hnx.vn/dgc-2026" }}
       />,
     );
-    fireEvent.press(bondWithLink.getByTestId("bond-link-source-link"));
+    await fireEvent.press(bondWithLink.getByTestId("bond-link-source-link"));
     expect(openUrlSpy).toHaveBeenCalledWith("https://cbonds.hnx.vn/dgc-2026");
 
-    const bondBadLink = renderWithProviders(
+    const bondBadLink = await renderWithProviders(
       <BondWallSvg
         testID="bond-bad-link"
         bondSignals={{ ...BOND_WITH_DEBT, source_url: "javascript:alert(1)" }}
@@ -935,7 +935,7 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
       return fetchMock(input, init);
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
     await waitFor(() => {
       expect(screen.getByTestId("s08-exchange-badge")).toBeTruthy();
       expect(screen.getByTestId("s08-pit-valuation-grid")).toBeTruthy();
@@ -947,32 +947,33 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     expect(screen.getByTestId("s08-shap-narrative-card")).toBeTruthy();
 
     // Compare quick action routes to /compare?tickers=DGC
-    fireEvent.press(screen.getByTestId("s08-compare-btn"));
+    await fireEvent.press(screen.getByTestId("s08-compare-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/compare?tickers=DGC");
 
     // Storytelling switch: Growth -> Capital Structure
-    fireEvent.press(screen.getByTestId("s08-story-capital"));
+    await fireEvent.press(screen.getByTestId("s08-story-capital"));
     expect(
       screen.queryByTestId("s08-capital-structure") ?? screen.getByTestId("s08-capital-structure-empty"),
     ).toBeTruthy();
 
     // Statements tab: 4 modes + 8/12 kỳ toggle + row-detail StatementTrendBarSvg
-    fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    await fireEvent.press(screen.getByTestId("s08-tab-statements"));
     await waitFor(() => {
       expect(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).toBeTruthy();
     });
     expect(screen.getByTestId("s09-mode-common-size")).toBeTruthy();
     expect(screen.getByTestId("s09-mode-yoy")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s09-mode-common-size"));
-    fireEvent.press(screen.getByTestId("s09-mode-yoy"));
-    fireEvent.press(screen.getByTestId("s09-mode-value"));
+    await fireEvent.press(screen.getByTestId("s09-mode-common-size"));
+    await fireEvent.press(screen.getByTestId("s09-mode-yoy"));
+    await fireEvent.press(screen.getByTestId("s09-mode-value"));
 
-    fireEvent.press(screen.getByTestId("s09-periods-12"));
+    await fireEvent.press(screen.getByTestId("s09-periods-12"));
     await waitFor(() => {
       expect(statementUrls.some((u) => u.includes("periods_limit=12"))).toBe(true);
+      expect(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
+    await fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
     expect(screen.getByTestId("s09-statements-table-detail-modal")).toBeTruthy();
     expect(screen.getByTestId("s09-statements-table-detail-trend")).toBeTruthy();
   });

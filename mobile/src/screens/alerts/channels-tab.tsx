@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { Platform, StyleSheet, Switch, Text, View } from "react-native";
 
 import { ApiError } from "@/api/client";
@@ -184,33 +184,18 @@ export function AlertsChannelsTab({
     [],
   );
 
-  useEffect(() => {
-    const serverSub = subscriptionQuery.data;
-    if (!serverSub) return;
-
-    if (!hasHydratedServer) {
+  const serverSub = subscriptionQuery.data;
+  if (serverSub && !hasHydratedServer) {
+    setDraft(createDraftFromSubscription(serverSub, hasAlertConsent));
+    setHasHydratedServer(true);
+    setIsDirty(false);
+    setLastRefreshEpoch(refreshEpoch);
+  } else if (serverSub && refreshEpoch !== lastRefreshEpoch) {
+    setLastRefreshEpoch(refreshEpoch);
+    if (!isDirty && !pushBusy) {
       setDraft(createDraftFromSubscription(serverSub, hasAlertConsent));
-      setHasHydratedServer(true);
-      setIsDirty(false);
-      setLastRefreshEpoch(refreshEpoch);
-      return;
     }
-
-    if (refreshEpoch !== lastRefreshEpoch) {
-      setLastRefreshEpoch(refreshEpoch);
-      if (!isDirty && !pushBusy) {
-        setDraft(createDraftFromSubscription(serverSub, hasAlertConsent));
-      }
-    }
-  }, [
-    hasAlertConsent,
-    hasHydratedServer,
-    isDirty,
-    lastRefreshEpoch,
-    pushBusy,
-    refreshEpoch,
-    subscriptionQuery.data,
-  ]);
+  }
 
   const executeEnablePushFlow = useCallback(
     async (consentAlreadyGranted: boolean) => {

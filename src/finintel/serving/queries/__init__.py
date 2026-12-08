@@ -122,6 +122,7 @@ from finintel.serving.queries.company import (
     RATIO_LINEAGE_CATALOG,
     CompanyQueryMixin,
 )
+from finintel.serving.queries.disclosures import DisclosuresQueryMixin
 from finintel.serving.queries.overview import OverviewQueryMixin
 from finintel.serving.queries.screener import ScreenerQueryMixin
 from finintel.serving.queries.stress_and_overlay import StressAndOverlayQueryMixin
@@ -141,6 +142,7 @@ from finintel.storage.schemas import (
 class DashboardQueryService(
     OverviewQueryMixin,
     CompanyQueryMixin,
+    DisclosuresQueryMixin,
     ScreenerQueryMixin,
     StressAndOverlayQueryMixin,
 ):

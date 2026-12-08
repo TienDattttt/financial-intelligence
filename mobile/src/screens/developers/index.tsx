@@ -107,9 +107,10 @@ function DevelopersContent(): React.ReactElement {
     Record<string, B2BWebhookTestResponse>
   >({});
 
+  const [referenceNowMs] = useState<number>(() => Date.now());
   const activeKeyCount = useMemo(() => {
     const items = keysQuery.data?.items ?? [];
-    const now = Date.now();
+    const now = keysQuery.dataUpdatedAt > 0 ? keysQuery.dataUpdatedAt : referenceNowMs;
     return items.filter((item) => {
       if (!item.is_active || item.revoked_at) return false;
       if (item.expires_at) {
@@ -118,7 +119,7 @@ function DevelopersContent(): React.ReactElement {
       }
       return true;
     }).length;
-  }, [keysQuery.data?.items]);
+  }, [keysQuery.data?.items, keysQuery.dataUpdatedAt, referenceNowMs]);
 
   const handleCopy = useCallback(
     async (text: string) => {

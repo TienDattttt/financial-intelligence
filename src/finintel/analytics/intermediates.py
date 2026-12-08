@@ -35,6 +35,7 @@ from datetime import date, timedelta
 import polars as pl
 
 from finintel.analytics.restatements import attach_pre_vs_post_audit_restatement
+from finintel.analytics.tt99_diagnostics import tt99_intermediate_fields
 from finintel.analytics.vas_defaults import (
     with_blank_deferred_tax,
     borrowing_cost_provenance,
@@ -630,6 +631,7 @@ def _aggregates(frame: pl.DataFrame) -> pl.DataFrame:
         *reported_capital_fields(
             CORPORATE, input_has("mixed", PARENT_EARNINGS), PARENT_EARNINGS, ST_DEBT
         ),
+        *tt99_intermediate_fields(CORPORATE, CASH, INVESTMENTS),
         pl.coalesce(
             "implied_weighted_shares",
             explicit_zero_treasury_shares,

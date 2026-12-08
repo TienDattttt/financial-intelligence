@@ -1,7 +1,7 @@
 """Deterministic Polars snapshot diff detector for FinIntel Early Warning Alerts (V3-16).
 
 Verified Sources:
-- Decree 88/2014/ND-CP & Securities Law 56/2024/QH15 (prohibits credit-rating wording
+- Decree 88/2014/ND-CP & Securities Law 56/2024/QH15 (prohibits Decree 88 agency-rating wording
   and investment buy/sell recommendations in deterministic alert summaries).
 - Polars DataFrame ``join(..., how="anti")`` & ``sort`` documentation:
   https://docs.pola.rs/api/python/stable/reference/dataframe/api/polars.DataFrame.join.html
@@ -456,6 +456,8 @@ def _detect_new_red_flags(
         raw_sev = str(row.get("severity") or "MEDIUM").upper()
         severity: AlertSeverity
         if flag_code.startswith("RF_10"):
+            severity = "CRITICAL"
+        elif raw_sev == "CRITICAL":
             severity = "CRITICAL"
         elif raw_sev == "HIGH":
             severity = "HIGH"

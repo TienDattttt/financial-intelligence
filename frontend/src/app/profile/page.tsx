@@ -13,6 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   useAuthSession,
   useAuthSessionsList,
+  useClearAuthSessionAndWorkspace,
   useInvalidateAuthAndWorkspace,
   useMyAuditActivity,
   useMyQuota,
@@ -38,6 +39,7 @@ const CONSENT_LABELS: Record<ConsentPurpose, { title: string; detail: string }> 
 export default function ProfilePage() {
   const router = useRouter();
   const invalidateAll = useInvalidateAuthAndWorkspace();
+  const clearAuthSession = useClearAuthSessionAndWorkspace();
   const sessionQuery = useAuthSession();
   const isAuthenticated = sessionQuery.data?.authenticated === true;
   const user = sessionQuery.data?.user ?? null;
@@ -163,7 +165,7 @@ export default function ProfilePage() {
     setBusy(true);
     try {
       await authApi.logoutAll();
-      await invalidateAll();
+      await clearAuthSession();
       router.push("/auth/login");
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : "Không thể đăng xuất tất cả.");
@@ -186,7 +188,7 @@ export default function ProfilePage() {
         reason: deleteReason.trim() || null,
       });
       setDeleteDialogOpen(false);
-      await invalidateAll();
+      await clearAuthSession();
       router.push("/");
     } catch (err) {
       setDeleteError(
@@ -224,9 +226,14 @@ export default function ProfilePage() {
             size="sm"
             disabled={busy}
             onClick={async () => {
-              await authApi.logout();
-              await invalidateAll();
-              router.push("/");
+              setBusy(true);
+              try {
+                await authApi.logout();
+                await clearAuthSession();
+                router.push("/");
+              } finally {
+                setBusy(false);
+              }
             }}
           >
             <LogOut className="size-3.5" aria-hidden="true" />

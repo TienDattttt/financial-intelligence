@@ -39,6 +39,7 @@ const ALLOWED_PATHNAME_PATTERNS: readonly RegExp[] = [
   /^\/profile$/,
   /^\/\(tabs\)(?:\/(?:index|screener|watchlist|more|company-entry))?$/,
   /^\/companies\/[A-Za-z0-9]{1,10}(?:\/tear-sheet)?$/,
+  /^\/investigations\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
 ];
 
 function splitRouteParts(rawRoute: string): {

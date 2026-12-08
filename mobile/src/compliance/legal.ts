@@ -140,7 +140,7 @@ export const DEFAULT_SAFE_FALLBACK_VI =
 
 /**
  * Normalizes Vietnamese UI text, strips internal system leaks, and neutralizes
- * any restricted credit-rating or buy/sell advisory phrasing.
+ * any restricted Decree 88 agency-rating or buy/sell advisory phrasing.
  */
 export function sanitizeTextVi(
   raw: string | null | undefined,

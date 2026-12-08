@@ -199,3 +199,17 @@ export type HitlSummaryCell = Schema["HitlSummaryCell"];
 export type HitlSummaryResponse = Schema["HitlSummaryResponse"];
 
 export type CompanyBondSignalsResponse = Schema["CompanyBondSignalsResponse"];
+
+export type CreateInvestigationRequest = Schema["CreateInvestigationRequest"];
+export type CreateInvestigationResponse = Schema["CreateInvestigationResponse"];
+export type InvestigationDetailResponse = Schema["InvestigationDetailResponse"];
+export type InvestigationSummaryItem = Schema["InvestigationSummaryItem"];
+export type InvestigationListResponse = Schema["InvestigationListResponse"];
+export type InvestigationStepItem = Schema["InvestigationStepItem"];
+export type TokenUsageSummary = Schema["TokenUsageSummary"];
+export type ResumeInvestigationRequest = Schema["ResumeInvestigationRequest"];
+export type ResumeInvestigationResponse = Schema["ResumeInvestigationResponse"];
+export type StressOverrideParams = Schema["StressOverrideParams"];
+export type OpsEscalationItem = Schema["OpsEscalationItem"];
+export type OpsEscalationListResponse = Schema["OpsEscalationListResponse"];
+export type PatchEscalationRequest = Schema["PatchEscalationRequest"];

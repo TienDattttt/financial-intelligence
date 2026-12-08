@@ -166,9 +166,27 @@ jobs:
       - name: Install locked mobile dependencies
         run: npm --prefix mobile ci
 
-      - name: Prebuild Android native project (API 35)
+      - name: Provision Android SDK 37, Build-Tools 37.0.0, and NDK 27 (Expo SDK 58)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured on runner" >&2
+            exit 1
+          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+
+      - name: Prebuild Android native project (Expo SDK 58 / compileSdk 37 / targetSdk 36)
         working-directory: mobile
-        run: npx expo prebuild --platform android --non-interactive
+        env:
+          CI: "1"
+        run: npx expo prebuild --platform android --clean
 
       - name: Build Android Release APK for 16 KB ELF alignment verification
         working-directory: mobile/android
@@ -484,9 +502,22 @@ jobs:
       - name: Install locked mobile dependencies
         run: npm --prefix mobile ci
 
-      - name: Prebuild iOS native project (without CocoaPods install)
+      - name: Select latest Xcode 26.4+ toolchain (Expo SDK 58)
+        run: |
+          set -euo pipefail
+          LATEST_XCODE=$(find /Applications -maxdepth 1 -type d -name "Xcode*.app" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -n "$LATEST_XCODE" && -d "$LATEST_XCODE/Contents/Developer" ]]; then
+            sudo xcode-select -switch "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+          pod --version
+
+      - name: Prebuild iOS native project (Expo SDK 58 / iOS 16.4+, without CocoaPods install)
         working-directory: mobile
-        run: npx expo prebuild --platform ios --non-interactive --no-install
+        env:
+          CI: "1"
+        run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Cache CocoaPods dependencies
         uses: actions/cache@v4

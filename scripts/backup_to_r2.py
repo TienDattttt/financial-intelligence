@@ -638,6 +638,12 @@ def _collect_source_db_verification(
         ("public", "watchlists"),
         ("public", "saved_screens"),
         ("public", "api_keys"),
+        ("public", "forensic_investigation_runs"),
+        ("public", "forensic_investigation_steps"),
+        ("public", "forensic_pdf_extracts"),
+        ("public", "forensic_ops_escalations"),
+        ("public", "forensic_budget_ledger"),
+        ("public", "forensic_budget_reservations"),
         ("pipeline_state", "pipeline_runs"),
         ("pipeline_state", "active_snapshot"),
     )

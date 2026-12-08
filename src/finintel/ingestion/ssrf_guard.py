@@ -13,6 +13,7 @@ Verified Sources:
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import ipaddress
 import math
 import socket
@@ -20,7 +21,8 @@ import ssl
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Protocol
+from pathlib import Path
+from typing import Any, BinaryIO, Protocol
 from urllib.parse import urlsplit
 
 import certifi
@@ -35,8 +37,11 @@ from finintel.exceptions import (
 
 MAX_HTML_JSON_BYTES = 5_242_880
 MAX_PDF_BYTES = 52_428_800
+AGENT_MAX_PDF_BYTES = 20_971_520
 DEFAULT_HTTPS_TIMEOUT_SECONDS = 15.0
+DEFAULT_TOTAL_TIMEOUT_SECONDS = 20.0
 DEFAULT_DNS_TIMEOUT_SECONDS = 5.0
+MAX_PINNED_IP_ATTEMPTS = 2
 
 DISCLOSURE_SOURCE_ALLOWED_HOSTS: frozenset[str] = frozenset(
     {
@@ -46,11 +51,32 @@ DISCLOSURE_SOURCE_ALLOWED_HOSTS: frozenset[str] = frozenset(
     }
 )
 
+AGENT_PDF_ALLOWED_HOSTS: frozenset[str] = frozenset(
+    {
+        "cafefnew.mediacdn.vn",
+        "staticfile.hsx.vn",
+        "hsx.vn",
+        "hnx.vn",
+        "congbothongtin.ssc.gov.vn",
+        "rdp.ssc.gov.vn",
+        "static2.vietstock.vn",
+    }
+)
+
+AGENT_HTML_FALLBACK_ALLOWED_HOSTS: frozenset[str] = frozenset(
+    {
+        "s.cafef.vn",
+        "cafef.vn",
+        "iq.vietcap.com.vn",
+    }
+)
+
 DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset(
     {
         "iq.vietcap.com.vn",
         "s.cafef.vn",
         "cafef.vn",
+        "cafefnew.mediacdn.vn",
         "static2.vietstock.vn",
         "staticfile.hsx.vn",
         "www.hsx.vn",
@@ -58,6 +84,7 @@ DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset(
         "www.hnx.vn",
         "hnx.vn",
         "congbothongtin.ssc.gov.vn",
+        "rdp.ssc.gov.vn",
         "finfo-api.vndirect.com.vn",
         "api-finfo.vndirect.com.vn",
         "api.fiinquant.vn",
@@ -190,10 +217,39 @@ def _resolve_addrinfo_bounded(
     return fut.result(timeout=max(0.05, float(dns_timeout_seconds)))
 
 
+_BLOCKED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),  # RFC 6052 Well-Known NAT64
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # RFC 8215 Local-Use NAT64
+    ipaddress.IPv6Network("100::/64"),  # RFC 6666 Discard-Only
+)
+
+
+def _assert_single_global_ip(
+    candidate: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> None:
+    if isinstance(candidate, ipaddress.IPv6Address):
+        for net in _BLOCKED_IPV6_NETS:
+            if candidate in net:
+                raise ContractViolationError(
+                    f"Blocked SSRF attempt to reserved/NAT64 IPv6 address: {candidate}."
+                )
+    if not candidate.is_global or (
+        candidate.is_private
+        or candidate.is_loopback
+        or candidate.is_link_local
+        or candidate.is_multicast
+        or candidate.is_reserved
+        or candidate.is_unspecified
+    ):
+        raise ContractViolationError(
+            f"Blocked SSRF attempt to non-global IP address: {candidate}."
+        )
+
+
 def validate_global_ip(
     raw_ip: str,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Parse ``raw_ip`` and reject any non-global, private, loopback, or metadata IP."""
+    """Parse ``raw_ip`` and reject any non-global, private, NAT64, 6to4/Teredo, or metadata IP."""
     cleaned = raw_ip.strip().split("%", 1)[0]
     try:
         parsed = ipaddress.ip_address(cleaned)
@@ -202,21 +258,17 @@ def validate_global_ip(
             f"Resolved network address {raw_ip!r} is not a valid IP literal."
         ) from exc
 
-    check_ip: ipaddress.IPv4Address | ipaddress.IPv6Address = parsed
-    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
-        check_ip = parsed.ipv4_mapped
-
-    if not check_ip.is_global or (
-        check_ip.is_private
-        or check_ip.is_loopback
-        or check_ip.is_link_local
-        or check_ip.is_multicast
-        or check_ip.is_reserved
-        or check_ip.is_unspecified
-    ):
-        raise ContractViolationError(
-            f"Blocked SSRF attempt to non-global IP address: {check_ip}."
-        )
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            _assert_single_global_ip(parsed.ipv4_mapped)
+            return parsed
+        if parsed.sixtofour is not None:
+            _assert_single_global_ip(parsed.sixtofour)
+        if parsed.teredo is not None:
+            server_ip, client_ip = parsed.teredo
+            _assert_single_global_ip(server_ip)
+            _assert_single_global_ip(client_ip)
+    _assert_single_global_ip(parsed)
     return parsed
 
 
@@ -225,9 +277,15 @@ def validate_https_allowlisted_url(
     *,
     allowed_hosts: Collection[str] = DEFAULT_ALLOWED_HOSTS,
 ) -> tuple[str, str]:
-    """Validate ``https://`` scheme, port ``443``, no credentials, and host allowlist."""
-    if not isinstance(url, str) or not url.strip() or any(ch.isspace() for ch in url):
-        raise ContractViolationError("External URL must be a non-empty HTTPS URL.")
+    """Validate ``https://`` scheme, port ``443``, no control chars/credentials, and host allowlist."""
+    if (
+        not isinstance(url, str)
+        or not url.strip()
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url)
+    ):
+        raise ContractViolationError(
+            "External URL must be a non-empty HTTPS URL without whitespace or control characters."
+        )
     parsed = urlsplit(url)
     if parsed.scheme.lower() != "https":
         raise ContractViolationError("External URL must use the HTTPS scheme.")
@@ -287,6 +345,63 @@ def validate_https_url_and_resolve_global_ips(
     return validated_url, tuple(resolved_ips)
 
 
+def _validate_positive_timeout(value: float, label: str) -> float:
+    if isinstance(value, bool) or not math.isfinite(value) or value <= 0.0:
+        raise ContractViolationError(f"{label} must be a positive finite float.")
+    return float(value)
+
+
+class _DeadlineStream(httpcore.NetworkStream):
+    """Wrap an ``httpcore.NetworkStream`` with a hard monotonic wall-clock deadline."""
+
+    def __init__(
+        self,
+        inner: httpcore.NetworkStream,
+        *,
+        deadline: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._inner = inner
+        self._deadline = deadline
+        self._clock = clock
+
+    def _rem(self, op_timeout: float | None, exc_cls: type[Exception]) -> float:
+        rem = self._deadline - self._clock()
+        if rem <= 0.0:
+            raise exc_cls("External HTTPS request total wall-clock deadline exceeded.")
+        return rem if op_timeout is None else min(op_timeout, rem)
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(
+            max_bytes, timeout=self._rem(timeout, httpcore.ReadTimeout)
+        )
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, timeout=self._rem(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        return _DeadlineStream(
+            self._inner.start_tls(
+                ssl_context,
+                server_hostname=server_hostname,
+                timeout=self._rem(timeout, httpcore.ConnectTimeout),
+            ),
+            deadline=self._deadline,
+            clock=self._clock,
+        )
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._inner.get_extra_info(info)
+
+
 class _GlobalIpSyncBackend(httpcore.SyncBackend):
     """Resolve DNS once per TCP connect, validate all IPs are global, and connect to a validated IP."""
 
@@ -295,10 +410,26 @@ class _GlobalIpSyncBackend(httpcore.SyncBackend):
         resolver: AddrInfoResolver | None = None,
         *,
         dns_timeout_seconds: float = DEFAULT_DNS_TIMEOUT_SECONDS,
+        deadline: float | None = None,
+        max_ip_attempts: int = MAX_PINNED_IP_ATTEMPTS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__()
         self._resolver = resolver
         self._dns_timeout_seconds = max(0.05, float(dns_timeout_seconds))
+        self._deadline = deadline
+        self._max_ip_attempts = max(1, int(max_ip_attempts))
+        self._clock = clock
+
+    def _remaining_timeout(self, requested: float | None) -> float | None:
+        if self._deadline is None:
+            return requested
+        rem = self._deadline - self._clock()
+        if rem <= 0.0:
+            raise httpcore.ConnectTimeout(
+                "External HTTPS request total wall-clock deadline exceeded."
+            )
+        return rem if requested is None else min(requested, rem)
 
     def connect_tcp(
         self,
@@ -312,9 +443,10 @@ class _GlobalIpSyncBackend(httpcore.SyncBackend):
             raise ContractViolationError(
                 f"External TCP connection must target standard HTTPS port 443, got {port}."
             )
+        eff_timeout = self._remaining_timeout(timeout)
         eff_dns_timeout = (
-            min(self._dns_timeout_seconds, timeout)
-            if timeout is not None and timeout > 0
+            min(self._dns_timeout_seconds, eff_timeout)
+            if eff_timeout is not None and eff_timeout > 0
             else self._dns_timeout_seconds
         )
         try:
@@ -342,15 +474,21 @@ class _GlobalIpSyncBackend(httpcore.SyncBackend):
             )
 
         last_exc: Exception | None = None
-        for ip_str in validated_ips:
+        for ip_str in validated_ips[: self._max_ip_attempts]:
+            attempt_timeout = self._remaining_timeout(timeout)
             try:
-                return super().connect_tcp(
+                stream = super().connect_tcp(
                     ip_str,
                     port,
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
+                if self._deadline is not None:
+                    return _DeadlineStream(
+                        stream, deadline=self._deadline, clock=self._clock
+                    )
+                return stream
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 last_exc = exc
         assert last_exc is not None
@@ -365,16 +503,23 @@ class _GlobalIpHTTPTransport(httpx.HTTPTransport):
         *,
         resolver: AddrInfoResolver | None = None,
         dns_timeout_seconds: float = DEFAULT_DNS_TIMEOUT_SECONDS,
+        deadline: float | None = None,
+        max_ip_attempts: int = MAX_PINNED_IP_ATTEMPTS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(verify=True, trust_env=False)
         self._pool.close()
         self._pool = httpcore.ConnectionPool(
             ssl_context=ssl.create_default_context(cafile=certifi.where()),
             max_connections=100,
-            max_keepalive_connections=20,
+            max_keepalive_connections=0 if deadline is not None else 20,
             keepalive_expiry=5.0,
             network_backend=_GlobalIpSyncBackend(
-                resolver=resolver, dns_timeout_seconds=dns_timeout_seconds
+                resolver=resolver,
+                dns_timeout_seconds=dns_timeout_seconds,
+                deadline=deadline,
+                max_ip_attempts=max_ip_attempts,
+                clock=clock,
             ),
         )
 
@@ -382,14 +527,35 @@ class _GlobalIpHTTPTransport(httpx.HTTPTransport):
 def build_ssrf_safe_httpx_client(
     *,
     timeout_seconds: float = DEFAULT_HTTPS_TIMEOUT_SECONDS,
+    total_timeout_s: float | None = None,
+    deadline: float | None = None,
+    max_ip_attempts: int = MAX_PINNED_IP_ATTEMPTS,
     resolver: AddrInfoResolver | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> httpx.Client:
-    """Create an SSRF-hardened ``httpx.Client`` with ``trust_env=False`` and IP-pinned transport."""
+    """Create an SSRF-hardened ``httpx.Client`` with ``trust_env=False`` and IP-pinned transport.
+
+    When ``total_timeout_s`` or ``deadline`` is supplied, the client enforces a
+    single-request wall-clock deadline and disables keep-alive connection pooling
+    (``max_keepalive_connections=0``) so deadline-bound sockets are never reused.
+    """
+    op_timeout = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
+    resolved_deadline = deadline
+    if total_timeout_s is not None:
+        bounded_total = _validate_positive_timeout(total_timeout_s, "total_timeout_s")
+        op_timeout = min(op_timeout, bounded_total)
+        if resolved_deadline is None:
+            resolved_deadline = clock() + bounded_total
     return httpx.Client(
         follow_redirects=False,
         trust_env=False,
-        timeout=httpx.Timeout(float(timeout_seconds)),
-        transport=_GlobalIpHTTPTransport(resolver=resolver),
+        timeout=httpx.Timeout(op_timeout),
+        transport=_GlobalIpHTTPTransport(
+            resolver=resolver,
+            deadline=resolved_deadline,
+            max_ip_attempts=max_ip_attempts,
+            clock=clock,
+        ),
     )
 
 
@@ -429,40 +595,96 @@ def validate_identity_content_encoding(
         )
 
 
+def _check_declared_content_length(
+    response: httpx.Response,
+    *,
+    max_bytes: int,
+    error_message: str,
+    content_length_error_fmt: str | None = None,
+) -> None:
+    content_length_raw = response.headers.get("content-length")
+    if content_length_raw is None:
+        return
+    try:
+        declared_len = int(content_length_raw)
+    except ValueError:
+        declared_len = -1
+    if declared_len > max_bytes:
+        msg = (
+            content_length_error_fmt.format(
+                declared_len=declared_len, max_bytes=max_bytes
+            )
+            if content_length_error_fmt is not None
+            else error_message
+        )
+        raise ContractViolationError(msg)
+
+
+def _check_stream_deadline(deadline: float | None, clock: Callable[[], float]) -> None:
+    if deadline is not None and clock() > deadline:
+        raise httpx.ReadTimeout(
+            "External HTTPS stream exceeded total wall-clock deadline."
+        )
+
+
 def read_bounded_raw_bytes(
     response: httpx.Response,
     *,
     max_bytes: int,
     error_message: str,
     content_length_error_fmt: str | None = None,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bytes:
-    """Stream raw response bytes without automatic decompression, enforcing ``max_bytes``."""
-    content_length_raw = response.headers.get("content-length")
-    if content_length_raw is not None:
-        try:
-            declared_len = int(content_length_raw)
-        except ValueError:
-            declared_len = -1
-        if declared_len > max_bytes:
-            msg = (
-                content_length_error_fmt.format(
-                    declared_len=declared_len, max_bytes=max_bytes
-                )
-                if content_length_error_fmt is not None
-                else error_message
-            )
-            raise ContractViolationError(msg)
-    chunks: list[bytes] = []
+    """Stream raw response bytes into a single ``bytearray``, enforcing ``max_bytes`` & deadline."""
+    _check_declared_content_length(
+        response,
+        max_bytes=max_bytes,
+        error_message=error_message,
+        content_length_error_fmt=content_length_error_fmt,
+    )
+    buf = bytearray()
+    byte_chunks = (
+        response.iter_bytes() if response.is_stream_consumed else response.iter_raw()
+    )
+    for chunk in byte_chunks:
+        _check_stream_deadline(deadline, clock)
+        if len(buf) + len(chunk) > max_bytes:
+            raise ContractViolationError(error_message)
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def stream_bounded_raw_bytes(
+    response: httpx.Response,
+    dest: BinaryIO,
+    *,
+    max_bytes: int,
+    error_message: str,
+    content_length_error_fmt: str | None = None,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[int, str]:
+    """Stream raw response bytes directly into ``dest``, returning ``(total_bytes, sha256_hex)``."""
+    _check_declared_content_length(
+        response,
+        max_bytes=max_bytes,
+        error_message=error_message,
+        content_length_error_fmt=content_length_error_fmt,
+    )
+    hasher = hashlib.sha256()
     total = 0
     byte_chunks = (
         response.iter_bytes() if response.is_stream_consumed else response.iter_raw()
     )
     for chunk in byte_chunks:
+        _check_stream_deadline(deadline, clock)
         total += len(chunk)
         if total > max_bytes:
             raise ContractViolationError(error_message)
-        chunks.append(chunk)
-    return b"".join(chunks)
+        dest.write(chunk)
+        hasher.update(chunk)
+    return total, hasher.hexdigest()
 
 
 def fetch_guarded_https_bytes(
@@ -471,19 +693,17 @@ def fetch_guarded_https_bytes(
     allowed_hosts: Collection[str] = DEFAULT_ALLOWED_HOSTS,
     max_bytes: int = MAX_HTML_JSON_BYTES,
     timeout_seconds: float = DEFAULT_HTTPS_TIMEOUT_SECONDS,
+    total_timeout_s: float = DEFAULT_TOTAL_TIMEOUT_SECONDS,
     client: httpx.Client | None = None,
     resolver: AddrInfoResolver | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> bytes:
-    """Fetch HTTPS bytes enforcing DNS global IPs, no redirects, identity encoding & max_bytes."""
+    """Fetch HTTPS bytes enforcing DNS global IPs, no redirects, identity encoding, deadline & cap."""
     if type(max_bytes) is not int or max_bytes <= 0:
         raise ContractViolationError("max_bytes must be a positive integer.")
-    if (
-        isinstance(timeout_seconds, bool)
-        or not math.isfinite(timeout_seconds)
-        or timeout_seconds <= 0.0
-    ):
-        raise ContractViolationError("timeout_seconds must be a positive finite float.")
+    op_timeout = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
+    bounded_total = _validate_positive_timeout(total_timeout_s, "total_timeout_s")
+    deadline = time.monotonic() + bounded_total
 
     is_mock_client = client is not None and isinstance(
         getattr(client, "_transport", None), httpx.MockTransport
@@ -504,7 +724,12 @@ def fetch_guarded_https_bytes(
 
     owns_client = client is None
     active_client = (
-        build_ssrf_safe_httpx_client(timeout_seconds=timeout_seconds, resolver=resolver)
+        build_ssrf_safe_httpx_client(
+            timeout_seconds=op_timeout,
+            total_timeout_s=bounded_total,
+            deadline=deadline,
+            resolver=resolver,
+        )
         if client is None
         else client
     )
@@ -526,8 +751,102 @@ def fetch_guarded_https_bytes(
                 content_length_error_fmt=(
                     "Remote payload Content-Length ({declared_len}) exceeds {max_bytes} bytes."
                 ),
+                deadline=deadline,
             )
     finally:
+        if owns_client:
+            active_client.close()
+
+
+def stream_guarded_https_to_file(
+    url: str,
+    dest_path: Path,
+    *,
+    allowed_hosts: Collection[str] = AGENT_PDF_ALLOWED_HOSTS,
+    max_bytes: int = AGENT_MAX_PDF_BYTES,
+    timeout_seconds: float = DEFAULT_HTTPS_TIMEOUT_SECONDS,
+    total_timeout_s: float = DEFAULT_TOTAL_TIMEOUT_SECONDS,
+    client: httpx.Client | None = None,
+    resolver: AddrInfoResolver | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> tuple[int, str]:
+    """Stream an allowlisted HTTPS resource directly to ``dest_path``, returning ``(size, sha256)``."""
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ContractViolationError("max_bytes must be a positive integer.")
+    op_timeout = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
+    bounded_total = _validate_positive_timeout(total_timeout_s, "total_timeout_s")
+    deadline = time.monotonic() + bounded_total
+
+    is_mock_client = client is not None and isinstance(
+        getattr(client, "_transport", None), httpx.MockTransport
+    )
+    if is_mock_client:
+        validated_url, _ = validate_https_url_and_resolve_global_ips(
+            url, allowed_hosts=allowed_hosts, resolver=resolver
+        )
+    else:
+        validated_url, _ = validate_https_allowlisted_url(
+            url, allowed_hosts=allowed_hosts
+        )
+
+    merged_headers = {
+        k: v for k, v in (headers or {}).items() if k.lower() != "accept-encoding"
+    }
+    merged_headers["Accept-Encoding"] = "identity"
+
+    owns_client = client is None
+    active_client = (
+        build_ssrf_safe_httpx_client(
+            timeout_seconds=op_timeout,
+            total_timeout_s=bounded_total,
+            deadline=deadline,
+            resolver=resolver,
+        )
+        if client is None
+        else client
+    )
+    opened_dest = False
+    completed = False
+    size_error_msg = f"Streamed payload exceeds {max_bytes} bytes limit."
+    content_length_error_fmt = (
+        "Remote payload Content-Length ({declared_len}) exceeds {max_bytes} bytes."
+    )
+    try:
+        assert_ssrf_safe_httpx_client(active_client)
+        with active_client.stream(
+            "GET", validated_url, headers=merged_headers
+        ) as response:
+            if 300 <= response.status_code < 400 or "location" in response.headers:
+                raise ContractViolationError(
+                    f"Blocked HTTP redirect ({response.status_code}) from {validated_url!r}."
+                )
+            validate_identity_content_encoding(response, validated_url)
+            response.raise_for_status()
+            _check_declared_content_length(
+                response,
+                max_bytes=max_bytes,
+                error_message=size_error_msg,
+                content_length_error_fmt=content_length_error_fmt,
+            )
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            opened_dest = True
+            with dest_path.open("wb") as fh:
+                result = stream_bounded_raw_bytes(
+                    response,
+                    fh,
+                    max_bytes=max_bytes,
+                    error_message=size_error_msg,
+                    content_length_error_fmt=content_length_error_fmt,
+                    deadline=deadline,
+                )
+            completed = True
+            return result
+    finally:
+        if opened_dest and not completed and dest_path.exists():
+            try:
+                dest_path.unlink()
+            except OSError:
+                pass
         if owns_client:
             active_client.close()
 
@@ -540,13 +859,21 @@ def fetch_ssrf_safe_response_bytes(
     max_bytes: int,
     headers: Mapping[str, str],
     payload_label: str,
+    total_timeout_s: float = DEFAULT_TOTAL_TIMEOUT_SECONDS,
 ) -> tuple[int, dict[str, str], bytes]:
     """Stream an allowlisted HTTPS GET via IP-pinned transport, returning ``(status, headers, body)``."""
     validated, _ = validate_https_allowlisted_url(url, allowed_hosts=allowed_hosts)
+    op_timeout = _validate_positive_timeout(timeout_seconds, "timeout_seconds")
+    bounded_total = _validate_positive_timeout(total_timeout_s, "total_timeout_s")
+    deadline = time.monotonic() + bounded_total
     req_headers = {k: v for k, v in headers.items() if k.lower() != "accept-encoding"}
     req_headers["Accept-Encoding"] = "identity"
     try:
-        with build_ssrf_safe_httpx_client(timeout_seconds=timeout_seconds) as client:
+        with build_ssrf_safe_httpx_client(
+            timeout_seconds=op_timeout,
+            total_timeout_s=bounded_total,
+            deadline=deadline,
+        ) as client:
             with client.stream("GET", validated, headers=req_headers) as response:
                 if 300 <= response.status_code < 400 or "location" in response.headers:
                     raise ContractViolationError(
@@ -560,6 +887,7 @@ def fetch_ssrf_safe_response_bytes(
                     response,
                     max_bytes=max_bytes,
                     error_message=f"{payload_label} exceeds {max_bytes} bytes for {validated}.",
+                    deadline=deadline,
                 )
                 return int(response.status_code), resp_headers, body
     except httpx.TransportError as exc:

@@ -138,6 +138,14 @@ RATIO_DUPONT_FACTORS = (
     "parent_profit_share",
     "equity_multiplier_parent",
 )
+TT99_DIAGNOSTIC_COLUMNS = pl.Schema(
+    {
+        "net_debt_pure_cash": pl.Float64,
+        "pure_cash_ratio": pl.Float64,
+        "pure_cash_ratio_flag": pl.String,
+        "tt99_st_inv_reclass_flag": pl.Boolean,
+    }
+)
 FINANCIAL_RATIOS_SCHEMA = pl.Schema(
     {
         **{name: pl.String for name in RATIO_KEY},
@@ -158,6 +166,7 @@ FINANCIAL_RATIOS_SCHEMA = pl.Schema(
         },
         **{name: pl.Float64 for name in RATIO_DUPONT_FACTORS},
         "dupont_valid_flag": pl.Boolean,
+        **TT99_DIAGNOSTIC_COLUMNS,
     }
 )
 

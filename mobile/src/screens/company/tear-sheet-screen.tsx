@@ -275,7 +275,7 @@ export function TearSheetScreen({
     benchmarks,
     filings,
     isExportingPdf,
-    issuerMeta?.exchange,
+    issuerMeta,
     marketOverlayQuery.data,
     periodType,
     profile,

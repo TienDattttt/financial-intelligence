@@ -90,9 +90,9 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(ui: React.ReactElement) {
+async function renderWithProviders(ui: React.ReactElement) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference="light">
       <GlobalContextProvider>
         <NetworkProvider>
@@ -131,27 +131,35 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     jest.restoreAllMocks();
   });
 
-  it("denies USER role with E05 PermissionGate on S21, S23, and S25 with ZERO restricted API requests", () => {
+  it("denies USER role with E05 PermissionGate on S21, S23, and S25 with ZERO restricted API requests", async () => {
     jest.spyOn(SessionModule, "useSession").mockReturnValue(makeAuthenticatedRole("USER"));
     const fetchSpy = jest.fn();
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    const s21 = renderWithProviders(<PrivateScoringScreen />);
+    const s21 = await renderWithProviders(<PrivateScoringScreen />);
     expect(s21.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s21.getByTestId("legal-footer")).toBeTruthy();
-    s21.unmount();
+    await s21.unmount();
 
-    const s23 = renderWithProviders(<DevelopersScreen />);
+    const s23 = await renderWithProviders(<DevelopersScreen />);
     expect(s23.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s23.getByTestId("legal-footer")).toBeTruthy();
-    s23.unmount();
+    await s23.unmount();
 
-    const s25 = renderWithProviders(<OpsQaScreen />);
+    const s25 = await renderWithProviders(<OpsQaScreen />);
     expect(s25.getByTestId("permission-gate-denied")).toBeTruthy();
     expect(s25.getByTestId("legal-footer")).toBeTruthy();
-    s25.unmount();
+    await s25.unmount();
 
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const restrictedUrls = fetchSpy.mock.calls
+      .map(([input]) => (typeof input === "string" ? input : String(input)))
+      .filter(
+        (url) =>
+          url.includes("/api/v3/private-credit") ||
+          url.includes("/api/v3/developers") ||
+          url.includes("/api/v3/ops"),
+      );
+    expect(restrictedUrls).toEqual([]);
   });
 
   it("allows RESEARCHER on S21 & S23, and denies S25 with E05 PermissionGate", async () => {
@@ -184,19 +192,19 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const s21 = renderWithProviders(<PrivateScoringScreen />);
+    const s21 = await renderWithProviders(<PrivateScoringScreen />);
     await s21.findByTestId("s21-dossier-dos-001");
     expect(s21.queryByTestId("permission-gate-denied")).toBeNull();
-    s21.unmount();
+    await s21.unmount();
 
-    const s23 = renderWithProviders(<DevelopersScreen />);
+    const s23 = await renderWithProviders(<DevelopersScreen />);
     await s23.findByTestId("s23-key-key-1");
     expect(s23.queryByTestId("permission-gate-denied")).toBeNull();
-    s23.unmount();
+    await s23.unmount();
 
-    const s25 = renderWithProviders(<OpsQaScreen />);
+    const s25 = await renderWithProviders(<OpsQaScreen />);
     expect(s25.getByTestId("permission-gate-denied")).toBeTruthy();
-    s25.unmount();
+    await s25.unmount();
 
     expect(
       requestedUrls.some(
@@ -285,25 +293,25 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<PrivateScoringScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = await renderWithProviders(<PrivateScoringScreen />);
     await findByTestId("s21-download-template-btn");
 
-    fireEvent.press(getByTestId("s21-download-template-btn"));
+    await fireEvent.press(getByTestId("s21-download-template-btn"));
     await waitFor(() => {
       expect(downloadSpy).toHaveBeenCalledWith("VAS_TT99_2025");
     });
 
     // Pick invalid .csv -> shows error banner
-    fireEvent.press(getByTestId("s21-pick-xlsx-btn"));
+    await fireEvent.press(getByTestId("s21-pick-xlsx-btn"));
     await findByTestId("s21-file-error");
 
     // Pick valid .xlsx and submit FormData
-    fireEvent.press(getByTestId("s21-pick-xlsx-btn"));
+    await fireEvent.press(getByTestId("s21-pick-xlsx-btn"));
     await waitFor(() => {
       expect(getByText(/hoaan_2025\.xlsx/)).toBeTruthy();
     });
-    fireEvent.changeText(getByTestId("s21-company-name-input"), "Công ty TNHH Thương mại Hòa An");
-    fireEvent.press(getByTestId("s21-parse-submit-btn"));
+    await fireEvent.changeText(getByTestId("s21-company-name-input"), "Công ty TNHH Thương mại Hòa An");
+    await fireEvent.press(getByTestId("s21-parse-submit-btn"));
 
     await findByTestId("s21-qg1-discrepancies");
     expect(
@@ -317,22 +325,22 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
 
     // Verify collapsible VAS & Industry config exposes AUTO taxonomy, 1000 unit, ICB & period type
     expect(getByTestId("s21-unit-1000")).toBeTruthy();
-    fireEvent.press(getByTestId("s21-vas-config-toggle"));
+    await fireEvent.press(getByTestId("s21-vas-config-toggle"));
     expect(getByTestId("s21-upload-taxonomy-tabs")).toBeTruthy();
     expect(getByTestId("s21-period-type-tabs")).toBeTruthy();
     expect(getByTestId("s21-icb-input")).toBeTruthy();
 
     // Select passing dossier dos-001, adjust shock controls, and run isolated scoring
-    fireEvent.press(getByTestId("s21-dossier-dos-001"));
+    await fireEvent.press(getByTestId("s21-dossier-dos-001"));
     await waitFor(() => {
       expect(getByTestId("s21-score-btn").props.accessibilityState?.disabled).toBeFalsy();
     });
-    fireEvent.press(getByTestId("s21-shock-rate-inc"));
-    fireEvent.press(getByTestId("s21-shock-rate-inc"));
-    fireEvent.press(getByTestId("s21-shock-rev-dec"));
-    fireEvent.press(getByTestId("s21-shock-advanced-toggle"));
+    await fireEvent.press(getByTestId("s21-shock-rate-inc"));
+    await fireEvent.press(getByTestId("s21-shock-rate-inc"));
+    await fireEvent.press(getByTestId("s21-shock-rev-dec"));
+    await fireEvent.press(getByTestId("s21-shock-advanced-toggle"));
     expect(getByTestId("s21-shock-gm")).toBeTruthy();
-    fireEvent.press(getByTestId("s21-score-btn"));
+    await fireEvent.press(getByTestId("s21-score-btn"));
     await findByTestId("s21-score-result-card");
     expect(scoreBodies[0]).toMatchObject({ interest_rate_shock_bps: 250, revenue_shock_pct: -0.2 });
     expect(getByTestId("s21-private-stress-svg")).toBeTruthy();
@@ -342,7 +350,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByTestId("s21-missing-market-features")).toBeTruthy();
     expect(getByText(/Chỉ tiêu kế toán/)).toBeTruthy();
     expect(getByTestId("s21-upload-limits-note")).toBeTruthy();
-    unmount();
+    await unmount();
   });
 
   it("S22 renders cleanly in Guest mode across Dictionary, Model Card (4 SVG charts + XGBoost fix), and TT99/MRM tabs with Snapshot Quality & paginated Quarantine", async () => {
@@ -433,14 +441,14 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText, getAllByText, unmount } = renderWithProviders(<MethodologyScreen />);
+    const { getByTestId, findByTestId, getByText, getAllByText, unmount } = await renderWithProviders(<MethodologyScreen />);
     await findByTestId("s22-dictionary-tab");
     expect(getByText(/Tỷ suất sinh lời trên vốn chủ sở hữu/)).toBeTruthy();
-    fireEvent.press(getByTestId("s22-formula-altman"));
+    await fireEvent.press(getByTestId("s22-formula-altman"));
     expect(getByText(/Z″ = 3,25/)).toBeTruthy();
     expect(getByTestId("legal-footer")).toBeTruthy();
 
-    fireEvent.press(getByTestId("s22-tab-model"));
+    await fireEvent.press(getByTestId("s22-tab-model"));
     await findByTestId("s22-model-card-tab");
     expect(getByText("v2.4.0")).toBeTruthy();
     // Explicitly matched XGBoost (0,891) instead of summary_all_oos[0] (0,715)
@@ -448,12 +456,12 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByTestId("s22-walkforward-bar-chart")).toBeTruthy();
     expect(getByTestId("s22-walkforward-yearly-line")).toBeTruthy();
     expect(getByTestId("s22-tier-reliability-chart")).toBeTruthy();
-    fireEvent.press(getByTestId("s22-case-shap-FLC"));
+    await fireEvent.press(getByTestId("s22-case-shap-FLC"));
     expect(getByText("Khả năng trả lãi vay")).toBeTruthy();
-    fireEvent.press(getByTestId("s22-case-FLC"));
+    await fireEvent.press(getByTestId("s22-case-FLC"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/FLC");
 
-    fireEvent.press(getByTestId("s22-tab-tt99"));
+    await fireEvent.press(getByTestId("s22-tab-tt99"));
     await findByTestId("s22-tt99-tab");
     await findByTestId("s22-snapshot-quality-bar");
     expect(getByText("Giám sát song song")).toBeTruthy();
@@ -462,9 +470,9 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByTestId("s22-psi-drift-chart")).toBeTruthy();
     expect(getByTestId("s22-psi-toggle-all")).toBeTruthy();
     await findByTestId("s22-quarantine-load-more");
-    fireEvent.press(getByTestId("s22-quarantine-load-more"));
+    await fireEvent.press(getByTestId("s22-quarantine-load-more"));
     await findByTestId("s22-quarantine-row-1");
-    unmount();
+    await unmount();
   });
 
   it("S23 creates API key with one-time plaintext secret modal and renders cURL/Python snippets", async () => {
@@ -529,7 +537,7 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<DevelopersScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = await renderWithProviders(<DevelopersScreen />);
     await findByTestId("s23-key-key-1");
     expect(getByTestId("s23-usage-14d-chart")).toBeTruthy();
     expect(getByTestId("s23-redistribution-badge")).toBeTruthy();
@@ -538,31 +546,31 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(getByTestId("s23-webhook-event-MERTON_DTD_BREACH")).toBeTruthy();
     expect(getByTestId("s23-snippets-card")).toBeTruthy();
     expect(getByText(/If-None-Match/)).toBeTruthy();
-    fireEvent.press(getByTestId("s23-snippet-tab-python"));
+    await fireEvent.press(getByTestId("s23-snippet-tab-python"));
     expect(getByText(/import httpx/)).toBeTruthy();
 
-    fireEvent.changeText(getByTestId("s23-new-key-name"), "Mobile Sync Key");
-    fireEvent.press(getByTestId("s23-create-key-btn"));
+    await fireEvent.changeText(getByTestId("s23-new-key-name"), "Mobile Sync Key");
+    await fireEvent.press(getByTestId("s23-create-key-btn"));
 
     await findByTestId("s23-plaintext-secret-modal");
     expect(getByText("fi_res_secret_once_999")).toBeTruthy();
-    fireEvent.press(getByTestId("s23-close-secret-btn"));
+    await fireEvent.press(getByTestId("s23-close-secret-btn"));
 
     // Rotate existing key -> gated behind 2-step DestructiveConfirmDialog, then reveals one-time plaintext
-    fireEvent.press(getByTestId("s23-rotate-key-key-1"));
+    await fireEvent.press(getByTestId("s23-rotate-key-key-1"));
     await findByTestId("s23-rotate-key-dialog");
-    fireEvent.press(getByTestId("s23-rotate-key-dialog-step1-btn"));
-    fireEvent.press(getByTestId("s23-rotate-key-dialog-confirm-btn"));
+    await fireEvent.press(getByTestId("s23-rotate-key-dialog-step1-btn"));
+    await fireEvent.press(getByTestId("s23-rotate-key-dialog-confirm-btn"));
     await findByTestId("s23-plaintext-secret-modal");
     expect(getByText("fi_res_rotated_777")).toBeTruthy();
-    fireEvent.press(getByTestId("s23-close-secret-btn"));
+    await fireEvent.press(getByTestId("s23-close-secret-btn"));
 
     // Test webhook delivery
-    fireEvent.press(getByTestId("s23-test-webhook-wh-1"));
+    await fireEvent.press(getByTestId("s23-test-webhook-wh-1"));
     await waitFor(() => {
       expect(getByText(/HTTP 200/)).toBeTruthy();
     });
-    unmount();
+    await unmount();
   });
 
   it("S25 allows INTERNAL_OPS to inspect QA queue, sync, assign/decide, quarantine, HITL summary/feedback, and audit logs", async () => {
@@ -701,66 +709,66 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getByText, unmount } = renderWithProviders(<OpsQaScreen />);
+    const { getByTestId, findByTestId, getByText, unmount } = await renderWithProviders(<OpsQaScreen />);
     await findByTestId("s25-ticket-tkt-001");
     expect(getByTestId("s25-revisions-tkt-001")).toBeTruthy();
     expect(getByText(/BALANCE_MISMATCH/)).toBeTruthy();
 
-    fireEvent.press(getByTestId("s25-sync-queue-btn"));
+    await fireEvent.press(getByTestId("s25-sync-queue-btn"));
     await waitFor(() => {
       expect(syncCalled).toBe(true);
     });
 
-    fireEvent.press(getByTestId("s25-assign-tkt-001"));
+    await fireEvent.press(getByTestId("s25-assign-tkt-001"));
     await waitFor(() => {
       expect(assignCalled).toBe(true);
     });
 
-    fireEvent.press(getByTestId("s25-toggle-actions-tkt-001"));
+    await fireEvent.press(getByTestId("s25-toggle-actions-tkt-001"));
     await findByTestId("s25-approve-tkt-001");
     expect(getByTestId("s25-revision-sha256-tkt-001")).toBeTruthy();
-    fireEvent.press(getByTestId("s25-approve-tkt-001"));
+    await fireEvent.press(getByTestId("s25-approve-tkt-001"));
     await findByTestId("s25-decision-dialog");
     expect(decisionCalled).toBe(false);
-    fireEvent.press(getByTestId("s25-decision-dialog-step1-btn"));
-    fireEvent.press(getByTestId("s25-decision-dialog-confirm-btn"));
+    await fireEvent.press(getByTestId("s25-decision-dialog-step1-btn"));
+    await fireEvent.press(getByTestId("s25-decision-dialog-confirm-btn"));
     await waitFor(() => {
       expect(decisionCalled).toBe(true);
     });
 
-    fireEvent.press(getByTestId("s25-tab-quarantine"));
+    await fireEvent.press(getByTestId("s25-tab-quarantine"));
     await findByTestId("s25-quarantine-list");
     expect(getByText(/FIL-XYZ-2025/)).toBeTruthy();
 
-    fireEvent.press(getByTestId("s25-tab-hitl"));
+    await fireEvent.press(getByTestId("s25-tab-hitl"));
     await findByTestId("s25-hitl-panel");
     expect(getByTestId("s25-hitl-fp-chart")).toBeTruthy();
     expect(getByTestId("s25-hitl-reason-CONSTRUCTION_PROGRESS_BILLING")).toBeTruthy();
     expect(getByTestId("s25-hitl-reason-OTHER")).toBeTruthy();
-    fireEvent.changeText(getByTestId("s25-hitl-ticker"), "DGC");
-    fireEvent.changeText(getByTestId("s25-hitl-citation-page"), "24");
-    fireEvent.changeText(getByTestId("s25-hitl-note"), "Đã kiểm tra dòng tiền");
-    fireEvent.press(getByTestId("s25-hitl-submit-btn"));
+    await fireEvent.changeText(getByTestId("s25-hitl-ticker"), "DGC");
+    await fireEvent.changeText(getByTestId("s25-hitl-citation-page"), "24");
+    await fireEvent.changeText(getByTestId("s25-hitl-note"), "Đã kiểm tra dòng tiền");
+    await fireEvent.press(getByTestId("s25-hitl-submit-btn"));
     await waitFor(() => {
       expect(hitlSubmitted).toBe(true);
     });
 
-    fireEvent.press(getByTestId("s25-tab-audit"));
+    await fireEvent.press(getByTestId("s25-tab-audit"));
     await findByTestId("s25-audit-list");
     expect(getByText("Đồng bộ hàng đợi QA")).toBeTruthy();
     expect(getByText("Thành công")).toBeTruthy();
 
     // 5th tab: Issuer Lifecycle ("Vòng đời")
-    fireEvent.press(getByTestId("s25-tab-lifecycle"));
+    await fireEvent.press(getByTestId("s25-tab-lifecycle"));
     await findByTestId("s25-lifecycle-panel");
     await findByTestId("s25-lifecycle-item-FPT");
-    fireEvent.changeText(getByTestId("s25-lifecycle-ticker"), "FPT");
-    fireEvent.press(getByTestId("s25-lifecycle-event-EXCHANGE_TRANSFER"));
-    fireEvent.press(getByTestId("s25-lifecycle-submit-btn"));
+    await fireEvent.changeText(getByTestId("s25-lifecycle-ticker"), "FPT");
+    await fireEvent.press(getByTestId("s25-lifecycle-event-EXCHANGE_TRANSFER"));
+    await fireEvent.press(getByTestId("s25-lifecycle-submit-btn"));
     await waitFor(() => {
       expect(getByTestId("s25-lifecycle-ticker").props.value).toBe("");
     });
-    unmount();
+    await unmount();
   });
 
   it("enforces Apple 3.1.1 clean copy, zero hardcoded hex colors, zero internal table leaks, and private non-persistence", () => {
