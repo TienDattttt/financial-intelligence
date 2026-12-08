@@ -64,6 +64,12 @@ from finintel.analytics.intermediates import (
     input_has,
     with_prior_year,
 )
+from finintel.analytics.tt99_diagnostics import (
+    TT99_RF03_COMPARABILITY_CONTEXT,
+    TT99_RF03_COMPARABILITY_NOTE_VI,
+    TT99_RF03_RECLASSIFIED_CODES,
+    TT99_TAXONOMY_VERSION,
+)
 from finintel.storage.schemas import FLAG_KEY
 
 
@@ -318,6 +324,15 @@ def detect_red_flags(ratios: pl.DataFrame) -> pl.DataFrame:
                 short_other.alias("net_non_customer_receivables_st"),
                 long_other.alias("net_non_customer_receivables_lt"),
                 c("other_receivables_to_assets"),
+                pl.when(c("taxonomy_version") == TT99_TAXONOMY_VERSION)
+                .then(pl.lit(TT99_RF03_COMPARABILITY_CONTEXT))
+                .alias("tt99_comparability_context"),
+                pl.when(c("taxonomy_version") == TT99_TAXONOMY_VERSION)
+                .then(pl.lit(TT99_RF03_RECLASSIFIED_CODES))
+                .alias("tt99_reclassified_line_codes"),
+                pl.when(c("taxonomy_version") == TT99_TAXONOMY_VERSION)
+                .then(pl.lit(TT99_RF03_COMPARABILITY_NOTE_VI))
+                .alias("tt99_comparability_note_vi"),
             ],
         ),
         (

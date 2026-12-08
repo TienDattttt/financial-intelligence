@@ -457,6 +457,8 @@ def _detect_new_red_flags(
         severity: AlertSeverity
         if flag_code.startswith("RF_10"):
             severity = "CRITICAL"
+        elif raw_sev == "CRITICAL":
+            severity = "CRITICAL"
         elif raw_sev == "HIGH":
             severity = "HIGH"
         elif raw_sev == "MEDIUM":

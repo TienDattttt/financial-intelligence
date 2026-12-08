@@ -29,6 +29,7 @@ from finintel.storage.schemas import (
     RATIO_KEY,
     RATIOS_TABLE as RATIOS_TABLE,
     RED_FLAGS_TABLE as RED_FLAGS_TABLE,
+    TT99_DIAGNOSTIC_COLUMNS as TT99_DIAGNOSTIC_COLUMNS,
 )
 
 
@@ -48,7 +49,7 @@ def build_analytics_tables(
         )
         .with_columns(
             pl.when(pl.col(name).is_finite()).then(pl.col(name)).alias(name)
-            for name in RATIO_INTERMEDIATES
+            for name in (*RATIO_INTERMEDIATES, "net_debt_pure_cash")
         )
         .select(FINANCIAL_RATIOS_SCHEMA.names())
         .sort(RATIO_KEY)

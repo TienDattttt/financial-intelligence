@@ -72,6 +72,14 @@ from finintel.storage.schemas import (
 
 _TICKER_PATTERN = r"^[A-Za-z0-9]{1,10}$"
 
+_ML_ROLE_RANK: dict[str, int] = {
+    "OUT_OF_SAMPLE_LIVE": 5,
+    "public_live": 4,
+    "PRIMARY": 3,
+    "OUT_OF_SAMPLE_WALK_FORWARD": 2,
+    "IN_SAMPLE_TRAIN": 1,
+}
+
 
 def _read_optional_table(
     pinned: Any,
@@ -124,6 +132,71 @@ def _latest_by_issuer(
     if scoped.is_empty():
         scoped = frame
     return scoped.sort(date_col).unique(subset=["issuer_id"], keep="last")
+
+
+def _select_ranked_ml_scores(
+    frame: pl.DataFrame,
+    *,
+    required_signal_col: str,
+    target_date: date | None = None,
+    suppress_pd_display: bool = False,
+) -> pl.DataFrame:
+    """Exclude screening rows, rank model_role per (issuer_id, period_end_date), then select latest per issuer."""
+    if (
+        frame.is_empty()
+        or "issuer_id" not in frame.columns
+        or "period_end_date" not in frame.columns
+    ):
+        return frame
+    scoped = frame
+    if "model_role" in scoped.columns:
+        role_col = pl.col("model_role").cast(pl.String)
+        scoped = scoped.filter(role_col.is_null() | (role_col != "SCREENING_INDICATOR"))
+    if scoped.is_empty():
+        return scoped
+    if required_signal_col in scoped.columns:
+        if required_signal_col == "risk_tier":
+            scoped = scoped.filter(
+                pl.col("risk_tier").is_not_null()
+                & (pl.col("risk_tier").cast(pl.String).str.strip_chars() != "")
+            )
+        else:
+            scoped = scoped.filter(
+                pl.col(required_signal_col).is_not_null()
+                & pl.col(required_signal_col).cast(pl.Float64, strict=False).is_finite()
+            )
+    if scoped.is_empty():
+        return scoped
+    if (
+        suppress_pd_display
+        and "pd_display_suppressed" in scoped.columns
+        and "calibrated_distress_prob" in scoped.columns
+    ):
+        scoped = scoped.with_columns(
+            pl.when(pl.col("pd_display_suppressed").fill_null(False))
+            .then(pl.lit(None, dtype=pl.Float64))
+            .otherwise(pl.col("calibrated_distress_prob"))
+            .alias("calibrated_distress_prob")
+        )
+    if "model_role" in scoped.columns:
+        sort_cols = ["issuer_id", "period_end_date", "_model_role_rank"]
+        if "filing_id" in scoped.columns:
+            sort_cols.append("filing_id")
+        scoped = (
+            scoped.with_columns(
+                pl.col("model_role")
+                .cast(pl.String)
+                .fill_null("")
+                .replace_strict(_ML_ROLE_RANK, default=0, return_dtype=pl.Int8)
+                .alias("_model_role_rank")
+            )
+            .sort(sort_cols)
+            .unique(subset=["issuer_id", "period_end_date"], keep="last")
+            .drop("_model_role_rank")
+        )
+    return _latest_by_issuer(
+        scoped, date_col="period_end_date", target_date=target_date
+    )
 
 
 def _to_ticket_item(rec: OpsTicketRecord) -> OpsQuarantineTicketItem:
@@ -297,18 +370,23 @@ def create_analyst_depth_router() -> APIRouter:
                 columns=[
                     "issuer_id",
                     "period_end_date",
+                    "filing_id",
+                    "model_role",
+                    "pd_display_suppressed",
                     "risk_tier",
                     "calibrated_distress_prob",
                 ],
                 filters={
                     "statement_scope": statement_scope,
                     "period_type": period_type,
-                    "model_role": "PRIMARY",
                 },
                 connection=cursor,
             )
-            ml_latest = _latest_by_issuer(
-                ml, date_col="period_end_date", target_date=period_end_date
+            ml_latest = _select_ranked_ml_scores(
+                ml,
+                required_signal_col="risk_tier",
+                target_date=period_end_date,
+                suppress_pd_display=True,
             )
 
         try:
@@ -399,6 +477,9 @@ def create_analyst_depth_router() -> APIRouter:
                 columns=[
                     "issuer_id",
                     "period_end_date",
+                    "filing_id",
+                    "model_role",
+                    "pd_display_suppressed",
                     "anomaly_percentile_rank",
                     "statistical_outlier_flag",
                 ],
@@ -406,7 +487,6 @@ def create_analyst_depth_router() -> APIRouter:
                     "issuer_id": issuer_id,
                     "statement_scope": statement_scope,
                     "period_type": period_type,
-                    "model_role": "PRIMARY",
                 },
                 connection=cursor,
             )
@@ -431,8 +511,10 @@ def create_analyst_depth_router() -> APIRouter:
                 connection=cursor,
             )
 
-        ml_latest = _latest_by_issuer(
-            ml, date_col="period_end_date", target_date=period_end_date
+        ml_latest = _select_ranked_ml_scores(
+            ml,
+            required_signal_col="anomaly_percentile_rank",
+            target_date=period_end_date,
         )
         resolved_date = period_end_date
         anom_pct: float | None = None

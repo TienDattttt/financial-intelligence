@@ -28,6 +28,7 @@ import polars as pl
 from finintel.analytics.intermediates import (
     ASSETS,
     CAPITAL_INPUTS,
+    CASH,
     CASH_INPUTS,
     CFO,
     COGS,
@@ -57,6 +58,7 @@ from finintel.analytics.intermediates import (
     cross_taxonomy,
     input_has,
 )
+from finintel.analytics.tt99_diagnostics import tt99_ratio_fields
 from finintel.storage.schemas import (
     CORE_RATIOS as CORE_RATIOS,
     EXTRA_RATIOS as EXTRA_RATIOS,
@@ -548,6 +550,13 @@ def calculate_ratios(periods: pl.DataFrame) -> pl.DataFrame:
                 c(EBT),
                 *CORE_PROFIT_INPUTS,
                 *EBIT_INPUTS,
+            ),
+            *tt99_ratio_fields(
+                CORPORATE,
+                CASH,
+                CURRENT_LIABILITIES,
+                input_has("mixed", CASH, CURRENT_LIABILITIES),
+                input_has("derived", CASH, CURRENT_LIABILITIES),
             ),
         ).with_columns(
             # T2.2: explicit insolvency binaries, disentangled from the
