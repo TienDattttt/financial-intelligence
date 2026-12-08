@@ -118,6 +118,37 @@ _WAP_PUBLISH_TOTAL = Counter(
     labelnames=("outcome",),
     registry=_INGESTION_METRICS_REGISTRY,
 )
+_AGENT_API_ENQUEUED_TOTAL = Counter(
+    "finintel_agent_api_enqueued_total",
+    "Total forensic agent investigations enqueued via API or alert pipeline.",
+    labelnames=("trigger_type", "execution_mode"),
+    registry=_INGESTION_METRICS_REGISTRY,
+)
+_AGENT_ENQUEUE_ERRORS_TOTAL = Counter(
+    "finintel_agent_enqueue_errors_total",
+    "Total forensic agent enqueue rejections or errors partitioned by bounded reason.",
+    labelnames=("trigger_type", "error_code"),
+    registry=_INGESTION_METRICS_REGISTRY,
+)
+
+VALID_AGENT_TRIGGER_TYPES: frozenset[str] = frozenset({"ALERT_EVENT", "ON_DEMAND"})
+VALID_AGENT_EXECUTION_MODES: frozenset[str] = frozenset(
+    {"LLM_CERTIFIED", "DETERMINISTIC_ONLY"}
+)
+VALID_AGENT_ENQUEUE_ERRORS: frozenset[str] = frozenset(
+    {
+        "SNAPSHOT_EXPIRED",
+        "DAILY_BUDGET_EXCEEDED",
+        "MONTHLY_BUDGET_EXCEEDED",
+        "USER_QUOTA_EXCEEDED",
+        "TICKER_COOLDOWN",
+        "EVENT_TICKER_MISMATCH",
+        "TICKER_NOT_FOUND",
+        "FORCE_REFRESH_ACTIVE_RUN",
+        "DB_ERROR",
+        "OTHER",
+    }
+)
 
 
 def get_ingestion_metrics_registry() -> CollectorRegistry:
@@ -200,6 +231,32 @@ def record_wap_publish(outcome: str) -> None:
             f"outcome must be one of {sorted(VALID_WAP_OUTCOMES)}, got {outcome!r}."
         )
     _WAP_PUBLISH_TOTAL.labels(outcome=clean_outcome).inc()
+
+
+def record_agent_enqueue(trigger_type: str, execution_mode: str) -> None:
+    """Increment bounded-cardinality API/alert agent enqueue counter."""
+    clean_trigger = trigger_type.strip().upper()
+    if clean_trigger not in VALID_AGENT_TRIGGER_TYPES:
+        clean_trigger = "ON_DEMAND"
+    clean_mode = execution_mode.strip().upper()
+    if clean_mode not in VALID_AGENT_EXECUTION_MODES:
+        clean_mode = "LLM_CERTIFIED"
+    _AGENT_API_ENQUEUED_TOTAL.labels(
+        trigger_type=clean_trigger, execution_mode=clean_mode
+    ).inc()
+
+
+def record_agent_enqueue_error(trigger_type: str, error_code: str) -> None:
+    """Increment bounded-cardinality API/alert agent enqueue error counter."""
+    clean_trigger = trigger_type.strip().upper()
+    if clean_trigger not in VALID_AGENT_TRIGGER_TYPES:
+        clean_trigger = "ON_DEMAND"
+    clean_code = error_code.strip().upper()
+    if clean_code not in VALID_AGENT_ENQUEUE_ERRORS:
+        clean_code = "OTHER"
+    _AGENT_ENQUEUE_ERRORS_TOTAL.labels(
+        trigger_type=clean_trigger, error_code=clean_code
+    ).inc()
 
 
 _STRUCTLOG_CONFIGURED = False

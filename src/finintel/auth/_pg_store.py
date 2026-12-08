@@ -732,7 +732,10 @@ class PostgresAppStore(PostgresWorkspaceMixin):
     def erase_user_and_anonymize_audit(
         self, *, user_id: UUID, erased_at: datetime
     ) -> None:
-        _ = erased_at
+        from finintel.agents._pg_store_extras import (
+            scrub_forensic_agent_rows_before_user_delete,
+        )
+
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -741,6 +744,9 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                 )
                 email_row = cur.fetchone()
                 email_sha256 = str(email_row[0]) if email_row and email_row[0] else None
+                scrub_forensic_agent_rows_before_user_delete(
+                    cur, user_id=user_id, erased_at=erased_at
+                )
                 cur.execute(
                     """
                     UPDATE user_audit_logs

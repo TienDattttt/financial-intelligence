@@ -63,6 +63,7 @@ def build_pdpl_export_payload(
     api_gateway_store: Any | None = None,
     quota_guard: Any | None = None,
     hitl_store: Any | None = None,
+    forensic_agent_store: Any | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Assemble strict allowlisted, non-truncated PDPL 91/2025 JSON export for ``user_id``."""
@@ -325,6 +326,45 @@ def build_pdpl_export_payload(
             for f in hitl_store.list_feedback_for_user(user_id)
         ]
 
+    forensic_runs: list[dict[str, Any]] = []
+    forensic_escalations: list[dict[str, Any]] = []
+    if forensic_agent_store is not None:
+        forensic_runs = [
+            {
+                "run_id": str(r.run_id),
+                "ticker": r.ticker,
+                "snapshot_id": r.snapshot_id,
+                "as_of_date": _iso(r.as_of_date),
+                "trigger_type": r.trigger_type,
+                "trigger_event_id": str(r.trigger_event_id)
+                if r.trigger_event_id
+                else None,
+                "execution_mode": r.execution_mode,
+                "status": r.status,
+                "verifier_status": r.verifier_status,
+                "compliance_passed": r.compliance_passed,
+                "created_at": _iso(r.created_at),
+                "updated_at": _iso(r.updated_at),
+                "completed_at": _iso(r.completed_at),
+            }
+            for r in forensic_agent_store.list_runs_for_pdpl_export(user_id)
+        ]
+        forensic_escalations = [
+            {
+                "escalation_id": str(e.escalation_id),
+                "run_id": str(e.run_id),
+                "ticker": e.ticker,
+                "snapshot_id": e.snapshot_id,
+                "category": e.category,
+                "status": e.status,
+                "summary_vi": e.summary_vi,
+                "resolution_note": e.resolution_note,
+                "created_at": _iso(e.created_at),
+                "updated_at": _iso(e.updated_at),
+            }
+            for e in forensic_agent_store.list_escalations_for_pdpl_export(user_id)
+        ]
+
     return {
         "exported_at": ts.isoformat(),
         "legal_basis": DEFAULT_DATA_DELETION_POLICY.legal_basis,
@@ -351,6 +391,8 @@ def build_pdpl_export_payload(
         "usage_quota_daily": usage_quota_daily,
         "user_audit_logs": user_audit_logs,
         "hitl_flag_feedback": hitl_feedback,
+        "forensic_investigation_runs": forensic_runs,
+        "forensic_ops_escalations": forensic_escalations,
     }
 
 
@@ -380,6 +422,11 @@ def collect_pdpl_export_for_app_state(
         quota_guard=getattr(state, "_quota_guard", None),
         hitl_store=_resolve_store(
             state, resolver_attr="_resolve_hitl_store", store_attr="_hitl_store"
+        ),
+        forensic_agent_store=_resolve_store(
+            state,
+            resolver_attr="_resolve_forensic_agent_store",
+            store_attr="_forensic_agent_store",
         ),
     )
 

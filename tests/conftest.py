@@ -111,6 +111,7 @@ def _ensure_test_databases(app_dsn: str, ducklake_dsn: str, dagster_dsn: str) ->
     migration_files = sorted(
         [
             *MIGRATIONS_DIR.glob("app_v3_*.sql"),
+            *MIGRATIONS_DIR.glob("app_v4_*.sql"),
             *MIGRATIONS_DIR.glob("pipeline_state_*.sql"),
         ]
     )
@@ -152,6 +153,21 @@ def _reset_test_databases(app_dsn: str, ducklake_dsn: str, dagster_dsn: str) -> 
             if pub_tables:
                 joined = ", ".join(f'public."{tbl}"' for tbl in pub_tables)
                 cur.execute(f"TRUNCATE TABLE {joined} RESTART IDENTITY CASCADE")
+            cur.execute(
+                """
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = 'langgraph_checkpoints'
+                  AND table_type = 'BASE TABLE'
+                  AND table_name != 'checkpoint_migrations'
+                """
+            )
+            ckpt_tables = [str(row[0]) for row in cur.fetchall()]
+            if ckpt_tables:
+                joined_ckpt = ", ".join(
+                    f'langgraph_checkpoints."{tbl}"' for tbl in ckpt_tables
+                )
+                cur.execute(f"TRUNCATE TABLE {joined_ckpt} RESTART IDENTITY CASCADE")
         app_conn.commit()
 
     for dsn in (ducklake_dsn,):

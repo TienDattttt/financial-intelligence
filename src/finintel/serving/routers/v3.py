@@ -83,7 +83,8 @@ def configure_app_middlewares(
 
 
 def mount_v3_routers(api: FastAPI, *, valkey_url: str | None = None) -> None:
-    """Lazy-import and mount all V3 domain routers onto the FastAPI application."""
+    """Lazy-import and mount all V3/V4 domain routers onto the FastAPI application."""
+    from finintel.agents.router import mount_agent_router
     from finintel.alerts.router import mount_alerts_router
     from finintel.api_gateway.router import mount_api_gateway_router
     from finintel.auth.router import mount_identity_workspace_routers
@@ -101,3 +102,4 @@ def mount_v3_routers(api: FastAPI, *, valkey_url: str | None = None) -> None:
     mount_ops_routers(api)
     mount_api_gateway_router(api, valkey_url=valkey_url)
     mount_private_hitl_routers(api)
+    mount_agent_router(api)

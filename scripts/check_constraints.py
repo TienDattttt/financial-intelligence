@@ -528,20 +528,60 @@ _COMPLIANCE_SCAN_TARGETS: tuple[tuple[Path, tuple[str, ...]], ...] = (
     (Path("mobile/src"), ("*.ts", "*.tsx")),
     (Path("mobile/tests"), ("*.ts", "*.tsx")),
     (Path("src/finintel/alerts"), ("*.py",)),
+    (Path("src/finintel/agents"), ("*.py",)),
 )
 
 
+_SRC_DIR_STR = str(Path(__file__).resolve().parent.parent / "src")
+if _SRC_DIR_STR not in sys.path:
+    sys.path.insert(0, _SRC_DIR_STR)
+
+
+def _scan_with_shared_compliance_guard(text: str) -> list[str]:
+    from finintel.domain.compliance_guard import scan_compliance_text
+
+    return [v.matched_text for v in scan_compliance_text(text)]
+
+
 def check_frontend_compliance_text(rel_path: str, content: str) -> list[Finding]:
-    """Check one frontend, mobile, or alerts file against NĐ 88/2014 & Law 56/2024 wording bans."""
+    """Check one frontend, mobile, alerts, or agents file against NĐ 88/2014 & Law 56/2024 bans."""
     findings: list[Finding] = []
+    # Fast path: one full-file NFKC + Cf/Markdown scan; only walk lines when a match exists.
+    full_hits = _scan_with_shared_compliance_guard(content)
+    fast_re_hit = _FORBIDDEN_COMPLIANCE_WORDING_RE.search(content)
+    if not full_hits and fast_re_hit is None:
+        return findings
+
+    line_matched_tokens: set[str] = set()
     for line_no, line in enumerate(content.splitlines(), start=1):
         match = _FORBIDDEN_COMPLIANCE_WORDING_RE.search(line)
         if match:
+            line_matched_tokens.add(match.group(0).lower())
             findings.append(
                 Finding(
                     "forbidden-compliance-wording",
                     f"{rel_path}:{line_no}",
                     f"Forbidden legal wording matched: {match.group(0)!r}",
+                )
+            )
+            continue
+        guard_hits = _scan_with_shared_compliance_guard(line)
+        for token in guard_hits:
+            line_matched_tokens.add(token.lower())
+            findings.append(
+                Finding(
+                    "forbidden-compliance-wording",
+                    f"{rel_path}:{line_no}",
+                    f"Forbidden legal wording matched: {token!r}",
+                )
+            )
+    for token in full_hits:
+        if token.lower() not in line_matched_tokens:
+            findings.append(
+                Finding(
+                    "forbidden-compliance-wording",
+                    f"{rel_path}:multiline",
+                    f"Forbidden multiline legal wording matched: {token!r}",
                 )
             )
     return findings
@@ -726,12 +766,21 @@ def _run_selftest() -> int:
         "frontend/src/lib/domain-labels.ts",
         "mobile/src/screens/demo.tsx",
         "src/finintel/alerts/_expo_push.py",
+        "src/finintel/agents/router.py",
     ):
         for bad_phrase in bad_phrases:
             viol_fe = check_frontend_compliance_text(target_path, bad_phrase)
             assert any(f.rule == "forbidden-compliance-wording" for f in viol_fe), (
                 f"Must catch forbidden compliance wording in {target_path}"
             )
+
+    multiline_bad = "Xếp hạng\n" + "t\u200bín " + "nhiệm"
+    viol_multi = check_frontend_compliance_text(
+        "src/finintel/agents/verifier.py", multiline_bad
+    )
+    assert any(f.rule == "forbidden-compliance-wording" for f in viol_multi), (
+        "Must catch multiline + ZWSP obfuscated compliance wording"
+    )
 
     print(
         "check_constraints --selftest: PASS (all violation & control assertions verified)"

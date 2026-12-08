@@ -20,6 +20,12 @@ _FORBIDDEN_METADATA_KEYS = frozenset(
         "cookie",
         "email",
         "display_name",
+        "prompt",
+        "completion",
+        "pdf_text",
+        "resume_payload",
+        "api_key",
+        "llm_key",
     }
 )
 

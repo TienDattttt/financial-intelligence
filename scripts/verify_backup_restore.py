@@ -42,6 +42,7 @@ _REQUIRED_APP_TABLES: tuple[tuple[str, str], ...] = (
     ("public", "watchlists"),
     ("public", "saved_screens"),
     ("public", "api_keys"),
+    ("public", "forensic_investigation_runs"),
     ("pipeline_state", "pipeline_runs"),
     ("pipeline_state", "active_snapshot"),
 )
