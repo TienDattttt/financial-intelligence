@@ -26,6 +26,7 @@ import {
   type StatementType,
 } from "@/api/queries/company";
 import { useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
+import { FORENSIC_ANALYST_ROLES, hasAllowedRole } from "@/api/queries/forensic-agent";
 import { useMetaDictionaryQuery } from "@/api/queries/private-b2b-ops";
 import {
   useAddWatchlistTickerMutation,
@@ -63,6 +64,7 @@ import { formatNumberVi, formatPeriodLabelVi, formatStatementMetricValueVi } fro
 import { triggerErrorHaptic, triggerFilterToggleHaptic, triggerPrimaryActionHaptic, triggerSuccessHaptic } from "@/utils/haptics";
 import { deduplicateRedFlags, isExcludedCorporateEntity, selectLatestMlScore, selectLatestRatioRow } from "./company-dossier-utils";
 import { DossierLoadingSkeleton, DossierStickyHeader, FinancialInstitutionNotice } from "./dossier-header";
+import { InvestigationSheet } from "@/screens/forensic/investigation-sheet";
 import { SourceDrawer } from "./source-drawer";
 import { FilingsTab } from "./tabs/filings-tab";
 import { ModelTab } from "./tabs/model-tab";
@@ -153,6 +155,7 @@ export function CompanyDossierScreen({
   const [selectedBenchmarkMetric, setSelectedBenchmarkMetric] = useState<CatalogRatioName>("roe_total");
   const [showAllRatios, setShowAllRatios] = useState(false);
   const [sourceRequest, setSourceRequest] = useState<SourceDrawerRequest | null>(null);
+  const [forensicSheetOpen, setForensicSheetOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const openSourceDrawer = useCallback((request: SourceDrawerRequest) => {
@@ -209,6 +212,8 @@ export function CompanyDossierScreen({
   );
   const canFetchCorporateData = validTicker && Boolean(profile) && !isExcludedEntity;
   const isAuthenticated = session.status === "authenticated";
+  const canRunForensicAgent =
+    isAuthenticated && !isExcludedEntity && hasAllowedRole(session.user?.role, FORENSIC_ANALYST_ROLES);
 
   const watchlistsQuery = useWatchlistsQuery({ enabled: isAuthenticated && canFetchCorporateData });
   const addWatchlistTickerMutation = useAddWatchlistTickerMutation();
@@ -629,6 +634,7 @@ export function CompanyDossierScreen({
               onSelectTab={handleSelectTab}
               onPressTearSheet={handleOpenTearSheet}
               onPressCompare={!isExcludedEntity ? handleOpenCompare : undefined}
+              onPressForensicAgent={canRunForensicAgent ? () => setForensicSheetOpen(true) : undefined}
               isWatchlisted={isWatchlisted}
               isWatchlistBusy={isWatchlistBusy}
               onToggleWatchlist={!isExcludedEntity ? () => { void handleToggleWatchlist(); } : undefined}
@@ -820,6 +826,13 @@ export function CompanyDossierScreen({
           filings={filings}
           onClose={closeSourceDrawer}
         />
+        {forensicSheetOpen ? (
+          <InvestigationSheet
+            visible={forensicSheetOpen}
+            ticker={normalizedTicker}
+            onClose={() => setForensicSheetOpen(false)}
+          />
+        ) : null}
       </View>
     </SourceDrawerContext.Provider>
   );

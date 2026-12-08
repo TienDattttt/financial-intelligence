@@ -220,11 +220,12 @@ describe("Ratio Lineage Catalog & Company Queries Contract", () => {
     global.fetch = originalFetch;
   });
 
-  it("contains all 39 exact live RATIO_LINEAGE_CATALOG keys and audit opinion aliases", () => {
+  it("contains all 40 exact live RATIO_LINEAGE_CATALOG keys and audit opinion aliases", () => {
     const keys = Object.keys(RATIO_LINEAGE_CATALOG);
-    expect(keys.length).toBe(39);
+    expect(keys.length).toBe(40);
     expect(isCatalogRatioName("roe_total")).toBe(true);
     expect(isCatalogRatioName("gross_margin")).toBe(true);
+    expect(isCatalogRatioName("ocf_to_total_debt")).toBe(true);
     expect(isCatalogRatioName("core_to_ebt_ratio")).toBe(true);
     expect(isCatalogRatioName("non_core_distortion_to_assets")).toBe(true);
 

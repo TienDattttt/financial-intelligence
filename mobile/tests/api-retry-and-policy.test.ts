@@ -120,7 +120,7 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
     await clearWebPersistedCacheStorage();
   });
 
-  it("enforces strict public allowlist and rejects all 9 private domain prefixes", () => {
+  it("enforces strict public allowlist and rejects all 10 private domain prefixes", () => {
     expect(PRIVATE_QUERY_PREFIXES).toEqual([
       "auth",
       "workspace",
@@ -131,6 +131,7 @@ describe("Public-Only Offline Cache Policy & SQLite/Web Persisters", () => {
       "hitl",
       "quota",
       "audit",
+      "forensic-agent",
     ]);
 
     for (const priv of PRIVATE_QUERY_PREFIXES) {

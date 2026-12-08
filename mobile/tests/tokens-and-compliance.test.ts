@@ -43,19 +43,31 @@ type TokensJson = {
   };
 };
 
-// Compile-time assertions verifying live OpenAPI routes and Phase 0 mobile fields
+// Compile-time assertions verifying live OpenAPI routes, Phase 0 mobile fields, and V4 Forensic Agent routes
 type _MobileLoginRoute = paths["/api/v3/auth/mobile/login"];
 type _PdplExportRoute = paths["/api/v3/auth/me/export"];
 type _AlertDevicesRoute = paths["/api/v3/alerts/devices"];
 type _WorkspaceHandoffRoute = paths["/api/v3/workspace/handoff"];
 type _ScreenerRoeTotalFlag = components["schemas"]["ScreenerItem"]["roe_total_flag"];
+type _AlertEventIdField = components["schemas"]["AlertNotificationItem"]["event_id"];
+type _V4InvestigationsRoute = paths["/api/v4/agents/investigations"];
+type _V4InvestigationDetailRoute = paths["/api/v4/agents/investigations/{run_id}"];
+type _V4InvestigationResumeRoute = paths["/api/v4/agents/investigations/{run_id}/resume"];
+type _V4EscalationsRoute = paths["/api/v4/agents/escalations"];
+type _V4EscalationPatchRoute = paths["/api/v4/agents/escalations/{escalation_id}"];
 const _typeCheckSentinel: [
   _MobileLoginRoute extends object ? true : never,
   _PdplExportRoute extends object ? true : never,
   _AlertDevicesRoute extends object ? true : never,
   _WorkspaceHandoffRoute extends object ? true : never,
   _ScreenerRoeTotalFlag extends string | null | undefined ? true : never,
-] = [true, true, true, true, true];
+  _AlertEventIdField extends string | null | undefined ? true : never,
+  _V4InvestigationsRoute extends object ? true : never,
+  _V4InvestigationDetailRoute extends object ? true : never,
+  _V4InvestigationResumeRoute extends object ? true : never,
+  _V4EscalationsRoute extends object ? true : never,
+  _V4EscalationPatchRoute extends object ? true : never,
+] = [true, true, true, true, true, true, true, true, true, true, true];
 void _typeCheckSentinel;
 
 function ThemeProbe() {
@@ -153,6 +165,11 @@ describe("Token sync pipeline & generated artifacts", () => {
     expect(content).toContain('"/api/v3/alerts/devices"');
     expect(content).toContain('"/api/v3/workspace/handoff"');
     expect(content).toContain("roe_total_flag");
+    expect(content).toContain('"/api/v4/agents/investigations"');
+    expect(content).toContain('"/api/v4/agents/investigations/{run_id}"');
+    expect(content).toContain('"/api/v4/agents/investigations/{run_id}/resume"');
+    expect(content).toContain('"/api/v4/agents/escalations"');
+    expect(content).toContain('"/api/v4/agents/escalations/{escalation_id}"');
   });
 });
 

@@ -12,6 +12,7 @@ const STATUS_FALLBACKS_VI: Readonly<Record<number, string>> = {
   401: "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
   403: "Bạn không có quyền truy cập mục này. Vui lòng kiểm tra vai trò tài khoản hoặc liên hệ quản trị viên.",
   404: "Không tìm thấy dữ liệu cho yêu cầu này trong kỳ hiện hành.",
+  409: "Trạng thái yêu cầu đã thay đổi hoặc đang có phiên xử lý khác. Vui lòng tải lại dữ liệu.",
   410: "Bản phát hành dữ liệu đã được cập nhật. Vui lòng tải lại dữ liệu.",
   422: "Thông tin gửi lên chưa hợp lệ. Vui lòng kiểm tra lại các trường đã nhập.",
   429: "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau.",

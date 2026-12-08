@@ -368,10 +368,12 @@ describe("Stage E Round #2 Hardening Suite", () => {
       "hitl",
       "quota",
       "audit",
+      "forensic-agent",
     ]);
     expect(isPublicPersistableQueryKey(["hitl", "summary"])).toBe(false);
     expect(isPublicPersistableQueryKey(["audit", "my-activity"])).toBe(false);
     expect(isPublicPersistableQueryKey(["quota", "me"])).toBe(false);
+    expect(isPublicPersistableQueryKey(["forensic-agent", "investigations"])).toBe(false);
 
     expect(buildMarketChangesQueryKey("CONSOLIDATED", "QUARTER", 10)).toEqual([
       "market-changes",

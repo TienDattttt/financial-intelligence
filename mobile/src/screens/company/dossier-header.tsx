@@ -135,6 +135,7 @@ export interface DossierStickyHeaderProps<T extends string> {
   readonly onSelectTab: (tab: T) => void;
   readonly onPressTearSheet: () => void;
   readonly onPressCompare?: () => void;
+  readonly onPressForensicAgent?: () => void;
   readonly isWatchlisted?: boolean;
   readonly isWatchlistBusy?: boolean;
   readonly onToggleWatchlist?: () => void;
@@ -155,6 +156,7 @@ export function DossierStickyHeader<T extends string>({
   onSelectTab,
   onPressTearSheet,
   onPressCompare,
+  onPressForensicAgent,
   isWatchlisted = false,
   isWatchlistBusy = false,
   onToggleWatchlist,
@@ -334,6 +336,28 @@ export function DossierStickyHeader<T extends string>({
               ]}
             >
               <CompareArrowsIcon size={18} color={colors.ink.primary} />
+            </Pressable>
+          ) : null}
+
+          {onPressForensicAgent ? (
+            <Pressable
+              testID="s08-forensic-agent-btn"
+              onPress={onPressForensicAgent}
+              accessibilityRole="button"
+              accessibilityLabel={`Điều tra cảnh báo sớm AI cho ${ticker}`}
+              style={({ pressed }) => [
+                styles.actionIconBtn,
+                {
+                  backgroundColor: pressed ? colors.brand.primaryHover : colors.brand.primary,
+                  borderColor: colors.brand.primary,
+                  borderRadius: radius.md,
+                  opacity: pressed ? 0.9 : 1,
+                },
+              ]}
+            >
+              <Text style={{ color: colors.brand.primaryForeground, fontFamily: typography.fontFamily.monoPrimary, fontSize: typography.scale.label.fontSize, fontWeight: "700" }}>
+                AI
+              </Text>
             </Pressable>
           ) : null}
 

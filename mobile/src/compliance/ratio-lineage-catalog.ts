@@ -26,7 +26,7 @@ export interface RatioCatalogMeta {
 }
 
 /**
- * Exact 39-ratio catalog mirroring `RATIO_LINEAGE_CATALOG` in
+ * Exact 40-ratio catalog mirroring `RATIO_LINEAGE_CATALOG` in
  * `src/finintel/serving/queries/company.py` and `RatioLineageResponse.ratio_name`.
  * Any key outside this catalog MUST NOT call `/api/v1/companies/{ticker}/lineage`.
  */
@@ -112,6 +112,12 @@ export const RATIO_LINEAGE_CATALOG: Record<CatalogRatioName, RatioCatalogMeta> =
   ocf_to_total_liabilities: {
     ratioName: "ocf_to_total_liabilities",
     labelVi: "CFO / Tổng nợ phải trả",
+    formatType: "MULTIPLE",
+    denominatorMode: "POINT_IN_TIME_STOCK",
+  },
+  ocf_to_total_debt: {
+    ratioName: "ocf_to_total_debt",
+    labelVi: "CFO / Tổng nợ vay tài chính",
     formatType: "MULTIPLE",
     denominatorMode: "POINT_IN_TIME_STOCK",
   },
