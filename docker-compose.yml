@@ -47,6 +47,7 @@ services:
       PGPORT: "5432"
       PGUSER: ${FININTEL_PG_USER:-finintel}
       PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
+      FININTEL_AGENT_PG_PASSWORD: ${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}
     volumes:
       - ./config/migrations:/app/migrations:ro
     entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
@@ -101,7 +102,7 @@ services:
       FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
       FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
       FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-http://localhost}
-      FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:-http://localhost,http://127.0.0.1}
+      FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8081,http://127.0.0.1:8081}
       FININTEL_CORS_ALLOW_CREDENTIALS: ${FININTEL_CORS_ALLOW_CREDENTIALS:-1}
       FININTEL_TRUSTED_PROXIES: ${FININTEL_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
       FININTEL_SERVER_ENGINE: granian
@@ -142,6 +143,70 @@ services:
       interval: 15s
       timeout: 5s
       retries: 6
+
+  agent-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    container_name: finintel-agent-worker
+    restart: unless-stopped
+    mem_limit: ${FININTEL_AGENT_WORKER_MEM_LIMIT:-1024m}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      app-migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+    environment:
+      FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
+      FININTEL_STORAGE_BACKEND: ducklake
+      FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
+      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_AGENT_APP_PG_DSN: ${FININTEL_AGENT_APP_PG_DSN:-postgresql://finintel_agent_worker:${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}@postgres:5432/finintel_app}
+      FININTEL_VALKEY_URL: redis://valkey:6379/0
+      FININTEL_REPO_L1_TABLE_CACHE: "0"
+      FININTEL_DUCKDB_THREADS: "1"
+      FININTEL_DUCKDB_MEMORY_LIMIT: "256MB"
+      LANGGRAPH_STRICT_MSGPACK: "true"
+      FININTEL_AGENT_VISION_FALLBACK_ENABLED: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      MALLOC_ARENA_MAX: "2"
+      FININTEL_AGENT_LLM_PROVIDER: ${FININTEL_AGENT_LLM_PROVIDER:-stub}
+      FININTEL_AGENT_MODEL: ${FININTEL_AGENT_MODEL:-gemini-3.1-flash-lite}
+      FININTEL_AGENT_FAILOVER_MODEL: ${FININTEL_AGENT_FAILOVER_MODEL:-gpt-6.1-terra}
+      FININTEL_AGENT_ESCALATION_MODEL: ${FININTEL_AGENT_ESCALATION_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      FININTEL_AGENT_DAILY_BUDGET_USD: ${FININTEL_AGENT_DAILY_BUDGET_USD:-2.00}
+      FININTEL_AGENT_MONTHLY_BUDGET_USD: ${FININTEL_AGENT_MONTHLY_BUDGET_USD:-25.00}
+      FININTEL_AGENT_METRICS_PORT: "9101"
+      FININTEL_AGENT_HEARTBEAT_PATH: /tmp/finintel_agent_heartbeat
+      FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
+      OTEL_SERVICE_NAME: finintel-agent-worker
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+    volumes:
+      - ${FININTEL_HOST_DATA_ROOT:-./data}:/app/data:ro
+    networks:
+      - internal_net
+      - egress_net
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "uv",
+          "run",
+          "--no-sync",
+          "python",
+          "-c",
+          "import os, time; st = os.stat('/tmp/finintel_agent_heartbeat'); raise SystemExit(0 if (time.time() - st.st_mtime) < 90 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
 
   frontend:
     build:

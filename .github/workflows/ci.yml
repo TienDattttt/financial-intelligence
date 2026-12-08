@@ -117,14 +117,14 @@ jobs:
           python-version: "3.11"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Install locked Platform dependencies
-        run: uv sync --locked --group ml --group platform --dev
+      - name: Install locked Platform & Agent dependencies
+        run: uv sync --locked --group ml --group platform --group agents --dev
       - name: Check mechanical constraints
         run: uv run --no-sync python scripts/check_constraints.py --selftest && uv run --no-sync python scripts/check_constraints.py
       - name: Check formatting & lint
         run: uv run --no-sync ruff format --check src scripts tests && uv run --no-sync ruff check src scripts tests
       - name: Strict static typecheck
-        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py
+        run: uv run --no-sync mypy --strict src/finintel scripts/backup_to_r2.py scripts/verify_backup_restore.py scripts/export_openapi.py scripts/smoke_agent_live_llm.py
       - name: Run live Postgres + Valkey integration & V3 suites (0 skips allowed)
         run: >-
           uv run --no-sync pytest -v -rs --fail-on-skip
@@ -137,6 +137,10 @@ jobs:
           tests/unit/test_v3_fair_use_quota.py
           tests/unit/test_v3_export_tearsheet.py
           tests/unit/test_v3_infra_ha_storage.py
+          tests/unit/test_agent_api_store_budget.py
+          tests/unit/test_agent_import_isolation.py
+          tests/unit/test_agent_engine_verifier_pdf.py
+          tests/evals/agent_eval_suite.py
 
   frontend-checks:
     name: Frontend Next.js (ubuntu-latest)

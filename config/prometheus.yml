@@ -18,3 +18,11 @@ scrape_configs:
         labels:
           service: "finintel-tempo"
           tier: "observability"
+
+  - job_name: "finintel_agent_worker"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["agent-worker:9101"]
+        labels:
+          service: "finintel-agent-worker"
+          tier: "tier2"
