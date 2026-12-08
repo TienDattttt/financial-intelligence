@@ -1,9 +1,10 @@
-"""Provider-agnostic Paid-Tier LLM adapter, Valkey circuit breaker, and offline stub.
+"""Provider-agnostic LLM adapter (Gemini, OpenAI / OpenAI-compatible such as Groq), Valkey circuit breaker, and offline stub.
 
 Supports:
 - ``gemini`` (``langchain-google-genai==4.5.4``, default ``gemini-3.1-flash-lite``)
-- ``openai`` (``langchain-openai==1.8.8``, failover ``gpt-6.1-terra``,
-  ``use_responses_api=True``, ``store=False``)
+- ``openai`` (``langchain-openai==1.8.8``, official OpenAI ``use_responses_api=True``,
+  ``store=False`` OR custom OpenAI-compatible endpoints via ``FININTEL_AGENT_OPENAI_BASE_URL``
+  / ``OPENAI_BASE_URL`` such as Groq ``https://api.groq.com/openai/v1``)
 - ``stub`` (``DeterministicForensicChatModel`` for offline CI & local E2E)
 
 Security & Reliability Invariants:
@@ -582,6 +583,29 @@ def _extract_usage_tokens(raw_msg: object) -> tuple[int, int]:
     return 0, 0
 
 
+def _resolve_openai_base_url() -> str:
+    return (
+        os.getenv("FININTEL_AGENT_OPENAI_BASE_URL", "").strip()
+        or os.getenv("OPENAI_BASE_URL", "").strip()
+    )
+
+
+def _is_custom_openai_base_url(base_url: str) -> bool:
+    if not base_url:
+        return False
+    low = base_url.strip().lower()
+    return "api.openai.com" not in low
+
+
+def _parse_optional_bool_env(name: str) -> bool | None:
+    raw = os.getenv(name, "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
 class ForensicLlmAdapter:
     """Provider-agnostic structured-output LLM adapter with failover and circuit breaker."""
 
@@ -627,6 +651,10 @@ class ForensicLlmAdapter:
             (failover_model.strip() if failover_model else "")
             or os.getenv("FININTEL_AGENT_FAILOVER_MODEL", "").strip()
             or DEFAULT_OPENAI_FAILOVER_MODEL
+        )
+        self._explicit_failover_model = bool(
+            (failover_model and failover_model.strip())
+            or os.getenv("FININTEL_AGENT_FAILOVER_MODEL", "").strip()
         )
         self.escalation_model = (
             (escalation_model.strip() if escalation_model else "")
@@ -687,21 +715,51 @@ class ForensicLlmAdapter:
             )
         from langchain_openai import ChatOpenAI
 
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        base_url = _resolve_openai_base_url()
+        is_custom_base = _is_custom_openai_base_url(base_url)
+        if "groq.com" in base_url.lower():
+            api_key = (
+                os.getenv("GROQ_API_KEY", "").strip()
+                or os.getenv("OPENAI_API_KEY", "").strip()
+            )
+        else:
+            api_key = os.getenv("OPENAI_API_KEY", "").strip()
         if not api_key:
             raise LlmUnavailableError("OPENAI_API_KEY is not configured.")
+        use_responses_env = _parse_optional_bool_env(
+            "FININTEL_AGENT_OPENAI_USE_RESPONSES_API"
+        )
+        use_responses_api = (
+            use_responses_env if use_responses_env is not None else (not is_custom_base)
+        )
         openai_kwargs: dict[str, Any] = {
             "model": model_id,
             "api_key": SecretStr(api_key),
             "temperature": 0.0,
             "timeout": self.timeout_seconds,
             "max_retries": 0,
-            "use_responses_api": True,
-            "store": False,
+            "use_responses_api": use_responses_api,
         }
+        if base_url:
+            openai_kwargs["base_url"] = base_url
+        if not is_custom_base:
+            openai_kwargs["store"] = False
         low_model = model_id.strip().lower()
-        if low_model.startswith(("gpt-6", "gpt-5")):
+        explicit_effort = (
+            os.getenv("FININTEL_AGENT_OPENAI_REASONING_EFFORT", "").strip().lower()
+        )
+        if explicit_effort in ("none", "low", "medium", "high"):
+            if use_responses_api:
+                openai_kwargs["reasoning"] = {"effort": explicit_effort}
+            else:
+                openai_kwargs["reasoning_effort"] = explicit_effort
+        elif low_model.startswith(("gpt-6", "gpt-5")):
             openai_kwargs["reasoning"] = {"effort": "none"}
+        elif "gpt-oss" in low_model:
+            if use_responses_api:
+                openai_kwargs["reasoning"] = {"effort": "low"}
+            else:
+                openai_kwargs["reasoning_effort"] = "low"
         elif low_model.startswith(("o1", "o3", "o4")):
             openai_kwargs.pop("temperature", None)
         return cast(
@@ -721,7 +779,19 @@ class ForensicLlmAdapter:
         )
         chain: list[tuple[ProviderName, str]] = [(self.provider, primary_id)]
         if self.provider == "gemini" and (
-            os.getenv("OPENAI_API_KEY", "").strip() or self._model_factory is not None
+            os.getenv("OPENAI_API_KEY", "").strip()
+            or (
+                "groq.com" in _resolve_openai_base_url().lower()
+                and os.getenv("GROQ_API_KEY", "").strip()
+            )
+            or self._model_factory is not None
+        ):
+            chain.append(("openai", self.failover_model))
+        elif (
+            self.provider == "openai"
+            and self._explicit_failover_model
+            and self.failover_model
+            and self.failover_model != primary_id
         ):
             chain.append(("openai", self.failover_model))
         return chain
@@ -736,7 +806,8 @@ class ForensicLlmAdapter:
     ) -> StructuredLlmResult[SchemaT]:
         """Invoke structured output with ``tools=[]``, tenacity retries, circuit breaker & failover."""
         last_exc: Exception | None = None
-        for provider, model_id in self._candidate_chain(use_escalation=use_escalation):
+        candidates = self._candidate_chain(use_escalation=use_escalation)
+        for idx, (provider, model_id) in enumerate(candidates):
             if self.circuit_breaker.is_open(provider):
                 last_exc = LlmCircuitOpenError(f"Circuit open for provider {provider}.")
                 continue
@@ -747,10 +818,25 @@ class ForensicLlmAdapter:
             ) as span:
                 try:
                     chat_model = self._build_chat_model(provider, model_id)
-                    if self._model_factory is None and provider in ("gemini", "openai"):
+                    if self._model_factory is None and provider == "gemini":
                         runnable = chat_model.with_structured_output(
                             schema_cls, include_raw=True, method="json_schema"
                         )
+                    elif self._model_factory is None and provider == "openai":
+                        is_custom_base = _is_custom_openai_base_url(
+                            _resolve_openai_base_url()
+                        )
+                        if is_custom_base:
+                            runnable = chat_model.with_structured_output(
+                                schema_cls,
+                                include_raw=True,
+                                method="json_schema",
+                                strict=False,
+                            )
+                        else:
+                            runnable = chat_model.with_structured_output(
+                                schema_cls, include_raw=True, method="json_schema"
+                            )
                     else:
                         runnable = chat_model.with_structured_output(
                             schema_cls, include_raw=True
@@ -784,7 +870,14 @@ class ForensicLlmAdapter:
                     )
                     last_exc = exc
                 except Exception as exc:
-                    opened = self.circuit_breaker.record_failure(provider)
+                    has_same_provider_fallback = any(
+                        next_prov == provider for next_prov, _ in candidates[idx + 1 :]
+                    )
+                    opened = (
+                        False
+                        if has_same_provider_fallback
+                        else self.circuit_breaker.record_failure(provider)
+                    )
                     logger.warning(
                         "agent_llm_provider_failed provider=%s model=%s error=%s circuit_opened=%s",
                         provider,

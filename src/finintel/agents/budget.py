@@ -45,6 +45,9 @@ _MODEL_PRICING_PER_1M_TOKENS: dict[str, tuple[Decimal, Decimal]] = {
     "gemini-2.5-flash": (Decimal("0.30"), Decimal("2.50")),
     "gpt-6.1-terra": (Decimal("1.00"), Decimal("5.00")),
     "gpt-4.1-mini": (Decimal("0.40"), Decimal("1.60")),
+    "openai/gpt-oss-120b": (Decimal("0.15"), Decimal("0.60")),
+    "openai/gpt-oss-20b": (Decimal("0.075"), Decimal("0.30")),
+    "qwen/qwen3.8-27b": (Decimal("0.29"), Decimal("0.59")),
 }
 _FALLBACK_PRICING_PER_1M_TOKENS: tuple[Decimal, Decimal] = (
     Decimal("1.00"),
