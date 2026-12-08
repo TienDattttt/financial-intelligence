@@ -447,11 +447,17 @@ export function OverviewScreen(): React.ReactElement {
 
   const handoffUpdatedAt = handoffQuery.data?.updated_at ?? null;
   const handoffSourceDevice = handoffQuery.data?.source_device ?? null;
-  useEffect(() => {
-    if (handoffSourceDevice === "web" && handoffUpdatedAt) {
+  const handoffSig =
+    handoffSourceDevice === "web" && handoffUpdatedAt
+      ? `${handoffSourceDevice}|${handoffUpdatedAt}`
+      : null;
+  const [prevHandoffSig, setPrevHandoffSig] = useState<string | null>(handoffSig);
+  if (prevHandoffSig !== handoffSig) {
+    setPrevHandoffSig(handoffSig);
+    if (handoffSig) {
       setHandoffDismissedLocally(false);
     }
-  }, [handoffSourceDevice, handoffUpdatedAt]);
+  }
 
   const activeHandoff = useMemo(() => {
     if (handoffDismissedLocally) return null;

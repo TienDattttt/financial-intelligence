@@ -131,12 +131,12 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   preference: "light" | "dark" = "light",
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={preference}>
       <GlobalContextProvider
         initialLastTicker="DGC"
@@ -430,23 +430,23 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId, getAllByText, getByText } = renderWithProviders(
+    const { getByTestId, findByTestId, getAllByText, getByText } = await renderWithProviders(
       <CompareScreen initialTickersParam="DGC,HPG,FPT" />,
     );
 
     // Default chart tab: 12-period trend chart with 8 selectable metric pills & tap-period HUD
     await findByTestId("s19-trend-chart-svg");
     expect(getByTestId("s19-trend-chart-hud")).toBeTruthy();
-    fireEvent.press(getByTestId("s19-trend-chart-metric-roe_total"));
-    fireEvent.press(getByTestId("s19-trend-chart-period-0"));
+    await fireEvent.press(getByTestId("s19-trend-chart-metric-roe_total"));
+    await fireEvent.press(getByTestId("s19-trend-chart-period-0"));
 
     // Switch to 5-Pillar horizontal grouped bar chart
-    fireEvent.press(getByTestId("s19-chart-tab-pillars"));
+    await fireEvent.press(getByTestId("s19-chart-tab-pillars"));
     await findByTestId("s19-pillars-chart-svg");
     expect(getByTestId("s19-pillars-chart-median-line")).toBeTruthy();
 
     // Switch to Radar tab and verify PentagonRadarSvg series
-    fireEvent.press(getByTestId("s19-chart-tab-radar"));
+    await fireEvent.press(getByTestId("s19-chart-tab-radar"));
     await findByTestId("s19-pentagon-radar-svg");
     expect(getByTestId("s19-pentagon-radar-series-0")).toBeTruthy();
     expect(getByTestId("s19-pentagon-radar-series-1")).toBeTruthy();
@@ -457,20 +457,20 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     expect(getAllByText("N/A · VCSH âm").length).toBeGreaterThanOrEqual(1);
 
     // Toggle [Giá trị | Phân vị %] mode & tap row to open Sparkline + Peer context ContinuitySheet
-    fireEvent.press(getByTestId("s19-matrix-mode-percentile"));
+    await fireEvent.press(getByTestId("s19-matrix-mode-percentile"));
     expect(getAllByText("82%").length).toBeGreaterThanOrEqual(1);
-    fireEvent.press(getByTestId("s19-matrix-mode-value"));
-    fireEvent.press(getByTestId("s19-cat-quant"));
+    await fireEvent.press(getByTestId("s19-matrix-mode-value"));
+    await fireEvent.press(getByTestId("s19-cat-quant"));
     expect(getByTestId("s19-row-altman_em_score")).toBeTruthy();
-    fireEvent.press(getByTestId("s19-cat-all"));
-    fireEvent.press(getByTestId("s19-row-roe_total"));
+    await fireEvent.press(getByTestId("s19-cat-all"));
+    await fireEvent.press(getByTestId("s19-row-roe_total"));
     await findByTestId("s19-detail-card-DGC");
     expect(getByTestId("s19-detail-spark-DGC")).toBeTruthy();
 
     // Add 4th & 5th tickers via suggested peers
     await findByTestId("s19-peer-add-CSV");
-    fireEvent.press(getByTestId("s19-peer-add-CSV"));
-    fireEvent.press(getByTestId("s19-peer-add-LAS"));
+    await fireEvent.press(getByTestId("s19-peer-add-CSV"));
+    await fireEvent.press(getByTestId("s19-peer-add-LAS"));
 
     await waitFor(() => {
       expect(getByTestId("s19-chip-CSV")).toBeTruthy();
@@ -478,7 +478,7 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     });
 
     // Attempt adding 6th ticker -> capped at 5 + toast notice
-    fireEvent.press(getByTestId("s19-peer-add-DPM"));
+    await fireEvent.press(getByTestId("s19-peer-add-DPM"));
     await waitFor(() => {
       expect(getByText("Chỉ chọn tối đa 5 doanh nghiệp để so sánh.")).toBeTruthy();
     });
@@ -529,7 +529,7 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { findByTestId, rerender } = renderWithProviders(
+    const { findByTestId, rerender } = await renderWithProviders(
       <CompareScreen initialTickersParam="DGC,VCB" />,
     );
 
@@ -538,7 +538,7 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     expect(requestedUrls.some((u) => u.includes("/companies/VCB/benchmarks/summary"))).toBe(false);
     expect(requestedUrls.some((u) => u.includes("/companies/DGC/benchmarks/summary"))).toBe(true);
 
-    rerender(
+    await rerender(
       <ThemeProvider initialPreference="light">
         <GlobalContextProvider
           initialLastTicker="DGC"
@@ -598,7 +598,7 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       return Promise.resolve(new Response(JSON.stringify({ detail: "Not found" }), { status: 404 }));
     }) as unknown as typeof fetch;
 
-    const { findByTestId } = renderWithProviders(
+    const { findByTestId } = await renderWithProviders(
       <CompareScreen initialTickersParam="VCB,DGC" />,
     );
     await findByTestId("s19-excluded-notice");
@@ -631,11 +631,11 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       );
     }) as unknown as typeof fetch;
 
-    const { getByTestId } = renderWithProviders(<CompareScreen initialTickersParam="" />);
+    const { getByTestId } = await renderWithProviders(<CompareScreen initialTickersParam="" />);
     const input = getByTestId("s19-add-ticker-input");
-    fireEvent.changeText(input, "F");
-    fireEvent.changeText(input, "FP");
-    fireEvent.changeText(input, "FPT");
+    await fireEvent.changeText(input, "F");
+    await fireEvent.changeText(input, "FP");
+    await fireEvent.changeText(input, "FPT");
 
     await act(async () => {
       jest.advanceTimersByTime(150);
@@ -678,9 +678,9 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     }) as unknown as typeof fetch;
 
-    const { getByTestId, findByTestId } = renderWithProviders(<CompareScreen initialTickersParam="" />);
+    const { getByTestId, findByTestId } = await renderWithProviders(<CompareScreen initialTickersParam="" />);
     await findByTestId("s19-min-tickers-prompt");
-    fireEvent.press(getByTestId("s19-quick-compare-btn"));
+    await fireEvent.press(getByTestId("s19-quick-compare-btn"));
 
     await waitFor(() => {
       expect(getByTestId("s19-chip-HPG")).toBeTruthy();
@@ -689,7 +689,7 @@ describe("Plan 3 Task 6: S19 Compare Issuers", () => {
     });
 
     await findByTestId("s19-autofill-peers-btn");
-    fireEvent.press(getByTestId("s19-autofill-peers-btn"));
+    await fireEvent.press(getByTestId("s19-autofill-peers-btn"));
     await waitFor(() => {
       expect(getByTestId("s19-chip-CSV")).toBeTruthy();
       expect(getByTestId("s19-chip-DCM")).toBeTruthy();

@@ -181,7 +181,7 @@ function GlobalTickerObserver() {
   return <Text testID="observed-last-ticker">{lastTicker}</Text>;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   options?: {
     initialLastTicker?: string;
@@ -191,7 +191,7 @@ function renderWithProviders(
   },
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={options?.initialPreference ?? "light"}>
       <GlobalContextProvider
         initialLastTicker={options?.initialLastTicker ?? "HPG"}
@@ -349,7 +349,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     const { fetchMock, lineageCalls, handoffCalls } = createDgcFetchMock();
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(<CompanyDossierRoute />);
+    const screen = await renderWithProviders(<CompanyDossierRoute />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-company-header")).toBeTruthy();
@@ -366,11 +366,11 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(handoffCalls.length).toBe(0);
     expect(lineageCalls.length).toBe(0);
 
-    fireEvent.press(screen.getByTestId("s08-tear-sheet-btn"));
+    await fireEvent.press(screen.getByTestId("s08-tear-sheet-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/DGC/tear-sheet");
 
     // 1. Ratio source: tapping "roe_total" KPI forwards periodEndDate=2026-03-31 & renders SHA-256
-    fireEvent.press(screen.getByTestId("s08-kpi-roe-total"));
+    await fireEvent.press(screen.getByTestId("s08-kpi-roe-total"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/a1b2c3d4/)).toBeTruthy();
@@ -383,26 +383,26 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(drawer.getByText(/Đã kiểm toán \(Chấp nhận toàn phần\)/)).toBeTruthy();
     expect(screen.queryByText(/IS_NET_INCOME|BS_TOTAL_EQUITY/)).toBeNull();
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
     // 2. Model source: tapping "1Y PD" renders direct provenance with 0 new /lineage calls
-    fireEvent.press(screen.getByTestId("s08-kpi-1ypd"));
+    await fireEvent.press(screen.getByTestId("s08-kpi-1ypd"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/xgb_mono_platt_v2\.4/)).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(1);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
     // 3. Red Flag source: 0 new /lineage calls, sanitized code & localized severity label
-    fireEvent.press(screen.getByTestId("s08-red-flag-item-0"));
+    await fireEvent.press(screen.getByTestId("s08-red-flag-item-0"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(
@@ -417,13 +417,13 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(screen.queryByText(/RF_02_AR_VS_REVENUE_DIVERGENCE/)).toBeNull();
     expect(lineageCalls.length).toBe(1);
 
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
     await waitFor(() => {
       expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     });
 
     // 4. Statement Row source picks newest (2026-03-31) from descending periods & EPS formatting -> 0 new /lineage calls
-    fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    await fireEvent.press(screen.getByTestId("s08-tab-statements"));
     await waitFor(() => {
       expect(screen.getByTestId("s09-statements-table-row-IS_NET_REVENUE")).toBeTruthy();
     });
@@ -437,9 +437,9 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
         "4.250 đ/cp",
       ),
     ).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
+    await fireEvent.press(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE"));
     expect(screen.getByTestId("s09-statements-table-detail-modal")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s09-statements-table-detail-open-company"));
+    await fireEvent.press(screen.getByTestId("s09-statements-table-detail-open-company"));
     await waitFor(() => {
       expect(screen.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(screen.getByText(/Mã TT200: 10/)).toBeTruthy();
@@ -468,7 +468,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(<CompanyDossierRoute />);
+    const screen = await renderWithProviders(<CompanyDossierRoute />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-company-header")).toBeTruthy();
@@ -489,7 +489,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(screen.queryByTestId("s08-error-retry")).toBeNull();
     expect(screen.queryByText(/Handoff temporarily failed/)).toBeNull();
 
-    fireEvent.press(screen.getByTestId("s08-tab-quality"));
+    await fireEvent.press(screen.getByTestId("s08-tab-quality"));
     await waitFor(() => {
       expect(handoffCalls.length).toBe(2);
     });
@@ -503,7 +503,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     const { fetchMock } = createDgcFetchMock();
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(<CompanyDossierRoute />);
+    const screen = await renderWithProviders(<CompanyDossierRoute />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-tab-model")).toBeTruthy();
@@ -535,7 +535,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       return makeJsonResponse(404, { detail: "Should not fetch corporate endpoints for BANK" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="VCB" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="VCB" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-financial-institution-notice")).toBeTruthy();
@@ -544,9 +544,9 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(screen.queryByTestId("s08-overview-panel")).toBeNull();
 
     // Switch through corporate tabs and ensure gated queries stay silent
-    fireEvent.press(screen.getByTestId("s08-tab-statements"));
-    fireEvent.press(screen.getByTestId("s08-tab-ratios"));
-    fireEvent.press(screen.getByTestId("s08-tab-model"));
+    await fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    await fireEvent.press(screen.getByTestId("s08-tab-ratios"));
+    await fireEvent.press(screen.getByTestId("s08-tab-model"));
     await act(async () => {
       await Promise.resolve();
     });
@@ -572,7 +572,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     const { fetchMock, requestedUrls, resolveProfile } = createPendingExcludedFetchMock("KLB");
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="KLB" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="KLB" />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -606,9 +606,9 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     await waitFor(() => {
       expect(screen.getByTestId("s08-financial-institution-notice")).toBeTruthy();
     });
-    fireEvent.press(screen.getByTestId("s08-tab-statements"));
-    fireEvent.press(screen.getByTestId("s08-tab-ratios"));
-    fireEvent.press(screen.getByTestId("s08-tab-model"));
+    await fireEvent.press(screen.getByTestId("s08-tab-statements"));
+    await fireEvent.press(screen.getByTestId("s08-tab-ratios"));
+    await fireEvent.press(screen.getByTestId("s08-tab-model"));
     await act(async () => {
       await Promise.resolve();
     });
@@ -623,7 +623,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     const fetchSpy = jest.fn();
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierScreen ticker="bad-ticker!" />);
+    const screen = await renderWithProviders(<CompanyDossierScreen ticker="bad-ticker!" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-invalid-ticker-state")).toBeTruthy();
@@ -644,7 +644,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
     global.fetch = fetchMock;
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <SourceDrawer
         ticker="DGC"
         request={{ kind: "ratio", ratioName: "roe_total" }}
@@ -658,7 +658,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
     expect(screen.queryByText(/142,0%/)).toBeNull();
 
-    const directScreen = renderWithProviders(
+    const directScreen = await renderWithProviders(
       <SourceDrawer
         ticker="DGC"
         request={{
@@ -680,7 +680,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     expect(directScreen.queryByText("SOME_RAW_ENUM")).toBeNull();
 
     // UNAUDITED + NOT_APPLICABLE avoids double-parenthetical "Tự lập (chưa kiểm toán) (Không áp dụng kiểm toán)"
-    const unauditedScreen = renderWithProviders(
+    const unauditedScreen = await renderWithProviders(
       <SourceDrawer
         ticker="DGC"
         request={{
@@ -738,7 +738,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<CompanyDossierRoute />, {
+    const screen = await renderWithProviders(<CompanyDossierRoute />, {
       initialPreference: "dark",
     });
 
@@ -747,7 +747,7 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
     });
 
     profileShouldFail = false;
-    fireEvent.press(screen.getByTestId("s08-error-retry-retry"));
+    await fireEvent.press(screen.getByTestId("s08-error-retry-retry"));
 
     await waitFor(() => {
       expect(screen.getByTestId("s08-company-header")).toBeTruthy();
@@ -755,30 +755,30 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
 
     // Empty ROE tile is non-interactive & shows empty subtitle
     expect(within(screen.getByTestId("s08-kpi-roe-total")).getByText("Chưa có dữ liệu")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s08-kpi-roe-total"));
+    await fireEvent.press(screen.getByTestId("s08-kpi-roe-total"));
     expect(screen.queryByTestId("s15-source-drawer")).toBeNull();
     expect(lineageUrls.length).toBe(0);
 
     // Ratios tab forwards summary period_end_date to /lineage
-    fireEvent.press(screen.getByTestId("s08-tab-ratios"));
+    await fireEvent.press(screen.getByTestId("s08-tab-ratios"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({ tab: "ratios" });
     await waitFor(() => {
       expect(screen.getByTestId("s08-ratio-row-roe_total")).toBeTruthy();
     });
-    fireEvent.press(screen.getByTestId("s08-ratio-row-roe_total"));
+    await fireEvent.press(screen.getByTestId("s08-ratio-row-roe_total"));
     await waitFor(() => {
       expect(lineageUrls.length).toBe(1);
     });
     expect(lineageUrls[0]).toContain("period_end_date=2026-03-31");
-    fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(screen.getByTestId("s15-source-drawer-close-btn"));
 
-    fireEvent.press(screen.getByTestId("s08-tab-quality"));
+    await fireEvent.press(screen.getByTestId("s08-tab-quality"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({ tab: "quality" });
     await waitFor(() => {
       expect(screen.getByTestId("s08-quality-flag-0")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s08-tab-filings"));
+    await fireEvent.press(screen.getByTestId("s08-tab-filings"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({ tab: "filings" });
     await waitFor(() => {
       expect(screen.getByTestId("s08-filing-row-0")).toBeTruthy();
@@ -827,14 +827,14 @@ describe("CompanyDossierScreen & Dual-Source S15 SourceDrawer", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const dedupCheck = renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
+    const dedupCheck = await renderWithProviders(<CompanyDossierScreen ticker="DGC" />);
     await waitFor(() => {
       expect(dedupCheck.getByText("Chạm xem công thức")).toBeTruthy();
     });
     expect(dedupCheck.queryByText(/Chạm xem công thức & SHA/)).toBeNull();
     expect(dedupCheck.getAllByTestId(/^s08-red-flag-item-\d+$/)).toHaveLength(1);
 
-    fireEvent.press(dedupCheck.getByTestId("s08-tab-quality"));
+    await fireEvent.press(dedupCheck.getByTestId("s08-tab-quality"));
     await waitFor(() => {
       expect(dedupCheck.getByTestId("s08-quality-panel")).toBeTruthy();
     });

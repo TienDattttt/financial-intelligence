@@ -68,7 +68,6 @@ function useSystemReducedMotion(enabled: boolean): boolean {
       typeof window.matchMedia === "function"
     ) {
       const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-      setReducedMotion(mq.matches);
       const onChange = (event: MediaQueryListEvent) => {
         if (active) setReducedMotion(event.matches);
       };

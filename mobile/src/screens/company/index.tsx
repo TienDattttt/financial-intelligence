@@ -161,12 +161,18 @@ export function CompanyDossierScreen({
   }, []);
   const closeSourceDrawer = useCallback(() => setSourceRequest(null), []);
 
-  useEffect(() => { setSourceRequest(null); }, [normalizedTicker]);
+  const [prevTickerForSource, setPrevTickerForSource] = useState(normalizedTicker);
+  if (prevTickerForSource !== normalizedTicker) {
+    setPrevTickerForSource(normalizedTicker);
+    setSourceRequest(null);
+  }
   useEffect(() => { if (validTicker) setLastTicker(normalizedTicker); }, [normalizedTicker, setLastTicker, validTicker]);
 
   const handoffMutation = useUpdateWorkspaceHandoffMutation();
   const handoffMutateRef = useRef(handoffMutation.mutate);
-  handoffMutateRef.current = handoffMutation.mutate;
+  useEffect(() => {
+    handoffMutateRef.current = handoffMutation.mutate;
+  }, [handoffMutation.mutate]);
   const lastHandoffSigRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -184,7 +190,7 @@ export function CompanyDossierScreen({
     });
   }, [activeTab, normalizedTicker, periodEndDate, scope, session.status, validTicker]);
 
-  const scrollRef = useRef<ScrollView | null>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const handleSelectTab = useCallback(
     (nextTab: CompanyDossierTab) => {
       setActiveTab(nextTab);
@@ -382,7 +388,7 @@ export function CompanyDossierScreen({
       ...(statementsQuery.data?.periods ?? []),
     ];
     return isTt99BridgeActive(periods, statementsQuery.data?.rows ?? null, profile?.latest_quality_status ?? null);
-  }, [profile?.growth_series, profile?.latest_quality_status, profile?.latest_taxonomy_version, statementsQuery.data?.periods, statementsQuery.data?.rows]);
+  }, [profile, statementsQuery.data]);
 
   const handlePullRefresh = useCallback(async () => {
     if (!validTicker) return;

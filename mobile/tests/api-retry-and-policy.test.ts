@@ -580,7 +580,7 @@ describe("NetworkProvider & useNetworkStatus", () => {
       isInternetReachable: true,
     });
 
-    const { getByTestId } = render(
+    const { getByTestId } = await render(
       React.createElement(NetworkProvider, null, React.createElement(NetworkProbe)),
     );
 
@@ -591,7 +591,7 @@ describe("NetworkProvider & useNetworkStatus", () => {
     expect(getByTestId("net-offline").props.children).toBe("false");
     expect(onlineManager.isOnline()).toBe(true);
 
-    act(() => {
+    await act(() => {
       listener?.({
         type: "none",
         isConnected: false,

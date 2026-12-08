@@ -202,7 +202,7 @@ async function renderAlertsTree(
     );
   }
 
-  const rendered = render(
+  const rendered = await render(
     <ThemeProvider initialPreference="light">
       <GlobalContextProvider>
         <NetworkProvider>
@@ -314,7 +314,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
   it("RootLayout NEVER requests push permissions on mount and routes tapped push notifications safely", async () => {
     const useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue(makeMockSession());
 
-    const root = render(<RootLayout />);
+    const root = await render(<RootLayout />);
 
     await waitFor(() => {
       expect(Notifications.addNotificationResponseReceivedListener).toHaveBeenCalledTimes(1);
@@ -323,7 +323,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     expect(Notifications.getExpoPushTokenAsync).not.toHaveBeenCalled();
 
     // Tap valid internal payload -> navigates to /companies/HPG?tab=model
-    act(() => {
+    await act(() => {
       for (const listener of mockCapturedResponseListeners) {
         listener({
           notification: {
@@ -341,7 +341,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
     // Tap untrusted external URL -> blocked
     mockRouter.push.mockClear();
-    act(() => {
+    await act(() => {
       for (const listener of mockCapturedResponseListeners) {
         listener({
           notification: {
@@ -357,7 +357,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     });
     expect(mockRouter.push).not.toHaveBeenCalled();
 
-    root.unmount();
+    await root.unmount();
     useSessionSpy.mockRestore();
   });
 
@@ -379,10 +379,10 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     expect(alertCalls).toHaveLength(0);
     expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
 
-    fireEvent.press(screen.getByTestId("s17-guest-login-btn"));
+    await fireEvent.press(screen.getByTestId("s17-guest-login-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(auth)/login");
 
-    screen.unmount();
+    await screen.unmount();
     screen.queryClient.clear();
   });
 
@@ -478,7 +478,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
     // Mark single unread notification read
     await act(async () => {
-      fireEvent.press(markReadBtn);
+      await fireEvent.press(markReadBtn);
     });
     await waitFor(() => {
       expect(
@@ -493,7 +493,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
     // Mark All Read
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s17-mark-all-read-btn"));
+      await fireEvent.press(screen.getByTestId("s17-mark-all-read-btn"));
     });
     await waitFor(() => {
       expect(
@@ -507,11 +507,11 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     });
 
     // Tap notification navigates to internal company route
-    fireEvent.press(screen.getByTestId("s17-notif-card-11111111-1111-4111-8111-111111111111"));
+    await fireEvent.press(screen.getByTestId("s17-notif-card-11111111-1111-4111-8111-111111111111"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/HPG?tab=model");
 
     screen.useSessionSpy?.mockRestore();
-    screen.unmount();
+    await screen.unmount();
     screen.queryClient.clear();
   });
 
@@ -660,22 +660,22 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
       // Toggle Push ON when ALERT_NOTIFICATIONS consent is false -> opens PDPL modal FIRST
       await act(async () => {
-        fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
+        await fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
       });
       expect(screen.getByTestId("s18-pdpl-consent-modal")).toBeTruthy();
       expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
 
       // Cancel -> closes without patching or requesting OS permission
-      fireEvent.press(screen.getByTestId("s18-pdpl-consent-cancel-btn"));
+      await fireEvent.press(screen.getByTestId("s18-pdpl-consent-cancel-btn"));
       expect(screen.queryByTestId("s18-pdpl-consent-modal")).toBeNull();
       expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
 
       // Toggle Push ON again & accept PDPL consent -> exact sequence
       await act(async () => {
-        fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
+        await fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
       });
       await act(async () => {
-        fireEvent.press(screen.getByTestId("s18-pdpl-consent-accept-btn"));
+        await fireEvent.press(screen.getByTestId("s18-pdpl-consent-accept-btn"));
       });
 
       await waitFor(() => {
@@ -697,14 +697,14 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       });
 
       // Select Watchlist Scope, toggle Telegram & Webhook ON, adjust Merton DTD threshold & save rules
-      fireEvent.press(screen.getByTestId("s18-scope-wl-tech-1"));
-      fireEvent(screen.getByTestId("s18-telegram-switch"), "valueChange", true);
-      fireEvent.changeText(screen.getByTestId("s18-telegram-chat-id-input"), "-1001234567");
-      fireEvent(screen.getByTestId("s18-webhook-switch"), "valueChange", true);
+      await fireEvent.press(screen.getByTestId("s18-scope-wl-tech-1"));
+      await fireEvent(screen.getByTestId("s18-telegram-switch"), "valueChange", true);
+      await fireEvent.changeText(screen.getByTestId("s18-telegram-chat-id-input"), "-1001234567");
+      await fireEvent(screen.getByTestId("s18-webhook-switch"), "valueChange", true);
       expect(screen.getByTestId("s18-webhook-url-input")).toBeTruthy();
-      fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
+      await fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
       await act(async () => {
-        fireEvent.press(screen.getByTestId("s18-save-rules-btn"));
+        await fireEvent.press(screen.getByTestId("s18-save-rules-btn"));
       });
       await waitFor(() => {
         expect(currentSub.merton_dtd_threshold).toBeCloseTo(1.6, 2);
@@ -718,7 +718,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
       // Test Webhook (now revealed since webhook switch is ON)
       await act(async () => {
-        fireEvent.press(screen.getByTestId("s18-test-webhook-btn"));
+        await fireEvent.press(screen.getByTestId("s18-test-webhook-btn"));
       });
       await waitFor(() => {
         expect(screen.getByText(/Gửi thử Webhook thành công/)).toBeTruthy();
@@ -726,7 +726,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
       // Revoke registered push device
       await act(async () => {
-        fireEvent.press(
+        await fireEvent.press(
           screen.getByTestId("s18-revoke-device-44444444-4444-4444-8444-444444444444"),
         );
       });
@@ -737,7 +737,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       });
 
       screen.useSessionSpy?.mockRestore();
-      screen.unmount();
+      await screen.unmount();
       screen.queryClient.clear();
     } finally {
       Object.defineProperty(Platform, "OS", { value: originalPlatformOs, configurable: true });
@@ -830,18 +830,18 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       expect(screen.getByTestId("s18-push-switch").props.value).toBe(false);
 
       // Edit threshold locally before tapping push switch
-      fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
+      await fireEvent.press(screen.getByTestId("s18-merton-dtd-input-inc"));
       expect(screen.getByTestId("s18-merton-dtd-input-input").props.value).toBe("1.6");
 
       // Deny OS permission on first opt-in attempt
       mockRequestPermissionResult = "denied";
       await act(async () => {
-        fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
+        await fireEvent(screen.getByTestId("s18-push-switch"), "valueChange", true);
       });
       expect(screen.getByTestId("s18-pdpl-consent-modal")).toBeTruthy();
 
       await act(async () => {
-        fireEvent.press(screen.getByTestId("s18-pdpl-consent-accept-btn"));
+        await fireEvent.press(screen.getByTestId("s18-pdpl-consent-accept-btn"));
       });
 
       // Modal closes immediately after PATCH /auth/me; switch stays OFF; dirty threshold 1.6 is preserved
@@ -855,7 +855,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       expect(screen.getByTestId("s18-merton-dtd-input-input").props.value).toBe("1.6");
 
       screen.useSessionSpy?.mockRestore();
-      screen.unmount();
+      await screen.unmount();
 
       // Case B: getExpoPushTokenAsync throwing raw English error returns clean Vietnamese messageVi
       mockRequestPermissionResult = "granted";
@@ -885,7 +885,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       expect(consentedScreen.getByTestId("s18-push-switch").props.value).toBe(true);
 
       await act(async () => {
-        fireEvent.press(consentedScreen.getByTestId("s18-register-device-btn"));
+        await fireEvent.press(consentedScreen.getByTestId("s18-register-device-btn"));
       });
       await waitFor(() => {
         expect(
@@ -895,7 +895,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
 
       // Toggle push OFF
       await act(async () => {
-        fireEvent(consentedScreen.getByTestId("s18-push-switch"), "valueChange", false);
+        await fireEvent(consentedScreen.getByTestId("s18-push-switch"), "valueChange", false);
       });
       await waitFor(() => {
         expect(lastPutPayload?.push_enabled).toBe(false);
@@ -903,7 +903,7 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
       });
 
       consentedScreen.useSessionSpy?.mockRestore();
-      consentedScreen.unmount();
+      await consentedScreen.unmount();
     } finally {
       Object.defineProperty(Platform, "OS", { value: originalPlatformOs, configurable: true });
     }

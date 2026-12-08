@@ -1,6 +1,7 @@
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
+import { AndroidImportance } from "expo-notifications";
 
 import { ApiError } from "@/api/client";
 import { registerPushDevice, type PushDeviceItem } from "@/api/queries/alerts";
@@ -170,7 +171,7 @@ export async function registerMobilePushDevice(
     ) {
       await Notifications.setNotificationChannelAsync(ANDROID_ALERT_CHANNEL_ID, {
         name: "Cảnh báo rủi ro FinIntel",
-        importance: Notifications.AndroidImportance.HIGH,
+        importance: AndroidImportance.HIGH,
         vibrationPattern: [0, 250, 250, 250],
         sound: "default",
       });

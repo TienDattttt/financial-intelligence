@@ -280,7 +280,7 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   options?: {
     queryClient?: QueryClient;
@@ -291,7 +291,7 @@ function renderWithProviders(
   },
 ) {
   const client = options?.queryClient ?? createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={options?.initialPreference ?? "light"}>
       <GlobalContextProvider
         initialScope={options?.initialScope ?? "CONSOLIDATED"}
@@ -375,7 +375,7 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Unexpected route" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewTabScreen />, {
+    const screen = await renderWithProviders(<OverviewTabScreen />, {
       initialScope: "SEPARATE",
       initialPeriodType: "ANNUAL",
       initialPeriodEndDate: "2025-12-31",
@@ -413,12 +413,12 @@ describe("S05 OverviewScreen", () => {
 
     // Filter Market Changes to "Suy giảm" only (NVL stays, DGC hidden)
     expect(screen.getByTestId("s05-market-change-DGC")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s05-changes-filter-deteriorated"));
+    await fireEvent.press(screen.getByTestId("s05-changes-filter-deteriorated"));
     expect(screen.getByTestId("s05-market-change-NVL")).toBeTruthy();
     expect(screen.queryByTestId("s05-market-change-DGC")).toBeNull();
 
     // Tapping a market change item routes to /companies/NVL
-    fireEvent.press(screen.getByTestId("s05-market-change-NVL"));
+    await fireEvent.press(screen.getByTestId("s05-market-change-NVL"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/NVL");
   });
 
@@ -454,7 +454,7 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Unexpected route" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
     await waitFor(() => {
       expect(screen.getByTestId("s05-kpi-total")).toBeTruthy();
     });
@@ -504,14 +504,14 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Unexpected route" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s05-handoff-banner")).toBeTruthy();
     });
     expect(screen.getByText(/Mã FPT/)).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s05-handoff-banner-resume"));
+    await fireEvent.press(screen.getByTestId("s05-handoff-banner-resume"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/FPT?tab=overview");
 
     await waitFor(() => {
@@ -519,7 +519,7 @@ describe("S05 OverviewScreen", () => {
     });
 
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s05-handoff-banner-dismiss"));
+      await fireEvent.press(screen.getByTestId("s05-handoff-banner-dismiss"));
     });
 
     await waitFor(() => {
@@ -551,7 +551,7 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("sector-heatmap-tile-8600")).toBeTruthy();
@@ -561,13 +561,13 @@ describe("S05 OverviewScreen", () => {
     expect(realEstateTile.props.accessibilityRole).toBe("button");
     expect(realEstateTile.props.accessibilityLabel).toContain("Bất động sản");
 
-    fireEvent.press(realEstateTile);
+    await fireEvent.press(realEstateTile);
     expect(mockRouter.push).toHaveBeenCalledWith("/(tabs)/screener?sector=8600");
   });
 
-  it("binds SectorHeatmapSvg tile fills strictly to Light and Dark quintile theme tokens", () => {
+  it("binds SectorHeatmapSvg tile fills strictly to Light and Dark quintile theme tokens", async () => {
     const onSelect = jest.fn();
-    const lightTree = render(
+    const lightTree = await render(
       <ThemeProvider initialPreference="light">
         <SectorHeatmapSvg sectors={SAMPLE_SECTORS_RESPONSE.sectors} onSelectSector={onSelect} />
       </ThemeProvider>,
@@ -579,7 +579,7 @@ describe("S05 OverviewScreen", () => {
         : lightRect.props.fill;
     expect(lightFillPayload).toBe(processColor(LIGHT_COLORS.quintile.q1));
 
-    const darkTree = render(
+    const darkTree = await render(
       <ThemeProvider initialPreference="dark">
         <SectorHeatmapSvg sectors={SAMPLE_SECTORS_RESPONSE.sectors} onSelectSector={onSelect} />
       </ThemeProvider>,
@@ -592,16 +592,16 @@ describe("S05 OverviewScreen", () => {
     expect(darkFillPayload).toBe(processColor(DARK_COLORS.quintile.q1));
 
     // Metric switch works cleanly
-    fireEvent.press(darkTree.getByTestId("sector-heatmap-metric-avg_red_flags"));
+    await fireEvent.press(darkTree.getByTestId("sector-heatmap-metric-avg_red_flags"));
     expect(darkTree.getByTestId("sector-heatmap-tile-8600")).toBeTruthy();
   });
 
-  it("defaults SectorHeatmapSvg to distress_zone_pct when median_distress_prob is null across sectors, while preserving manual metric switching", () => {
+  it("defaults SectorHeatmapSvg to distress_zone_pct when median_distress_prob is null across sectors, while preserving manual metric switching", async () => {
     const nullPdSectors = SAMPLE_SECTORS_RESPONSE.sectors.map((sector) => ({
       ...sector,
       median_distress_prob: null,
     }));
-    const tree = render(
+    const tree = await render(
       <ThemeProvider initialPreference="light">
         <SectorHeatmapSvg sectors={nullPdSectors} onSelectSector={jest.fn()} />
       </ThemeProvider>,
@@ -619,11 +619,11 @@ describe("S05 OverviewScreen", () => {
     expect(fillPayload).not.toBe(processColor(LIGHT_COLORS.surface.surfaceMuted));
 
     // User can still switch to XS kiệt quệ or Cờ đỏ TB anytime
-    fireEvent.press(tree.getByTestId("sector-heatmap-metric-distress_prob"));
+    await fireEvent.press(tree.getByTestId("sector-heatmap-metric-distress_prob"));
     expect(
       tree.getByTestId("sector-heatmap-metric-distress_prob").props.accessibilityState?.selected,
     ).toBe(true);
-    fireEvent.press(tree.getByTestId("sector-heatmap-metric-avg_red_flags"));
+    await fireEvent.press(tree.getByTestId("sector-heatmap-metric-avg_red_flags"));
     expect(
       tree.getByTestId("sector-heatmap-metric-avg_red_flags").props.accessibilityState?.selected,
     ).toBe(true);
@@ -651,7 +651,7 @@ describe("S05 OverviewScreen", () => {
       return Promise.resolve(makeJsonResponse(200, SAMPLE_MARKET_CHANGES));
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
 
     // Initial loading skeleton visible while sector summary is pending
     expect(screen.getAllByTestId(/skeleton-shimmer/).length).toBeGreaterThan(0);
@@ -672,7 +672,7 @@ describe("S05 OverviewScreen", () => {
 
     // Retry succeeds
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s05-error-retry-retry"));
+      await fireEvent.press(screen.getByTestId("s05-error-retry-retry"));
     });
 
     await waitFor(() => {
@@ -707,7 +707,7 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s05-empty-state")).toBeTruthy();
@@ -794,7 +794,7 @@ describe("S05 OverviewScreen", () => {
       return makeJsonResponse(404, { detail: "Not found" });
     }) as typeof fetch;
 
-    const screen = renderWithProviders(<OverviewScreen />);
+    const screen = await renderWithProviders(<OverviewScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("top-bar-alerts-badge")).toBeTruthy();
@@ -805,19 +805,19 @@ describe("S05 OverviewScreen", () => {
     expect(screen.getByTestId("s05-kpi-distress-qoq").props.children).toBe("+10 kỳ trước");
 
     // Quick-open ticker strip navigates directly to /companies/HPG
-    fireEvent.press(screen.getByTestId("s05-quick-ticker-HPG"));
+    await fireEvent.press(screen.getByTestId("s05-quick-ticker-HPG"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/HPG");
 
     // KPI drilldown navigates to Screener with matching filter
-    fireEvent.press(screen.getByTestId("s05-kpi-redflags"));
+    await fireEvent.press(screen.getByTestId("s05-kpi-redflags"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(tabs)/screener?min_red_flags=2");
 
     // Health ribbon segment deep-links to Screener
-    fireEvent.press(screen.getByTestId("s05-health-seg-safe"));
+    await fireEvent.press(screen.getByTestId("s05-health-seg-safe"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(tabs)/screener?altman_zone=SAFE_ZONE");
 
     // Switch to Watchlist Risk Pulse tab and verify tickers-filtered changes query
-    fireEvent.press(screen.getByTestId("s05-feed-tab-watchlist"));
+    await fireEvent.press(screen.getByTestId("s05-feed-tab-watchlist"));
     await waitFor(() => {
       expect(screen.getByTestId("s05-watchlist-pulse-list")).toBeTruthy();
     });
@@ -826,9 +826,9 @@ describe("S05 OverviewScreen", () => {
     ).toBe(true);
   });
 
-  it("supports SectorHeatmapSvg treemap size toggle, horizontal ranked bar chart mode, and tap-to-inspect inline summary bar", () => {
+  it("supports SectorHeatmapSvg treemap size toggle, horizontal ranked bar chart mode, and tap-to-inspect inline summary bar", async () => {
     const onSelect = jest.fn();
-    const view = render(
+    const view = await render(
       <ThemeProvider initialPreference="light">
         <SectorHeatmapSvg sectors={SAMPLE_SECTORS_RESPONSE.sectors} onSelectSector={onSelect} />
       </ThemeProvider>,
@@ -839,21 +839,21 @@ describe("S05 OverviewScreen", () => {
     expect(view.getByText("320,0 N tỷ")).toBeTruthy();
 
     // Tap another sector tile (2300) -> updates inspect bar without leaving screen yet
-    fireEvent.press(view.getByTestId("sector-heatmap-tile-2300"));
+    await fireEvent.press(view.getByTestId("sector-heatmap-tile-2300"));
     expect(onSelect).not.toHaveBeenCalled();
     expect(view.getByText("140,0 N tỷ")).toBeTruthy();
     expect(view.getByText("23/95")).toBeTruthy();
 
     // Tap primary CTA inside inspect bar -> drills down to Screener
-    fireEvent.press(view.getByTestId("sector-heatmap-inspect-filter-btn"));
+    await fireEvent.press(view.getByTestId("sector-heatmap-inspect-filter-btn"));
     expect(onSelect).toHaveBeenCalledWith("2300");
 
     // Switch treemap size weighting to Tổng nợ
-    fireEvent.press(view.getByTestId("sector-heatmap-size-debt"));
+    await fireEvent.press(view.getByTestId("sector-heatmap-size-debt"));
     expect(view.getByTestId("sector-heatmap-svg")).toBeTruthy();
 
     // Switch to Horizontal Ranked Bar Chart mode
-    fireEvent.press(view.getByTestId("sector-heatmap-mode-ranked"));
+    await fireEvent.press(view.getByTestId("sector-heatmap-mode-ranked"));
     expect(view.getByTestId("sector-heatmap-ranked-list")).toBeTruthy();
     expect(view.getByTestId("sector-heatmap-rank-8600")).toBeTruthy();
   });

@@ -25,7 +25,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     orientation: "portrait",
     icon: "./assets/icon.png",
     userInterfaceStyle: "automatic",
-    newArchEnabled: true,
     runtimeVersion: {
       policy: "appVersion",
     },
@@ -62,7 +61,6 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     android: {
       package: "vn.finintel.mobile",
       allowBackup: false,
-      edgeToEdgeEnabled: true,
       adaptiveIcon: {
         foregroundImage: "./assets/adaptive-icon.png",
         backgroundColor: "#ffffff",

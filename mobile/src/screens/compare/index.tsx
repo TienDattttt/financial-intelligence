@@ -117,27 +117,27 @@ export function CompareScreen({
 
   useEffect(() => {
     const trimmed = tickerInput.trim();
-    if (!trimmed) {
-      setDebouncedTickerInput("");
-      return;
-    }
-    const timer = setTimeout(() => setDebouncedTickerInput(trimmed), COMPARE_SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(
+      () => setDebouncedTickerInput(trimmed),
+      trimmed ? COMPARE_SEARCH_DEBOUNCE_MS : 0,
+    );
     return () => clearTimeout(timer);
   }, [tickerInput]);
 
-  const paramKey = Array.isArray(initialTickersParam)
+  const paramKey: string = Array.isArray(initialTickersParam)
     ? initialTickersParam.join(",")
-    : (initialTickersParam ?? "");
+    : String(initialTickersParam ?? "");
+  const [prevParamKey, setPrevParamKey] = useState<string>(paramKey);
 
-  useEffect(() => {
-    if (initialTickersParam === undefined) return;
+  if (initialTickersParam !== undefined && prevParamKey !== paramKey) {
+    setPrevParamKey(paramKey);
     const parsed = parseCompareTickers(initialTickersParam);
     setSelectedTickers((curr) =>
       curr.length === parsed.length && curr.every((item, idx) => item === parsed[idx])
         ? curr
         : parsed,
     );
-  }, [initialTickersParam, paramKey]);
+  }
 
   const syncTickers = useCallback(
     (next: string[]) => {

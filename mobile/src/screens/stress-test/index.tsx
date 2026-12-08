@@ -152,11 +152,7 @@ export function StressTestScreen(): React.ReactElement {
 
   useEffect(() => {
     const trimmed = companyQuery.trim();
-    if (!trimmed) {
-      setDebouncedCompanyQuery("");
-      return;
-    }
-    const timer = setTimeout(() => setDebouncedCompanyQuery(trimmed), 200);
+    const timer = setTimeout(() => setDebouncedCompanyQuery(trimmed), trimmed ? 200 : 0);
     return () => clearTimeout(timer);
   }, [companyQuery]);
 
@@ -248,13 +244,24 @@ export function StressTestScreen(): React.ReactElement {
     [activeScopeTickers, canRunSimulation, periodEndDate, periodType, scope, simScope],
   );
 
+  const [prevSimContextKey, setPrevSimContextKey] = useState(
+    `${scope}|${periodType}|${periodEndDate ?? ""}|${simScope}|${scopeTickersKey}`,
+  );
+  const simContextKey = `${scope}|${periodType}|${periodEndDate ?? ""}|${simScope}|${scopeTickersKey}`;
+  if (prevSimContextKey !== simContextKey) {
+    setPrevSimContextKey(simContextKey);
+    setSelectedSectorCode(null);
+    setVisibleIssuerLimit(ISSUER_PAGE_STEP);
+  }
+
   useEffect(() => {
     mountedRef.current = true;
     clearPendingDebounce();
-    setSelectedSectorCode(null);
-    setVisibleIssuerLimit(ISSUER_PAGE_STEP);
-    void executeSimulation(shocksRef.current, pinnedARef.current, scenarioNameRef.current);
+    const timer = setTimeout(() => {
+      void executeSimulation(shocksRef.current, pinnedARef.current, scenarioNameRef.current);
+    }, 0);
     return () => {
+      clearTimeout(timer);
       mountedRef.current = false;
       clearPendingDebounce();
       abortControllerRef.current?.abort();

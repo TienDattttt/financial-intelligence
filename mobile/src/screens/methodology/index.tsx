@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
@@ -66,12 +66,17 @@ export function MethodologyScreen({
 
   const parsedInitialTab = useMemo(() => parseMethodologyTab(initialTab), [initialTab]);
   const [activeTab, setActiveTab] = useState<MethodologyTab>(parsedInitialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState<MethodologyTab>(parsedInitialTab);
   const [quarantineOffset, setQuarantineOffset] = useState(0);
   const [accumulatedQuarantine, setAccumulatedQuarantine] = useState<AuditQuarantineItem[]>([]);
+  const [prevQuarantineData, setPrevQuarantineData] = useState<
+    readonly AuditQuarantineItem[] | undefined
+  >(undefined);
 
-  useEffect(() => {
+  if (prevInitialTab !== parsedInitialTab) {
+    setPrevInitialTab(parsedInitialTab);
     setActiveTab(parsedInitialTab);
-  }, [parsedInitialTab]);
+  }
 
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
   const gutter = isCompactPhone
@@ -92,28 +97,28 @@ export function MethodologyScreen({
     { enabled: activeTab === "tt99" },
   );
 
-  useEffect(() => {
-    const incoming = quarantineQuery.data?.items;
-    if (!incoming) return;
+  const incomingQuarantine = quarantineQuery.data?.items;
+  if (incomingQuarantine && incomingQuarantine !== prevQuarantineData) {
+    setPrevQuarantineData(incomingQuarantine);
     if (quarantineOffset === 0) {
-      setAccumulatedQuarantine(incoming);
-      return;
-    }
-    setAccumulatedQuarantine((prev) => {
-      const seen = new Set(
-        prev.map((it) => `${it.filing_id}|${it.rule_code}|${it.period_end_date}`),
-      );
-      const next = [...prev];
-      for (const item of incoming) {
-        const key = `${item.filing_id}|${item.rule_code}|${item.period_end_date}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          next.push(item);
+      setAccumulatedQuarantine(incomingQuarantine);
+    } else {
+      setAccumulatedQuarantine((prev) => {
+        const seen = new Set(
+          prev.map((it) => `${it.filing_id}|${it.rule_code}|${it.period_end_date}`),
+        );
+        const next = [...prev];
+        for (const item of incomingQuarantine) {
+          const key = `${item.filing_id}|${item.rule_code}|${item.period_end_date}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.push(item);
+          }
         }
-      }
-      return next;
-    });
-  }, [quarantineOffset, quarantineQuery.data?.items]);
+        return next;
+      });
+    }
+  }
 
   const quarantineItems =
     accumulatedQuarantine.length > 0

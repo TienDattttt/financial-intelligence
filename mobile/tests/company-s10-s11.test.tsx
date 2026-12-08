@@ -153,12 +153,12 @@ function createTestQueryClient(): QueryClient {
   return client;
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   preference: "light" | "dark" = "light",
 ) {
   const client = createTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={preference}>
       <GlobalContextProvider
         initialLastTicker="DGC"
@@ -322,7 +322,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     jest.restoreAllMocks();
   });
 
-  it("renders PentagonRadarSvg with 1-to-1 Web 5-pillar parity, best/worst insight, quintile badges, and finite guards", () => {
+  it("renders PentagonRadarSvg with 1-to-1 Web 5-pillar parity, best/worst insight, quintile badges, and finite guards", async () => {
     const scores = computePentagonPillarScores(RICH_SUMMARY.items);
     expect(scores.map((s) => s.id)).toEqual([
       "PROFITABILITY",
@@ -334,7 +334,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(scores.map((s) => s.score)).toEqual([88, 84, 85, 69.5, 64]);
     expect(scores.map((s) => s.quintile)).toEqual([5, 5, 5, 4, 4]);
 
-    const singleScreen = renderWithProviders(
+    const singleScreen = await renderWithProviders(
       <PentagonRadarSvg
         testID="radar-single"
         series={[{ id: "DGC", label: "DGC", values: scores.map((s) => s.score) }]}
@@ -353,7 +353,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       { id: "MWG", label: "MWG", values: [Number.NaN, 42, Number.POSITIVE_INFINITY, 60, null] },
     ];
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <PentagonRadarSvg testID="radar-compare" series={fiveSeries} />,
     );
 
@@ -375,8 +375,8 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(serialized).not.toContain("Infinity");
   });
 
-  it("guards PeerBandSvg when P25 equals P75 or values are null without divide-by-zero", () => {
-    const degenerate = renderWithProviders(
+  it("guards PeerBandSvg when P25 equals P75 or values are null without divide-by-zero", async () => {
+    const degenerate = await renderWithProviders(
       <PeerBandSvg
         testID="peer-band-equal"
         metricLabel="ROE Tổng"
@@ -393,7 +393,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(serializedEqual).not.toContain("NaN");
     expect(serializedEqual).not.toContain("Infinity");
 
-    const allNull = renderWithProviders(
+    const allNull = await renderWithProviders(
       <PeerBandSvg
         testID="peer-band-null"
         metricLabel="ROIC"
@@ -406,7 +406,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     );
     expect(allNull.getByText("Chưa đủ phân bố ngành")).toBeTruthy();
 
-    const fixedWidth = renderWithProviders(
+    const fixedWidth = await renderWithProviders(
       <PeerBandSvg
         testID="peer-band-fixed"
         metricLabel="ROE Tổng"
@@ -422,7 +422,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(fixedWidth.getByTestId("peer-band-fixed-svg").props.width).toBe(300);
   });
 
-  it("renders RedFlagAccordionRow with localized severity badges, zero raw RF_/BS_ codes, and SourceDrawer callback", () => {
+  it("renders RedFlagAccordionRow with localized severity badges, zero raw RF_/BS_ codes, and SourceDrawer callback", async () => {
     const onInspect = jest.fn();
     const flags: RedFlagItem[] = [
       {
@@ -463,7 +463,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       },
     ];
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <>
         {flags.map((flag, idx) => (
           <RedFlagAccordionRow
@@ -482,11 +482,11 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(screen.getByText("Lưu ý")).toBeTruthy();
     expect(screen.queryByText(/RF_07|RF_01|BS_TOTAL_ASSETS/)).toBeNull();
 
-    fireEvent.press(screen.getByTestId("rf-row-0-toggle"));
+    await fireEvent.press(screen.getByTestId("rf-row-0-toggle"));
     expect(screen.getByText("Tổng cộng tài sản")).toBeTruthy();
     expect(screen.getByText("5.000,0 tỷ")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("rf-row-0-source-btn"));
+    await fireEvent.press(screen.getByTestId("rf-row-0-source-btn"));
     expect(onInspect).toHaveBeenCalledWith(flags[0]);
   });
 
@@ -517,7 +517,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       return fetchMock(input, init);
     }) as typeof fetch;
 
-    const dossier = renderWithProviders(
+    const dossier = await renderWithProviders(
       <CompanyDossierScreen ticker="DGC" initialTab="ratios" />,
     );
 
@@ -532,15 +532,15 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(dossier.getByTestId("s10-dupont-card")).toBeTruthy();
 
     // Tapping non-catalog DuPont node opens direct provenance with 0 /lineage calls
-    fireEvent.press(dossier.getByTestId("s10-dupont-tax-burden"));
+    await fireEvent.press(dossier.getByTestId("s10-dupont-tax-burden"));
     await waitFor(() => {
       expect(dossier.getByTestId("s15-source-drawer")).toBeTruthy();
     });
     expect(lineageCalls.length).toBe(0);
-    fireEvent.press(dossier.getByTestId("s15-source-drawer-close-btn"));
+    await fireEvent.press(dossier.getByTestId("s15-source-drawer-close-btn"));
 
     // Tapping catalog ratio roe_total calls /lineage?ratio_name=roe_total
-    fireEvent.press(dossier.getByTestId("s08-ratio-row-roe_total"));
+    await fireEvent.press(dossier.getByTestId("s08-ratio-row-roe_total"));
     await waitFor(() => {
       expect(dossier.getByTestId("s15-source-drawer")).toBeTruthy();
       expect(lineageCalls.length).toBe(1);
@@ -548,7 +548,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(lineageCalls[0]).toContain("/api/v1/companies/DGC/lineage?ratio_name=roe_total");
 
     // Standalone RatiosTab with statusFlag="MIXED_TAXONOMY" vs clean 2026 VAS_TT200_2014
-    const cleanStandalone = renderWithProviders(
+    const cleanStandalone = await renderWithProviders(
       <RatiosTab
         ticker="DGC"
         data={RICH_SUMMARY}
@@ -566,7 +566,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     );
     expect(cleanStandalone.queryByTestId("s10-tt99-warning-banner")).toBeNull();
 
-    const mixedStandalone = renderWithProviders(
+    const mixedStandalone = await renderWithProviders(
       <RatiosTab
         ticker="DGC"
         data={RICH_SUMMARY}
@@ -585,20 +585,20 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(mixedStandalone.getByTestId("s10-tt99-warning-banner")).toBeTruthy();
 
     // Pillar filter narrows ratio rows cleanly and restores on 'Tất cả'
-    fireEvent.press(mixedStandalone.getByTestId("s10-filter-LEVERAGE"));
+    await fireEvent.press(mixedStandalone.getByTestId("s10-filter-LEVERAGE"));
     expect(mixedStandalone.getByTestId("s08-ratio-row-debt_to_equity")).toBeTruthy();
     expect(mixedStandalone.queryByTestId("s08-ratio-row-roe_total")).toBeNull();
-    fireEvent.press(mixedStandalone.getByTestId("s10-filter-ALL"));
+    await fireEvent.press(mixedStandalone.getByTestId("s10-filter-ALL"));
     expect(mixedStandalone.getByTestId("s08-ratio-row-roe_total")).toBeTruthy();
   });
 
-  it("handles empty PentagonRadarSvg, DuPont, and QualityTab gracefully", () => {
-    const emptyRadar = renderWithProviders(
+  it("handles empty PentagonRadarSvg, DuPont, and QualityTab gracefully", async () => {
+    const emptyRadar = await renderWithProviders(
       <PentagonRadarSvg testID="radar-empty" series={[]} />,
     );
     expect(emptyRadar.getByTestId("radar-empty-empty")).toBeTruthy();
 
-    const emptyQuality = renderWithProviders(
+    const emptyQuality = await renderWithProviders(
       <QualityTab
         ticker="DGC"
         periodType="QUARTER"
@@ -616,7 +616,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     ).toBeTruthy();
   });
 
-  it("S11 QualityTab renders Core Earnings, Beneish M-8, Piotroski F-9 checklist, RedFlagAccordionRow, and supports 375px 200% Dynamic Type", () => {
+  it("S11 QualityTab renders Core Earnings, Beneish M-8, Piotroski F-9 checklist, RedFlagAccordionRow, and supports 375px 200% Dynamic Type", async () => {
     jest.spyOn(Dimensions, "get").mockReturnValue({
       width: 375,
       height: 667,
@@ -628,7 +628,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     const onOpenModelSource = jest.fn();
     const onOpenRedFlagSource = jest.fn();
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <QualityTab
         ticker="DGC"
         periodType="QUARTER"
@@ -663,12 +663,12 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(screen.getByText("Tỷ lệ nợ dài hạn giảm hoặc ổn định")).toBeTruthy();
     expect(screen.getByText("Không phát hành pha loãng cổ phiếu")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s11-core-metric-core_operating_margin"));
+    await fireEvent.press(screen.getByTestId("s11-core-metric-core_operating_margin"));
     expect(onOpenSource).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "ratio", ratioName: "core_operating_margin" }),
     );
 
-    fireEvent.press(screen.getByTestId("s11-beneish-source-btn"));
+    await fireEvent.press(screen.getByTestId("s11-beneish-source-btn"));
     expect(onOpenModelSource).toHaveBeenCalled();
 
     // Enforce zero hardcoded hex across all new & modified files
@@ -694,7 +694,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     }
   });
 
-  it("aligns DuPontCard ROA/NetMargin and null roe_total strictly with selected DuPont period", () => {
+  it("aligns DuPontCard ROA/NetMargin and null roe_total strictly with selected DuPont period", async () => {
     const onOpenSource = jest.fn();
     const multiDupont = [
       ...RICH_PROFILE.dupont_series,
@@ -725,7 +725,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       },
     ];
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <RatiosTab
         ticker="DGC"
         data={RICH_SUMMARY}
@@ -745,7 +745,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(within(screen.getByTestId("s10-dupont-roa")).getByText("18,4%")).toBeTruthy();
 
     // Switch DuPont period chip to Q4/2025 (2025-12-31)
-    fireEvent.press(screen.getByText("Q4/2025"));
+    await fireEvent.press(screen.getByText("Q4/2025"));
 
     // ROA and Net Margin update to 2025-12-31 values (not Q1/2026 18,4% / 26,3%)
     expect(within(screen.getByTestId("s10-dupont-roa")).getByText("11,2%")).toBeTruthy();
@@ -753,7 +753,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     // roe_total: null on dupont_valid_flag=false stays "—" (does not fall back to 19,9% or 24,6%)
     expect(within(screen.getByTestId("s10-dupont-roe")).getByText("—")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s10-dupont-roa"));
+    await fireEvent.press(screen.getByTestId("s10-dupont-roa"));
     expect(onOpenSource).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "ratio",
@@ -763,9 +763,9 @@ describe("S10 Ratios & S11 Quality Components", () => {
     );
   });
 
-  it("forwards per-metric periodEndDate in QualityTab when activeCore and latestRatioRow dates differ", () => {
+  it("forwards per-metric periodEndDate in QualityTab when activeCore and latestRatioRow dates differ", async () => {
     const onOpenSource = jest.fn();
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <QualityTab
         ticker="DGC"
         periodType="QUARTER"
@@ -789,7 +789,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       />,
     );
 
-    fireEvent.press(screen.getByTestId("s11-core-metric-core_operating_margin"));
+    await fireEvent.press(screen.getByTestId("s11-core-metric-core_operating_margin"));
     expect(onOpenSource).toHaveBeenLastCalledWith(
       expect.objectContaining({
         kind: "ratio",
@@ -798,7 +798,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       }),
     );
 
-    fireEvent.press(screen.getByTestId("s11-core-metric-accruals_to_assets"));
+    await fireEvent.press(screen.getByTestId("s11-core-metric-accruals_to_assets"));
     expect(onOpenSource).toHaveBeenLastCalledWith(
       expect.objectContaining({
         kind: "ratio",
@@ -808,7 +808,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
     );
   });
 
-  it("renders PeerBandHistorySvg, SectorBoxPlotSvg, DuPont history table, and RatiosTab benchmark card + search/sort", () => {
+  it("renders PeerBandHistorySvg, SectorBoxPlotSvg, DuPont history table, and RatiosTab benchmark card + search/sort", async () => {
     const sampleBenchmarks: CompanyBenchmarksResponse = {
       snapshot_id: "snap-1", ticker: "DGC", issuer_id: "issuer-dgc", statement_scope: "CONSOLIDATED",
       period_type: "QUARTER", period_end_date: "2026-03-31", metric_name: "roe_total",
@@ -832,7 +832,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
 
     const onSelectMetric = jest.fn();
     const onOpenPeer = jest.fn();
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <RatiosTab
         ticker="DGC" data={RICH_SUMMARY} dupontSeries={RICH_PROFILE.dupont_series}
         ratiosTable={RICH_PROFILE.ratios_table} latestRatioRow={RICH_PROFILE.ratios_table[0] ?? null}
@@ -845,33 +845,33 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(screen.getByTestId("s10-benchmark-card")).toBeTruthy();
     expect(screen.getByTestId("s10-peer-band-history-band")).toBeTruthy();
     expect(screen.getByTestId("s10-peer-band-history-fallback-note")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s10-peer-band-history-point-0"));
+    await fireEvent.press(screen.getByTestId("s10-peer-band-history-point-0"));
     expect(within(screen.getByTestId("s10-peer-band-history-hud")).getByText(/Q3\/2025/)).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s10-bench-mode-boxplot"));
+    await fireEvent.press(screen.getByTestId("s10-bench-mode-boxplot"));
     expect(screen.getByTestId("s10-sector-boxplot-company-diamond")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s10-sector-boxplot-peer-CSV"));
+    await fireEvent.press(screen.getByTestId("s10-sector-boxplot-peer-CSV"));
     expect(onOpenPeer).toHaveBeenCalledWith("CSV");
 
-    fireEvent.press(screen.getByTestId("s10-focus-metric-current_ratio"));
+    await fireEvent.press(screen.getByTestId("s10-focus-metric-current_ratio"));
     expect(onSelectMetric).toHaveBeenCalledWith("current_ratio");
     expect(screen.getByTestId("s10-percentile-roe_total")).toBeTruthy();
     expect(screen.getByTestId("s10-sparkline-roe_total")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s10-dupont-mode-history"));
+    await fireEvent.press(screen.getByTestId("s10-dupont-mode-history"));
     expect(screen.getByTestId("s10-dupont-history-table")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s10-dupont-mode-tree"));
+    await fireEvent.press(screen.getByTestId("s10-dupont-mode-tree"));
     expect(screen.getByTestId("s10-dupont-roe")).toBeTruthy();
 
-    fireEvent.changeText(screen.getByTestId("s10-ratio-search-input"), "thanh toán");
+    await fireEvent.changeText(screen.getByTestId("s10-ratio-search-input"), "thanh toán");
     expect(screen.getByTestId("s08-ratio-row-current_ratio")).toBeTruthy();
     expect(screen.queryByTestId("s08-ratio-row-roe_total")).toBeNull();
-    fireEvent.press(screen.getByTestId("s10-ratio-search-clear"));
-    fireEvent.press(screen.getByTestId("s10-sort-percentile"));
+    await fireEvent.press(screen.getByTestId("s10-ratio-search-clear"));
+    await fireEvent.press(screen.getByTestId("s10-sort-percentile"));
     expect(screen.getByTestId("s08-ratio-row-roe_total")).toBeTruthy();
 
-    expect(renderWithProviders(<PeerBandHistorySvg ticker="DGC" metricLabel="ROE" periodType="QUARTER" history={[]} />).getByTestId("s10-peer-band-history-empty")).toBeTruthy();
-    expect(renderWithProviders(<SectorBoxPlotSvg ticker="DGC" metricLabel="ROE" peerRanking={[]} />).getByTestId("s10-sector-boxplot-empty")).toBeTruthy();
+    expect((await renderWithProviders(<PeerBandHistorySvg ticker="DGC" metricLabel="ROE" periodType="QUARTER" history={[]} />)).getByTestId("s10-peer-band-history-empty")).toBeTruthy();
+    expect((await renderWithProviders(<SectorBoxPlotSvg ticker="DGC" metricLabel="ROE" peerRanking={[]} />)).getByTestId("s10-sector-boxplot-empty")).toBeTruthy();
   });
 
   it("renders CoreEarningsTrendSvg, ScoreDots, passed rules checklist, and authenticated HITL feedback sheet in QualityTab", async () => {
@@ -894,7 +894,7 @@ describe("S10 Ratios & S11 Quality Components", () => {
       { flag_code: "RF_01_ACCRUAL_DIVERGENCE", title_vn: "Dồn tích bất thường", default_severity: "HIGH", methodology_ref: "Sloan 1996", description_vn: "Dòng tiền HĐKD thấp hơn nhiều lợi nhuận ròng." },
     ];
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <QualityTab
         ticker="DGC" periodType="QUARTER" periodEndDate="2026-03-31"
         coreEarningsSeries={RICH_PROFILE.core_earnings_series} latestRatioRow={RICH_PROFILE.ratios_table[0] ?? null}
@@ -908,21 +908,21 @@ describe("S10 Ratios & S11 Quality Components", () => {
     expect(screen.getByTestId("s11-piotroski-dots")).toBeTruthy();
     expect(within(screen.getByTestId("s11-red-flags-count")).getByText("1/2 cờ đỏ")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s11-passed-rules-toggle"));
+    await fireEvent.press(screen.getByTestId("s11-passed-rules-toggle"));
     expect(screen.getByTestId("s11-passed-rules-list")).toBeTruthy();
     expect(screen.getByText(/Dồn tích bất thường/)).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s11-hitl-feedback-btn-0"));
+    await fireEvent.press(screen.getByTestId("s11-hitl-feedback-btn-0"));
     expect(screen.getByTestId("s11-hitl-sheet")).toBeTruthy();
-    fireEvent.press(screen.getByTestId("s11-hitl-reason-SEASONAL_WORKING_CAPITAL"));
-    fireEvent.changeText(screen.getByTestId("s11-hitl-note-input"), "Đặc thù thu hồi công nợ mùa vụ Q1.");
-    fireEvent.press(screen.getByTestId("s11-hitl-submit-btn"));
+    await fireEvent.press(screen.getByTestId("s11-hitl-reason-SEASONAL_WORKING_CAPITAL"));
+    await fireEvent.changeText(screen.getByTestId("s11-hitl-note-input"), "Đặc thù thu hồi công nợ mùa vụ Q1.");
+    await fireEvent.press(screen.getByTestId("s11-hitl-submit-btn"));
     await waitFor(() => { expect(hitlCalls.length).toBe(1); });
 
-    expect(renderWithProviders(<CoreEarningsTrendSvg series={[]} periodType="QUARTER" />).getByTestId("s11-core-earnings-trend-empty")).toBeTruthy();
+    expect((await renderWithProviders(<CoreEarningsTrendSvg series={[]} periodType="QUARTER" />)).getByTestId("s11-core-earnings-trend-empty")).toBeTruthy();
   });
 
-  it("renders MlHistorySvg with period cross-filtering + Vietnamese SHAP narrative in ModelTab, and 39-formula directory in FilingsTab", () => {
+  it("renders MlHistorySvg with period cross-filtering + Vietnamese SHAP narrative in ModelTab, and 39-formula directory in FilingsTab", async () => {
     const mlOlder: MLScoreItem = {
       ...SAMPLE_DGC_PROFILE.ml_scores[0], period_end_date: "2025-12-31", altman_z_double_prime: 2.15,
       calibrated_distress_prob: 0.082, risk_tier: "R2", model_version: "xgb_mono_platt_v2.3",
@@ -933,41 +933,41 @@ describe("S10 Ratios & S11 Quality Components", () => {
       calibrated_distress_prob: 0.018, risk_tier: "R1", model_version: "xgb_mono_platt_v2.4",
     };
 
-    const modelScreen = renderWithProviders(
+    const modelScreen = await renderWithProviders(
       <ModelTab ticker="DGC" periodType="QUARTER" mlScores={[mlOlder, mlLatest]} latestMl={mlLatest} onOpenModelSource={jest.fn()} onOpenSource={jest.fn()} />,
     );
     expect(modelScreen.getByTestId("s12-ml-history-threshold-distress")).toBeTruthy();
     expect(modelScreen.getByTestId("s12-ml-history-threshold-safe")).toBeTruthy();
     expect(modelScreen.getByTestId("s12-shap-narrative")).toBeTruthy();
 
-    fireEvent.press(modelScreen.getByTestId("s12-ml-history-mode-pd"));
+    await fireEvent.press(modelScreen.getByTestId("s12-ml-history-mode-pd"));
     expect(modelScreen.queryByTestId("s12-ml-history-threshold-distress")).toBeNull();
-    fireEvent.press(modelScreen.getByTestId("s12-ml-history-point-0"));
+    await fireEvent.press(modelScreen.getByTestId("s12-ml-history-point-0"));
     expect(modelScreen.getByTestId("s12-reset-period-btn")).toBeTruthy();
     expect(within(modelScreen.getByTestId("s12-governance-card")).getByText("xgb_mono_platt_v2.3")).toBeTruthy();
-    fireEvent.press(modelScreen.getByTestId("s12-reset-period-btn"));
+    await fireEvent.press(modelScreen.getByTestId("s12-reset-period-btn"));
     expect(modelScreen.queryByTestId("s12-reset-period-btn")).toBeNull();
     expect(within(modelScreen.getByTestId("s12-governance-card")).getByText("xgb_mono_platt_v2.4")).toBeTruthy();
-    expect(renderWithProviders(<MlHistorySvg mlScores={[]} periodType="QUARTER" />).getByTestId("s12-ml-history-empty")).toBeTruthy();
+    expect((await renderWithProviders(<MlHistorySvg mlScores={[]} periodType="QUARTER" />)).getByTestId("s12-ml-history-empty")).toBeTruthy();
 
     const onOpenRatioSource = jest.fn();
     const dictRatios: RatioDictionaryItem[] = [
       { ratio_name: "roe_total", display_name_vn: "ROE Tổng (VCSH bình quân)", category: "PROFITABILITY", unit: "%", format_type: "PERCENT", direction: "HIGHER_IS_BETTER", formula_display: "IS_NET_INCOME / Avg(BS_TOTAL_EQUITY)", description_vn: "Tỷ suất sinh lời trên vốn chủ sở hữu.", is_overview_core: true },
       { ratio_name: "current_ratio", display_name_vn: "Hệ số thanh toán hiện hành", category: "LIQUIDITY", unit: "x", format_type: "MULTIPLE", direction: "HIGHER_IS_BETTER", formula_display: "BS_CURRENT_ASSETS / BS_CURRENT_LIABILITIES", description_vn: "Khả năng chi trả nợ ngắn hạn.", is_overview_core: true },
     ];
-    const filingsScreen = renderWithProviders(
+    const filingsScreen = await renderWithProviders(
       <FilingsTab
         ticker="DGC" periodType="QUARTER" filings={SAMPLE_DGC_FILINGS.items}
         dictionaryRatios={dictRatios} summaryItems={RICH_SUMMARY.items} onOpenRatioSource={onOpenRatioSource}
         isLoading={false} isError={false} onRetry={jest.fn()} onOpenSource={jest.fn()}
       />,
     );
-    fireEvent.press(filingsScreen.getByTestId("s13-mode-formulas"));
+    await fireEvent.press(filingsScreen.getByTestId("s13-mode-formulas"));
     expect(filingsScreen.getByTestId("s13-formulas-card")).toBeTruthy();
-    fireEvent.changeText(filingsScreen.getByTestId("s13-formula-search-input"), "thanh toán");
+    await fireEvent.changeText(filingsScreen.getByTestId("s13-formula-search-input"), "thanh toán");
     expect(filingsScreen.getByTestId("s13-formula-row-current_ratio")).toBeTruthy();
     expect(filingsScreen.queryByTestId("s13-formula-row-roe_total")).toBeNull();
-    fireEvent.press(filingsScreen.getByTestId("s13-formula-row-current_ratio"));
+    await fireEvent.press(filingsScreen.getByTestId("s13-formula-row-current_ratio"));
     expect(onOpenRatioSource).toHaveBeenCalledWith("current_ratio", "Hệ số thanh toán hiện hành", 3.15);
   });
 });

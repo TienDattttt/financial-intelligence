@@ -262,11 +262,11 @@ function createTestQueryClient(): QueryClient {
   });
 }
 
-function renderWithAppProviders(
+async function renderWithAppProviders(
   ui: React.ReactElement,
   queryClient = createTestQueryClient(),
 ) {
-  return render(
+  return await render(
     <ThemeProvider>
       <GlobalContextProvider>
         <NetworkProvider>
@@ -334,7 +334,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
   it("S16 Guest Mode: adds/removes tickers locally, validates format, routes to company, and shows Cloud sync CTA without calling /api/v3/workspace/*", async () => {
     mockGuestRows.set("HPG", { ticker: "HPG", added_at: 100 });
 
-    const screen = renderWithAppProviders(<WatchlistTabRoute />);
+    const screen = await renderWithAppProviders(<WatchlistTabRoute />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s16-guest-sync-cta")).toBeTruthy();
@@ -343,16 +343,16 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Reject invalid ticker symbol locally
-    fireEvent.changeText(screen.getByTestId("s16-guest-ticker-input"), "VNM@!");
+    await fireEvent.changeText(screen.getByTestId("s16-guest-ticker-input"), "VNM@!");
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s16-guest-add-btn"));
+      await fireEvent.press(screen.getByTestId("s16-guest-add-btn"));
     });
     expect(screen.getByTestId("s16-guest-error")).toBeTruthy();
 
     // Add valid ticker symbol (lowercased input normalized to VNM)
-    fireEvent.changeText(screen.getByTestId("s16-guest-ticker-input"), "vnm");
+    await fireEvent.changeText(screen.getByTestId("s16-guest-ticker-input"), "vnm");
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s16-guest-add-btn"));
+      await fireEvent.press(screen.getByTestId("s16-guest-add-btn"));
     });
 
     await waitFor(async () => {
@@ -362,12 +362,12 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Tapping ticker opens company detail
-    fireEvent.press(screen.getByTestId("s16-guest-ticker-VNM"));
+    await fireEvent.press(screen.getByTestId("s16-guest-ticker-VNM"));
     expect(mockRouter.push).toHaveBeenCalledWith("/companies/VNM");
 
     // Remove ticker from local store
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s16-guest-remove-HPG"));
+      await fireEvent.press(screen.getByTestId("s16-guest-remove-HPG"));
     });
     await waitFor(async () => {
       expect(screen.queryByTestId("s16-guest-ticker-HPG")).toBeNull();
@@ -376,7 +376,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Pressing sync CTA navigates to login
-    fireEvent.press(screen.getByTestId("s16-guest-login-btn"));
+    await fireEvent.press(screen.getByTestId("s16-guest-login-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(auth)/login");
 
     // Zero unauthenticated workspace API calls
@@ -531,7 +531,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     // and tapping unlock if needed, or testing authenticated SessionProvider flow.
     // To keep test deterministic across native/web SessionProvider boot, trigger login via helper consumer.
     const qc = createTestQueryClient();
-    const screen = renderWithAppProviders(<WatchlistScreen />, qc);
+    const screen = await renderWithAppProviders(<WatchlistScreen />, qc);
 
     // Wait explicitly for locked/loading skeleton state before asserting zero workspace calls
     await waitFor(() => {
@@ -549,7 +549,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Re-render with a small helper that exposes session.login so we test authenticated mode directly
-    screen.unmount();
+    await screen.unmount();
     const { useSession } = require("@/auth/session-provider") as typeof import("@/auth/session-provider");
 
     function AuthenticatedHarness(): React.ReactElement {
@@ -686,7 +686,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
 
     mockInstallRows.clear();
     mockSecureStore.clear();
-    const authScreen = renderWithAppProviders(<AuthenticatedHarness />);
+    const authScreen = await renderWithAppProviders(<AuthenticatedHarness />);
 
     await waitFor(() => {
       expect(authScreen.getByTestId("s16-cloud-watchlist-panel")).toBeTruthy();
@@ -699,13 +699,13 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // 1-tap Compare Watchlist CTA launches /compare?tickers=...
-    fireEvent.press(authScreen.getByTestId("s16-compare-watchlist-btn"));
+    await fireEvent.press(authScreen.getByTestId("s16-compare-watchlist-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith(expect.stringContaining("/compare?tickers="));
 
     // Add ticker via PUT /items/DGC
-    fireEvent.changeText(authScreen.getByTestId("s16-cloud-ticker-input"), "DGC");
+    await fireEvent.changeText(authScreen.getByTestId("s16-cloud-ticker-input"), "DGC");
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-cloud-add-btn"));
+      await fireEvent.press(authScreen.getByTestId("s16-cloud-add-btn"));
     });
     await waitFor(() => {
       expect(authScreen.getByTestId("s16-cloud-ticker-DGC")).toBeTruthy();
@@ -713,7 +713,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
 
     // Remove ticker via DELETE /items/DGC shows confirmation toast
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-cloud-remove-DGC"));
+      await fireEvent.press(authScreen.getByTestId("s16-cloud-remove-DGC"));
     });
     await waitFor(() => {
       expect(authScreen.queryByTestId("s16-cloud-ticker-DGC")).toBeNull();
@@ -721,11 +721,11 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Create Analyst Note on VNM with period_end_date (Mốc kỳ BCTC)
-    fireEvent.changeText(authScreen.getByTestId("s16-note-title-input"), "Dòng tiền CFO");
-    fireEvent.changeText(authScreen.getByTestId("s16-note-period-input"), "2025-12-31");
-    fireEvent.changeText(authScreen.getByTestId("s16-note-content-input"), "CFO tăng trưởng tích cực so với cùng kỳ.");
+    await fireEvent.changeText(authScreen.getByTestId("s16-note-title-input"), "Dòng tiền CFO");
+    await fireEvent.changeText(authScreen.getByTestId("s16-note-period-input"), "2025-12-31");
+    await fireEvent.changeText(authScreen.getByTestId("s16-note-content-input"), "CFO tăng trưởng tích cực so với cùng kỳ.");
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-note-create-btn"));
+      await fireEvent.press(authScreen.getByTestId("s16-note-create-btn"));
     });
     await waitFor(() => {
       expect(authScreen.getByText("Dòng tiền CFO")).toBeTruthy();
@@ -733,29 +733,29 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Edit existing Analyst Note
-    fireEvent.press(authScreen.getByTestId(`s16-note-edit-${SAMPLE_NOTE_1.note_id}`));
-    fireEvent.changeText(
+    await fireEvent.press(authScreen.getByTestId(`s16-note-edit-${SAMPLE_NOTE_1.note_id}`));
+    await fireEvent.changeText(
       authScreen.getByTestId(`s16-note-edit-content-${SAMPLE_NOTE_1.note_id}`),
       "Cập nhật nhận định biên gộp Q1.",
     );
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId(`s16-note-save-${SAMPLE_NOTE_1.note_id}`));
+      await fireEvent.press(authScreen.getByTestId(`s16-note-save-${SAMPLE_NOTE_1.note_id}`));
     });
     await waitFor(() => {
       expect(authScreen.getByText("Cập nhật nhận định biên gộp Q1.")).toBeTruthy();
     });
 
     // Quick-apply saved screen routes to /(tabs)/screener
-    fireEvent.press(authScreen.getByTestId(`s16-saved-screen-apply-${SAMPLE_SAVED_SCREEN.screen_id}`));
+    await fireEvent.press(authScreen.getByTestId(`s16-saved-screen-apply-${SAMPLE_SAVED_SCREEN.screen_id}`));
     expect(mockRouter.push).toHaveBeenCalledWith(
       expect.stringContaining("/(tabs)/screener"),
     );
 
     // Delete saved screen via DestructiveConfirmDialog
-    fireEvent.press(authScreen.getByTestId(`s16-saved-screen-delete-${SAMPLE_SAVED_SCREEN.screen_id}`));
-    fireEvent.press(authScreen.getByTestId("s16-delete-screen-dialog-step1-btn"));
+    await fireEvent.press(authScreen.getByTestId(`s16-saved-screen-delete-${SAMPLE_SAVED_SCREEN.screen_id}`));
+    await fireEvent.press(authScreen.getByTestId("s16-delete-screen-dialog-step1-btn"));
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-delete-screen-dialog-confirm-btn"));
+      await fireEvent.press(authScreen.getByTestId("s16-delete-screen-dialog-confirm-btn"));
     });
     await waitFor(() => {
       expect(
@@ -764,25 +764,25 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     });
 
     // Create a new watchlist
-    fireEvent.press(authScreen.getByTestId("s16-create-watchlist-btn"));
-    fireEvent.changeText(authScreen.getByTestId("s16-create-watchlist-input"), "Thép & Vật liệu");
+    await fireEvent.press(authScreen.getByTestId("s16-create-watchlist-btn"));
+    await fireEvent.changeText(authScreen.getByTestId("s16-create-watchlist-input"), "Thép & Vật liệu");
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-create-watchlist-submit"));
+      await fireEvent.press(authScreen.getByTestId("s16-create-watchlist-submit"));
     });
     await waitFor(() => {
       expect(authScreen.getByText("Thép & Vật liệu")).toBeTruthy();
     });
 
     // Rename newly created watchlist
-    fireEvent.press(authScreen.getByTestId("s16-rename-watchlist-btn"));
-    fireEvent.changeText(authScreen.getByTestId("s16-rename-watchlist-input"), "Thép & Xây dựng");
+    await fireEvent.press(authScreen.getByTestId("s16-rename-watchlist-btn"));
+    await fireEvent.changeText(authScreen.getByTestId("s16-rename-watchlist-input"), "Thép & Xây dựng");
     await act(async () => {
-      fireEvent.press(authScreen.getByTestId("s16-rename-watchlist-submit"));
+      await fireEvent.press(authScreen.getByTestId("s16-rename-watchlist-submit"));
     });
     await waitFor(() => {
       expect(authScreen.getByText("Thép & Xây dựng")).toBeTruthy();
     });
-    authScreen.unmount();
+    await authScreen.unmount();
   });
 
   it("S26 Institutional Directory Hub: enforces strict RBAC for /ops/qa (USER & RESEARCHER hidden, INTERNAL_OPS visible) and toggles theme preference", async () => {
@@ -846,7 +846,7 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
 
     // 1. USER role -> /ops/qa MUST be hidden
     currentRole = "USER";
-    const userScreen = renderWithAppProviders(<MoreRoleHarness />);
+    const userScreen = await renderWithAppProviders(<MoreRoleHarness />);
     await waitFor(() => {
       expect(userScreen.getByTestId("s26-signout-btn")).toBeTruthy();
       expect(userScreen.getByTestId("s26-alerts-unread-badge")).toBeTruthy();
@@ -862,52 +862,52 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     expect(userScreen.getByTestId("s26-link-profile")).toBeTruthy();
 
     // Theme selector toggles setPreference
-    fireEvent.press(userScreen.getByTestId("s26-theme-dark"));
+    await fireEvent.press(userScreen.getByTestId("s26-theme-dark"));
     expect(userScreen.getByTestId("theme-probe").props.children).toBe(
       `dark:dark:${DARK_COLORS.surface.canvas}`,
     );
-    fireEvent.press(userScreen.getByTestId("s26-theme-light"));
+    await fireEvent.press(userScreen.getByTestId("s26-theme-light"));
     expect(userScreen.getByTestId("theme-probe").props.children).toBe(
       `light:light:${LIGHT_COLORS.surface.canvas}`,
     );
 
-    userScreen.unmount();
+    await userScreen.unmount();
     mockSecureStore.clear();
     mockInstallRows.clear();
 
     // 2. RESEARCHER role -> /ops/qa MUST be hidden
     currentRole = "RESEARCHER";
-    const researcherScreen = renderWithAppProviders(<MoreRoleHarness />);
+    const researcherScreen = await renderWithAppProviders(<MoreRoleHarness />);
     await waitFor(() => {
       expect(researcherScreen.getByTestId("s26-signout-btn")).toBeTruthy();
     });
     expect(researcherScreen.queryByTestId("s26-link-ops-qa")).toBeNull();
 
-    researcherScreen.unmount();
+    await researcherScreen.unmount();
     mockSecureStore.clear();
     mockInstallRows.clear();
 
     // 3. INTERNAL_OPS role -> /ops/qa MUST be rendered & clickable
     currentRole = "INTERNAL_OPS";
-    const opsScreen = renderWithAppProviders(<MoreRoleHarness />);
+    const opsScreen = await renderWithAppProviders(<MoreRoleHarness />);
     await waitFor(() => {
       expect(opsScreen.getByTestId("s26-link-ops-qa")).toBeTruthy();
     });
-    fireEvent.press(opsScreen.getByTestId("s26-link-ops-qa"));
+    await fireEvent.press(opsScreen.getByTestId("s26-link-ops-qa"));
     expect(mockRouter.push).toHaveBeenCalledWith("/ops/qa");
     expect(opsScreen.getByText(COMPLIANCE_DISCLAIMER_VI)).toBeTruthy();
-    opsScreen.unmount();
+    await opsScreen.unmount();
 
     // 4. Guest role -> /ops/qa hidden & login CTA visible
     mockSecureStore.clear();
     mockInstallRows.clear();
     currentRole = "GUEST";
-    const guestScreen = renderWithAppProviders(<MoreScreen />);
+    const guestScreen = await renderWithAppProviders(<MoreScreen />);
     await waitFor(() => {
       expect(guestScreen.getByTestId("s26-login-btn")).toBeTruthy();
     });
     expect(guestScreen.queryByTestId("s26-link-ops-qa")).toBeNull();
-    fireEvent.press(guestScreen.getByTestId("s26-login-btn"));
+    await fireEvent.press(guestScreen.getByTestId("s26-login-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/(auth)/login");
   });
 

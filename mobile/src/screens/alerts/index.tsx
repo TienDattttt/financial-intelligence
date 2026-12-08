@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -70,12 +70,14 @@ export function AlertsScreen({ initialTab }: AlertsScreenProps): React.ReactElem
 
   const parsedInitialTab = useMemo(() => parseAlertsScreenTab(initialTab), [initialTab]);
   const [activeTab, setActiveTab] = useState<AlertsScreenTab>(parsedInitialTab);
+  const [prevInitialTab, setPrevInitialTab] = useState<AlertsScreenTab>(parsedInitialTab);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
 
-  useEffect(() => {
+  if (prevInitialTab !== parsedInitialTab) {
+    setPrevInitialTab(parsedInitialTab);
     setActiveTab(parsedInitialTab);
-  }, [parsedInitialTab]);
+  }
 
   const isCompactPhone = width <= platform.breakpoints.compactPhone + 8;
   const gutter = isCompactPhone

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { usePathname, useRouter } from "expo-router";
 
@@ -47,12 +47,14 @@ export function UnlockScreen(): React.ReactElement {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const activeEmail = lockedEmail ?? user?.email ?? null;
+  const [prevPrivacyShield, setPrevPrivacyShield] = useState(isPrivacyShieldVisible);
 
-  useEffect(() => {
+  if (prevPrivacyShield !== isPrivacyShieldVisible) {
+    setPrevPrivacyShield(isPrivacyShieldVisible);
     if (isPrivacyShieldVisible) {
       setConfirmSwitchVisible(false);
     }
-  }, [isPrivacyShieldVisible]);
+  }
 
   const handleBiometricOrPinUnlock = useCallback(async () => {
     if (busy || switchingAccount) return;

@@ -69,11 +69,7 @@ export function TickerAutocompleteChips({
   const [debounced, setDebounced] = useState("");
 
   useEffect(() => {
-    if (trimmed.length < 1) {
-      setDebounced("");
-      return;
-    }
-    const timer = setTimeout(() => setDebounced(trimmed), 220);
+    const timer = setTimeout(() => setDebounced(trimmed), trimmed.length < 1 ? 0 : 220);
     return () => clearTimeout(timer);
   }, [trimmed]);
 

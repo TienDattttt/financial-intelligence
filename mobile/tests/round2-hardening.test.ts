@@ -313,7 +313,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
       return React.createElement(Text, { testID: "status" }, session.status);
     }
 
-    const screen = render(
+    const screen = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -383,7 +383,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
   });
 
   it("enforces UI/a11y polish: ScrollablePillTabs tablist role, DestructiveConfirmDialog loading lock, OpsQa lazy tabs, and VN audit outcomes", async () => {
-    const pillTree = render(
+    const pillTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -400,7 +400,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
     );
     expect(pillTree.getByTestId("pill-tabs").props.accessibilityRole).toBe("tablist");
 
-    const dialogTree = render(
+    const dialogTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -415,9 +415,11 @@ describe("Stage E Round #2 Hardening Suite", () => {
         }),
       ),
     );
-    expect(dialogTree.UNSAFE_getByType(require("react-native").Modal).props.onRequestClose).toBeUndefined();
+    const dialogJson = dialogTree.toJSON() as { type?: string; props?: { onRequestClose?: unknown }; children?: unknown[] } | null;
+    expect(dialogJson?.type).toBe("Modal");
+    expect(dialogJson?.props?.onRequestClose).toBeUndefined();
 
-    const activityTree = render(
+    const activityTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -509,7 +511,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
       confirmPasswordReset: jest.fn(),
     });
 
-    const opsTree = render(
+    const opsTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -559,19 +561,19 @@ describe("Stage E Round #2 Hardening Suite", () => {
       return makeJsonResponse(200, {});
     }) as typeof fetch;
 
-    const regTree = render(
+    const regTree = await render(
       React.createElement(
         ThemeProvider,
         null,
         React.createElement(SessionProvider, null, React.createElement(RegisterScreen)),
       ),
     );
-    fireEvent.changeText(regTree.getByTestId("s03-display-name-input"), "Minh Quân");
-    fireEvent.changeText(regTree.getByTestId("s03-email-input"), "moi@congty.vn");
-    fireEvent.changeText(regTree.getByTestId("s03-password-input"), "FinIntelSecure!2026");
-    fireEvent.press(regTree.getByTestId("s03-consent-account-core"));
+    await fireEvent.changeText(regTree.getByTestId("s03-display-name-input"), "Minh Quân");
+    await fireEvent.changeText(regTree.getByTestId("s03-email-input"), "moi@congty.vn");
+    await fireEvent.changeText(regTree.getByTestId("s03-password-input"), "FinIntelSecure!2026");
+    await fireEvent.press(regTree.getByTestId("s03-consent-account-core"));
     await act(async () => {
-      fireEvent.press(regTree.getByTestId("s03-submit-btn"));
+      await fireEvent.press(regTree.getByTestId("s03-submit-btn"));
     });
     await waitFor(() => {
       expect(regTree.getByTestId("s03-created-login-notice")).toBeTruthy();
@@ -581,11 +583,11 @@ describe("Stage E Round #2 Hardening Suite", () => {
     expect(loginCalls).toBe(1);
     // Retrying submit for the same email skips /register (no 409 loop) and retries /mobile/login
     await act(async () => {
-      fireEvent.press(regTree.getByTestId("s03-submit-btn"));
+      await fireEvent.press(regTree.getByTestId("s03-submit-btn"));
     });
     expect(registerCalls).toBe(1);
     expect(loginCalls).toBe(2);
-    regTree.unmount();
+    await regTree.unmount();
 
     // 2. AlertsChannelsTab P0 fix: empty telegram_chat_id with telegram_enabled=true saves cleanly with telegram_enabled=false
     const putPayloads: Array<Record<string, unknown>> = [];
@@ -662,7 +664,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
     const alertsClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false } },
     });
-    const chTree = render(
+    const chTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -681,14 +683,14 @@ describe("Stage E Round #2 Hardening Suite", () => {
       expect(chTree.getByTestId("s18-save-rules-btn")).toBeTruthy();
     });
     await act(async () => {
-      fireEvent.press(chTree.getByTestId("s18-save-rules-btn"));
+      await fireEvent.press(chTree.getByTestId("s18-save-rules-btn"));
     });
     await waitFor(() => {
       expect(putPayloads).toHaveLength(1);
     });
     expect(chTree.queryByTestId("s18-form-error")).toBeNull();
     expect(putPayloads[0]).toMatchObject({ telegram_enabled: false, telegram_chat_id: null });
-    chTree.unmount();
+    await chTree.unmount();
     alertsClient.clear();
     sessionSpy.mockRestore();
 
@@ -704,7 +706,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
           "Phát hiện dịch chuyển phân bố TT200→TT99 vượt ngưỡng MRM (max PSI=0.48392103489210347, max thiếu hụt=0.18234567890123456): chặn tự động nâng cấp GA.",
       },
     };
-    const mrmTree = render(
+    const mrmTree = await render(
       React.createElement(
         ThemeProvider,
         null,
@@ -718,13 +720,13 @@ describe("Stage E Round #2 Hardening Suite", () => {
     expect(mrmTree.getByText(/PSI tối đa 0,484/)).toBeTruthy();
     expect(mrmTree.getByText(/mức tăng khuyết thiếu 18,2%/)).toBeTruthy();
     expect(mrmTree.queryByText(/0\.48392103489210347/)).toBeNull();
-    mrmTree.unmount();
+    await mrmTree.unmount();
 
     // 4. CodeSnippetsCard falls back to https://api.finintel.vn instead of 127.0.0.1:8010
     const prevBase = process.env.EXPO_PUBLIC_API_BASE_URL;
     delete process.env.EXPO_PUBLIC_API_BASE_URL;
     try {
-      const snipTree = render(
+      const snipTree = await render(
         React.createElement(
           ThemeProvider,
           null,
@@ -733,7 +735,7 @@ describe("Stage E Round #2 Hardening Suite", () => {
       );
       expect(snipTree.getByText(/https:\/\/api\.finintel\.vn\/api\/v3\/open\/companies\/DGC\/risk/)).toBeTruthy();
       expect(snipTree.queryByText(/127\.0\.0\.1/)).toBeNull();
-      snipTree.unmount();
+      await snipTree.unmount();
     } finally {
       if (prevBase !== undefined) process.env.EXPO_PUBLIC_API_BASE_URL = prevBase;
     }

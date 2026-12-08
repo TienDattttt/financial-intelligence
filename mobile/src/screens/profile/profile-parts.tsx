@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { StyleSheet, Switch, Text, View } from "react-native";
 import Constants from "expo-constants";
 
@@ -111,11 +111,16 @@ export function ProfileIdentityCard({
     }
   }, [session, showToast, signingOut]);
 
-  useEffect(() => {
+  const [prevProfileSyncKey, setPrevProfileSyncKey] = useState(
+    `${isEditingName ? "1" : "0"}|${profile.display_name}`,
+  );
+  const currentProfileSyncKey = `${isEditingName ? "1" : "0"}|${profile.display_name}`;
+  if (prevProfileSyncKey !== currentProfileSyncKey) {
+    setPrevProfileSyncKey(currentProfileSyncKey);
     if (!isEditingName) {
       setDraftName(profile.display_name);
     }
-  }, [isEditingName, profile.display_name]);
+  }
 
   const handleSaveName = useCallback(async () => {
     if (updateProfileMutation.isPending) return;

@@ -155,7 +155,9 @@ export function SessionProvider({
   const wasInBackgroundRef = useRef<boolean>(false);
   const splashPreventedRef = useRef<boolean>(false);
 
-  queryClientRef.current = queryClient;
+  useEffect(() => {
+    queryClientRef.current = queryClient;
+  }, [queryClient]);
 
   const setSessionStatus = useCallback((next: SessionStatus) => {
     statusRef.current = next;

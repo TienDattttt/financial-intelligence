@@ -47,7 +47,7 @@ export function PdplAlertConsentModal({
           onPress={loading ? undefined : onCancel}
           accessibilityRole="button"
           accessibilityLabel="Đóng thông báo bảo vệ dữ liệu"
-          style={StyleSheet.absoluteFillObject}
+          style={StyleSheet.absoluteFill}
         />
 
         <ScrollView

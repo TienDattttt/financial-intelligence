@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useMemo, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { ScrollView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -456,15 +456,18 @@ export function ScreenerFilterSheet({
   const [category, setCategory] = useState<FilterCategoryTab>("basic");
   const [draft, setDraft] = useState<ScreenerFiltersState>(filters);
   const [ranges, setRanges] = useState<RangeTextState>(() => buildRangeTextState(filters));
+  const [prevSyncedFilters, setPrevSyncedFilters] = useState<ScreenerFiltersState>(filters);
+
+  if (prevSyncedFilters !== filters) {
+    setPrevSyncedFilters(filters);
+    setDraft(filters);
+    setRanges(buildRangeTextState(filters));
+  }
 
   const syncDraftFromFilters = useCallback(() => {
     setDraft(filters);
     setRanges(buildRangeTextState(filters));
   }, [filters]);
-
-  useEffect(() => {
-    syncDraftFromFilters();
-  }, [syncDraftFromFilters]);
 
   const setRangeField = useCallback((key: keyof RangeTextState, value: string) => {
     setRanges((prev) => ({ ...prev, [key]: value }));

@@ -365,7 +365,7 @@ function makeTestQueryClient(): QueryClient {
   });
 }
 
-function renderWithProviders(
+async function renderWithProviders(
   ui: React.ReactElement,
   options?: {
     queryClient?: QueryClient;
@@ -373,7 +373,7 @@ function renderWithProviders(
   },
 ) {
   const queryClient = options?.queryClient ?? makeTestQueryClient();
-  return render(
+  return await render(
     <ThemeProvider initialPreference={options?.theme ?? "light"}>
       <GlobalContextProvider>
         <NetworkProvider>
@@ -471,7 +471,7 @@ describe("PinnedDataTable component invariants", () => {
     },
   ];
 
-  it("enforces minColWidth >= 72, maxFontSizeMultiplier=1.35 in compact cells, and opens Dynamic Type detail modal on row tap", () => {
+  it("enforces minColWidth >= 72, maxFontSizeMultiplier=1.35 in compact cells, and opens Dynamic Type detail modal on row tap", async () => {
     expect(DEFAULT_MIN_COL_WIDTH).toBe(72);
     expect(resolvePinnedColumnWidth(32)).toBe(72);
     expect(resolvePinnedColumnWidth(undefined)).toBe(72);
@@ -481,7 +481,7 @@ describe("PinnedDataTable component invariants", () => {
       { id: "DGC", name: "Hóa chất Đức Giang", pd: "1,5%" },
     ];
 
-    const screen = renderWithProviders(
+    const screen = await renderWithProviders(
       <PinnedDataTable
         testID="test-pinned-table"
         data={rows}
@@ -501,12 +501,12 @@ describe("PinnedDataTable component invariants", () => {
     const compactCellText = screen.getByTestId("test-pinned-table-cell-DGC-pd");
     expect(compactCellText.props.maxFontSizeMultiplier).toBe(1.35);
 
-    fireEvent.press(screen.getByTestId("test-pinned-table-row-pin-DGC"));
+    await fireEvent.press(screen.getByTestId("test-pinned-table-row-pin-DGC"));
     expect(screen.getByTestId("test-pinned-table-detail-modal")).toBeTruthy();
     expect(screen.getByText("DGC · Hóa chất Đức Giang")).toBeTruthy();
 
     // Backdrop tap dismisses detail modal cleanly
-    fireEvent.press(screen.getByTestId("test-pinned-table-detail-backdrop"));
+    await fireEvent.press(screen.getByTestId("test-pinned-table-detail-backdrop"));
     expect(screen.queryByTestId("test-pinned-table-detail-modal")).toBeNull();
   });
 });
@@ -555,7 +555,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
   });
 
   it("queries limit=100 on initial load, fetches offset=100 on next page, and renders compliance ROE labels", async () => {
-    const screen = renderWithProviders(<ScreenerScreen />);
+    const screen = await renderWithProviders(<ScreenerScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
@@ -578,7 +578,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
 
     // Trigger next page fetch
     const loadMoreBtn = screen.getByTestId("s06-load-more-btn");
-    fireEvent.press(loadMoreBtn);
+    await fireEvent.press(loadMoreBtn);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-MWG")).toBeTruthy();
@@ -593,7 +593,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
 
   it("pre-populates sector filter from S05 heatmap route param ?sector=8600", async () => {
     mockSearchParams = { sector: "8600" };
-    const screen = renderWithProviders(<ScreenerTabScreen />);
+    const screen = await renderWithProviders(<ScreenerTabScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-NEG")).toBeTruthy();
@@ -607,7 +607,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
   });
 
   it("supports selecting 2-5 issuers for floating Compare bar, enforces max 5 with toast, and switches across Table & Scatter views", async () => {
-    const screen = renderWithProviders(<ScreenerScreen />);
+    const screen = await renderWithProviders(<ScreenerScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
@@ -616,46 +616,46 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     expect(screen.queryByTestId("s06-compare-bar")).toBeNull();
 
     // Select 1st ticker (DGC) -> compare bar still hidden until >= 2
-    fireEvent.press(screen.getByTestId("s06-card-DGC-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-DGC-compare"));
     expect(screen.queryByTestId("s06-compare-bar")).toBeNull();
 
     // Select 2nd ticker (HPG) -> floating compare bar appears
-    fireEvent.press(screen.getByTestId("s06-card-HPG-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-HPG-compare"));
     expect(screen.getByTestId("s06-compare-bar")).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId("s06-compare-go-btn"));
+    await fireEvent.press(screen.getByTestId("s06-compare-go-btn"));
     expect(mockRouter.push).toHaveBeenCalledWith("/compare?tickers=DGC,HPG");
 
     // Select 3 more (total 5) and try 6th -> toast warning
-    fireEvent.press(screen.getByTestId("s06-card-NEG-compare"));
-    fireEvent.press(screen.getByTestId("s06-card-MIS-compare"));
-    fireEvent.press(screen.getByTestId("s06-card-FPT-compare"));
-    fireEvent.press(screen.getByTestId("s06-card-VNM-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-NEG-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-MIS-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-FPT-compare"));
+    await fireEvent.press(screen.getByTestId("s06-card-VNM-compare"));
 
     expect(screen.getByTestId("toast-snackbar")).toBeTruthy();
 
     // Switch to Table view
-    fireEvent.press(screen.getByTestId("s06-view-tabs-table"));
+    await fireEvent.press(screen.getByTestId("s06-view-tabs-table"));
     await waitFor(() => {
       expect(screen.getByTestId("s06-pinned-table")).toBeTruthy();
     });
 
     // Switch to Scatter view
-    fireEvent.press(screen.getByTestId("s06-view-tabs-scatter"));
+    await fireEvent.press(screen.getByTestId("s06-view-tabs-scatter"));
     await waitFor(() => {
       expect(screen.getByTestId("s06-scatter-chart")).toBeTruthy();
     });
   });
 
   it("updates sector filter reactively when initialSector route param changes while mounted", async () => {
-    const screen = renderWithProviders(<ScreenerScreen initialSector="8600" />);
+    const screen = await renderWithProviders(<ScreenerScreen initialSector="8600" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-NEG")).toBeTruthy();
     });
 
     const queryClient = makeTestQueryClient();
-    screen.rerender(
+    await screen.rerender(
       <ThemeProvider initialPreference="light">
         <GlobalContextProvider>
           <NetworkProvider>
@@ -723,20 +723,20 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
       return makeJsonResponse({}, 404);
     });
 
-    const screen = renderWithProviders(<ScreenerScreen />);
+    const screen = await renderWithProviders(<ScreenerScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-load-more-btn")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s06-load-more-btn"));
+    await fireEvent.press(screen.getByTestId("s06-load-more-btn"));
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-load-more-error")).toBeTruthy();
       expect(screen.getByTestId("s06-load-more-retry-btn")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s06-load-more-retry-btn"));
+    await fireEvent.press(screen.getByTestId("s06-load-more-retry-btn"));
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-MWG")).toBeTruthy();
@@ -745,13 +745,13 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
 
   it("clears ?sector= route param when user removes the active sector chip", async () => {
     mockSearchParams = { sector: "8600" };
-    const screen = renderWithProviders(<ScreenerTabScreen />);
+    const screen = await renderWithProviders(<ScreenerTabScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-active-sector-chip")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s06-active-sector-chip"));
+    await fireEvent.press(screen.getByTestId("s06-active-sector-chip"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({ sector: undefined });
   });
 
@@ -762,7 +762,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
       risk_tiers: "R4,R5",
       min_f_score: "6",
     };
-    const screen = renderWithProviders(<ScreenerTabScreen />);
+    const screen = await renderWithProviders(<ScreenerTabScreen />);
 
     await waitFor(() => {
       const hydratedCall = fetchSpy.mock.calls
@@ -778,8 +778,8 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
       expect(hydratedCall).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s06-filter-btn"));
-    fireEvent.press(screen.getByTestId("s07-reset-btn"));
+    await fireEvent.press(screen.getByTestId("s06-filter-btn"));
+    await fireEvent.press(screen.getByTestId("s07-reset-btn"));
     expect(mockRouter.setParams).toHaveBeenCalledWith({
       sector: undefined,
       exchange: undefined,
@@ -792,21 +792,21 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
   });
 
   it("opens S07 Multi-Filter Sheet and applies risk tier, exchange, and F-Score filters", async () => {
-    const screen = renderWithProviders(<ScreenerScreen />);
+    const screen = await renderWithProviders(<ScreenerScreen />);
 
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
     });
 
-    fireEvent.press(screen.getByTestId("s06-filter-btn"));
+    await fireEvent.press(screen.getByTestId("s06-filter-btn"));
     expect(mockSheetPresent).toHaveBeenCalled();
 
-    fireEvent.press(screen.getByTestId("s07-exchange-HOSE"));
-    fireEvent.press(screen.getByTestId("s07-risk-R4"));
-    fireEvent.press(screen.getByTestId("s07-fscore-6"));
+    await fireEvent.press(screen.getByTestId("s07-exchange-HOSE"));
+    await fireEvent.press(screen.getByTestId("s07-risk-R4"));
+    await fireEvent.press(screen.getByTestId("s07-fscore-6"));
 
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s07-apply-btn"));
+      await fireEvent.press(screen.getByTestId("s07-apply-btn"));
     });
 
     await waitFor(() => {
@@ -850,7 +850,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
   it("debounces S06 search input by 200ms, preserves previous list rows during refetch, and clears immediately", async () => {
     jest.useFakeTimers();
     try {
-      const screen = renderWithProviders(<ScreenerScreen />);
+      const screen = await renderWithProviders(<ScreenerScreen />);
 
       await waitFor(() => {
         expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
@@ -861,9 +861,9 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
         .filter((url) => url.includes("/api/v1/screener")).length;
 
       const input = screen.getByTestId("s06-search-input");
-      fireEvent.changeText(input, "D");
-      fireEvent.changeText(input, "DG");
-      fireEvent.changeText(input, "DGC");
+      await fireEvent.changeText(input, "D");
+      await fireEvent.changeText(input, "DG");
+      await fireEvent.changeText(input, "DGC");
 
       await act(async () => {
         jest.advanceTimersByTime(150);
@@ -886,7 +886,7 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
       // Previous cards remain mounted (keepPreviousData) without skeleton flash
       expect(screen.getByTestId("s06-cards-list")).toBeTruthy();
 
-      fireEvent.press(screen.getByTestId("s06-search-clear-btn"));
+      await fireEvent.press(screen.getByTestId("s06-search-clear-btn"));
       expect(screen.getByTestId("s06-search-input").props.value).toBe("");
     } finally {
       jest.useRealTimers();
@@ -939,28 +939,28 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     expect(fullParams.min_market_cap_bn_vnd).toBe(1000);
     expect(fullParams.sort_by).toBe("pe_ttm");
 
-    const screen = renderWithProviders(<ScreenerScreen />);
+    const screen = await renderWithProviders(<ScreenerScreen />);
     await waitFor(() => {
       expect(screen.getByTestId("s06-card-DGC")).toBeTruthy();
     });
 
     // Apply 1-tap preset from Presets Sheet
-    fireEvent.press(screen.getByTestId("s06-presets-btn"));
-    fireEvent.press(screen.getByTestId("s06-preset-high-risk"));
+    await fireEvent.press(screen.getByTestId("s06-presets-btn"));
+    await fireEvent.press(screen.getByTestId("s06-preset-high-risk"));
     await waitFor(() => {
       expect(screen.getByTestId("s06-active-risk-chip")).toBeTruthy();
     });
 
     // Remove active risk chip individually
-    fireEvent.press(screen.getByTestId("s06-active-risk-chip"));
+    await fireEvent.press(screen.getByTestId("s06-active-risk-chip"));
     expect(screen.queryByTestId("s06-active-risk-chip")).toBeNull();
 
     // Open Filter Sheet -> switch to Valuation tab -> tap P/E <= 10x preset -> Apply
-    fireEvent.press(screen.getByTestId("s06-filter-btn"));
-    fireEvent.press(screen.getByTestId("s07-cat-valuation"));
-    fireEvent.press(screen.getByTestId("s07-pe-preset-10"));
+    await fireEvent.press(screen.getByTestId("s06-filter-btn"));
+    await fireEvent.press(screen.getByTestId("s07-cat-valuation"));
+    await fireEvent.press(screen.getByTestId("s07-pe-preset-10"));
     await act(async () => {
-      fireEvent.press(screen.getByTestId("s07-apply-btn"));
+      await fireEvent.press(screen.getByTestId("s07-apply-btn"));
     });
 
     await waitFor(() => {
@@ -972,8 +972,8 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     });
 
     // Open 20-option Sort Sheet -> select pe_ttm
-    fireEvent.press(screen.getByTestId("s06-sort-picker-btn"));
-    fireEvent.press(screen.getByTestId("s06-sort-option-pe_ttm"));
+    await fireEvent.press(screen.getByTestId("s06-sort-picker-btn"));
+    await fireEvent.press(screen.getByTestId("s06-sort-option-pe_ttm"));
     await waitFor(() => {
       const sortCall = fetchSpy.mock.calls
         .map((c) => String(c[0]))
@@ -982,11 +982,11 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     });
 
     // Switch to Table view and switch Column-Group preset to Định giá
-    fireEvent.press(screen.getByTestId("s06-view-tabs-table"));
+    await fireEvent.press(screen.getByTestId("s06-view-tabs-table"));
     await waitFor(() => {
       expect(screen.getByTestId("s06-table-col-group-tabs")).toBeTruthy();
     });
-    fireEvent.press(screen.getByTestId("s06-col-group-valuation"));
+    await fireEvent.press(screen.getByTestId("s06-col-group-valuation"));
     expect(screen.getByTestId("s06-pinned-table-col-header-pe_ttm")).toBeTruthy();
   });
 });

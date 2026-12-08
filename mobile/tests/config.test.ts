@@ -43,7 +43,7 @@ function loadAppConfig(envOverrides: Record<string, string | undefined> = {}): E
   }
 }
 
-describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
+describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
   it("exports dynamic app.config.ts with Store-compliant metadata and runtimeVersion", () => {
     const cfg = loadAppConfig({ EXPO_PUBLIC_WEB_DOMAIN: undefined });
 
@@ -51,7 +51,6 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
     expect(cfg.slug).toBe("finintel-mobile");
     expect(cfg.scheme).toBe("finintel");
     expect(cfg.version).toBe("1.0.0");
-    expect(cfg.newArchEnabled).toBe(true);
     expect(cfg.runtimeVersion).toEqual({ policy: "appVersion" });
   });
 
@@ -210,7 +209,7 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
     }
   });
 
-  it("configures strict TypeScript paths and pinned SDK 53 + Reanimated v3 package dependencies", () => {
+  it("configures strict TypeScript paths and pinned SDK 58 + Reanimated v4 package dependencies", () => {
     const tsconfigPath = path.join(MOBILE_ROOT, "tsconfig.json");
     const tsconfig = JSON.parse(fs.readFileSync(tsconfigPath, "utf8")) as {
       extends?: string;
@@ -233,12 +232,13 @@ describe("FinIntel Mobile SDK 53 config, EAS & workspace baseline", () => {
 
     expect(pkg.main).toBe("expo-router/entry");
     expect(pkg.scripts?.["export:web"]).toBe("expo export --platform web --clear");
-    expect(pkg.dependencies?.expo).toMatch(/^~?53\./);
-    expect(pkg.dependencies?.["react-native"]).toMatch(/^0\.79\./);
-    expect(pkg.dependencies?.["react-native-reanimated"]).toMatch(/^~?3\.17\./);
-    expect(pkg.dependencies?.["react-native-web"]).toBe("~0.20.0");
-    expect(pkg.dependencies?.["@gorhom/bottom-sheet"]).toBe("^5");
-    expect(pkg.dependencies?.["@shopify/flash-list"]).toBe("^2");
+    expect(pkg.dependencies?.expo).toMatch(/^~?58\./);
+    expect(pkg.dependencies?.["react-native"]).toMatch(/^0\.88\./);
+    expect(pkg.dependencies?.["react-native-reanimated"]).toMatch(/^~?4\./);
+    expect(pkg.dependencies?.["react-native-worklets"]).toBeTruthy();
+    expect(pkg.dependencies?.["react-native-web"]).toMatch(/^\^?~?0\.21\./);
+    expect(pkg.dependencies?.["@gorhom/bottom-sheet"]).toMatch(/^\^5\./);
+    expect(pkg.dependencies?.["@shopify/flash-list"]).toMatch(/^[~^]?2/);
     expect(pkg.dependencies?.zod).toBeUndefined();
     expect(pkg.dependencies?.["query-string"]).toBe("^7.1.3");
     expect(pkg.dependencies?.["@tanstack/query-sync-storage-persister"]).toBeUndefined();
