@@ -215,23 +215,35 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'finintel_agent_worker') THEN
         GRANT USAGE ON SCHEMA public TO finintel_agent_worker;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+        REVOKE DELETE ON TABLE
             public.forensic_investigation_runs,
             public.forensic_investigation_steps,
             public.forensic_pdf_extracts,
             public.forensic_ops_escalations,
             public.forensic_budget_ledger,
             public.forensic_budget_reservations
+        FROM finintel_agent_worker;
+        REVOKE UPDATE ON TABLE public.forensic_investigation_steps FROM finintel_agent_worker;
+        GRANT SELECT, INSERT, UPDATE ON TABLE
+            public.forensic_investigation_runs,
+            public.forensic_pdf_extracts,
+            public.forensic_ops_escalations,
+            public.forensic_budget_ledger,
+            public.forensic_budget_reservations
         TO finintel_agent_worker;
+        GRANT SELECT, INSERT ON TABLE public.forensic_investigation_steps TO finintel_agent_worker;
         GRANT SELECT ON TABLE public.market_alert_events TO finintel_agent_worker;
         GRANT INSERT ON TABLE public.user_audit_logs TO finintel_agent_worker;
         GRANT USAGE, SELECT ON SEQUENCE public.user_audit_logs_audit_id_seq TO finintel_agent_worker;
         GRANT USAGE, CREATE ON SCHEMA langgraph_checkpoints TO finintel_agent_worker;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA langgraph_checkpoints TO finintel_agent_worker;
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA langgraph_checkpoints TO finintel_agent_worker;
         GRANT EXECUTE ON FUNCTION public.check_active_ops_user(UUID) TO finintel_agent_worker;
 
         IF (
             SELECT rolsuper FROM pg_roles WHERE rolname = current_user
         ) OR pg_has_role(current_user, 'finintel_agent_worker', 'MEMBER') THEN
+            GRANT SELECT, DELETE ON ALL TABLES IN SCHEMA langgraph_checkpoints TO CURRENT_USER;
             ALTER DEFAULT PRIVILEGES FOR ROLE finintel_agent_worker
                 IN SCHEMA langgraph_checkpoints
                 GRANT SELECT, DELETE ON TABLES TO CURRENT_USER;

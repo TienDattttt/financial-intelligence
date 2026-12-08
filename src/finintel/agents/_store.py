@@ -11,9 +11,14 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID, uuid4
 
+from finintel.agents._pg_quota_helpers import (
+    UserQuotaLimits,
+    check_user_quota_in_memory,
+)
+from finintel.agents._store_inmem_extras import InMemoryBudgetAndPdplMixin
 from finintel.agents._store_models import (
     DEFAULT_MAX_ATTEMPTS as DEFAULT_MAX_ATTEMPTS,
     DEFAULT_PROMPT_VERSION as DEFAULT_PROMPT_VERSION,
@@ -54,7 +59,7 @@ from finintel.auth._store import InMemoryAppStore
 from finintel.auth.dependencies import UserRole
 
 
-class InMemoryForensicAgentStore:
+class InMemoryForensicAgentStore(InMemoryBudgetAndPdplMixin):
     """Thread-safe in-memory implementation of ``ForensicAgentStoreProtocol``."""
 
     def __init__(
@@ -156,6 +161,30 @@ class InMemoryForensicAgentStore:
             self._runs[rid] = rec
             return rec, True
 
+    def has_active_on_demand_run_for_scope(
+        self,
+        *,
+        requested_by_user_id: UUID,
+        ticker: str,
+        snapshot_id: str,
+        trigger_event_id: UUID | None,
+        include_pdf: bool,
+        hitl_enabled: bool,
+    ) -> bool:
+        norm_t, norm_s = ticker.strip().upper(), snapshot_id.strip()
+        with self._lock:
+            return any(
+                r.trigger_type == "ON_DEMAND"
+                and r.requested_by_user_id == requested_by_user_id
+                and r.ticker == norm_t
+                and r.snapshot_id == norm_s
+                and r.trigger_event_id == trigger_event_id
+                and r.include_pdf == include_pdf
+                and r.hitl_enabled == hitl_enabled
+                and r.status in NON_TERMINAL_RUN_STATUSES
+                for r in self._runs.values()
+            )
+
     def create_on_demand_run_with_budget_hold(
         self,
         *,
@@ -175,6 +204,7 @@ class InMemoryForensicAgentStore:
         execution_mode: ExecutionMode = "LLM_CERTIFIED",
         prompt_version: str = DEFAULT_PROMPT_VERSION,
         run_id: UUID | None = None,
+        quota_limits: UserQuotaLimits | None = None,
         now: datetime | None = None,
     ) -> tuple[InvestigationRunRecord | None, bool, BudgetReserveOutcome]:
         ts = utc_now(now)
@@ -182,6 +212,25 @@ class InMemoryForensicAgentStore:
             existing = self.get_active_run_by_dedup_key(dedup_key)
             if existing is not None:
                 return existing, False, BudgetReserveOutcome(reserved=True)
+            if quota_limits is not None:
+                rej = check_user_quota_in_memory(
+                    self._runs.values(),
+                    user_id=requested_by_user_id,
+                    ticker=ticker,
+                    limits=quota_limits,
+                    ts=ts,
+                )
+                if rej is not None:
+                    return (
+                        None,
+                        False,
+                        BudgetReserveOutcome(
+                            reserved=False,
+                            quota_error_code=rej.error_code,
+                            quota_detail_vi=rej.detail_vi,
+                            quota_retry_after_seconds=rej.retry_after_seconds,
+                        ),
+                    )
             rid = run_id or uuid4()
             outcome = self.try_reserve_budget(
                 run_id=rid,
@@ -338,7 +387,9 @@ class InMemoryForensicAgentStore:
         norm = ticker.strip().upper()
         with self._lock:
             times = [
-                r.created_at for r in self._user_on_demand(user_id) if r.ticker == norm
+                r.created_at
+                for r in self._user_on_demand(user_id)
+                if r.ticker == norm and r.status not in ("FAILED", "CANCELLED")
             ]
             return max(times) if times else None
 
@@ -417,7 +468,16 @@ class InMemoryForensicAgentStore:
             ]
             if not eligible:
                 return None
-            picked = min(eligible, key=lambda r: (r.created_at, str(r.run_id)))
+            picked = min(
+                eligible,
+                key=lambda r: (
+                    0
+                    if r.status == "RESUME_PENDING"
+                    else (1 if r.trigger_type == "ON_DEMAND" else 2),
+                    r.created_at,
+                    str(r.run_id),
+                ),
+            )
             claimed = replace(
                 picked,
                 status="RUNNING",
@@ -555,6 +615,34 @@ class InMemoryForensicAgentStore:
             )
             return True
 
+    def requeue_for_retry(
+        self,
+        *,
+        run_id: UUID,
+        lease_owner: str,
+        retry_backoff_seconds: int = 15,
+        incurred_cost_usd: Decimal = ZERO_USD,
+        now: datetime | None = None,
+    ) -> bool:
+        ts = utc_now(now)
+        with self._lock:
+            run = self._fenced(run_id, lease_owner)
+            if run is None:
+                return False
+            nxt: RunStatus = "RESUME_PENDING" if run.resume_payload_json else "PENDING"
+            self._runs[run_id] = replace(
+                run,
+                status=nxt,
+                lease_owner=None,
+                lease_expires_at=None,
+                next_retry_at=ts + timedelta(seconds=retry_backoff_seconds),
+                estimated_cost_usd=max(
+                    run.estimated_cost_usd, max(ZERO_USD, incurred_cost_usd)
+                ),
+                updated_at=ts,
+            )
+            return True
+
     def reap_expired_leases(
         self, *, now: datetime | None = None, retry_backoff_seconds: int = 30
     ) -> tuple[list[UUID], list[UUID]]:
@@ -639,23 +727,32 @@ class InMemoryForensicAgentStore:
             return [r.thread_id for r in rows[:limit]]
 
     def append_step(
-        self, step: RunStepInput, *, now: datetime | None = None
-    ) -> InvestigationStepRecord:
-        rec = InvestigationStepRecord(
-            uuid4(),
-            step.run_id,
-            step.step_index,
-            step.node_name,
-            step.tool_name,
-            dict(step.tool_args_json or {}),
-            step.result_sha256,
-            dict(step.result_summary_json or {}),
-            step.latency_ms,
-            utc_now(now),
-        )
+        self,
+        step: RunStepInput,
+        *,
+        lease_owner: str | None = None,
+        now: datetime | None = None,
+    ) -> InvestigationStepRecord | None:
         with self._lock:
+            if (
+                lease_owner is not None
+                and self._fenced(step.run_id, lease_owner) is None
+            ):
+                return None
+            rec = InvestigationStepRecord(
+                uuid4(),
+                step.run_id,
+                step.step_index,
+                step.node_name,
+                step.tool_name,
+                dict(step.tool_args_json or {}),
+                step.result_sha256,
+                dict(step.result_summary_json or {}),
+                step.latency_ms,
+                utc_now(now),
+            )
             self._steps.setdefault(step.run_id, []).append(rec)
-        return rec
+            return rec
 
     def list_steps(self, run_id: UUID) -> list[InvestigationStepRecord]:
         with self._lock:
@@ -795,180 +892,3 @@ class InMemoryForensicAgentStore:
                 key=lambda e: e.created_at,
                 reverse=True,
             )
-
-    def try_reserve_budget(
-        self,
-        *,
-        run_id: UUID,
-        day_bucket_key: str,
-        day_limit_usd: Decimal,
-        month_bucket_key: str,
-        month_limit_usd: Decimal,
-        reserve_usd: Decimal,
-        now: datetime | None = None,
-    ) -> BudgetReserveOutcome:
-        ts = utc_now(now)
-        with self._lock:
-            existing = self._budget_reservations.get(run_id)
-            if existing is not None and existing.status in ("HELD", "SETTLED"):
-                return BudgetReserveOutcome(reserved=True, reservation=existing)
-            day_row = self._budget_ledger.get(day_bucket_key) or BudgetLedgerRow(
-                day_bucket_key, day_limit_usd, ZERO_USD, ZERO_USD, ts
-            )
-            month_row = self._budget_ledger.get(month_bucket_key) or BudgetLedgerRow(
-                month_bucket_key, month_limit_usd, ZERO_USD, ZERO_USD, ts
-            )
-            if day_row.spent_usd + day_row.reserved_usd + reserve_usd > day_limit_usd:
-                return BudgetReserveOutcome(reserved=False, exhausted_scope="DAILY")
-            if (
-                month_row.spent_usd + month_row.reserved_usd + reserve_usd
-                > month_limit_usd
-            ):
-                return BudgetReserveOutcome(reserved=False, exhausted_scope="MONTHLY")
-            self._budget_ledger[day_bucket_key] = replace(
-                day_row,
-                limit_usd=day_limit_usd,
-                reserved_usd=day_row.reserved_usd + reserve_usd,
-                updated_at=ts,
-            )
-            self._budget_ledger[month_bucket_key] = replace(
-                month_row,
-                limit_usd=month_limit_usd,
-                reserved_usd=month_row.reserved_usd + reserve_usd,
-                updated_at=ts,
-            )
-            res = BudgetReservationRecord(
-                uuid4(),
-                run_id,
-                day_bucket_key,
-                month_bucket_key,
-                reserve_usd,
-                None,
-                "HELD",
-                ts,
-                None,
-            )
-            self._budget_reservations[run_id] = res
-            return BudgetReserveOutcome(reserved=True, reservation=res)
-
-    def _settle_budget(
-        self,
-        *,
-        run_id: UUID,
-        status: Literal["SETTLED", "RELEASED"],
-        actual_usd: Decimal,
-        now: datetime | None = None,
-    ) -> BudgetReservationRecord | None:
-        ts = utc_now(now)
-        safe_actual = max(ZERO_USD, actual_usd)
-        with self._lock:
-            res = self._budget_reservations.get(run_id)
-            if res is None or res.status != "HELD":
-                return res
-            for bkey in (res.day_bucket_key, res.month_bucket_key):
-                row = self._budget_ledger.get(bkey)
-                if row is not None:
-                    self._budget_ledger[bkey] = replace(
-                        row,
-                        reserved_usd=max(ZERO_USD, row.reserved_usd - res.reserved_usd),
-                        spent_usd=row.spent_usd + safe_actual,
-                        updated_at=ts,
-                    )
-            done = replace(res, status=status, actual_usd=safe_actual, settled_at=ts)
-            self._budget_reservations[run_id] = done
-            return done
-
-    def reconcile_budget_reservation(
-        self, *, run_id: UUID, actual_usd: Decimal, now: datetime | None = None
-    ) -> BudgetReservationRecord | None:
-        return self._settle_budget(
-            run_id=run_id, status="SETTLED", actual_usd=actual_usd, now=now
-        )
-
-    def release_budget_reservation(
-        self, *, run_id: UUID, now: datetime | None = None
-    ) -> BudgetReservationRecord | None:
-        return self._settle_budget(
-            run_id=run_id, status="RELEASED", actual_usd=ZERO_USD, now=now
-        )
-
-    def _settle_or_release_for_cost(
-        self, *, run_id: UUID, incurred_usd: Decimal, now: datetime
-    ) -> BudgetReservationRecord | None:
-        if incurred_usd > ZERO_USD:
-            return self._settle_budget(
-                run_id=run_id, status="SETTLED", actual_usd=incurred_usd, now=now
-            )
-        return self._settle_budget(
-            run_id=run_id, status="RELEASED", actual_usd=ZERO_USD, now=now
-        )
-
-    def get_budget_reservation(self, run_id: UUID) -> BudgetReservationRecord | None:
-        with self._lock:
-            return self._budget_reservations.get(run_id)
-
-    def get_budget_ledger_row(self, bucket_key: str) -> BudgetLedgerRow | None:
-        with self._lock:
-            return self._budget_ledger.get(bucket_key)
-
-    def erase_for_user(
-        self, user_id: UUID, *, erased_at: datetime | None = None
-    ) -> list[str]:
-        ts = utc_now(erased_at)
-        erased_threads: list[str] = []
-        with self._lock:
-            for rid, run in list(self._runs.items()):
-                if run.requested_by_user_id != user_id:
-                    continue
-                if run.trigger_type == "ON_DEMAND":
-                    erased_threads.append(run.thread_id)
-                    nxt: RunStatus = (
-                        "CANCELLED"
-                        if run.status in NON_TERMINAL_RUN_STATUSES
-                        else run.status
-                    )
-                    self._runs[rid] = replace(
-                        run,
-                        requested_by_user_id=None,
-                        status=nxt,
-                        lease_owner=None,
-                        lease_expires_at=None,
-                        interrupt_payload_json=None,
-                        resume_payload_json=None,
-                        resume_idempotency_key=None,
-                        dedup_key=f"erased:{rid}",
-                        updated_at=ts,
-                        completed_at=(
-                            run.completed_at or ts
-                            if nxt == "CANCELLED"
-                            else run.completed_at
-                        ),
-                    )
-                    self._settle_or_release_for_cost(
-                        run_id=rid, incurred_usd=run.estimated_cost_usd, now=ts
-                    )
-                else:
-                    self._runs[rid] = replace(
-                        run, requested_by_user_id=None, updated_at=ts
-                    )
-            for eid, esc in list(self._escalations.items()):
-                if (
-                    esc.approved_by_user_id == user_id
-                    or esc.resolved_by_user_id == user_id
-                ):
-                    self._escalations[eid] = replace(
-                        esc,
-                        approved_by_user_id=(
-                            None
-                            if esc.approved_by_user_id == user_id
-                            else esc.approved_by_user_id
-                        ),
-                        resolved_by_user_id=(
-                            None
-                            if esc.resolved_by_user_id == user_id
-                            else esc.resolved_by_user_id
-                        ),
-                        updated_at=ts,
-                    )
-            self._erased_thread_ids.extend(erased_threads)
-        return erased_threads

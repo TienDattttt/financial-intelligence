@@ -770,6 +770,8 @@ async def gather_all_structured_tools(
     finally:
         if pin_cur is not None:
             pin_cur.close()
+    if getattr(pinned, "_session_connection", None) is pin_cur:
+        pinned._session_connection = None
 
     service = DashboardQueryService(pinned)
     t1_res, step1 = await _timed_cursor_call(

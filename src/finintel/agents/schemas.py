@@ -67,6 +67,7 @@ AgentErrorCode = Literal[
     "RUN_NOT_FOUND",
     "ESCALATION_NOT_FOUND",
     "FORCE_REFRESH_ACTIVE_RUN",
+    "HITL_TIMEOUT",
     "COMPLIANCE_VIOLATION",
     "SERVICE_UNAVAILABLE",
 ]
@@ -105,7 +106,7 @@ class AtomicClaim(BaseModel):
     unit: ClaimUnit = "NONE"
     evidence_ref: str = Field(..., min_length=1, max_length=256)
     exact_quote_vi: str | None = Field(default=None, max_length=1200)
-    filing_ids: list[str] = Field(default_factory=list)
+    filing_ids: list[str] = Field(default_factory=list, max_length=20)
     as_of_date: date | None = None
     status: ClaimStatus = "PROPOSED"
 
@@ -140,10 +141,10 @@ class PdfForensicExtract(BaseModel):
     doc_type: str = Field(..., min_length=1, max_length=64)
     source_url: str = Field(..., min_length=1, max_length=1000)
     extraction_mode: PdfExtractionMode
-    routed_pages: list[int] = Field(default_factory=list)
+    routed_pages: list[int] = Field(default_factory=list, max_length=10)
     pii_redactions_count: int = Field(0, ge=0)
-    management_explanations_vi: list[str] = Field(default_factory=list)
-    quotes: list[PdfForensicQuote] = Field(default_factory=list)
+    management_explanations_vi: list[str] = Field(default_factory=list, max_length=20)
+    quotes: list[PdfForensicQuote] = Field(default_factory=list, max_length=20)
     abstention_reason: str | None = Field(default=None, max_length=128)
 
 
@@ -154,7 +155,7 @@ class ProposedOpsEscalation(BaseModel):
 
     category: EscalationCategory
     summary_vi: str = Field(..., min_length=1, max_length=1200)
-    evidence_refs: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list, max_length=25)
 
 
 class StressOverrideParams(BaseModel):
@@ -188,9 +189,9 @@ class DraftForensicDossier(BaseModel):
 
     executive_summary_vi: str = Field(..., min_length=1, max_length=2500)
     tt99_assessment_vi: str | None = Field(default=None, max_length=1500)
-    claims: list[AtomicClaim] = Field(default_factory=list)
-    abstentions: list[AbstentionItem] = Field(default_factory=list)
-    recommended_checks_vi: list[str] = Field(default_factory=list)
+    claims: list[AtomicClaim] = Field(default_factory=list, max_length=30)
+    abstentions: list[AbstentionItem] = Field(default_factory=list, max_length=20)
+    recommended_checks_vi: list[str] = Field(default_factory=list, max_length=20)
     proposed_ops_escalation: ProposedOpsEscalation | None = None
 
 

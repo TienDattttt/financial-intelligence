@@ -341,6 +341,15 @@ def reserve_budget_in_cursor(
             %(id)s, %(rid)s, %(dk)s, %(mk)s,
             %(hold)s, NULL, 'HELD', %(ts)s, NULL
         )
+        ON CONFLICT (run_id) DO UPDATE
+        SET day_bucket_key = EXCLUDED.day_bucket_key,
+            month_bucket_key = EXCLUDED.month_bucket_key,
+            reserved_usd = EXCLUDED.reserved_usd,
+            actual_usd = NULL,
+            status = 'HELD',
+            created_at = EXCLUDED.created_at,
+            settled_at = NULL
+        WHERE forensic_budget_reservations.status = 'RELEASED'
         RETURNING reservation_id, run_id, day_bucket_key, month_bucket_key,
                   reserved_usd, actual_usd, status, created_at, settled_at
         """,
@@ -399,6 +408,17 @@ def scrub_forensic_agent_rows_before_user_delete(
                 interrupt_payload_json = NULL,
                 resume_payload_json = NULL,
                 resume_idempotency_key = NULL,
+                dossier_json = CASE
+                    WHEN dossier_json ? 'human_stress_result'
+                     AND (dossier_json->'human_stress_result') ? 'scenario_name'
+                    THEN jsonb_set(
+                        dossier_json,
+                        '{human_stress_result,scenario_name}',
+                        '"[ERASED]"'::jsonb,
+                        false
+                    )
+                    ELSE dossier_json
+                END,
                 dedup_key = 'erased:' || run_id::text,
                 updated_at = %(ts)s,
                 completed_at = CASE
@@ -417,6 +437,16 @@ def scrub_forensic_agent_rows_before_user_delete(
                 settle_or_release_budget_in_cursor(
                     cur, run_id=rid, incurred_usd=incurred_usd, ts=ts
                 )
+    cur.execute(
+        """
+        UPDATE forensic_investigation_runs
+        SET resume_payload_json = NULL,
+            resume_idempotency_key = NULL,
+            updated_at = %(ts)s
+        WHERE resume_payload_json->>'resumed_by_user_id' = %(uid_str)s
+        """,
+        {"uid_str": str(user_id), "ts": ts},
+    )
     if thread_ids:
         for tbl in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
             cur.execute(
@@ -429,7 +459,35 @@ def scrub_forensic_agent_rows_before_user_delete(
                     f"DELETE FROM langgraph_checkpoints.{tbl} WHERE thread_id = ANY(%(tids)s)",
                     {"tids": thread_ids},
                 )
+    _purge_valkey_user_keys_best_effort(user_id)
     return thread_ids
+
+
+def _purge_valkey_user_keys_best_effort(user_id: UUID) -> None:
+    """Best-effort cleanup of short-TTL user-keyed Valkey entries on PDPL erasure."""
+    try:
+        from finintel.serving.cache import resolve_valkey_url
+
+        vurl = resolve_valkey_url()
+        if not vurl:
+            return
+        import redis
+
+        client = redis.Redis.from_url(
+            vurl,
+            decode_responses=True,
+            socket_connect_timeout=0.25,
+            socket_timeout=0.25,
+            retry_on_timeout=False,
+        )
+        uid_str = str(user_id)
+        keys = [f"finintel:auth:export:{uid_str}"]
+        for pat in (f"finintel:quota:*:{uid_str}", f"finintel:quota:*:{uid_str}:*"):
+            keys.extend(str(k) for k in client.scan_iter(match=pat, count=100))
+        if keys:
+            client.delete(*keys)
+    except Exception:
+        pass
 
 
 class PostgresForensicAgentExtrasMixin:
@@ -439,11 +497,50 @@ class PostgresForensicAgentExtrasMixin:
         raise NotImplementedError
 
     def append_step(
-        self, step: RunStepInput, *, now: datetime | None = None
-    ) -> InvestigationStepRecord:
+        self,
+        step: RunStepInput,
+        *,
+        lease_owner: str | None = None,
+        now: datetime | None = None,
+    ) -> InvestigationStepRecord | None:
         ts = utc_now(now)
-        with self._connect() as conn:
-            with conn.cursor() as cur:
+        params = {
+            "sid": uuid4(),
+            "rid": step.run_id,
+            "idx": step.step_index,
+            "node": step.node_name,
+            "tool": step.tool_name,
+            "args": json.dumps(
+                step.tool_args_json or {}, ensure_ascii=False, default=str
+            ),
+            "sha": step.result_sha256,
+            "sum": json.dumps(
+                step.result_summary_json or {}, ensure_ascii=False, default=str
+            ),
+            "lat": step.latency_ms,
+            "ts": ts,
+            "owner": lease_owner,
+        }
+        with self._connect() as conn, conn.cursor() as cur:
+            if lease_owner is not None:
+                cur.execute(
+                    """
+                    INSERT INTO forensic_investigation_steps (
+                        step_id, run_id, step_index, node_name, tool_name,
+                        tool_args_json, result_sha256, result_summary_json,
+                        latency_ms, created_at
+                    )
+                    SELECT %(sid)s, r.run_id, %(idx)s, %(node)s, %(tool)s,
+                           %(args)s::jsonb, %(sha)s, %(sum)s::jsonb, %(lat)s, %(ts)s
+                    FROM forensic_investigation_runs r
+                    WHERE r.run_id = %(rid)s AND r.status = 'RUNNING' AND r.lease_owner = %(owner)s
+                    RETURNING step_id, run_id, step_index, node_name, tool_name,
+                              tool_args_json, result_sha256, result_summary_json,
+                              latency_ms, created_at
+                    """,
+                    params,
+                )
+            else:
                 cur.execute(
                     """
                     INSERT INTO forensic_investigation_steps (
@@ -459,29 +556,11 @@ class PostgresForensicAgentExtrasMixin:
                               tool_args_json, result_sha256, result_summary_json,
                               latency_ms, created_at
                     """,
-                    {
-                        "sid": uuid4(),
-                        "rid": step.run_id,
-                        "idx": step.step_index,
-                        "node": step.node_name,
-                        "tool": step.tool_name,
-                        "args": json.dumps(
-                            step.tool_args_json or {}, ensure_ascii=False, default=str
-                        ),
-                        "sha": step.result_sha256,
-                        "sum": json.dumps(
-                            step.result_summary_json or {},
-                            ensure_ascii=False,
-                            default=str,
-                        ),
-                        "lat": step.latency_ms,
-                        "ts": ts,
-                    },
+                    params,
                 )
-                row = cur.fetchone()
+            row = cur.fetchone()
             conn.commit()
-        assert row is not None
-        return row_to_step(row)
+        return row_to_step(row) if row is not None else None
 
     def list_steps(self, run_id: UUID) -> list[InvestigationStepRecord]:
         with self._connect() as conn, conn.cursor() as cur:

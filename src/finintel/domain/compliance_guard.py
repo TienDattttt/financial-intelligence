@@ -17,8 +17,50 @@ from finintel.exceptions import ContractViolationError
 
 _MARKDOWN_STRIP_RE = re.compile(r"[*`~]+")
 _WHITESPACE_RE = re.compile(r"\s+")
+_SEP_COLLAPSE_RE = re.compile(r"[-/|•·\u2010-\u2015]+")
+_DOT_BETWEEN_LETTERS_RE = re.compile(r"(?<=[^\W\d_])\.(?=[^\W\d_])")
 _EMPTY_PARENS_RE = re.compile(r"\(\s*[,;:/-]*\s*\)")
 _MULTI_PUNCT_SPACE_RE = re.compile(r"\s+([,.;:!?])")
+
+# Cyrillic / Greek confusable letters mapped to Latin counterparts before scanning.
+_CONFUSABLES_MAP = str.maketrans(
+    {
+        "\u0430": "a",
+        "\u0410": "A",  # Cyrillic а/А
+        "\u0435": "e",
+        "\u0415": "E",  # Cyrillic е/Е
+        "\u043e": "o",
+        "\u041e": "O",  # Cyrillic о/О
+        "\u0440": "p",
+        "\u0420": "P",  # Cyrillic р/Р
+        "\u0441": "c",
+        "\u0421": "C",  # Cyrillic с/С
+        "\u0443": "y",
+        "\u0423": "Y",  # Cyrillic у/У
+        "\u0445": "x",
+        "\u0425": "X",  # Cyrillic х/Х
+        "\u0456": "i",
+        "\u0406": "I",  # Cyrillic і/І
+        "\u0455": "s",
+        "\u0405": "S",  # Cyrillic ѕ/Ѕ
+        "\u043a": "k",
+        "\u041a": "K",  # Cyrillic к/К
+        "\u043c": "m",
+        "\u041c": "M",  # Cyrillic м/М
+        "\u0442": "t",
+        "\u0422": "T",  # Cyrillic т/Т
+        "\u03b1": "a",
+        "\u0391": "A",  # Greek α/Α
+        "\u03b5": "e",
+        "\u0395": "E",  # Greek ε/Ε
+        "\u03bf": "o",
+        "\u039f": "O",  # Greek ο/Ο
+        "\u03c1": "p",
+        "\u03a1": "P",  # Greek ρ/Ρ
+        "\u03c5": "u",
+        "\u03a5": "Y",  # Greek υ/Υ
+    }
+)
 
 _ACCENTED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -33,10 +75,11 @@ _ACCENTED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "law_56_advisory_vi",
         re.compile(
-            r"khuyến\s+nghị\s+(?:mua|bán|nắm\s+giữ|tích\s+lũy|tích\s+luỹ|chờ\s+mua|chốt\s+lời|cắt\s+lỗ)"
+            r"khuyến\s+nghị\s+(?:(?:nhà\s+đầu\s+tư|nđt)\s+)?(?:mua|bán|nắm\s+giữ|tích\s+lũy|tích\s+luỹ|chờ\s+mua|chốt\s+lời|cắt\s+lỗ)"
             r"(?:\s*/\s*(?:mua|bán|nắm\s+giữ|tích\s+lũy|tích\s+luỹ))?"
             r"|\bnên\s+(?:mua(?:\s+vào)?|bán(?:\s+ra)?|nắm\s+giữ|tích\s+lũy|tích\s+luỹ|chốt\s+lời|cắt\s+lỗ)\b"
-            r"|\bcắt\s+lỗ\b|\bchốt\s+lời\b|\bgiá\s+mục\s+tiêu\b|\btư\s+vấn\s+đầu\s+tư\b",
+            r"|\b(?:mua|bán)\s+(?:ngay|mạnh)\b"
+            r"|\bcắt\s+lỗ\b|\bchốt\s+lời\b|\b(?:định\s+)?giá\s+mục\s+tiêu\b|\btư\s+vấn\s+đầu\s+tư\b",
             re.IGNORECASE,
         ),
     ),
@@ -55,10 +98,11 @@ _ASCII_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "law_56_advisory_ascii",
         re.compile(
-            r"\bkhuyen\s+nghi\s+(?:mua|ban|nam\s+giu|tich\s+luy|cho\s+mua|chot\s+loi|cat\s+lo)"
+            r"\bkhuyen\s+nghi\s+(?:(?:nha\s+dau\s+tu|ndt)\s+)?(?:mua|ban|nam\s+giu|tich\s+luy|cho\s+mua|chot\s+loi|cat\s+lo)"
             r"(?:\s*/\s*(?:mua|ban|nam\s+giu|tich\s+luy))?\b"
             r"|\bnen\s+(?:mua(?:\s+vao)?|ban(?:\s+ra)?|nam\s+giu|tich\s+luy|chot\s+loi|cat\s+lo)\b"
-            r"|\bcat\s+lo\b|\bchot\s+loi\b|\bgia\s+muc\s+tieu\b|\btu\s+van\s+dau\s+tu\b",
+            r"|\b(?:mua|ban)\s+(?:ngay|manh)\b"
+            r"|\bcat\s+lo\b|\bchot\s+loi\b|\b(?:dinh\s+)?gia\s+muc\s+tieu\b|\btu\s+van\s+dau\s+tu\b",
             re.IGNORECASE,
         ),
     ),
@@ -66,8 +110,9 @@ _ASCII_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         "english_rating_or_advisory",
         re.compile(
             r"\bcredit\s+rating\b|\bissuer\s+rating\b|\bbond\s+rating\b"
-            r"|\bstrong\s+(?:buy|sell)\b|\b(?:buy|sell|hold|outperform|underperform)\s+rating\b"
+            r"|\bstrong\s+(?:buy|sell)\b|\b(?:buy|sell|hold|outperform|underperform)\s+(?:rating|recommendation)\b"
             r"|\btarget\s+price\b|\bprice\s+target\b|\binvestment\s+advice\b"
+            r"|\bshould\s+(?:buy|sell)\b|\b(?:overweight|underweight)\b"
             r"|\brecommend(?:s|ed|ing)?\s+(?:buying|selling|to\s+buy|to\s+sell)\b",
             re.IGNORECASE,
         ),
@@ -80,7 +125,9 @@ _INTERNAL_TOKEN_RE = re.compile(
     r"|\bsnapshot_id\b"
     r"|\bfinintel_[A-Za-z0-9_]+\b"
     r"|\bducklake_[A-Za-z0-9_]+\b"
-    r"|\b(?:audit_quarantine|quality_summary|issuer_id|REGIME_FALLBACK)\b",
+    r"|\b(?:audit_quarantine|quality_summary|issuer_id|REGIME_FALLBACK|"
+    r"DERIVED_Q4_INPUT|SCREENING_INDICATOR|BS_IDENTITY_MISMATCH|Valkey)\b"
+    r"|\blook-ahead\b",
     re.IGNORECASE,
 )
 
@@ -103,18 +150,30 @@ class ComplianceCheckResult:
     internal_token_leaks: tuple[tuple[str, str], ...] = ()
 
 
-def normalize_compliance_text(text: str, *, underscore_as_space: bool = False) -> str:
-    """Normalize text with NFKC, strip Unicode ``Cf``/invisible chars & Markdown delimiters."""
-    if not text:
-        return ""
+def _strip_cf_and_nfkc(text: str) -> str:
     nfkc = unicodedata.normalize("NFKC", text)
-    cleaned = "".join(
+    return "".join(
         ch
         for ch in nfkc
         if unicodedata.category(ch) != "Cf"
         and (unicodedata.category(ch) != "Cc" or ch in ("\n", "\r", "\t"))
     )
+
+
+def normalize_compliance_text(
+    text: str,
+    *,
+    underscore_as_space: bool = False,
+    collapse_separators: bool = False,
+) -> str:
+    """Normalize text with NFKC, confusables folding, strip Unicode ``Cf`` & Markdown."""
+    if not text:
+        return ""
+    cleaned = _strip_cf_and_nfkc(text).translate(_CONFUSABLES_MAP)
     cleaned = _MARKDOWN_STRIP_RE.sub("", cleaned)
+    if collapse_separators:
+        cleaned = _DOT_BETWEEN_LETTERS_RE.sub("", cleaned)
+        cleaned = _SEP_COLLAPSE_RE.sub(" ", cleaned)
     cleaned = cleaned.replace("_", " " if underscore_as_space else "")
     return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
@@ -136,10 +195,16 @@ def scan_compliance_text(
         return []
     violations: list[ComplianceViolation] = []
     seen: set[tuple[str, str]] = set()
-    modes: tuple[bool, ...] = (False, True) if "_" in text else (False,)
-    for underscore_as_space in modes:
+    scan_variants: list[tuple[bool, bool]] = [(False, False)]
+    if "_" in text:
+        scan_variants.append((True, False))
+    if any(ch in text for ch in "-./|•·\u2010\u2011\u2012\u2013\u2014\u2015"):
+        scan_variants.append((True, True))
+    for underscore_as_space, collapse_sep in scan_variants:
         normalized = normalize_compliance_text(
-            text, underscore_as_space=underscore_as_space
+            text,
+            underscore_as_space=underscore_as_space,
+            collapse_separators=collapse_sep,
         )
         if not normalized:
             continue
@@ -186,7 +251,7 @@ def find_internal_tokens(text: str) -> list[str]:
         return []
     return [
         match.group(0)
-        for match in _INTERNAL_TOKEN_RE.finditer(unicodedata.normalize("NFKC", text))
+        for match in _INTERNAL_TOKEN_RE.finditer(_strip_cf_and_nfkc(text))
     ]
 
 
@@ -214,7 +279,7 @@ def strip_internal_tokens(text: str) -> str:
     """Remove raw internal ``BS_*``/``IS_*``/``CF_*``/``RF_*``/``snapshot_id``/``finintel_*`` tokens."""
     if not text:
         return ""
-    cleaned = _INTERNAL_TOKEN_RE.sub("", unicodedata.normalize("NFKC", text))
+    cleaned = _INTERNAL_TOKEN_RE.sub("", _strip_cf_and_nfkc(text))
     cleaned = _EMPTY_PARENS_RE.sub("", cleaned)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     return _MULTI_PUNCT_SPACE_RE.sub(r"\1", cleaned).strip()

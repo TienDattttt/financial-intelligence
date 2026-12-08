@@ -25,6 +25,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import socket
 import time
@@ -154,12 +155,16 @@ def verify_strict_msgpack_env() -> None:
         )
 
 
+_DUCKDB_MEM_LIMIT_RE = re.compile(
+    r"^\d+(?:\.\d+)?(?:B|KB|MB|GB|TB|KIB|MIB|GIB|TIB)$", re.IGNORECASE
+)
+
+
 def resolve_worker_pg_dsn() -> str:
-    """Resolve least-privilege ``FININTEL_AGENT_APP_PG_DSN`` with dev fallback."""
-    dsn = (
-        os.getenv("FININTEL_AGENT_APP_PG_DSN", "").strip()
-        or os.getenv("FININTEL_APP_PG_DSN", "").strip()
-    )
+    """Resolve least-privilege ``FININTEL_AGENT_APP_PG_DSN`` with connect_timeout=5."""
+    from finintel.agents._pg_store import resolve_agent_app_pg_dsn
+
+    dsn = resolve_agent_app_pg_dsn()
     if not dsn:
         raise RuntimeError(
             "FININTEL_AGENT_APP_PG_DSN (or FININTEL_APP_PG_DSN) must be set for agent-worker."
@@ -358,7 +363,9 @@ class ForensicAgentWorker:
     def request_stop(self) -> None:
         self._stop_event.set()
 
-    async def _lease_heartbeat_loop(self, run_id: UUID) -> None:
+    async def _lease_heartbeat_loop(
+        self, run_id: UUID, graph_task: asyncio.Task[Any] | None = None
+    ) -> None:
         while True:
             await asyncio.sleep(self.heartbeat_interval_seconds)
             renewed = await asyncio.to_thread(
@@ -373,6 +380,8 @@ class ForensicAgentWorker:
                     run_id,
                     self.lease_owner,
                 )
+                if graph_task is not None and not graph_task.done():
+                    graph_task.cancel()
                 return
 
     async def execute_claimed_run(self, run: InvestigationRunRecord) -> str:
@@ -408,6 +417,11 @@ class ForensicAgentWorker:
             await asyncio.to_thread(self.store.list_steps, run.run_id)
         )
         step_counter = [existing_step_count]
+        incurred_cost = [run.estimated_cost_usd]
+
+        def _track_llm_cost(delta_usd: Decimal) -> None:
+            if delta_usd > ZERO_USD:
+                incurred_cost[0] += delta_usd
 
         def _persist_step(step_dict: dict[str, Any]) -> None:
             step_counter[0] += 1
@@ -433,7 +447,8 @@ class ForensicAgentWorker:
                         else {}
                     ),
                     latency_ms=int(step_dict.get("latency_ms") or 0),
-                )
+                ),
+                lease_owner=self.lease_owner,
             )
 
         def _audit_escalation(
@@ -478,11 +493,42 @@ class ForensicAgentWorker:
             port_data_root=self.port_data_root,
             on_step=_persist_step,
             on_escalation_audit=_audit_escalation,
+            on_llm_cost=_track_llm_cost,
         )
         graph = build_forensic_investigation_graph(deps, checkpointer=self.checkpointer)
         config = {"configurable": {"thread_id": run.thread_id}}
 
-        hb_task = asyncio.create_task(self._lease_heartbeat_loop(run.run_id))
+        async def _invoke_graph() -> Any:
+            if is_resume:
+                return await graph.ainvoke(
+                    Command(resume=dict(run.resume_payload_json or {})),
+                    config=config,
+                )
+            initial_state: ForensicGraphState = {
+                "run_id": str(run.run_id),
+                "thread_id": run.thread_id,
+                "ticker": run.ticker,
+                "snapshot_id": run.snapshot_id,
+                "as_of_date": run.as_of_date.isoformat(),
+                "trigger_type": run.trigger_type,
+                "include_pdf": run.include_pdf,
+                "hitl_enabled": run.hitl_enabled,
+                "execution_mode": effective_mode,
+            }
+            return await graph.ainvoke(initial_state, config=config)
+
+        async def _cleanup_checkpoint_if_cancelled() -> None:
+            latest = await asyncio.to_thread(self.store.get_run, run.run_id)
+            if latest is None or latest.status == "CANCELLED":
+                try:
+                    await self.checkpointer.adelete_thread(run.thread_id)
+                except Exception:
+                    pass
+
+        graph_task: asyncio.Task[Any] = asyncio.create_task(_invoke_graph())
+        hb_task = asyncio.create_task(
+            self._lease_heartbeat_loop(run.run_id, graph_task)
+        )
         try:
             with (
                 bind_telemetry_context(
@@ -499,29 +545,7 @@ class ForensicAgentWorker:
                     },
                 ),
             ):
-                if is_resume:
-                    result = await graph.ainvoke(
-                        Command(resume=dict(run.resume_payload_json or {})),
-                        config=config,
-                    )
-                else:
-                    initial_state: ForensicGraphState = {
-                        "run_id": str(run.run_id),
-                        "thread_id": run.thread_id,
-                        "ticker": run.ticker,
-                        "snapshot_id": run.snapshot_id,
-                        "as_of_date": run.as_of_date.isoformat(),
-                        "trigger_type": run.trigger_type,
-                        "include_pdf": run.include_pdf,
-                        "hitl_enabled": run.hitl_enabled,
-                        "execution_mode": effective_mode,
-                        "requested_by_user_id": (
-                            str(run.requested_by_user_id)
-                            if run.requested_by_user_id is not None
-                            else None
-                        ),
-                    }
-                    result = await graph.ainvoke(initial_state, config=config)
+                result = await graph_task
 
             elapsed_ms = int((time.perf_counter() - started) * 1000)
             result_map: Mapping[str, Any] = (
@@ -569,7 +593,9 @@ class ForensicAgentWorker:
                         delta_cost,
                         include_pre_interrupt_counters=not is_resume,
                     )
-                return "AWAITING_HUMAN" if marked else "LEASE_LOST"
+                    return "AWAITING_HUMAN"
+                await _cleanup_checkpoint_if_cancelled()
+                return "LEASE_LOST"
 
             final_status = cast(
                 Literal["COMPLETED", "ABSTAINED", "FAILED"],
@@ -631,6 +657,16 @@ class ForensicAgentWorker:
                     verifier_status=verifier_status,
                 ).inc()
                 return final_status
+            await _cleanup_checkpoint_if_cancelled()
+            return "LEASE_LOST"
+
+        except asyncio.CancelledError:
+            await _cleanup_checkpoint_if_cancelled()
+            await asyncio.to_thread(
+                self._settle_or_release_budget,
+                run_id=run.run_id,
+                spent_usd=incurred_cost[0],
+            )
             return "LEASE_LOST"
 
         except SnapshotExpiredError:
@@ -641,6 +677,7 @@ class ForensicAgentWorker:
                 lease_owner=self.lease_owner,
                 update=RunCompletionUpdate(
                     status="FAILED",
+                    estimated_cost_usd=incurred_cost[0],
                     elapsed_ms=elapsed_ms,
                     error_code="SNAPSHOT_EXPIRED",
                 ),
@@ -648,7 +685,7 @@ class ForensicAgentWorker:
             await asyncio.to_thread(
                 self._settle_or_release_budget,
                 run_id=run.run_id,
-                spent_usd=run.estimated_cost_usd,
+                spent_usd=incurred_cost[0],
             )
             self.metrics.enqueue_errors_total.inc()
             return "FAILED"
@@ -668,6 +705,7 @@ class ForensicAgentWorker:
                     lease_owner=self.lease_owner,
                     update=RunCompletionUpdate(
                         status="FAILED",
+                        estimated_cost_usd=incurred_cost[0],
                         elapsed_ms=elapsed_ms,
                         error_code="SERVICE_UNAVAILABLE",
                     ),
@@ -675,11 +713,21 @@ class ForensicAgentWorker:
                 await asyncio.to_thread(
                     self._settle_or_release_budget,
                     run_id=run.run_id,
-                    spent_usd=run.estimated_cost_usd,
+                    spent_usd=incurred_cost[0],
+                )
+            else:
+                await asyncio.to_thread(
+                    self.store.requeue_for_retry,
+                    run_id=run.run_id,
+                    lease_owner=self.lease_owner,
+                    retry_backoff_seconds=15,
+                    incurred_cost_usd=incurred_cost[0],
                 )
             return "FAILED"
 
         finally:
+            if not graph_task.done():
+                graph_task.cancel()
             hb_task.cancel()
             try:
                 await hb_task
@@ -859,8 +907,25 @@ async def _run_worker_main() -> None:
     )
     mem_lim = os.getenv("FININTEL_DUCKDB_MEMORY_LIMIT", "256MB").strip()
     if mem_lim:
+        if not _DUCKDB_MEM_LIMIT_RE.fullmatch(mem_lim):
+            raise ValueError(f"Invalid FININTEL_DUCKDB_MEMORY_LIMIT value: {mem_lim!r}")
         duck_conn.execute(f"SET memory_limit = '{mem_lim}'")
     _attach_ducklake_read_only_for_worker(duck_conn, repo)
+
+    llm_adapter = ForensicLlmAdapter()
+    if llm_adapter.provider == "gemini" and not (
+        os.getenv("GEMINI_API_KEY", "").strip()
+        or os.getenv("GOOGLE_API_KEY", "").strip()
+    ):
+        logger.error(
+            "agent_worker_missing_api_key provider=gemini; runs will degrade to DETERMINISTIC_ONLY"
+        )
+    elif (
+        llm_adapter.provider == "openai" and not os.getenv("OPENAI_API_KEY", "").strip()
+    ):
+        logger.error(
+            "agent_worker_missing_api_key provider=openai; runs will degrade to DETERMINISTIC_ONLY"
+        )
 
     hb_raw = os.getenv(
         "FININTEL_AGENT_HEARTBEAT_PATH", str(DEFAULT_HEARTBEAT_FILE)
@@ -875,7 +940,7 @@ async def _run_worker_main() -> None:
         worker = ForensicAgentWorker(
             store=store,
             repository=repo,
-            llm_adapter=ForensicLlmAdapter(),
+            llm_adapter=llm_adapter,
             checkpointer=checkpointer,
             audit_store=audit_store,
             duckdb_conn=duck_conn,

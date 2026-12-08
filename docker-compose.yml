@@ -48,6 +48,7 @@ services:
       PGUSER: ${FININTEL_PG_USER:-finintel}
       PGPASSWORD: ${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}
       FININTEL_AGENT_PG_PASSWORD: ${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}
+      FININTEL_DUCKLAKE_RO_PASSWORD: ${FININTEL_DUCKLAKE_RO_PASSWORD:-dev_ducklake_ro_pg_pass}
     volumes:
       - ./config/migrations:/app/migrations:ro
     entrypoint: ["sh", "/app/migrations/migrate-app.sh"]
@@ -116,6 +117,9 @@ services:
       FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
       FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}
       FININTEL_S3_SECRET_ACCESS_KEY: ${FININTEL_S3_SECRET_ACCESS_KEY:-}
+      FININTEL_AGENT_DAILY_BUDGET_USD: ${FININTEL_AGENT_DAILY_BUDGET_USD:-2.00}
+      FININTEL_AGENT_MONTHLY_BUDGET_USD: ${FININTEL_AGENT_MONTHLY_BUDGET_USD:-25.00}
+      FININTEL_AGENT_HOLD_USD: ${FININTEL_AGENT_HOLD_USD:-0.025000}
       FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
       OTEL_SERVICE_NAME: finintel-api
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
@@ -151,6 +155,10 @@ services:
     container_name: finintel-agent-worker
     restart: unless-stopped
     mem_limit: ${FININTEL_AGENT_WORKER_MEM_LIMIT:-1024m}
+    read_only: true
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
     cap_drop:
       - ALL
     security_opt:
@@ -164,14 +172,22 @@ services:
       FININTEL_DATA_ROOT: ${FININTEL_CONTAINER_DATA_ROOT:-/app/data}
       FININTEL_STORAGE_BACKEND: ducklake
       FININTEL_DUCKLAKE_CATALOG_DRIVER: postgres
-      FININTEL_DUCKLAKE_PG_DSN: postgresql://${FININTEL_PG_USER:-finintel}:${FININTEL_PG_PASSWORD:?FININTEL_PG_PASSWORD is required}@postgres:5432/ducklake_catalog
+      FININTEL_DUCKLAKE_PG_DSN: ${FININTEL_AGENT_DUCKLAKE_PG_DSN:-postgresql://finintel_ducklake_ro:${FININTEL_DUCKLAKE_RO_PASSWORD:-dev_ducklake_ro_pg_pass}@postgres:5432/ducklake_catalog}
       FININTEL_AGENT_APP_PG_DSN: ${FININTEL_AGENT_APP_PG_DSN:-postgresql://finintel_agent_worker:${FININTEL_AGENT_PG_PASSWORD:-dev_agent_worker_pg_pass}@postgres:5432/finintel_app}
       FININTEL_VALKEY_URL: redis://valkey:6379/0
+      FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
+      FININTEL_OBJECT_STORE_BUCKET: ${FININTEL_OBJECT_STORE_BUCKET:-}
+      FININTEL_OBJECT_STORE_PREFIX: ${FININTEL_OBJECT_STORE_PREFIX:-finintel/lakehouse}
+      FININTEL_R2_ENDPOINT_URL: ${FININTEL_R2_ENDPOINT_URL:-}
+      FININTEL_S3_REGION: ${FININTEL_S3_REGION:-auto}
+      FININTEL_S3_ACCESS_KEY_ID: ${FININTEL_S3_ACCESS_KEY_ID:-}
+      FININTEL_S3_SECRET_ACCESS_KEY: ${FININTEL_S3_SECRET_ACCESS_KEY:-}
       FININTEL_REPO_L1_TABLE_CACHE: "0"
       FININTEL_DUCKDB_THREADS: "1"
       FININTEL_DUCKDB_MEMORY_LIMIT: "256MB"
       LANGGRAPH_STRICT_MSGPACK: "true"
       FININTEL_AGENT_VISION_FALLBACK_ENABLED: "false"
+      FININTEL_AGENT_VERTEXAI: ${FININTEL_AGENT_VERTEXAI:-false}
       LANGCHAIN_TRACING_V2: "false"
       MALLOC_ARENA_MAX: "2"
       FININTEL_AGENT_LLM_PROVIDER: ${FININTEL_AGENT_LLM_PROVIDER:-stub}
@@ -182,6 +198,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       FININTEL_AGENT_DAILY_BUDGET_USD: ${FININTEL_AGENT_DAILY_BUDGET_USD:-2.00}
       FININTEL_AGENT_MONTHLY_BUDGET_USD: ${FININTEL_AGENT_MONTHLY_BUDGET_USD:-25.00}
+      FININTEL_AGENT_HOLD_USD: ${FININTEL_AGENT_HOLD_USD:-0.025000}
       FININTEL_AGENT_METRICS_PORT: "9101"
       FININTEL_AGENT_HEARTBEAT_PATH: /tmp/finintel_agent_heartbeat
       FININTEL_OTEL_ENABLED: ${FININTEL_OTEL_ENABLED:-0}
@@ -196,10 +213,7 @@ services:
       test:
         [
           "CMD",
-          "uv",
-          "run",
-          "--no-sync",
-          "python",
+          "/app/.venv/bin/python",
           "-c",
           "import os, time; st = os.stat('/tmp/finintel_agent_heartbeat'); raise SystemExit(0 if (time.time() - st.st_mtime) < 90 else 1)",
         ]

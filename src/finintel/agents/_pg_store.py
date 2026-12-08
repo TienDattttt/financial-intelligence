@@ -17,6 +17,11 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
+from finintel.agents._pg_quota_helpers import (
+    PostgresForensicAgentLifecycleMixin,
+    UserQuotaLimits,
+    check_user_quota_in_pg_cursor,
+)
 from finintel.agents._pg_store_extras import (
     PostgresForensicAgentExtrasMixin,
     dumps_or_none,
@@ -79,7 +84,10 @@ def resolve_agent_app_pg_dsn(explicit: str | None = None) -> str | None:
     return raw
 
 
-class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
+class PostgresForensicAgentStore(
+    PostgresForensicAgentLifecycleMixin,
+    PostgresForensicAgentExtrasMixin,
+):
     """PostgreSQL implementation of ``ForensicAgentStoreProtocol`` backed by ``finintel_app``."""
 
     def __init__(self, dsn: str) -> None:
@@ -215,6 +223,41 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
             raise RuntimeError("Failed to create or fetch ON_DEMAND investigation run.")
         return row_to_run(existing), False
 
+    def has_active_on_demand_run_for_scope(
+        self,
+        *,
+        requested_by_user_id: UUID,
+        ticker: str,
+        snapshot_id: str,
+        trigger_event_id: UUID | None,
+        include_pdf: bool,
+        hitl_enabled: bool,
+    ) -> bool:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT 1 FROM forensic_investigation_runs
+                WHERE trigger_type = 'ON_DEMAND'
+                  AND requested_by_user_id = %(uid)s
+                  AND ticker = %(ticker)s
+                  AND snapshot_id = %(snap)s
+                  AND trigger_event_id IS NOT DISTINCT FROM %(eid)s
+                  AND include_pdf = %(pdf)s
+                  AND hitl_enabled = %(hitl)s
+                  AND status IN ('PENDING', 'RUNNING', 'AWAITING_HUMAN', 'RESUME_PENDING')
+                LIMIT 1
+                """,
+                {
+                    "uid": requested_by_user_id,
+                    "ticker": ticker.strip().upper(),
+                    "snap": snapshot_id.strip(),
+                    "eid": trigger_event_id,
+                    "pdf": include_pdf,
+                    "hitl": hitl_enabled,
+                },
+            )
+            return cur.fetchone() is not None
+
     def create_on_demand_run_with_budget_hold(
         self,
         *,
@@ -234,14 +277,52 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
         execution_mode: ExecutionMode = "LLM_CERTIFIED",
         prompt_version: str = DEFAULT_PROMPT_VERSION,
         run_id: UUID | None = None,
+        quota_limits: UserQuotaLimits | None = None,
         now: datetime | None = None,
     ) -> tuple[InvestigationRunRecord | None, bool, BudgetReserveOutcome]:
-        """Atomically insert PENDING ON_DEMAND run + HELD budget reservation in ONE transaction."""
+        """Atomically enforce quota + insert PENDING ON_DEMAND run + HELD budget hold."""
         ts = utc_now(now)
         rid = run_id or uuid4()
         ev_json = json.dumps([str(trigger_event_id)] if trigger_event_id else [])
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT {_RUN_SELECT_COLS}
+                    FROM forensic_investigation_runs
+                    WHERE dedup_key = %(dk)s AND {_ACTIVE_CONFLICT_PREDICATE}
+                    LIMIT 1
+                    """,
+                    {"dk": dedup_key},
+                )
+                pre_existing = cur.fetchone()
+                if pre_existing is not None:
+                    conn.rollback()
+                    return (
+                        row_to_run(pre_existing),
+                        False,
+                        BudgetReserveOutcome(reserved=True),
+                    )
+                if quota_limits is not None:
+                    reject = check_user_quota_in_pg_cursor(
+                        cur,
+                        user_id=requested_by_user_id,
+                        ticker=ticker,
+                        limits=quota_limits,
+                        ts=ts,
+                    )
+                    if reject is not None:
+                        conn.rollback()
+                        return (
+                            None,
+                            False,
+                            BudgetReserveOutcome(
+                                reserved=False,
+                                quota_error_code=reject.error_code,
+                                quota_detail_vi=reject.detail_vi,
+                                quota_retry_after_seconds=reject.retry_after_seconds,
+                            ),
+                        )
                 cur.execute(
                     f"""
                     INSERT INTO forensic_investigation_runs (
@@ -523,6 +604,7 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
                 WHERE trigger_type = 'ON_DEMAND'
                   AND requested_by_user_id = %(uid)s
                   AND ticker = %(ticker)s
+                  AND status NOT IN ('FAILED', 'CANCELLED')
                 """,
                 {"uid": user_id, "ticker": ticker.strip().upper()},
             )
@@ -658,7 +740,11 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
                         FROM forensic_investigation_runs
                         WHERE status IN ('PENDING', 'RESUME_PENDING')
                           AND (next_retry_at IS NULL OR next_retry_at <= %(ts)s)
-                        ORDER BY created_at ASC, run_id ASC
+                        ORDER BY CASE
+                            WHEN status = 'RESUME_PENDING' THEN 0
+                            WHEN trigger_type = 'ON_DEMAND' THEN 1
+                            ELSE 2
+                        END ASC, created_at ASC, run_id ASC
                         FOR UPDATE SKIP LOCKED
                         LIMIT 1
                     )
@@ -842,109 +928,6 @@ class PostgresForensicAgentStore(PostgresForensicAgentExtrasMixin):
                 ok = int(cur.rowcount or 0) > 0
             conn.commit()
         return ok
-
-    def reap_expired_leases(
-        self, *, now: datetime | None = None, retry_backoff_seconds: int = 30
-    ) -> tuple[list[UUID], list[UUID]]:
-        ts = utc_now(now)
-        retry_at = ts + timedelta(seconds=retry_backoff_seconds)
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE forensic_investigation_runs
-                    SET status = CASE
-                            WHEN resume_payload_json IS NOT NULL THEN 'RESUME_PENDING'
-                            ELSE 'PENDING'
-                        END,
-                        lease_owner = NULL,
-                        lease_expires_at = NULL,
-                        next_retry_at = %(retry_at)s,
-                        updated_at = %(ts)s
-                    WHERE status = 'RUNNING'
-                      AND lease_expires_at IS NOT NULL
-                      AND lease_expires_at < %(ts)s
-                      AND attempt_count < max_attempts
-                    RETURNING run_id
-                    """,
-                    {"ts": ts, "retry_at": retry_at},
-                )
-                requeued = [UUID(str(r[0])) for r in cur.fetchall()]
-                cur.execute(
-                    """
-                    UPDATE forensic_investigation_runs
-                    SET status = 'FAILED',
-                        lease_owner = NULL,
-                        lease_expires_at = NULL,
-                        error_code = 'LEASE_EXHAUSTED',
-                        updated_at = %(ts)s,
-                        completed_at = %(ts)s
-                    WHERE status = 'RUNNING'
-                      AND lease_expires_at IS NOT NULL
-                      AND lease_expires_at < %(ts)s
-                      AND attempt_count >= max_attempts
-                    RETURNING run_id, estimated_cost_usd
-                    """,
-                    {"ts": ts},
-                )
-                exhausted_rows = [
-                    (UUID(str(r[0])), Decimal(str(r[1]))) for r in cur.fetchall()
-                ]
-                exhausted = [rid for rid, _ in exhausted_rows]
-                for rid, incurred_usd in exhausted_rows:
-                    settle_or_release_budget_in_cursor(
-                        cur, run_id=rid, incurred_usd=incurred_usd, ts=ts
-                    )
-            conn.commit()
-        return requeued, exhausted
-
-    def expire_awaiting_human_runs(self, *, now: datetime | None = None) -> list[UUID]:
-        ts = utc_now(now)
-        with self._connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE forensic_investigation_runs
-                    SET status = 'ABSTAINED',
-                        error_code = 'HITL_TIMEOUT',
-                        updated_at = %(ts)s,
-                        completed_at = %(ts)s
-                    WHERE status = 'AWAITING_HUMAN'
-                      AND awaiting_human_expires_at IS NOT NULL
-                      AND awaiting_human_expires_at < %(ts)s
-                    RETURNING run_id, estimated_cost_usd
-                    """,
-                    {"ts": ts},
-                )
-                expired_rows = [
-                    (UUID(str(r[0])), Decimal(str(r[1]))) for r in cur.fetchall()
-                ]
-                expired = [rid for rid, _ in expired_rows]
-                for rid, incurred_usd in expired_rows:
-                    settle_or_release_budget_in_cursor(
-                        cur, run_id=rid, incurred_usd=incurred_usd, ts=ts
-                    )
-            conn.commit()
-        return expired
-
-    def list_terminal_threads_for_gc(
-        self, *, older_than: datetime, limit: int = 50
-    ) -> list[str]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT thread_id
-                FROM forensic_investigation_runs
-                WHERE status IN ('COMPLETED', 'ABSTAINED', 'FAILED', 'CANCELLED')
-                  AND completed_at IS NOT NULL
-                  AND completed_at < %(older)s
-                  AND lease_expires_at IS NULL
-                ORDER BY completed_at ASC
-                LIMIT %(lim)s
-                """,
-                {"older": older_than, "lim": limit},
-            )
-            return [str(r[0]) for r in cur.fetchall()]
 
 
 __all__ = ["PostgresForensicAgentStore", "resolve_agent_app_pg_dsn"]

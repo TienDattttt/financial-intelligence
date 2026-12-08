@@ -86,7 +86,6 @@ class ForensicGraphState(TypedDict, total=False):
     include_pdf: bool
     hitl_enabled: bool
     execution_mode: str
-    requested_by_user_id: str | None
 
     # Step 1 deterministic EvidenceLedger & trace steps
     evidence_ledger: dict[str, Any]
@@ -206,7 +205,8 @@ def build_evidence_metric_index(
     t3_fids = [t3_fid] if isinstance(t3_fid, str) and t3_fid else t1_fids
     for k, u in (
         ("calibrated_distress_prob", "PCT"),
-        ("anomaly_percentile_rank", "PCT"),
+        ("anomaly_percentile_rank", "PCT_POINT"),
+        ("risk_market_percentile", "PCT_POINT"),
         ("relative_risk_lift", "RATIO"),
     ):
         _put(
@@ -216,6 +216,43 @@ def build_evidence_metric_index(
             t3_fids,
             t3_date,
         )
+    shap_raw = t3.get("shap_top_drivers")
+    if isinstance(shap_raw, list):
+        for drv in shap_raw:
+            if not isinstance(drv, Mapping):
+                continue
+            feat = str(drv.get("feature") or drv.get("feature_name") or "").strip()
+            if not feat:
+                continue
+            feat_unit = _RATIO_UNITS.get(feat, "RATIO")
+            for sub_k, sub_u in (("shap_value", "RATIO"), ("feature_value", feat_unit)):
+                ref = (
+                    f"T3.shap_top_drivers.{feat}.{sub_k}@{t3_date}"
+                    if t3_date
+                    else f"T3.shap_top_drivers.{feat}.{sub_k}"
+                )
+                _put(ref, drv.get(sub_k), sub_u, t3_fids, t3_date)
+    anom_raw = t3.get("anomaly_drivers")
+    if isinstance(anom_raw, list):
+        for drv in anom_raw:
+            if not isinstance(drv, Mapping):
+                continue
+            mname = str(drv.get("metric") or drv.get("metric_name") or "").strip()
+            if not mname:
+                continue
+            m_unit = _RATIO_UNITS.get(mname, "RATIO")
+            for sub_k, sub_u in (
+                ("company_value", m_unit),
+                ("peer_median", m_unit),
+                ("sector_z", "RATIO"),
+                ("peer_count", "COUNT"),
+            ):
+                ref = (
+                    f"T3.anomaly_drivers.{mname}.{sub_k}@{t3_date}"
+                    if t3_date
+                    else f"T3.anomaly_drivers.{mname}.{sub_k}"
+                )
+                _put(ref, drv.get(sub_k), sub_u, t3_fids, t3_date)
     classical = t3.get("classical")
     if isinstance(classical, Mapping):
         for k, u in (
@@ -232,6 +269,13 @@ def build_evidence_metric_index(
             )
 
     t5_date = str(t5.get("period_end_date") or t1_date)
+    _put(
+        "T5.floating_debt_ratio_used",
+        t5.get("floating_debt_ratio_used"),
+        "PCT",
+        t1_fids,
+        t5_date,
+    )
     _put(
         "T5.breakeven_interest_rate_shock_bps",
         t5.get("breakeven_interest_rate_shock_bps"),
@@ -264,8 +308,22 @@ def build_evidence_metric_index(
                 t5_date,
             )
             _put(
+                f"T5.{sub_name}.stressed_borrowing_cost_ttm",
+                sub.get("stressed_borrowing_cost_ttm"),
+                "VND",
+                t1_fids,
+                t5_date,
+            )
+            _put(
                 f"T5.{sub_name}.stressed_cfo_ttm",
                 sub.get("stressed_cfo_ttm"),
+                "VND",
+                t1_fids,
+                t5_date,
+            )
+            _put(
+                f"T5.{sub_name}.stressed_total_debt",
+                sub.get("stressed_total_debt"),
                 "VND",
                 t1_fids,
                 t5_date,

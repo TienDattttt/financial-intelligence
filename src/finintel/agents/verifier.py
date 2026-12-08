@@ -54,6 +54,7 @@ _UNIT_FAMILIES: dict[str, str] = {
     "RATIO": "RATIO",
     "PCT": "PCT",
     "PP": "PCT",
+    "PCT_POINT": "PCT_POINT",
     "VND": "VND",
     "BPS": "BPS",
     "COUNT": "COUNT",
@@ -89,14 +90,19 @@ _NON_METRIC_MASK_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"chỉ\s+tiêu|chi\s+tieu)\s+\d{2,4}"
         r"(?:\s*(?:->|→|–|-|sang)\s*(?:(?:mã|ma)(?:\s+(?:số|so))?\s+)?\d{2,4})?\b"
     ),
-    # Claim, page, tool, and model version references
+    # Claim, page, tool, model version, and list-marker ordinal references
+    re.compile(r"(?:^|\n)\s*\d{1,2}\.(?=\s+\S)"),
     re.compile(r"\bC\d+\b"),
     re.compile(r"(?i)\bp\.\s*\d+\b"),
     re.compile(r"(?i)\btrang\s+\d+(?:\s*[-–]\s*\d+)?\b"),
     re.compile(r"\bT[1-7]\b"),
     re.compile(r"(?i)\b(?:v\d+(?:\.\d+)?|wp/\d+/\d+|1:1)\b"),
-    # Standalone years 19xx / 20xx
-    re.compile(r"\b(?:19|20)\d{2}\b"),
+    # Standalone years 19xx / 20xx (never mask monetary/metric amounts like "2000 tỷ đồng")
+    re.compile(
+        r"(?i)\b(?:19|20)\d{2}\b"
+        r"(?!\s*(?:nghìn\s+tỷ|nghin\s+ty|ngàn\s+tỷ|ngan\s+ty|tỷ|ty|triệu|trieu|"
+        r"đồng|dong|vnd|vnđ|usd|điểm|diem|%|pp|bps|lần|lan|ngày|ngay|x\b))"
+    ),
 )
 
 # Prose numeric token matcher: supports optional sign (-, +, U+2212) or accounting parens
@@ -117,10 +123,10 @@ _PROSE_NUM_RE = re.compile(
 )
 
 _UNIT_SCALES: dict[str, tuple[tuple[str, float], ...]] = {
-    "%": (("PCT", 0.01), ("RATIO", 0.01), ("PCT", 1.0)),
-    "pp": (("PP", 0.01), ("PCT", 0.01), ("PP", 1.0), ("PCT", 1.0)),
-    "điểm %": (("PP", 0.01), ("PCT", 0.01), ("PP", 1.0), ("PCT", 1.0)),
-    "diem %": (("PP", 0.01), ("PCT", 0.01), ("PP", 1.0), ("PCT", 1.0)),
+    "%": (("PCT", 0.01), ("RATIO", 0.01), ("PCT_POINT", 1.0)),
+    "pp": (("PP", 0.01), ("PCT", 0.01), ("PCT_POINT", 1.0)),
+    "điểm %": (("PP", 0.01), ("PCT", 0.01), ("PCT_POINT", 1.0)),
+    "diem %": (("PP", 0.01), ("PCT", 0.01), ("PCT_POINT", 1.0)),
     "bps": (("BPS", 1.0),),
     "điểm cơ bản": (("BPS", 1.0),),
     "diem co ban": (("BPS", 1.0),),
@@ -143,6 +149,7 @@ _UNIT_SCALES: dict[str, tuple[tuple[str, float], ...]] = {
         ("DAYS", 1.0),
         ("BPS", 1.0),
         ("VND", 1.0),
+        ("PCT_POINT", 1.0),
         ("PCT", 1.0),
         ("PCT", 0.01),
     ),
@@ -262,12 +269,39 @@ def _mask_non_metric_tokens(
     return masked
 
 
+def _extract_scaled_numbers_from_text(text: str) -> list[tuple[float, str]]:
+    """Extract canonical ``(value, unit)`` pairs present in verified PDF text."""
+    extracted: list[tuple[float, str]] = []
+    if not text or not text.strip():
+        return extracted
+    masked = _mask_non_metric_tokens(text)
+    for match in _PROSE_NUM_RE.finditer(masked):
+        raw_num = match.group("num")
+        if not raw_num:
+            continue
+        paren_neg = bool(
+            match.group("paren_open")
+            and (match.group("paren_close_num") or match.group("paren_close_unit"))
+        )
+        sign_str = match.group("sign") or ""
+        is_neg = paren_neg or sign_str in ("-", "\u2212")
+        unit_key = _normalize_unit_suffix(match.group("unit"))
+        scale_options = _UNIT_SCALES.get(unit_key, _UNIT_SCALES[""])
+        for base_val, _dp in _parse_vn_or_iso_number(raw_num):
+            signed_val = -abs(base_val) if is_neg else base_val
+            for expected_unit, unit_scale in scale_options:
+                canonical = signed_val * unit_scale
+                if math.isfinite(canonical):
+                    extracted.append((canonical, expected_unit))
+    return extracted
+
+
 def _collect_allowed_metric_values(
     evidence_ledger: Mapping[str, Any],
     *,
     extra_stress_result: Mapping[str, Any] | None = None,
 ) -> list[tuple[float, str]]:
-    """Collect ``(value, unit)`` pairs from frozen EvidenceLedger + optional human stress."""
+    """Collect ``(value, unit)`` pairs from frozen EvidenceLedger + PDF pages + stress."""
     allowed: list[tuple[float, str]] = []
     raw_metrics = evidence_ledger.get("metrics")
     if isinstance(raw_metrics, Mapping):
@@ -280,6 +314,11 @@ def _collect_allowed_metric_values(
                     and math.isfinite(val)
                 ):
                     allowed.append((float(val), str(meta.get("unit") or "RATIO")))
+    raw_pdf_pages = evidence_ledger.get("pdf_pages")
+    if isinstance(raw_pdf_pages, Mapping):
+        for page_text in raw_pdf_pages.values():
+            if isinstance(page_text, str) and page_text.strip():
+                allowed.extend(_extract_scaled_numbers_from_text(page_text))
     if isinstance(extra_stress_result, Mapping):
         for k, unit in (
             ("interest_rate_shock_bps", "BPS"),
@@ -443,7 +482,7 @@ def verify_atomic_claim(
         if isinstance(raw_fids, list)
         else set()
     )
-    if valid_fids:
+    if claim.filing_ids:
         for fid in claim.filing_ids:
             if fid not in valid_fids:
                 errors.append(
@@ -463,6 +502,31 @@ def verify_atomic_claim(
         )
         if claim.claimed_value is None:
             return errors
+        if not math.isfinite(claim.claimed_value):
+            errors.append(
+                f"Claim {claim.claim_id} (PDF_MANAGEMENT_CLAIM) has non-finite claimed_value."
+            )
+            return errors
+        quote_nums = _extract_scaled_numbers_from_text(claim.exact_quote_vi or "")
+        claim_fam = _UNIT_FAMILIES.get(claim.unit, claim.unit)
+        matched_quote_num = any(
+            (
+                claim_fam in ("NONE", _UNIT_FAMILIES.get(q_unit, q_unit))
+                or (
+                    claim_fam == "PCT"
+                    and _UNIT_FAMILIES.get(q_unit, q_unit) == "PCT_POINT"
+                )
+            )
+            and _same_sign(claim.claimed_value, q_val)
+            and math.isclose(claim.claimed_value, q_val, rel_tol=1e-4, abs_tol=1e-6)
+            for q_val, q_unit in quote_nums
+        )
+        if not matched_quote_num:
+            errors.append(
+                f"Claim {claim.claim_id} (PDF_MANAGEMENT_CLAIM) claimed_value "
+                f"{claim.claimed_value} ({claim.unit}) is not grounded in exact_quote_vi."
+            )
+        return errors
 
     if claim.category in QUANTITATIVE_CATEGORIES and claim.claimed_value is None:
         errors.append(
@@ -492,8 +556,10 @@ def verify_atomic_claim(
             )
             return errors
         actual_f = float(actual)
-        if _UNIT_FAMILIES.get(claim.unit, claim.unit) != _UNIT_FAMILIES.get(
-            actual_unit, actual_unit
+        claim_fam = _UNIT_FAMILIES.get(claim.unit, claim.unit)
+        actual_fam = _UNIT_FAMILIES.get(actual_unit, actual_unit)
+        if claim_fam != actual_fam and not (
+            claim_fam == "PCT" and actual_fam == "PCT_POINT"
         ):
             errors.append(
                 f"Claim {claim.claim_id} unit mismatch: claimed {claim.unit}, ledger {actual_unit}."
@@ -540,6 +606,8 @@ def verify_draft_dossier(
         )
     for idx, rec in enumerate(draft.recommended_checks_vi):
         prose_fields.append((f"recommended_checks_vi[{idx}]", rec))
+    for idx, abst in enumerate(draft.abstentions):
+        prose_fields.append((f"abstentions[{idx}].detail_vi", abst.detail_vi))
     if draft.proposed_ops_escalation is not None:
         prose_fields.append(
             (

@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from finintel.agents.schemas import (
+    AgentErrorCode,
     EscalationCategory,
     EscalationPatchStatus,
     EscalationStatus,
@@ -223,13 +224,27 @@ class BudgetReservationRecord:
     settled_at: datetime | None
 
 
+@dataclass(frozen=True, slots=True)
+class UserQuotaLimits:
+    """Per-user concurrency, ticker cooldown, rolling window & daily cap thresholds."""
+
+    max_active_runs: int = 2
+    ticker_cooldown_seconds: int = 600
+    window_max_runs: int = 3
+    window_seconds: int = 600
+    daily_max_runs: int = 10
+
+
 @dataclass(frozen=True)
 class BudgetReserveOutcome:
-    """Result of an atomic two-phase budget hold attempt."""
+    """Result of an atomic two-phase budget hold (and optional per-user quota) attempt."""
 
     reserved: bool
     exhausted_scope: BudgetExhaustedScope | None = None
     reservation: BudgetReservationRecord | None = None
+    quota_error_code: AgentErrorCode | None = None
+    quota_detail_vi: str = ""
+    quota_retry_after_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -280,6 +295,16 @@ class ForensicAgentStoreProtocol(Protocol):
     def get_active_run_by_dedup_key(
         self, dedup_key: str
     ) -> InvestigationRunRecord | None: ...
+    def has_active_on_demand_run_for_scope(
+        self,
+        *,
+        requested_by_user_id: UUID,
+        ticker: str,
+        snapshot_id: str,
+        trigger_event_id: UUID | None,
+        include_pdf: bool,
+        hitl_enabled: bool,
+    ) -> bool: ...
     def create_on_demand_run(
         self,
         *,
@@ -315,6 +340,7 @@ class ForensicAgentStoreProtocol(Protocol):
         execution_mode: ExecutionMode = "LLM_CERTIFIED",
         prompt_version: str = DEFAULT_PROMPT_VERSION,
         run_id: UUID | None = None,
+        quota_limits: UserQuotaLimits | None = None,
         now: datetime | None = None,
     ) -> tuple[InvestigationRunRecord | None, bool, BudgetReserveOutcome]: ...
     def upsert_alert_run(
@@ -405,6 +431,15 @@ class ForensicAgentStoreProtocol(Protocol):
         update: RunCompletionUpdate,
         now: datetime | None = None,
     ) -> bool: ...
+    def requeue_for_retry(
+        self,
+        *,
+        run_id: UUID,
+        lease_owner: str,
+        retry_backoff_seconds: int = 15,
+        incurred_cost_usd: Decimal = ZERO_USD,
+        now: datetime | None = None,
+    ) -> bool: ...
     def reap_expired_leases(
         self, *, now: datetime | None = None, retry_backoff_seconds: int = 30
     ) -> tuple[list[UUID], list[UUID]]: ...
@@ -415,8 +450,12 @@ class ForensicAgentStoreProtocol(Protocol):
         self, *, older_than: datetime, limit: int = 50
     ) -> list[str]: ...
     def append_step(
-        self, step: RunStepInput, *, now: datetime | None = None
-    ) -> InvestigationStepRecord: ...
+        self,
+        step: RunStepInput,
+        *,
+        lease_owner: str | None = None,
+        now: datetime | None = None,
+    ) -> InvestigationStepRecord | None: ...
     def list_steps(self, run_id: UUID) -> list[InvestigationStepRecord]: ...
     def get_pdf_extract(
         self, *, pdf_sha256: str, doc_type: str, extractor_version: str

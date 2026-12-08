@@ -182,6 +182,8 @@ def _make_ratios_row(ticker: str, *, period_end: date, filing_id: str) -> pl.Dat
             row[col] = date(2026, 4, 20)
         elif col == "dupont_valid_flag":
             row[col] = True
+        elif dtype == pl.Boolean:
+            row[col] = False
         elif dtype == pl.Float64:
             row[col] = 0.1
         elif col.endswith("_flag"):

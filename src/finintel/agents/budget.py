@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
+from finintel.agents._pg_quota_helpers import UserQuotaLimits
 from finintel.agents._store import (
     ZERO_USD,
     BudgetLedgerRow,
@@ -39,15 +40,15 @@ DEFAULT_USER_TICKER_COOLDOWN_SECONDS = 600
 _MODEL_PRICING_PER_1M_TOKENS: dict[str, tuple[Decimal, Decimal]] = {
     "stub": (Decimal("0"), Decimal("0")),
     "deterministic-stub": (Decimal("0"), Decimal("0")),
-    "gemini-3.1-flash-lite": (Decimal("0.10"), Decimal("0.40")),
+    "gemini-3.1-flash-lite": (Decimal("0.25"), Decimal("1.50")),
     "gemini-2.5-flash-lite": (Decimal("0.10"), Decimal("0.40")),
     "gemini-2.5-flash": (Decimal("0.30"), Decimal("2.50")),
-    "gpt-6.1-terra": (Decimal("0.40"), Decimal("1.60")),
+    "gpt-6.1-terra": (Decimal("1.00"), Decimal("5.00")),
     "gpt-4.1-mini": (Decimal("0.40"), Decimal("1.60")),
 }
 _FALLBACK_PRICING_PER_1M_TOKENS: tuple[Decimal, Decimal] = (
-    Decimal("0.50"),
-    Decimal("2.00"),
+    Decimal("1.00"),
+    Decimal("5.00"),
 )
 
 
@@ -350,14 +351,26 @@ class AgentBudgetManager:
         include_pdf: bool,
         hitl_enabled: bool,
         estimated_usd: Decimal | None = None,
+        enforce_user_quota: bool = False,
         now: datetime | None = None,
     ) -> tuple[InvestigationRunRecord | None, bool, BudgetCheckDecision]:
-        """Atomically insert PENDING ON_DEMAND run + HELD budget hold in ONE tx (B-05)."""
+        """Atomically enforce quota + insert PENDING ON_DEMAND run + HELD budget hold (B-05)."""
         ts = _utc_now(now)
         hold = _quantize_usd(
             estimated_usd
             if estimated_usd is not None
             else self._config.estimated_run_hold_usd
+        )
+        quota_limits = (
+            UserQuotaLimits(
+                max_active_runs=self._config.user_max_active_runs,
+                ticker_cooldown_seconds=self._config.user_ticker_cooldown_seconds,
+                window_max_runs=self._config.user_window_max_runs,
+                window_seconds=self._config.user_window_seconds,
+                daily_max_runs=self._config.user_daily_max_runs,
+            )
+            if enforce_user_quota
+            else None
         )
         run, created, outcome = self._store.create_on_demand_run_with_budget_hold(
             ticker=ticker,
@@ -373,8 +386,21 @@ class AgentBudgetManager:
             month_bucket_key=month_bucket_key(ts),
             month_limit_usd=_quantize_usd(self._config.monthly_budget_usd),
             reserve_usd=hold,
+            quota_limits=quota_limits,
             now=ts,
         )
+        if outcome.quota_error_code is not None:
+            return (
+                None,
+                False,
+                BudgetCheckDecision(
+                    allowed=False,
+                    error_code=outcome.quota_error_code,
+                    detail_vi=outcome.quota_detail_vi,
+                    retry_after_seconds=outcome.quota_retry_after_seconds,
+                    fallback_execution_mode="LLM_CERTIFIED",
+                ),
+            )
         if outcome.reserved:
             return (
                 run,

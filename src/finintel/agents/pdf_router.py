@@ -291,7 +291,26 @@ async def run_isolated_pdf_subprocess(
     timeout_seconds: float = SUBPROCESS_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Execute ``python -m finintel.agents._pdf_subprocess`` behind ``Semaphore(1)``."""
-    child_env = dict(os.environ)
+    allowlist_keys = (
+        "PATH",
+        "PYTHONPATH",
+        "PYTHONUNBUFFERED",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "LC_ALL",
+        "LANG",
+        "PYTHONIOENCODING",
+        *(
+            ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE")
+            if sys.platform == "win32"
+            else ()
+        ),
+    )
+    child_env: dict[str, str] = {
+        k: os.environ[k] for k in allowlist_keys if k in os.environ
+    }
     child_env["MALLOC_ARENA_MAX"] = "2"
     src_dir = str(Path(__file__).resolve().parents[2])
     existing_pp = child_env.get("PYTHONPATH", "")
@@ -405,9 +424,17 @@ def _fetch_host_branched_fallback_text(
     *,
     as_of: date,
     http_client: httpx.Client | None = None,
+    max_attempts: int = 3,
+    aggregate_timeout_seconds: float = 25.0,
 ) -> tuple[str, str, str] | None:
-    """Fetch PIT-safe text from Vietcap JSON or CafeF ``.chn`` HTML fallback."""
+    """Fetch PIT-safe text from Vietcap JSON or CafeF ``.chn`` HTML fallback (bounded)."""
+    import time as _time
+
+    deadline = _time.monotonic() + max(1.0, float(aggregate_timeout_seconds))
+    attempts = 0
     for ev in events:
+        if attempts >= max(1, int(max_attempts)) or _time.monotonic() >= deadline:
+            break
         raw_url = str(ev.get("source_url") or "").strip()
         if not raw_url.lower().startswith("https://"):
             continue
@@ -415,6 +442,8 @@ def _fetch_host_branched_fallback_text(
         host = (parsed.hostname or "").lower()
         if host not in AGENT_HTML_FALLBACK_ALLOWED_HOSTS:
             continue
+        attempts += 1
+        per_call_timeout = min(8.0, max(1.0, deadline - _time.monotonic()))
         try:
             if host == "iq.vietcap.com.vn":
                 bounded_url = rewrite_vietcap_url_for_pit(raw_url, as_of=as_of)
@@ -422,6 +451,7 @@ def _fetch_host_branched_fallback_text(
                     bounded_url,
                     allowed_hosts=AGENT_HTML_FALLBACK_ALLOWED_HOSTS,
                     client=http_client,
+                    total_timeout_s=per_call_timeout,
                 )
                 text = extract_vietcap_pit_content(
                     raw_bytes,
@@ -442,6 +472,7 @@ def _fetch_host_branched_fallback_text(
                     raw_url,
                     allowed_hosts=AGENT_HTML_FALLBACK_ALLOWED_HOSTS,
                     client=http_client,
+                    total_timeout_s=per_call_timeout,
                 )
                 text = strip_html_linear(
                     raw_bytes.decode("utf-8", errors="replace"),
@@ -475,15 +506,38 @@ def _contains_with_intact_digit_boundaries(norm_page: str, norm_quote: str) -> b
         start = idx + 1
 
 
+def _normalize_match_text(text: str) -> str:
+    import unicodedata as _ud
+
+    nfkc = _ud.normalize("NFKC", text)
+    no_cf = "".join(ch for ch in nfkc if _ud.category(ch) != "Cf")
+    return " ".join(no_cf.lower().split())
+
+
 def sanitize_pdf_extract_for_compliance(
     extract: PdfForensicExtract,
+    *,
+    scrubbed_pages: Mapping[str, str] | None = None,
 ) -> PdfForensicExtract:
-    """Drop external PDF explanations/quotes that breach compliance or leak internal tokens."""
-    safe_explanations = [
-        item
-        for item in extract.management_explanations_vi
-        if check_compliance(item, check_internal_tokens=True).passed
-    ]
+    """Drop external PDF explanations/quotes that breach compliance, leak tokens, or invent numbers."""
+    from finintel.agents.verifier import verify_prose_numbers
+
+    pdf_ledger: dict[str, Any] | None = (
+        {"pdf_pages": dict(scrubbed_pages), "metrics": {}, "filing_ids": []}
+        if scrubbed_pages
+        else None
+    )
+    safe_explanations: list[str] = []
+    for item in extract.management_explanations_vi:
+        if not check_compliance(item, check_internal_tokens=True).passed:
+            continue
+        if pdf_ledger is not None and verify_prose_numbers(
+            item,
+            evidence_ledger=pdf_ledger,
+            field_name="pdf_extract.management_explanations_vi",
+        ):
+            continue
+        safe_explanations.append(item)
     safe_quotes = [
         q
         for q in extract.quotes
@@ -503,13 +557,13 @@ def sanitize_pdf_extract_for_compliance(
 def _filter_exact_verified_quotes(
     extract: PdfForensicExtract, scrubbed_pages: Mapping[str, str]
 ) -> PdfForensicExtract:
-    """Drop any LLM quote without a whitespace/case-normalized match and intact digit boundaries."""
+    """Drop any LLM quote without an exact-page normalized match and intact digit boundaries."""
     norm_by_ref = {
-        ref: " ".join(txt.lower().split()) for ref, txt in scrubbed_pages.items()
+        ref: _normalize_match_text(txt) for ref, txt in scrubbed_pages.items()
     }
     kept: list[PdfForensicQuote] = []
     for q in extract.quotes:
-        norm_q = " ".join(q.exact_quote_vi.lower().split())
+        norm_q = _normalize_match_text(q.exact_quote_vi)
         if not norm_q:
             continue
         page_suffix = f":p{q.page_number}"
@@ -518,12 +572,11 @@ def _filter_exact_verified_quotes(
             for ref, page_norm in norm_by_ref.items()
             if ref.endswith(page_suffix)
         ]
-        candidate_pages = (
-            targeted_pages if targeted_pages else list(norm_by_ref.values())
-        )
+        if not targeted_pages:
+            continue
         if any(
             _contains_with_intact_digit_boundaries(page_norm, norm_q)
-            for page_norm in candidate_pages
+            for page_norm in targeted_pages
         ):
             kept.append(q)
     return extract.model_copy(update={"quotes": kept})
@@ -573,12 +626,25 @@ async def _run_llm_pdf_extract(
         PdfForensicExtract, messages, operation_name="pdf_forensic_extract"
     )
     verified = _filter_exact_verified_quotes(res.parsed, scrubbed_pages)
-    verified = sanitize_pdf_extract_for_compliance(verified)
+    verified = sanitize_pdf_extract_for_compliance(
+        verified, scrubbed_pages=scrubbed_pages
+    )
+    trusted_pages: list[int] = sorted(
+        {
+            raw_pn
+            for p in pages_payload
+            if isinstance(raw_pn := p.get("page_num"), int)
+            and not isinstance(raw_pn, bool)
+            and raw_pn >= 1
+        }
+    )
     verified = verified.model_copy(
         update={
             "pdf_sha256": pdf_sha256,
             "doc_type": doc_type,
             "source_url": source_url,
+            "extraction_mode": extraction_mode,
+            "routed_pages": trusted_pages,
             "pii_redactions_count": pii_redactions_count,
         }
     )

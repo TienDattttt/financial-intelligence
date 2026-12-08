@@ -287,7 +287,7 @@ def test_budget_two_phase_pool_split_overflow_and_concurrent_race() -> None:
     assert store.get_budget_ledger_row(month_bucket_key(t0)) is not None
     assert estimate_llm_cost_usd(
         model_id="gemini-3.1-flash-lite", input_tokens=10_000, output_tokens=2_000
-    ) == Decimal("0.001800")
+    ) == Decimal("0.005500")
 
 
 def test_quota_guard_enforces_active_cooldown_window_and_daily_caps() -> None:

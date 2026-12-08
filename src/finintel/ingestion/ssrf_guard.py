@@ -217,10 +217,39 @@ def _resolve_addrinfo_bounded(
     return fut.result(timeout=max(0.05, float(dns_timeout_seconds)))
 
 
+_BLOCKED_IPV6_NETS: tuple[ipaddress.IPv6Network, ...] = (
+    ipaddress.IPv6Network("64:ff9b::/96"),  # RFC 6052 Well-Known NAT64
+    ipaddress.IPv6Network("64:ff9b:1::/48"),  # RFC 8215 Local-Use NAT64
+    ipaddress.IPv6Network("100::/64"),  # RFC 6666 Discard-Only
+)
+
+
+def _assert_single_global_ip(
+    candidate: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> None:
+    if isinstance(candidate, ipaddress.IPv6Address):
+        for net in _BLOCKED_IPV6_NETS:
+            if candidate in net:
+                raise ContractViolationError(
+                    f"Blocked SSRF attempt to reserved/NAT64 IPv6 address: {candidate}."
+                )
+    if not candidate.is_global or (
+        candidate.is_private
+        or candidate.is_loopback
+        or candidate.is_link_local
+        or candidate.is_multicast
+        or candidate.is_reserved
+        or candidate.is_unspecified
+    ):
+        raise ContractViolationError(
+            f"Blocked SSRF attempt to non-global IP address: {candidate}."
+        )
+
+
 def validate_global_ip(
     raw_ip: str,
 ) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
-    """Parse ``raw_ip`` and reject any non-global, private, loopback, or metadata IP."""
+    """Parse ``raw_ip`` and reject any non-global, private, NAT64, 6to4/Teredo, or metadata IP."""
     cleaned = raw_ip.strip().split("%", 1)[0]
     try:
         parsed = ipaddress.ip_address(cleaned)
@@ -229,21 +258,17 @@ def validate_global_ip(
             f"Resolved network address {raw_ip!r} is not a valid IP literal."
         ) from exc
 
-    check_ip: ipaddress.IPv4Address | ipaddress.IPv6Address = parsed
-    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
-        check_ip = parsed.ipv4_mapped
-
-    if not check_ip.is_global or (
-        check_ip.is_private
-        or check_ip.is_loopback
-        or check_ip.is_link_local
-        or check_ip.is_multicast
-        or check_ip.is_reserved
-        or check_ip.is_unspecified
-    ):
-        raise ContractViolationError(
-            f"Blocked SSRF attempt to non-global IP address: {check_ip}."
-        )
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            _assert_single_global_ip(parsed.ipv4_mapped)
+            return parsed
+        if parsed.sixtofour is not None:
+            _assert_single_global_ip(parsed.sixtofour)
+        if parsed.teredo is not None:
+            server_ip, client_ip = parsed.teredo
+            _assert_single_global_ip(server_ip)
+            _assert_single_global_ip(client_ip)
+    _assert_single_global_ip(parsed)
     return parsed
 
 

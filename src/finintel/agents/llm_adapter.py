@@ -651,35 +651,60 @@ class ForensicLlmAdapter:
         if provider == "gemini":
             from langchain_google_genai import ChatGoogleGenerativeAI
 
-            api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+            api_key = (
+                os.getenv("GEMINI_API_KEY", "").strip()
+                or os.getenv("GOOGLE_API_KEY", "").strip()
+            )
             if not api_key:
                 raise LlmUnavailableError("GEMINI_API_KEY is not configured.")
+            use_vertexai = os.getenv("FININTEL_AGENT_VERTEXAI", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+            gemini_kwargs: dict[str, Any] = {
+                "model": model_id,
+                "google_api_key": api_key,
+                "temperature": 0.0,
+                "timeout": self.timeout_seconds,
+                "max_retries": 0,
+            }
+            if use_vertexai:
+                gemini_kwargs["vertexai"] = True
+                vertex_project = os.getenv(
+                    "FININTEL_AGENT_VERTEXAI_PROJECT", ""
+                ).strip()
+                if vertex_project:
+                    gemini_kwargs["project"] = vertex_project
+                vertex_location = os.getenv(
+                    "FININTEL_AGENT_VERTEXAI_LOCATION", ""
+                ).strip()
+                if vertex_location:
+                    gemini_kwargs["location"] = vertex_location
             return cast(
                 _StructuredChatModel,
-                ChatGoogleGenerativeAI(
-                    model=model_id,
-                    google_api_key=api_key,
-                    temperature=0.0,
-                    timeout=self.timeout_seconds,
-                    max_retries=0,
-                ),
+                ChatGoogleGenerativeAI(**gemini_kwargs),
             )
         from langchain_openai import ChatOpenAI
 
-        api_key = os.getenv("OPENAI_API_KEY")
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
         if not api_key:
             raise LlmUnavailableError("OPENAI_API_KEY is not configured.")
+        openai_kwargs: dict[str, Any] = {
+            "model": model_id,
+            "api_key": SecretStr(api_key),
+            "temperature": 0.0,
+            "timeout": self.timeout_seconds,
+            "max_retries": 0,
+            "use_responses_api": True,
+            "store": False,
+        }
+        low_model = model_id.strip().lower()
+        if low_model.startswith(("gpt-6", "gpt-5", "o1", "o3", "o4")):
+            openai_kwargs["reasoning"] = {"effort": "none"}
         return cast(
             _StructuredChatModel,
-            ChatOpenAI(
-                model=model_id,
-                api_key=SecretStr(api_key),
-                temperature=0.0,
-                timeout=self.timeout_seconds,
-                max_retries=0,
-                use_responses_api=True,
-                store=False,
-            ),
+            ChatOpenAI(**openai_kwargs),
         )
 
     def _candidate_chain(
@@ -694,7 +719,7 @@ class ForensicLlmAdapter:
         )
         chain: list[tuple[ProviderName, str]] = [(self.provider, primary_id)]
         if self.provider == "gemini" and (
-            os.getenv("OPENAI_API_KEY") or self._model_factory is not None
+            os.getenv("OPENAI_API_KEY", "").strip() or self._model_factory is not None
         ):
             chain.append(("openai", self.failover_model))
         return chain
@@ -720,9 +745,14 @@ class ForensicLlmAdapter:
             ) as span:
                 try:
                     chat_model = self._build_chat_model(provider, model_id)
-                    runnable = chat_model.with_structured_output(
-                        schema_cls, include_raw=True
-                    )
+                    if self._model_factory is None and provider in ("gemini", "openai"):
+                        runnable = chat_model.with_structured_output(
+                            schema_cls, include_raw=True, method="json_schema"
+                        )
+                    else:
+                        runnable = chat_model.with_structured_output(
+                            schema_cls, include_raw=True
+                        )
                     raw_out = await self._call_with_retry(runnable, messages)
                     parsed, in_toks, out_toks = self._unpack_result(schema_cls, raw_out)
                     elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -742,6 +772,15 @@ class ForensicLlmAdapter:
                         estimated_cost_usd=cost_usd,
                         latency_ms=elapsed_ms,
                     )
+                except ValueError as exc:
+                    # Per-prompt schema/JSON parsing errors must not poison the shared circuit breaker.
+                    logger.warning(
+                        "agent_llm_parse_failed provider=%s model=%s error=%s",
+                        provider,
+                        model_id,
+                        type(exc).__name__,
+                    )
+                    last_exc = exc
                 except Exception as exc:
                     opened = self.circuit_breaker.record_failure(provider)
                     logger.warning(

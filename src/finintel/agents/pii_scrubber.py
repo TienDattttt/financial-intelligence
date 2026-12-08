@@ -18,8 +18,8 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-# Separator allowed inside obfuscated digit identifiers (space, dot, hyphen, NBSP).
-_SEP = r"[\s.\-\u00a0]?"
+# Separator allowed inside obfuscated digit identifiers (space, dot, hyphens/dashes, slash, underscore, parens, NBSP).
+_SEP = r"[\s.\-/\u2010-\u2015_\(\)\u00a0]?"
 
 # 1. Anchored CCCD / CMND / personal MST / identity numbers (9, 10, 12, or 10-3 digits).
 _ANCHORED_ID_RE = re.compile(
@@ -29,7 +29,7 @@ _ANCHORED_ID_RE = re.compile(
     r"chứng\s+minh(?:\s+nhân\s+dân)?|số\s+định\s+danh(?:\s+cá\s+nhân)?|"
     r"mst\s+cá\s+nhân|mã\s+số\s+thuế\s+cá\s+nhân)"
     r"(?:\s*(?:số|:|là))?\s*)"
-    r"(\d(?:[\s.\-\u00a0]?\d){8,12})(?!\d)",
+    r"(\d(?:[\s.\-/\u2010-\u2015_\u00a0]?\d){8,12})(?!\d)",
 )
 
 # 2. Unanchored 12-digit Vietnamese CCCD / personal MST:
@@ -61,11 +61,12 @@ _ANCHORED_PASSPORT_RE = re.compile(
 )
 _UNANCHORED_VN_PASSPORT_RE = re.compile(r"\b[BCEMP]\d{7,8}\b")
 
-# 5. Bank accounts (anchored by STK / Số tài khoản / Account No).
+# 5. Bank accounts (anchored by STK / Số tài khoản / TK: / Tài khoản: / Account No).
 _BANK_ACCOUNT_RE = re.compile(
     r"(?i)\b((?:stk|số\s+tài\s+khoản|tài\s+khoản\s+ngân\s+hàng|"
-    r"tk\s+ngân\s+hàng|account\s+no\.?)(?:\s*(?:số|:))?\s*)"
-    r"(\d(?:[\s.\-\u00a0]?\d){7,19})(?!\d)"
+    r"tk\s+ngân\s+hàng|account\s+no\.?)(?:\s*(?:số|:))?\s*"
+    r"|(?:tk|tài\s+khoản)\s*:\s*)"
+    r"(\d(?:[\s.\-/\u2010-\u2015_\u00a0]?\d){7,19})(?!\d)"
 )
 
 # 6. Email addresses.
@@ -75,7 +76,7 @@ _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _ANCHORED_PHONE_RE = re.compile(
     r"(?i)\b((?:sđt|đt|điện\s+thoại|di\s+động|mobile|tel|phone|hotline|fax)"
     r"(?:\s*(?:liên\s+hệ|số|:|\.))?\s*)"
-    r"((?:\+84|0084|84|0)(?:[\s.\-\u00a0\(\)]?\d){8,10})(?!\d)"
+    r"((?:\+84|0084|84|0)(?:[\s.\-/\u2010-\u2015_\(\)\u00a0]?\d){8,10})(?!\d)"
 )
 _VN_MOBILE_RE = re.compile(
     rf"(?<![\d+])(?:\+84|0084|84|0){_SEP}"
@@ -87,8 +88,8 @@ _VN_LANDLINE_RE = re.compile(
 )
 
 # 8. Personal contact / signature footer block triggers near end of disclosure.
-_CONTACT_FOOTER_START_RE = re.compile(
-    r"(?i)^\s*(?:"
+_FOOTER_PHRASE = (
+    r"(?:"
     r"thông\s+tin\s+liên\s+hệ(?:\s+cá\s+nhân)?|"
     r"người\s+liên\s+hệ|"
     r"người\s+lập\s+biểu|"
@@ -98,6 +99,8 @@ _CONTACT_FOOTER_START_RE = re.compile(
     r"contact\s+(?:person|details|information)"
     r")\s*[:\-]?"
 )
+_CONTACT_FOOTER_START_RE = re.compile(rf"(?i)^\s*{_FOOTER_PHRASE}")
+_CONTACT_FOOTER_INLINE_RE = re.compile(rf"(?i)\s{{2,}}({_FOOTER_PHRASE}.*)$")
 
 _PERSONAL_FOOTER_SIGNAL_RE = re.compile(
     r"(?i)(?:\[REDACTED_(?:EMAIL|PHONE|ID|BANK_ACCOUNT|PASSPORT)\]|"
@@ -161,6 +164,20 @@ def _strip_contact_footer_blocks(text: str) -> tuple[str, int]:
                 removed_blocks += 1
                 idx = end
                 continue
+        inline_match = _CONTACT_FOOTER_INLINE_RE.search(line)
+        if inline_match is not None and (
+            _PERSONAL_FOOTER_SIGNAL_RE.search(inline_match.group(1))
+            or idx >= max(0, total_lines - 10)
+        ):
+            prefix = line[: inline_match.start()].rstrip()
+            output.append(
+                f"{prefix} [REDACTED_CONTACT_FOOTER]"
+                if prefix
+                else "[REDACTED_CONTACT_FOOTER]"
+            )
+            removed_blocks += 1
+            idx += 1
+            continue
         output.append(line)
         idx += 1
 
@@ -225,4 +242,38 @@ def scrub_vn_pii(text: str) -> PiiScrubResult:
     )
 
 
-__all__ = ["PiiScrubResult", "scrub_vn_pii"]
+_SKIP_SCRUB_KEYS: frozenset[str] = frozenset(
+    {
+        "source_url",
+        "url",
+        "filing_id",
+        "event_id",
+        "issuer_id",
+        "ticker",
+        "snapshot_id",
+        "period_end_date",
+        "published_at",
+        "event_date",
+        "effective_available_at",
+        "pdf_sha256",
+    }
+)
+
+
+def scrub_structured_payload(payload: object) -> object:
+    """Recursively scrub Vietnamese PII from unstructured string leaves (e.g., T4/T6)."""
+    if isinstance(payload, str):
+        return scrub_vn_pii(payload).scrubbed_text
+    if isinstance(payload, dict):
+        return {
+            k: (v if str(k) in _SKIP_SCRUB_KEYS else scrub_structured_payload(v))
+            for k, v in payload.items()
+        }
+    if isinstance(payload, list):
+        return [scrub_structured_payload(item) for item in payload]
+    if isinstance(payload, tuple):
+        return tuple(scrub_structured_payload(item) for item in payload)
+    return payload
+
+
+__all__ = ["PiiScrubResult", "scrub_structured_payload", "scrub_vn_pii"]

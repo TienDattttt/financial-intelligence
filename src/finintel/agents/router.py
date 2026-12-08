@@ -23,7 +23,6 @@ from finintel.agents._store import (
 from finintel.agents.budget import (
     AgentBudgetConfig,
     AgentBudgetManager,
-    AgentQuotaGuard,
 )
 from finintel.agents.schemas import (
     TERMINAL_RUN_STATUSES,
@@ -481,21 +480,17 @@ def create_agent_router(
         )
         existing = store.get_active_run_by_dedup_key(base_dedup)
         effective_dedup = base_dedup
-        if existing is not None:
-            if not body.force_refresh:
-                response.status_code = 200
-                return CreateInvestigationResponse(
-                    run_id=existing.run_id,
-                    ticker=existing.ticker,
-                    snapshot_id=existing.snapshot_id,
-                    as_of_date=existing.as_of_date,
-                    status=existing.status,
-                    execution_mode=existing.execution_mode,
-                    cached=True,
-                    trigger_type=existing.trigger_type,
-                    created_at=existing.created_at,
-                )
-            if existing.status not in TERMINAL_RUN_STATUSES:
+        if body.force_refresh:
+            if (
+                existing is not None and existing.status not in TERMINAL_RUN_STATUSES
+            ) or store.has_active_on_demand_run_for_scope(
+                requested_by_user_id=user.user_id,
+                ticker=body.ticker,
+                snapshot_id=resolved.snapshot_id,
+                trigger_event_id=validated_event_id,
+                include_pdf=body.include_pdf,
+                hitl_enabled=body.hitl_enabled,
+            ):
                 record_agent_enqueue_error("ON_DEMAND", "FORCE_REFRESH_ACTIVE_RUN")
                 raise AgentApiError(
                     status_code=409,
@@ -505,30 +500,31 @@ def create_agent_router(
                         "Chỉ có thể tạo mới sau khi phiên trước kết thúc."
                     ),
                 )
-            effective_dedup = compute_on_demand_dedup_key(
-                ticker=body.ticker,
-                snapshot_id=resolved.snapshot_id,
-                validated_event_id=validated_event_id,
-                include_pdf=body.include_pdf,
-                requested_by_user_id=user.user_id,
-                hitl_enabled=body.hitl_enabled,
-                force_refresh_nonce=uuid4().hex,
+            if existing is not None:
+                effective_dedup = compute_on_demand_dedup_key(
+                    ticker=body.ticker,
+                    snapshot_id=resolved.snapshot_id,
+                    validated_event_id=validated_event_id,
+                    include_pdf=body.include_pdf,
+                    requested_by_user_id=user.user_id,
+                    hitl_enabled=body.hitl_enabled,
+                    force_refresh_nonce=uuid4().hex,
+                )
+        elif existing is not None:
+            response.status_code = 200
+            return CreateInvestigationResponse(
+                run_id=existing.run_id,
+                ticker=existing.ticker,
+                snapshot_id=existing.snapshot_id,
+                as_of_date=existing.as_of_date,
+                status=existing.status,
+                execution_mode=existing.execution_mode,
+                cached=True,
+                trigger_type=existing.trigger_type,
+                created_at=existing.created_at,
             )
 
         cfg = budget_config or AgentBudgetConfig.from_env()
-        quota = AgentQuotaGuard(store, config=cfg).check_user_can_enqueue(
-            user_id=user.user_id, ticker=body.ticker
-        )
-        if not quota.allowed:
-            err_code = quota.error_code or "USER_QUOTA_EXCEEDED"
-            record_agent_enqueue_error("ON_DEMAND", err_code)
-            raise AgentApiError(
-                status_code=429,
-                error_code=err_code,
-                detail_vi=quota.detail_vi,
-                retry_after_seconds=quota.retry_after_seconds,
-            )
-
         budget_mgr = AgentBudgetManager(store, config=cfg)
         run, created, decision = budget_mgr.create_on_demand_run_with_hold(
             ticker=body.ticker,
@@ -539,6 +535,7 @@ def create_agent_router(
             trigger_event_id=validated_event_id,
             include_pdf=body.include_pdf,
             hitl_enabled=body.hitl_enabled,
+            enforce_user_quota=True,
         )
         if not decision.allowed or run is None:
             err_code = decision.error_code or "DAILY_BUDGET_EXCEEDED"
@@ -674,6 +671,17 @@ def create_agent_router(
                 status_code=403,
                 error_code="ROLE_FORBIDDEN",
                 detail_vi="Chỉ quản trị vận hành mới có quyền phê duyệt chuyển cấp QA.",
+            )
+        if body.stress_overrides is not None and scan_compliance_text(
+            body.stress_overrides.scenario_name,
+            field_path="stress_overrides.scenario_name",
+        ):
+            raise AgentApiError(
+                status_code=422,
+                error_code="COMPLIANCE_VIOLATION",
+                detail_vi=(
+                    "Tên kịch bản chứa cụm từ bị cấm theo Nghị định 88/2014 hoặc Luật 56/2024."
+                ),
             )
 
         resume_payload: dict[str, Any] = {

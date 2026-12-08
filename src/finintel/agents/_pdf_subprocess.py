@@ -33,6 +33,8 @@ DEFAULT_MAX_ROUTED_PAGES = 4
 MIN_SELECTABLE_CHARS = 120
 MAX_PAGE_PIXEL_AREA = 1600 * 2200
 MIN_VISIBLE_FONT_SIZE_PT = 4.0
+MIN_VISIBLE_ALPHA = 32
+MUPDF_STORE_MAXSIZE_BYTES = 64 * 1024 * 1024  # 64 MiB native MuPDF store cap
 RLIMIT_AS_BYTES = 1024 * 1024 * 1024  # 1024 MiB POSIX virtual address cap
 RLIMIT_CPU_SECONDS = 15
 PDF_MAGIC_PREFIX = b"%PDF-"
@@ -157,17 +159,26 @@ def _has_pdf_magic_header(pdf_path: Path) -> bool:
     return PDF_MAGIC_PREFIX in head
 
 
-def _is_hidden_or_micro_span(span: dict[str, Any]) -> bool:
-    """Reject invisible, transparent, white-on-white, zero-bbox, or ``<4pt`` XPIA spans."""
+def _is_hidden_or_micro_span(
+    span: dict[str, Any],
+    *,
+    page_rect: tuple[float, float, float, float] | None = None,
+) -> bool:
+    """Reject invisible, transparent, off-page, white-on-white, zero-bbox, or ``<4pt`` XPIA spans."""
     raw_size = span.get("size", 0.0)
     if isinstance(raw_size, bool) or not isinstance(raw_size, (int, float)):
         return True
     if float(raw_size) < MIN_VISIBLE_FONT_SIZE_PT:
         return True
 
+    raw_render_mode = span.get("render_mode")
+    if isinstance(raw_render_mode, int) and not isinstance(raw_render_mode, bool):
+        if raw_render_mode == 3:
+            return True
+
     raw_alpha = span.get("alpha", 255)
     if isinstance(raw_alpha, (int, float)) and not isinstance(raw_alpha, bool):
-        if int(raw_alpha) <= 5:
+        if int(raw_alpha) < MIN_VISIBLE_ALPHA:
             return True
 
     raw_color = span.get("color", 0)
@@ -189,17 +200,42 @@ def _is_hidden_or_micro_span(span: dict[str, Any]) -> bool:
             )
             if x1 <= x0 or y1 <= y0:
                 return True
+            if page_rect is not None:
+                px0, py0, px1, py1 = page_rect
+                if x1 <= px0 or x0 >= px1 or y1 <= py0 or y0 >= py1:
+                    return True
         except (TypeError, ValueError):
             return True
 
     return False
 
 
-def _extract_visible_page_text(page: _PyMuPdfPage) -> tuple[str, int]:
+def _extract_visible_page_text(
+    page: _PyMuPdfPage, *, mediabox_clip_flag: int | None = None
+) -> tuple[str, int]:
     """Extract visible spans only from ``page.get_text('dict')``, stripping XPIA traps."""
-    raw_dict = page.get_text("dict")
+    if mediabox_clip_flag is not None:
+        try:
+            raw_dict = cast(Any, page).get_text("dict", flags=mediabox_clip_flag)
+        except TypeError:
+            raw_dict = page.get_text("dict")
+    else:
+        raw_dict = page.get_text("dict")
     if not isinstance(raw_dict, dict):
         return "", 0
+
+    rect = getattr(page, "rect", None)
+    page_rect: tuple[float, float, float, float] | None = None
+    if rect is not None:
+        try:
+            px0 = float(getattr(rect, "x0", 0.0))
+            py0 = float(getattr(rect, "y0", 0.0))
+            px1 = float(getattr(rect, "x1", float(rect.width)))
+            py1 = float(getattr(rect, "y1", float(rect.height)))
+            if px1 > px0 and py1 > py0:
+                page_rect = (px0, py0, px1, py1)
+        except (TypeError, ValueError):
+            page_rect = None
 
     lines_out: list[str] = []
     stripped_spans = 0
@@ -226,7 +262,7 @@ def _extract_visible_page_text(page: _PyMuPdfPage) -> tuple[str, int]:
                 raw_text = span.get("text")
                 if not isinstance(raw_text, str) or not raw_text:
                     continue
-                if _is_hidden_or_micro_span(span):
+                if _is_hidden_or_micro_span(span, page_rect=page_rect):
                     stripped_spans += 1
                     continue
                 cleaned = unicodedata.normalize("NFKC", raw_text)
@@ -280,6 +316,14 @@ def extract_pdf_pages_in_process(
         }
 
     pymupdf_mod = cast(_PyMuPdfModule, importlib.import_module("pymupdf"))
+    try:
+        setattr(pymupdf_mod.TOOLS, "store_maxsize", MUPDF_STORE_MAXSIZE_BYTES)
+    except Exception:
+        pass
+    mediabox_flag_raw = getattr(pymupdf_mod, "TEXT_MEDIABOX_CLIP", None)
+    mediabox_clip_flag = (
+        int(mediabox_flag_raw) if isinstance(mediabox_flag_raw, int) else None
+    )
     doc: _PyMuPdfDocument | None = None
     try:
         doc = pymupdf_mod.open(str(pdf_path))
@@ -310,7 +354,9 @@ def extract_pdf_pages_in_process(
                 pymupdf_mod.TOOLS.store_shrink(100)
                 continue
 
-            text, stripped = _extract_visible_page_text(page)
+            text, stripped = _extract_visible_page_text(
+                page, mediabox_clip_flag=mediabox_clip_flag
+            )
             hidden_spans_stripped += stripped
             non_ws_chars = sum(1 for ch in text if not ch.isspace())
             candidates.append(
