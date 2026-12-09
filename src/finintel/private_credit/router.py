@@ -375,6 +375,21 @@ def create_private_credit_router(
             raise HTTPException(
                 status_code=404, detail="Không tìm thấy hồ sơ doanh nghiệp tư nhân."
             )
+        from finintel.quota.guard import (
+            QuotaBackendUnavailableError,
+            QuotaExceededError,
+        )
+        from finintel.quota.router import resolve_quota_guard_from_app
+
+        q_guard = resolve_quota_guard_from_app(request.app)
+        try:
+            q_receipt = q_guard.enforce_and_consume(user=user, meter="api_call")
+        except QuotaExceededError as exc:
+            raise HTTPException(
+                status_code=429, detail=exc.detail, headers=exc.headers
+            ) from None
+        except QuotaBackendUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=exc.detail) from None
         ml_model = _resolve_ml_training_result(request.app.state)
         try:
             result = score_private_dossier(
@@ -384,12 +399,31 @@ def create_private_credit_router(
             raise HTTPException(
                 status_code=exc.status_code, detail=exc.detail
             ) from None
+        except Exception:
+            q_guard.refund(q_receipt)
+            raise
 
         store.save_score_result(
             dossier_id=dossier_id,
             user_id=user.user_id,
             score_json=result.model_dump(mode="json"),
         )
+        app_store = get_app_store() if get_app_store is not None else None
+        if app_store is not None:
+            record_audit_event(
+                app_store,
+                actor_user_id=user.user_id,
+                actor_role=user.role.value,
+                action="PRIVATE_CREDIT_DOSSIER_SCORED",
+                resource_type="private_credit_dossier",
+                resource_id=str(dossier_id),
+                client_ip=extract_client_ip(request),
+                metadata={
+                    "ml_mode": result.ml_assessment.ml_mode,
+                    "risk_tier": result.ml_assessment.risk_tier,
+                    "qg1_status": result.qg1_status,
+                },
+            )
         return result
 
     @router.delete(

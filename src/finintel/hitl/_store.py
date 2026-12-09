@@ -99,10 +99,12 @@ class InMemoryHitlStore:
     ) -> list[HitlFeedbackRecord]:
         with self._lock:
             items = list(self._records)
-        if signal_code:
-            items = [r for r in items if r.signal_code == signal_code]
-        if icb_code_level2:
-            items = [r for r in items if r.icb_code_level2 == icb_code_level2]
+        if signal_code and signal_code.strip():
+            norm_sig = signal_code.strip().upper()
+            items = [r for r in items if r.signal_code.strip().upper() == norm_sig]
+        if icb_code_level2 and icb_code_level2.strip():
+            norm_icb = icb_code_level2.strip().upper()
+            items = [r for r in items if r.icb_code_level2.strip().upper() == norm_icb]
         items.reverse()
         items.sort(key=lambda r: r.created_at, reverse=True)
         return items
@@ -211,12 +213,12 @@ class PostgresHitlStore:
     ) -> list[HitlFeedbackRecord]:
         clauses: list[str] = []
         params: dict[str, object] = {}
-        if signal_code:
-            clauses.append("signal_code = %(signal_code)s")
-            params["signal_code"] = signal_code
-        if icb_code_level2:
-            clauses.append("icb_code_level2 = %(icb_code_level2)s")
-            params["icb_code_level2"] = icb_code_level2
+        if signal_code and signal_code.strip():
+            clauses.append("UPPER(signal_code) = %(signal_code)s")
+            params["signal_code"] = signal_code.strip().upper()
+        if icb_code_level2 and icb_code_level2.strip():
+            clauses.append("UPPER(icb_code_level2) = %(icb_code_level2)s")
+            params["icb_code_level2"] = icb_code_level2.strip().upper()
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"""
             SELECT feedback_id, user_id, ticker, COALESCE(icb_code_level2, 'UNCLASSIFIED'),

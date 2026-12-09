@@ -92,7 +92,10 @@ class HitlService:
         clean_sig = signal_code.strip().upper() if signal_code else None
         clean_icb = icb_code_level2.strip().upper() if icb_code_level2 else None
         # Deduplicate across submissions by keeping the latest verdict per (ticker, period_end_date, signal_code).
-        raw_records = self._store.list_feedback()
+        raw_records = self._store.list_feedback(
+            signal_code=clean_sig,
+            icb_code_level2=clean_icb,
+        )
         latest_by_event: dict[tuple[str, object, str], HitlFeedbackRecord] = {}
         for rec in sorted(raw_records, key=lambda r: r.created_at, reverse=True):
             event_key = (

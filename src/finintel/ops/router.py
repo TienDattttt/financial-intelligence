@@ -7,6 +7,7 @@ Verified Sources:
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import date
 from typing import Any, Literal, cast
@@ -668,10 +669,17 @@ def create_ops_router(
             pass
 
         items = qa_svc.list_queue(status=status)
+        curated_dir = service.repository._source / "curated"
+        sync_mode: Literal["LOCAL_WRITABLE", "REMOTE_SNAPSHOT_SYNC_RO"] = (
+            "LOCAL_WRITABLE"
+            if curated_dir.is_dir() and os.access(curated_dir, os.W_OK)
+            else "REMOTE_SNAPSHOT_SYNC_RO"
+        )
         return OpsQaQueueResponse(
             snapshot_id=snap_id,
             total=len(items),
             items=[_to_ticket_item(t) for t in items],
+            etl_sync_mode=sync_mode,
         )
 
     @router.post("/qa-queue/sync", response_model=OpsQaSyncResponse)
@@ -800,9 +808,16 @@ def create_ops_router(
             limit=limit,
             offset=offset,
         )
+        curated_dir = service.repository._source / "curated"
+        sync_mode: Literal["LOCAL_WRITABLE", "REMOTE_SNAPSHOT_SYNC_RO"] = (
+            "LOCAL_WRITABLE"
+            if curated_dir.is_dir() and os.access(curated_dir, os.W_OK)
+            else "REMOTE_SNAPSHOT_SYNC_RO"
+        )
         return OpsIssuerLifecycleResponse(
             snapshot_id=snap_id,
             total=total,
+            etl_sync_mode=sync_mode,
             items=[
                 IssuerLifecycleItem(
                     issuer_id=v.issuer_id,

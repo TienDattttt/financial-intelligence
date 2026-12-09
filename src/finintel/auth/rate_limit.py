@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import threading
 import time
 from collections import deque
@@ -23,7 +24,12 @@ class AuthRateLimiter:
         window_seconds: int = DEFAULT_WINDOW_SECONDS,
         key_prefix: str = "finintel:auth:fail",
     ) -> None:
-        self._valkey_url = (valkey_url or "").strip() or None
+        resolved = (
+            (os.getenv("FININTEL_VALKEY_URL") or os.getenv("FININTEL_REDIS_URL") or "")
+            if valkey_url is None
+            else valkey_url
+        )
+        self._valkey_url = resolved.strip() or None
         self._max_attempts = max(1, max_attempts)
         self._window_seconds = max(1, window_seconds)
         self._key_prefix = (key_prefix or "finintel:auth:fail").strip().rstrip(":")

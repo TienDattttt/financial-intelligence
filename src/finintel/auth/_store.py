@@ -6,19 +6,24 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Literal, Protocol
-from uuid import UUID, uuid4
+from typing import Protocol
+from uuid import UUID
 
+from finintel.auth._memory_workspace import (
+    AnalystNoteRecord,
+    DuplicateResourceError,
+    HandoffSourceDevice,
+    InMemoryWorkspaceMixin,
+    SavedScreenRecord,
+    WatchlistRecord,
+    WorkspaceHandoffRecord,
+)
 from finintel.auth.dependencies import UserRole
 from finintel.auth.passwords import sha256_hex
 from finintel.domain.compliance import ConsentPurpose
 
 ERASED_AUDIT_SUBJECT = "erased_user"
 ERASED_AUDIT_SUBJECT_HASH = sha256_hex(ERASED_AUDIT_SUBJECT)
-
-
-class DuplicateResourceError(ValueError):
-    """Raised when a unique constraint (email, watchlist name, screen name) collides."""
 
 
 @dataclass(frozen=True)
@@ -77,54 +82,6 @@ class ResetTokenRecord:
 
 
 @dataclass(frozen=True)
-class WatchlistRecord:
-    watchlist_id: UUID
-    user_id: UUID
-    name: str
-    is_default: bool
-    created_at: datetime
-    updated_at: datetime
-    items: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class AnalystNoteRecord:
-    note_id: UUID
-    user_id: UUID
-    ticker: str
-    period_end_date: date | None
-    title: str
-    content: str
-    created_at: datetime
-    updated_at: datetime
-
-
-@dataclass(frozen=True)
-class SavedScreenRecord:
-    screen_id: UUID
-    user_id: UUID
-    name: str
-    filters_json: dict[str, object]
-    created_at: datetime
-    updated_at: datetime
-
-
-HandoffSourceDevice = Literal["web", "mobile"]
-
-
-@dataclass(frozen=True)
-class WorkspaceHandoffRecord:
-    user_id: UUID
-    route: str
-    ticker: str | None
-    tab: str | None
-    period: str | None
-    scope: str | None
-    source_device: HandoffSourceDevice
-    updated_at: datetime
-
-
-@dataclass(frozen=True)
 class AuditLogRecord:
     audit_id: int
     actor_user_id: UUID | None
@@ -158,6 +115,9 @@ class AppStoreProtocol(Protocol):
     def get_user_by_id(self, user_id: UUID) -> UserRecord | None: ...
     def update_user_profile(
         self, *, user_id: UUID, display_name: str
+    ) -> UserRecord | None: ...
+    def mark_email_verified(
+        self, *, user_id: UUID, verified_at: datetime | None = None
     ) -> UserRecord | None: ...
     def update_user_password(self, *, user_id: UUID, password_hash: str) -> None: ...
     def record_failed_login(
@@ -289,7 +249,7 @@ class AppStoreProtocol(Protocol):
     ) -> tuple[list[AuditLogRecord], int]: ...
 
 
-class InMemoryAppStore:
+class InMemoryAppStore(InMemoryWorkspaceMixin):
     """Thread-safe stateful offline implementation of ``AppStoreProtocol``."""
 
     def __init__(self) -> None:
@@ -370,6 +330,25 @@ class InMemoryAppStore:
                     **user.__dict__,
                     "display_name": display_name,
                     "updated_at": datetime.now(UTC),
+                }
+            )
+            self._users[user_id] = updated
+            return updated
+
+    def mark_email_verified(
+        self, *, user_id: UUID, verified_at: datetime | None = None
+    ) -> UserRecord | None:
+        ts = verified_at or datetime.now(UTC)
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                return None
+            effective_ts = user.email_verified_at or ts
+            updated = UserRecord(
+                **{
+                    **user.__dict__,
+                    "email_verified_at": effective_ts,
+                    "updated_at": ts,
                 }
             )
             self._users[user_id] = updated
@@ -672,255 +651,6 @@ class InMemoryAppStore:
                         metadata_json={"erased": True},
                         created_at=entry.created_at,
                     )
-
-    def list_watchlists(self, user_id: UUID) -> list[WatchlistRecord]:
-        with self._lock:
-            rows = [w for w in self._watchlists.values() if w.user_id == user_id]
-            rows.sort(key=lambda w: (not w.is_default, w.created_at))
-            return [
-                WatchlistRecord(
-                    watchlist_id=w.watchlist_id,
-                    user_id=w.user_id,
-                    name=w.name,
-                    is_default=w.is_default,
-                    created_at=w.created_at,
-                    updated_at=w.updated_at,
-                    items=tuple(self._watchlist_items.get(w.watchlist_id, [])),
-                )
-                for w in rows
-            ]
-
-    def create_watchlist(
-        self, *, user_id: UUID, name: str, is_default: bool = False
-    ) -> WatchlistRecord:
-        now = datetime.now(UTC)
-        with self._lock:
-            for existing in self._watchlists.values():
-                if (
-                    existing.user_id == user_id
-                    and existing.name.lower() == name.lower()
-                ):
-                    raise DuplicateResourceError("Watchlist name already exists.")
-            wl = WatchlistRecord(
-                watchlist_id=uuid4(),
-                user_id=user_id,
-                name=name,
-                is_default=is_default,
-                created_at=now,
-                updated_at=now,
-                items=(),
-            )
-            self._watchlists[wl.watchlist_id] = wl
-            self._watchlist_items[wl.watchlist_id] = []
-            return wl
-
-    def update_watchlist(
-        self, *, user_id: UUID, watchlist_id: UUID, name: str
-    ) -> WatchlistRecord | None:
-        with self._lock:
-            wl = self._watchlists.get(watchlist_id)
-            if wl is None or wl.user_id != user_id:
-                return None
-            for existing in self._watchlists.values():
-                if (
-                    existing.user_id == user_id
-                    and existing.watchlist_id != watchlist_id
-                    and existing.name.lower() == name.lower()
-                ):
-                    raise DuplicateResourceError("Watchlist name already exists.")
-            updated = WatchlistRecord(
-                watchlist_id=wl.watchlist_id,
-                user_id=wl.user_id,
-                name=name,
-                is_default=wl.is_default,
-                created_at=wl.created_at,
-                updated_at=datetime.now(UTC),
-                items=tuple(self._watchlist_items.get(watchlist_id, [])),
-            )
-            self._watchlists[watchlist_id] = updated
-            return updated
-
-    def delete_watchlist(self, *, user_id: UUID, watchlist_id: UUID) -> bool:
-        with self._lock:
-            wl = self._watchlists.get(watchlist_id)
-            if wl is None or wl.user_id != user_id:
-                return False
-            self._watchlists.pop(watchlist_id, None)
-            self._watchlist_items.pop(watchlist_id, None)
-            return True
-
-    def add_watchlist_item(
-        self, *, user_id: UUID, watchlist_id: UUID, ticker: str
-    ) -> bool:
-        with self._lock:
-            wl = self._watchlists.get(watchlist_id)
-            if wl is None or wl.user_id != user_id:
-                return False
-            items = self._watchlist_items.setdefault(watchlist_id, [])
-            if ticker in items:
-                return False
-            items.append(ticker)
-            return True
-
-    def remove_watchlist_item(
-        self, *, user_id: UUID, watchlist_id: UUID, ticker: str
-    ) -> bool:
-        with self._lock:
-            wl = self._watchlists.get(watchlist_id)
-            if wl is None or wl.user_id != user_id:
-                return False
-            items = self._watchlist_items.get(watchlist_id, [])
-            if ticker not in items:
-                return False
-            items.remove(ticker)
-            return True
-
-    def list_notes(
-        self, *, user_id: UUID, ticker: str, limit: int, offset: int
-    ) -> list[AnalystNoteRecord]:
-        with self._lock:
-            rows = [
-                n
-                for n in self._notes.values()
-                if n.user_id == user_id and n.ticker == ticker
-            ]
-            rows.sort(key=lambda n: n.updated_at, reverse=True)
-            return rows[offset : offset + limit]
-
-    def list_all_notes_for_user(self, user_id: UUID) -> list[AnalystNoteRecord]:
-        with self._lock:
-            rows = [n for n in self._notes.values() if n.user_id == user_id]
-            rows.sort(key=lambda n: n.updated_at, reverse=True)
-            return rows
-
-    def count_notes(self, *, user_id: UUID) -> int:
-        with self._lock:
-            return sum(1 for n in self._notes.values() if n.user_id == user_id)
-
-    def create_note(
-        self,
-        *,
-        user_id: UUID,
-        ticker: str,
-        period_end_date: date | None,
-        title: str,
-        content: str,
-    ) -> AnalystNoteRecord:
-        now = datetime.now(UTC)
-        with self._lock:
-            note = AnalystNoteRecord(
-                note_id=uuid4(),
-                user_id=user_id,
-                ticker=ticker,
-                period_end_date=period_end_date,
-                title=title,
-                content=content,
-                created_at=now,
-                updated_at=now,
-            )
-            self._notes[note.note_id] = note
-            return note
-
-    def update_note(
-        self,
-        *,
-        user_id: UUID,
-        ticker: str,
-        note_id: UUID,
-        title: str | None,
-        content: str | None,
-        period_end_date: date | None,
-        clear_period_end_date: bool = False,
-    ) -> AnalystNoteRecord | None:
-        with self._lock:
-            note = self._notes.get(note_id)
-            if note is None or note.user_id != user_id or note.ticker != ticker:
-                return None
-            next_period = (
-                None
-                if clear_period_end_date
-                else (
-                    period_end_date
-                    if period_end_date is not None
-                    else note.period_end_date
-                )
-            )
-            updated = AnalystNoteRecord(
-                note_id=note.note_id,
-                user_id=note.user_id,
-                ticker=note.ticker,
-                period_end_date=next_period,
-                title=title if title is not None else note.title,
-                content=content if content is not None else note.content,
-                created_at=note.created_at,
-                updated_at=datetime.now(UTC),
-            )
-            self._notes[note_id] = updated
-            return updated
-
-    def delete_note(self, *, user_id: UUID, ticker: str, note_id: UUID) -> bool:
-        with self._lock:
-            note = self._notes.get(note_id)
-            if note is None or note.user_id != user_id or note.ticker != ticker:
-                return False
-            self._notes.pop(note_id, None)
-            return True
-
-    def list_saved_screens(self, user_id: UUID) -> list[SavedScreenRecord]:
-        with self._lock:
-            rows = [s for s in self._saved_screens.values() if s.user_id == user_id]
-            rows.sort(key=lambda s: s.updated_at, reverse=True)
-            return rows
-
-    def create_saved_screen(
-        self, *, user_id: UUID, name: str, filters_json: dict[str, object]
-    ) -> SavedScreenRecord:
-        now = datetime.now(UTC)
-        with self._lock:
-            for existing in self._saved_screens.values():
-                if (
-                    existing.user_id == user_id
-                    and existing.name.lower() == name.lower()
-                ):
-                    updated = SavedScreenRecord(
-                        screen_id=existing.screen_id,
-                        user_id=user_id,
-                        name=name,
-                        filters_json=dict(filters_json),
-                        created_at=existing.created_at,
-                        updated_at=now,
-                    )
-                    self._saved_screens[existing.screen_id] = updated
-                    return updated
-            screen = SavedScreenRecord(
-                screen_id=uuid4(),
-                user_id=user_id,
-                name=name,
-                filters_json=dict(filters_json),
-                created_at=now,
-                updated_at=now,
-            )
-            self._saved_screens[screen.screen_id] = screen
-            return screen
-
-    def delete_saved_screen(self, *, user_id: UUID, screen_id: UUID) -> bool:
-        with self._lock:
-            screen = self._saved_screens.get(screen_id)
-            if screen is None or screen.user_id != user_id:
-                return False
-            self._saved_screens.pop(screen_id, None)
-            return True
-
-    def get_handoff_state(self, user_id: UUID) -> WorkspaceHandoffRecord | None:
-        with self._lock:
-            return self._handoffs.get(user_id)
-
-    def upsert_handoff_state(
-        self, record: WorkspaceHandoffRecord
-    ) -> WorkspaceHandoffRecord:
-        with self._lock:
-            self._handoffs[record.user_id] = record
-            return record
 
     def append_audit_log(
         self,

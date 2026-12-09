@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from finintel.auth._email_verification import (
+    execute_confirm_email_verification,
+    execute_request_email_verification,
+)
 from finintel.auth._mobile_sessions import (
     MobileLoginResult,
     MobileRefreshResult,
@@ -89,6 +93,8 @@ class UserProfileView:
     consents: tuple[ConsentStatusView, ...]
     active_sessions_count: int
     created_at: datetime
+    email_verified: bool = False
+    email_verified_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +210,8 @@ class AuthService:
             consents=self._build_consent_views(user.user_id),
             active_sessions_count=len(sessions),
             created_at=user.created_at,
+            email_verified=user.email_verified_at is not None,
+            email_verified_at=user.email_verified_at,
         )
 
     def register(
@@ -879,6 +887,33 @@ class AuthService:
             outcome="SUCCESS",
             client_ip=client_ip,
         )
+
+    def request_email_verification(
+        self, *, user: AuthenticatedUser, client_ip: str = ""
+    ) -> None:
+        err = execute_request_email_verification(
+            store=self._store,
+            rate_limiter=self._pwreset_rate_limiter,
+            email_sender=self._email_sender,
+            user=user,
+            client_ip=client_ip,
+        )
+        if err is not None:
+            raise AuthError(err[0], err[1], headers=err[2] or None)
+
+    def confirm_email_verification(
+        self, *, token: str, client_ip: str = ""
+    ) -> datetime:
+        verified_ts, err = execute_confirm_email_verification(
+            store=self._store,
+            rate_limiter=self._pwreset_rate_limiter,
+            token=token,
+            client_ip=client_ip,
+        )
+        if err is not None or verified_ts is None:
+            status_code, detail, hdrs = err or (400, "Mã xác thực không hợp lệ.", {})
+            raise AuthError(status_code, detail, headers=hdrs or None)
+        return verified_ts
 
     def delete_account(
         self,

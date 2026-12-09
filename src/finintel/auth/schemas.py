@@ -73,6 +73,18 @@ class UserProfileResponse(BaseModel):
     consents: list[ConsentStatusItem]
     active_sessions_count: int
     created_at: datetime
+    email_verified: bool = False
+    email_verified_at: datetime | None = None
+
+
+class EmailVerificationConfirmBody(BaseModel):
+    token: str = Field(..., min_length=10, max_length=512)
+
+
+class EmailVerificationConfirmResponse(BaseModel):
+    status: Literal["OK"] = "OK"
+    email_verified: bool
+    email_verified_at: datetime | None = None
 
 
 class SessionStatusResponse(BaseModel):
@@ -128,6 +140,8 @@ __all__ = [
     "ConsentStatusItem",
     "DataDeletionReceiptResponse",
     "DeleteAccountRequest",
+    "EmailVerificationConfirmBody",
+    "EmailVerificationConfirmResponse",
     "LoginRequest",
     "MobileLoginRequest",
     "MobileLoginResponse",

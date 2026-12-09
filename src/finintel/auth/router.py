@@ -64,6 +64,8 @@ def _to_profile_response(profile: UserProfileView) -> "UserProfileResponse":
         ],
         active_sessions_count=profile.active_sessions_count,
         created_at=profile.created_at,
+        email_verified=profile.email_verified,
+        email_verified_at=profile.email_verified_at,
     )
 
 
@@ -87,6 +89,8 @@ def create_auth_router(
         AuthActionMessageResponse,
         DataDeletionReceiptResponse,
         DeleteAccountRequest,
+        EmailVerificationConfirmBody,
+        EmailVerificationConfirmResponse,
         LoginRequest,
         MobileLoginRequest,
         MobileLoginResponse,
@@ -500,6 +504,46 @@ def create_auth_router(
         except AuthError as exc:
             raise _raise_auth_http(exc) from None
         return AuthActionMessageResponse(status="OK", message="Đã thu hồi phiên.")
+
+    @router.post("/verify-email/request", response_model=AuthActionMessageResponse)
+    def request_email_verification_route(
+        request: Request,
+        user: AuthenticatedUser = Depends(require_authenticated_mutation),
+    ) -> AuthActionMessageResponse:
+        svc = _require_service()
+        try:
+            svc.request_email_verification(
+                user=user,
+                client_ip=extract_client_ip(request),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return AuthActionMessageResponse(
+            status="OK",
+            message="Đã gửi hướng dẫn xác thực địa chỉ email.",
+        )
+
+    @router.post(
+        "/verify-email/confirm",
+        response_model=EmailVerificationConfirmResponse,
+    )
+    def confirm_email_verification_route(
+        request: Request,
+        body: EmailVerificationConfirmBody,
+    ) -> EmailVerificationConfirmResponse:
+        svc = _require_service()
+        try:
+            verified_at = svc.confirm_email_verification(
+                token=body.token,
+                client_ip=extract_client_ip(request),
+            )
+        except AuthError as exc:
+            raise _raise_auth_http(exc) from None
+        return EmailVerificationConfirmResponse(
+            status="OK",
+            email_verified=True,
+            email_verified_at=verified_at,
+        )
 
     @router.delete("/me", response_model=DataDeletionReceiptResponse)
     def delete_me(

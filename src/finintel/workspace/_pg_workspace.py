@@ -74,6 +74,17 @@ class PostgresWorkspaceMixin:
                 with conn.cursor() as cur:
                     cur.execute(
                         """
+                        SELECT 1 FROM watchlists
+                        WHERE user_id = %(user_id)s AND LOWER(name) = LOWER(%(name)s)
+                        LIMIT 1
+                        """,
+                        {"user_id": user_id, "name": name},
+                    )
+                    if cur.fetchone() is not None:
+                        conn.rollback()
+                        raise DuplicateResourceError("Watchlist name already exists.")
+                    cur.execute(
+                        """
                         INSERT INTO watchlists (watchlist_id, user_id, name, is_default)
                         VALUES (%(watchlist_id)s, %(user_id)s, %(name)s, %(is_default)s)
                         RETURNING watchlist_id, user_id, name, is_default, created_at, updated_at
@@ -111,6 +122,23 @@ class PostgresWorkspaceMixin:
         with self._connect() as conn:
             try:
                 with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT 1 FROM watchlists
+                        WHERE user_id = %(user_id)s
+                          AND watchlist_id <> %(watchlist_id)s
+                          AND LOWER(name) = LOWER(%(name)s)
+                        LIMIT 1
+                        """,
+                        {
+                            "watchlist_id": watchlist_id,
+                            "user_id": user_id,
+                            "name": name,
+                        },
+                    )
+                    if cur.fetchone() is not None:
+                        conn.rollback()
+                        raise DuplicateResourceError("Watchlist name already exists.")
                     cur.execute(
                         """
                         UPDATE watchlists
@@ -429,20 +457,49 @@ class PostgresWorkspaceMixin:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO saved_screens (screen_id, user_id, name, filters_json)
-                    VALUES (%(screen_id)s, %(user_id)s, %(name)s, %(filters_json)s::jsonb)
-                    ON CONFLICT (user_id, name) DO UPDATE
-                    SET filters_json = EXCLUDED.filters_json,
-                        updated_at = NOW()
-                    RETURNING screen_id, user_id, name, filters_json, created_at, updated_at
+                    SELECT screen_id
+                    FROM saved_screens
+                    WHERE user_id = %(user_id)s AND LOWER(name) = LOWER(%(name)s)
+                    LIMIT 1
+                    FOR UPDATE
                     """,
-                    {
-                        "screen_id": sid,
-                        "user_id": user_id,
-                        "name": name,
-                        "filters_json": payload,
-                    },
+                    {"user_id": user_id, "name": name},
                 )
+                existing_row = cur.fetchone()
+                if existing_row is not None:
+                    cur.execute(
+                        """
+                        UPDATE saved_screens
+                        SET name = %(name)s,
+                            filters_json = %(filters_json)s::jsonb,
+                            updated_at = NOW()
+                        WHERE screen_id = %(screen_id)s AND user_id = %(user_id)s
+                        RETURNING screen_id, user_id, name, filters_json, created_at, updated_at
+                        """,
+                        {
+                            "screen_id": existing_row[0],
+                            "user_id": user_id,
+                            "name": name,
+                            "filters_json": payload,
+                        },
+                    )
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO saved_screens (screen_id, user_id, name, filters_json)
+                        VALUES (%(screen_id)s, %(user_id)s, %(name)s, %(filters_json)s::jsonb)
+                        ON CONFLICT (user_id, name) DO UPDATE
+                        SET filters_json = EXCLUDED.filters_json,
+                            updated_at = NOW()
+                        RETURNING screen_id, user_id, name, filters_json, created_at, updated_at
+                        """,
+                        {
+                            "screen_id": sid,
+                            "user_id": user_id,
+                            "name": name,
+                            "filters_json": payload,
+                        },
+                    )
                 r = cur.fetchone()
             conn.commit()
         assert r is not None

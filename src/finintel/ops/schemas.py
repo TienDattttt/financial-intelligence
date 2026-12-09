@@ -101,6 +101,9 @@ class OpsQaQueueResponse(BaseModel):
     snapshot_id: str | None = None
     total: int
     items: list[OpsQuarantineTicketItem]
+    etl_sync_mode: Literal["LOCAL_WRITABLE", "REMOTE_SNAPSHOT_SYNC_RO"] = (
+        "LOCAL_WRITABLE"
+    )
 
 
 class OpsQaSyncResponse(BaseModel):
@@ -174,6 +177,9 @@ class OpsIssuerLifecycleResponse(BaseModel):
     snapshot_id: str | None = None
     total: int
     items: list[IssuerLifecycleItem]
+    etl_sync_mode: Literal["LOCAL_WRITABLE", "REMOTE_SNAPSHOT_SYNC_RO"] = (
+        "LOCAL_WRITABLE"
+    )
 
 
 class OpsIssuerSyncRequest(BaseModel):

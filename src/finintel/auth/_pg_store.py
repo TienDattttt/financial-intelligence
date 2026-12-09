@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -217,6 +217,28 @@ class PostgresAppStore(PostgresWorkspaceMixin):
                               created_at, updated_at
                     """,
                     {"user_id": user_id, "display_name": display_name},
+                )
+                row = cur.fetchone()
+            conn.commit()
+        return self._row_to_user(row) if row is not None else None
+
+    def mark_email_verified(
+        self, *, user_id: UUID, verified_at: datetime | None = None
+    ) -> UserRecord | None:
+        ts = verified_at or datetime.now(UTC)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE users
+                    SET email_verified_at = COALESCE(email_verified_at, %(verified_at)s),
+                        updated_at = NOW()
+                    WHERE user_id = %(user_id)s AND deleted_at IS NULL
+                    RETURNING user_id, email, email_sha256, display_name, password_hash, role,
+                              is_active, email_verified_at, failed_login_attempts, locked_until,
+                              created_at, updated_at
+                    """,
+                    {"user_id": user_id, "verified_at": ts},
                 )
                 row = cur.fetchone()
             conn.commit()
