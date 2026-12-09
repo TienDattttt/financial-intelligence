@@ -294,11 +294,7 @@ def _compact_ledger_for_prompt(
             qs = tv.get("quality_summary")
             if isinstance(qs, Mapping):
                 t6_compact["quality_summary"] = _strip_nulls(
-                    {
-                        k: v
-                        for k, v in qs.items()
-                        if not isinstance(v, (list, dict))
-                    }
+                    {k: v for k, v in qs.items() if not isinstance(v, (list, dict))}
                 )
             raw_filings = tv.get("filings")
             if isinstance(raw_filings, list):
@@ -422,9 +418,7 @@ def build_investigator_messages(
         if isinstance(ledger.get("tools"), Mapping)
         else {}
     )
-    t4_untrusted = _compact_t4_for_prompt(
-        scrub_structured_payload(tools.pop("T4", {}))
-    )
+    t4_untrusted = _compact_t4_for_prompt(scrub_structured_payload(tools.pop("T4", {})))
     if "T6" in tools:
         tools["T6"] = scrub_structured_payload(tools["T6"])
     structured_ledger = _compact_ledger_for_prompt(ledger, tools)

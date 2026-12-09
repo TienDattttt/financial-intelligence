@@ -597,6 +597,13 @@ def _is_custom_openai_base_url(base_url: str) -> bool:
     return "api.openai.com" not in low
 
 
+def _has_gemini_credentials() -> bool:
+    return bool(
+        os.getenv("GEMINI_API_KEY", "").strip()
+        or os.getenv("GOOGLE_API_KEY", "").strip()
+    )
+
+
 def _parse_optional_bool_env(name: str) -> bool | None:
     raw = os.getenv(name, "").strip().lower()
     if raw in ("1", "true", "yes", "on"):
@@ -647,14 +654,14 @@ class ForensicLlmAdapter:
                 )
             )
         )
-        self.failover_model = (
-            (failover_model.strip() if failover_model else "")
-            or os.getenv("FININTEL_AGENT_FAILOVER_MODEL", "").strip()
-            or DEFAULT_OPENAI_FAILOVER_MODEL
-        )
-        self._explicit_failover_model = bool(
-            (failover_model and failover_model.strip())
-            or os.getenv("FININTEL_AGENT_FAILOVER_MODEL", "").strip()
+        explicit_failover = (
+            failover_model.strip() if failover_model else ""
+        ) or os.getenv("FININTEL_AGENT_FAILOVER_MODEL", "").strip()
+        self._explicit_failover_model = bool(explicit_failover)
+        self.failover_model = explicit_failover or (
+            DEFAULT_GEMINI_MODEL
+            if self.provider == "openai"
+            else DEFAULT_OPENAI_FAILOVER_MODEL
         )
         self.escalation_model = (
             (escalation_model.strip() if escalation_model else "")
@@ -785,7 +792,7 @@ class ForensicLlmAdapter:
         )
 
     def _candidate_chain(
-        self, *, use_escalation: bool
+        self, *, use_escalation: bool = False
     ) -> list[tuple[ProviderName, str]]:
         if self.provider == "stub":
             return [("stub", self._stub_model.model_id)]
@@ -804,13 +811,22 @@ class ForensicLlmAdapter:
             or self._model_factory is not None
         ):
             chain.append(("openai", self.failover_model))
-        elif (
-            self.provider == "openai"
-            and self._explicit_failover_model
-            and self.failover_model
-            and self.failover_model != primary_id
-        ):
-            chain.append(("openai", self.failover_model))
+        elif self.provider == "openai":
+            if (
+                self._explicit_failover_model
+                and self.failover_model
+                and self.failover_model != primary_id
+                and not self.failover_model.lower().startswith("gemini")
+            ):
+                chain.append(("openai", self.failover_model))
+            if _has_gemini_credentials() or self._model_factory is not None:
+                gem_model = (
+                    self.failover_model
+                    if self.failover_model.lower().startswith("gemini")
+                    else DEFAULT_GEMINI_MODEL
+                )
+                if ("gemini", gem_model) not in chain:
+                    chain.append(("gemini", gem_model))
         return chain
 
     async def invoke_structured(

@@ -50,6 +50,8 @@ EscalationCategory = Literal[
 ]
 EscalationStatus = Literal["OPEN", "ACKNOWLEDGED", "CLOSED"]
 EscalationPatchStatus = Literal["ACKNOWLEDGED", "CLOSED"]
+# Note (B8 / Blocker B-08): "VISION_FALLBACK" is retained solely for backward-compatible
+# deserialization of historical schema payloads; runtime extraction never emits it.
 PdfExtractionMode = Literal["TEXT", "VISION_FALLBACK", "HTML_TEXT_FALLBACK"]
 
 AgentErrorCode = Literal[

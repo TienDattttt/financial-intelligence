@@ -142,11 +142,11 @@ class PdfRouterOutcome:
 
 
 def is_vision_fallback_enabled() -> bool:
-    """Return True only when explicitly opted-in (locked ``false`` by default, B-08)."""
-    return (
-        os.getenv("FININTEL_AGENT_VISION_FALLBACK_ENABLED", "false").strip().lower()
-        == "true"
-    )
+    """Fail-closed PDPL policy (B8 / Blocker B-08): Vision PNG upload is permanently disabled."""
+    raw = os.getenv("FININTEL_AGENT_VISION_FALLBACK_ENABLED", "").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        logger.warning("pdf_vision_fallback_disabled_by_pdpl_policy")
+    return False
 
 
 def strip_html_linear(raw_html: str, *, target_div_class: str | None = None) -> str:
@@ -816,8 +816,8 @@ async def read_routed_disclosure_pdf(
                     model_id=model_id,
                 )
             if sub_res.get("ok") and sub_res.get("is_scanned"):
-                # Vision fallback is locked false by default (B-08): never render/send PNGs.
-                scanned_abstain = not is_vision_fallback_enabled()
+                # Fail-closed PDPL policy (B8 / Blocker B-08): never transmit scanned PDF PNGs; abstain honestly.
+                scanned_abstain = True
         except Exception as exc:
             logger.warning(
                 "pdf_router_pdf_failed ticker=%s error=%s",

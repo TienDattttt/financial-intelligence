@@ -636,6 +636,31 @@ def create_agent_router(
         response.headers["Cache-Control"] = "private, no-store"
         return _to_run_detail(run, steps)
 
+    @router.get("/investigations/{run_id}/stream")
+    def stream_investigation(
+        run_id: UUID,
+        request: Request,
+        after_step: int | None = Query(default=None, ge=0),
+        user: AuthenticatedUser = Depends(analyst_or_ops_read),
+    ) -> Response:
+        from finintel.agents._sse_stream import build_investigation_sse_response
+
+        store = _require_store()
+        run = store.get_run(run_id)
+        if run is None or not _can_read_run(run, user):
+            raise AgentApiError(
+                status_code=404,
+                error_code="RUN_NOT_FOUND",
+                detail_vi="Không tìm thấy phiên điều tra phân tích.",
+            )
+        return build_investigation_sse_response(
+            request=request,
+            run_id=run.run_id,
+            store=store,
+            render_detail_fn=_to_run_detail,
+            after_step=after_step,
+        )
+
     @router.post(
         "/investigations/{run_id}/resume",
         status_code=202,

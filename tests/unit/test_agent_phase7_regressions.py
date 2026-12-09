@@ -146,7 +146,9 @@ def test_openai_compatible_groq_adapter_config_failover_and_pricing(
     """OpenAI-compatible base_url (Groq) resolves GROQ_API_KEY, chat completions, low effort, and same-provider failover."""
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setenv("GROQ_API_KEY", "gsk_test_dummy_key")
-    monkeypatch.setenv("FININTEL_AGENT_OPENAI_BASE_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv(
+        "FININTEL_AGENT_OPENAI_BASE_URL", "https://api.groq.com/openai/v1"
+    )
     monkeypatch.delenv("FININTEL_AGENT_OPENAI_USE_RESPONSES_API", raising=False)
     monkeypatch.delenv("FININTEL_AGENT_OPENAI_REASONING_EFFORT", raising=False)
 
@@ -183,7 +185,9 @@ def test_openai_compatible_groq_adapter_config_failover_and_pricing(
     def _factory(prov: str, mid: str) -> Any:
         calls.append(f"{prov}:{mid}")
         if mid == "openai/gpt-oss-120b":
-            return DeterministicForensicChatModel(scenario="provider_error", model_id=mid)
+            return DeterministicForensicChatModel(
+                scenario="provider_error", model_id=mid
+            )
         return DeterministicForensicChatModel(scenario="default", model_id=mid)
 
     failover_adapter = ForensicLlmAdapter(
@@ -210,7 +214,9 @@ def test_openai_compatible_groq_adapter_config_failover_and_pricing(
     ) == Decimal("0.375000")
 
 
-def test_build_investigator_messages_compacts_repeated_filing_ids_without_mutating_state() -> None:
+def test_build_investigator_messages_compacts_repeated_filing_ids_without_mutating_state() -> (
+    None
+):
     """Prompt compactor strips repeated per-metric filing_ids UUID arrays while preserving full state ledger."""
     fids = [f"00000000-0000-5000-8000-{i:012d}" for i in range(24)]
     metrics = {
@@ -238,14 +244,19 @@ def test_build_investigator_messages_compacts_repeated_filing_ids_without_mutati
                 "latest_filing_id": fids[-1],
                 "ratios": {"cash_ratio": 0.1},
                 "source_filing_ids": list(fids),
-                "red_flags": [{"flag_code": "RF_1", "triggered": True, "name_vi": "Cảnh báo"}],
+                "red_flags": [
+                    {"flag_code": "RF_1", "triggered": True, "name_vi": "Cảnh báo"}
+                ],
             },
             "T2": {"reclassification_artifact_suspected": True},
             "T4": {
                 "leading_events": [{"title": f"Sự kiện {i}" * 30} for i in range(20)],
                 "regulatory_events": [],
             },
-            "T6": {"quality_summary": {"grade": "A"}, "filings": [{"id": f} for f in fids]},
+            "T6": {
+                "quality_summary": {"grade": "A"},
+                "filings": [{"id": f} for f in fids],
+            },
         },
     }
     raw_len = len(json.dumps(ledger, ensure_ascii=False))
