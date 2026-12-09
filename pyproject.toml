@@ -60,9 +60,6 @@ platform = [
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
     "xlsxwriter==3.2.2",
 ]
-ocr = [
-    "easyocr==1.7.2",
-]
 agents = [
     "langgraph==1.2.25",
     "langgraph-checkpoint==4.3.2",
