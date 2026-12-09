@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Eye, EyeOff, LogIn } from "lucide-react";
 import { AuthFormShell } from "@/components/auth/AuthFormShell";
+import {
+  formatGoogleOAuthErrorVi,
+  GoogleSignInButton,
+} from "@/components/auth/GoogleSignInButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/primitives";
 import { useInvalidateAuthAndWorkspace } from "@/hooks/use-auth-workspace";
@@ -19,6 +23,9 @@ function LoginFormInner() {
 
   const nextPath = validateSafeNextPath(searchParams.get("next"));
   const justRegistered = searchParams.get("registered") === "1";
+  const oauthErrorMessage = formatGoogleOAuthErrorVi(
+    searchParams.get("oauth_error"),
+  );
 
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
@@ -97,14 +104,14 @@ function LoginFormInner() {
         </div>
       ) : null}
 
-      {formError ? (
+      {formError || oauthErrorMessage ? (
         <div
           ref={formAlertRef}
           tabIndex={-1}
           role="alert"
           className="rounded-md border border-risk-high/30 bg-risk-high-soft px-3 py-2 text-xs text-risk-high outline-none"
         >
-          {formError}
+          {formError ?? oauthErrorMessage}
         </div>
       ) : null}
 
@@ -181,6 +188,7 @@ function LoginFormInner() {
           <span>{submitting ? "Đang xác thực..." : "Đăng nhập"}</span>
         </Button>
       </form>
+      <GoogleSignInButton nextPath={nextPath} />
     </AuthFormShell>
   );
 }

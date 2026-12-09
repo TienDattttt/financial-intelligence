@@ -18,6 +18,9 @@ import type {
   B2BWebhookTestResponse,
   DataDeletionReceiptResponse,
   DeleteAccountRequest,
+  EmailVerificationConfirmBody,
+  EmailVerificationConfirmResponse,
+  GoogleOAuthStatusResponse,
   HitlFeedbackItem,
   HitlFeedbackRequest,
   HitlSummaryResponse,
@@ -157,6 +160,29 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  requestEmailVerification: () =>
+    authFetchJson<AuthActionMessageResponse>("/api/v3/auth/verify-email/request", {
+      method: "POST",
+    }),
+
+  confirmEmailVerification: (payload: EmailVerificationConfirmBody) =>
+    authFetchJson<EmailVerificationConfirmResponse>(
+      "/api/v3/auth/verify-email/confirm",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getGoogleOAuthStatus: (signal?: AbortSignal) =>
+    authFetchJson<GoogleOAuthStatusResponse>("/api/v3/auth/google/status", {
+      signal,
+      mutating: false,
+    }),
+
+  getGoogleOAuthStartUrl: (nextPath = "/") =>
+    `/api/v3/auth/google/start?platform=web&next=${encodeURIComponent(nextPath || "/")}`,
 
   changePassword: (payload: PasswordChangeBody) =>
     authFetchJson<AuthActionMessageResponse>("/api/v3/auth/password-change", {

@@ -482,6 +482,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/auth/google/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Oauth Callback */
+        get: operations["google_oauth_callback_api_v3_auth_google_callback_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/google/mobile-exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Google Oauth Mobile Exchange */
+        post: operations["google_oauth_mobile_exchange_api_v3_auth_google_mobile_exchange_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/google/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Oauth Start */
+        get: operations["google_oauth_start_api_v3_auth_google_start_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/google/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Oauth Status */
+        get: operations["google_oauth_status_api_v3_auth_google_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/auth/login": {
         parameters: {
             query?: never;
@@ -739,6 +807,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/auth/verify-email/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Email Verification Route */
+        post: operations["confirm_email_verification_route_api_v3_auth_verify_email_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/auth/verify-email/request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request Email Verification Route */
+        post: operations["request_email_verification_route_api_v3_auth_verify_email_request_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/b2b/keys": {
         parameters: {
             query?: never;
@@ -840,7 +942,8 @@ export interface paths {
         delete: operations["delete_b2b_webhook_api_v3_b2b_webhooks__endpoint_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update B2B Webhook */
+        patch: operations["update_b2b_webhook_api_v3_b2b_webhooks__endpoint_id__patch"];
         trace?: never;
     };
     "/api/v3/b2b/webhooks/{endpoint_id}/test": {
@@ -1532,6 +1635,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v4/agents/investigations/{run_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Investigation */
+        get: operations["stream_investigation_api_v4_agents_investigations__run_id__stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health/live": {
         parameters: {
             query?: never;
@@ -2118,6 +2238,19 @@ export interface components {
             http_status?: number | null;
             /** Signature Header Prefix */
             signature_header_prefix?: string | null;
+        };
+        /** B2BWebhookUpdateRequest */
+        B2BWebhookUpdateRequest: {
+            /** Event Types */
+            event_types?: string[] | null;
+            /** Is Active */
+            is_active?: boolean | null;
+            /** Label */
+            label?: string | null;
+            /** Secret Hmac */
+            secret_hmac?: string | null;
+            /** Url */
+            url?: string | null;
         };
         /**
          * BenchmarkSummaryItem
@@ -2761,6 +2894,24 @@ export interface components {
             /** Taxonomy Version */
             taxonomy_version?: string | null;
         };
+        /** EmailVerificationConfirmBody */
+        EmailVerificationConfirmBody: {
+            /** Token */
+            token: string;
+        };
+        /** EmailVerificationConfirmResponse */
+        EmailVerificationConfirmResponse: {
+            /** Email Verified */
+            email_verified: boolean;
+            /** Email Verified At */
+            email_verified_at?: string | null;
+            /**
+             * Status
+             * @default OK
+             * @constant
+             */
+            status: "OK";
+        };
         /**
          * FeatureDriftItem
          * @description Single feature PSI and missing-rate delta across TT200 -> TT99.
@@ -2808,6 +2959,18 @@ export interface components {
             total_gain: number;
             /** Total Splits */
             total_splits: number;
+        };
+        /** GoogleMobileExchangeRequest */
+        GoogleMobileExchangeRequest: {
+            /** Device Label */
+            device_label?: string | null;
+            /** Ticket */
+            ticket: string;
+        };
+        /** GoogleOAuthStatusResponse */
+        GoogleOAuthStatusResponse: {
+            /** Enabled */
+            enabled: boolean;
         };
         /**
          * GrowthPoint
@@ -4147,6 +4310,12 @@ export interface components {
         };
         /** OpsIssuerLifecycleResponse */
         OpsIssuerLifecycleResponse: {
+            /**
+             * Etl Sync Mode
+             * @default LOCAL_WRITABLE
+             * @enum {string}
+             */
+            etl_sync_mode: "LOCAL_WRITABLE" | "REMOTE_SNAPSHOT_SYNC_RO";
             /** Items */
             items: components["schemas"]["IssuerLifecycleItem"][];
             /** Snapshot Id */
@@ -4201,6 +4370,12 @@ export interface components {
         };
         /** OpsQaQueueResponse */
         OpsQaQueueResponse: {
+            /**
+             * Etl Sync Mode
+             * @default LOCAL_WRITABLE
+             * @enum {string}
+             */
+            etl_sync_mode: "LOCAL_WRITABLE" | "REMOTE_SNAPSHOT_SYNC_RO";
             /** Items */
             items: components["schemas"]["OpsQuarantineTicketItem"][];
             /** Snapshot Id */
@@ -6386,6 +6561,13 @@ export interface components {
             display_name: string;
             /** Email */
             email: string;
+            /**
+             * Email Verified
+             * @default false
+             */
+            email_verified: boolean;
+            /** Email Verified At */
+            email_verified_at?: string | null;
             role: components["schemas"]["UserRole"];
             /**
              * User Id
@@ -7736,6 +7918,125 @@ export interface operations {
             };
         };
     };
+    google_oauth_callback_api_v3_auth_google_callback_get: {
+        parameters: {
+            query?: {
+                code?: string | null;
+                state?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    google_oauth_mobile_exchange_api_v3_auth_google_mobile_exchange_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoogleMobileExchangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MobileLoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    google_oauth_start_api_v3_auth_google_start_get: {
+        parameters: {
+            query?: {
+                platform?: "web" | "mobile";
+                next?: string | null;
+                device_label?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    google_oauth_status_api_v3_auth_google_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleOAuthStatusResponse"];
+                };
+            };
+        };
+    };
     login_api_v3_auth_login_post: {
         parameters: {
             query?: never;
@@ -8193,6 +8494,59 @@ export interface operations {
             };
         };
     };
+    confirm_email_verification_route_api_v3_auth_verify_email_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailVerificationConfirmBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailVerificationConfirmResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_email_verification_route_api_v3_auth_verify_email_request_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthActionMessageResponse"];
+                };
+            };
+        };
+    };
     list_api_keys_api_v3_b2b_keys_get: {
         parameters: {
             query?: never;
@@ -8424,6 +8778,41 @@ export interface operations {
             };
         };
     };
+    update_b2b_webhook_api_v3_b2b_webhooks__endpoint_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["B2BWebhookUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["B2BWebhookItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     test_b2b_webhook_api_v3_b2b_webhooks__endpoint_id__test_post: {
         parameters: {
             query?: never;
@@ -8579,7 +8968,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 4-sheet VAS & quantitative risk workbook (.xlsx) for one company. */
+            /** @description 3-sheet quantitative risk workbook (.xlsx) by default (4-sheet including VAS statements when FININTEL_ENABLE_RAW_REDISTRIBUTION=true). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10062,6 +10451,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResumeInvestigationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_investigation_api_v4_agents_investigations__run_id__stream_get: {
+        parameters: {
+            query?: {
+                after_step?: number | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

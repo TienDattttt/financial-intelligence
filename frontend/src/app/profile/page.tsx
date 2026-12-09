@@ -4,7 +4,16 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
-import { Copy, Download, LogOut, ShieldAlert, Trash2, UserCheck } from "lucide-react";
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  LogOut,
+  MailCheck,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+} from "lucide-react";
 import { EmptyState, TableSkeleton } from "@/components/layout/StateBlocks";
 import { QuotaBadge } from "@/components/quota/QuotaBadge";
 import { Badge, Input } from "@/components/ui/primitives";
@@ -171,6 +180,24 @@ export default function ProfilePage() {
       setStatusMsg("Đã sao chép mã tài khoản vào bộ nhớ tạm.");
     } catch {
       setErrorMsg("Trình duyệt không hỗ trợ sao chép tự động. Vui lòng bôi đen mã tài khoản.");
+    }
+  };
+
+  const handleRequestEmailVerification = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await authApi.requestEmailVerification();
+      setStatusMsg(res.message);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : "Không thể gửi email xác thực lúc này.",
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -348,11 +375,43 @@ export default function ProfilePage() {
                   className="font-mono text-xs"
                 />
               </div>
-              <div className="space-y-1">
-                <label htmlFor="profile-email" className="block text-xs font-medium text-ink">
-                  Email đăng ký
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label htmlFor="profile-email" className="block text-xs font-medium text-ink">
+                    Email đăng ký
+                  </label>
+                  {user.email_verified ? (
+                    <Badge className="bg-risk-low-soft text-risk-low">
+                      <CheckCircle2 className="size-3" aria-hidden="true" />
+                      <span>Đã xác thực email</span>
+                    </Badge>
+                  ) : (
+                    <Badge className="bg-risk-medium-soft text-risk-medium">
+                      <span>Chưa xác thực email</span>
+                    </Badge>
+                  )}
+                </div>
                 <Input id="profile-email" value={user.email} disabled readOnly />
+                {!user.email_verified ? (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      onClick={handleRequestEmailVerification}
+                    >
+                      <MailCheck className="size-3" aria-hidden="true" />
+                      <span>Gửi email xác thực</span>
+                    </Button>
+                    <Link
+                      href="/auth/verify-email"
+                      className="text-xs font-medium text-accent-ink hover:underline"
+                    >
+                      Nhập mã xác thực →
+                    </Link>
+                  </div>
+                ) : null}
               </div>
               <div className="space-y-1">
                 <label htmlFor="profile-name" className="block text-xs font-medium text-ink">

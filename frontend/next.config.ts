@@ -91,6 +91,15 @@ const nextConfig: NextConfig = {
       })),
     ];
   },
+  async redirects() {
+    return [
+      {
+        source: "/verify-email",
+        destination: "/auth/verify-email",
+        permanent: false,
+      },
+    ];
+  },
   // Next.js 16 phased rewrites so static PDPL legal HTML pages resolve before dynamic routes.
   // Source: https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites
   async rewrites() {

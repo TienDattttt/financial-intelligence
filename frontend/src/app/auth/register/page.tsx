@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { UserPlus } from "lucide-react";
 import { AuthFormShell } from "@/components/auth/AuthFormShell";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/primitives";
 import { ApiError } from "@/lib/api-client";
@@ -264,6 +265,7 @@ export default function RegisterPage() {
           <span>{submitting ? "Đang tạo tài khoản..." : "Tạo tài khoản"}</span>
         </Button>
       </form>
+      <GoogleSignInButton nextPath="/" />
     </AuthFormShell>
   );
 }
