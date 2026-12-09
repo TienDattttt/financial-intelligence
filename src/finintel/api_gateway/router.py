@@ -64,7 +64,7 @@ def create_b2b_management_router(
     get_limiter: Callable[[], SlidingWindowRateLimiter],
     get_app_store: Callable[[], AppStoreProtocol | None] | None = None,
 ) -> "APIRouter":
-    """Build ``/api/v3/b2b/*`` management router restricted to RESEARCHER & INTERNAL_OPS."""
+    """Build ``/api/v3/b2b/*`` management router accessible to all authenticated roles."""
     from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
     from finintel.api_gateway._http_models import (
@@ -77,7 +77,9 @@ def create_b2b_management_router(
     )
 
     router = APIRouter(prefix="/api/v3/b2b", tags=["v3-b2b-api"])
-    require_researcher = require_role(UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+    require_researcher = require_role(
+        UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS
+    )
 
     def _require_store() -> ApiGatewayStoreProtocol:
         store = get_store()

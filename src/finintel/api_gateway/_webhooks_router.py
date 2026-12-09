@@ -34,6 +34,7 @@ from finintel.auth.passwords import sha256_hex
 from finintel.workspace.audit import record_audit_event
 
 MAX_B2B_WEBHOOKS_BY_ROLE: dict[UserRole, int] = {
+    UserRole.USER: 5,
     UserRole.RESEARCHER: 5,
     UserRole.INTERNAL_OPS: 20,
 }
@@ -81,7 +82,9 @@ def attach_b2b_webhook_routes(
         B2BWebhookUpdateRequest,
     )
 
-    require_researcher = require_role(UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+    require_researcher = require_role(
+        UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS
+    )
     allowed_events = frozenset(e.value for e in AlertEventType)
 
     def _validate_event_types(raw_events: list[str]) -> tuple[str, ...]:
@@ -124,7 +127,8 @@ def attach_b2b_webhook_routes(
             if (
                 owner is None
                 or not owner.is_active
-                or owner.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+                or owner.role
+                not in (UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
             ):
                 raise HTTPException(
                     status_code=401,

@@ -39,7 +39,8 @@ class InMemoryApiGatewayStore:
         if (
             user is None
             or not user.is_active
-            or user.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+            or user.role
+            not in (UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
         ):
             return False
         return any(
@@ -135,7 +136,8 @@ class InMemoryApiGatewayStore:
             if (
                 owner is None
                 or not owner.is_active
-                or owner.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+                or owner.role
+                not in (UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
             ):
                 return None
         return rec

@@ -434,10 +434,10 @@ def create_agent_router(
         )
 
     analyst_or_ops_read = _require_agent_role(
-        UserRole.RESEARCHER, UserRole.INTERNAL_OPS
+        UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS
     )
     analyst_or_ops_write = _require_agent_mutation(
-        UserRole.RESEARCHER, UserRole.INTERNAL_OPS
+        UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS
     )
     ops_only_read = _require_agent_role(UserRole.INTERNAL_OPS)
     ops_only_write = _require_agent_mutation(UserRole.INTERNAL_OPS)

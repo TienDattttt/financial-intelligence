@@ -165,7 +165,9 @@ def create_private_credit_router(
     )
 
     router = APIRouter(prefix="/api/v3/private-credit", tags=["v3-private-credit"])
-    require_credit_role = require_role(UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+    require_credit_role = require_role(
+        UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS
+    )
 
     def _require_store() -> PrivateCreditStoreProtocol:
         store = get_store()

@@ -497,14 +497,23 @@ def test_router_rbac_csrf_order_and_snapshot_pinning() -> None:
     r_anon = client.post("/api/v4/agents/investigations", json={"ticker": "HPG"})
     assert r_anon.status_code == 401
 
-    # USER role -> 403 ROLE_FORBIDDEN BEFORE CSRF
-    r_user = client.post(
+    # USER role has RESEARCHER investigation access, but is still blocked by 403 ROLE_FORBIDDEN BEFORE CSRF on INTERNAL_OPS-only escalations
+    r_user_ops = client.patch(
+        f"/api/v4/agents/escalations/{uuid4()}",
+        json={"status": "IN_REVIEW", "resolution_note": "ops only"},
+        headers=_auth_headers(tokens["user"], csrf=False),
+    )
+    assert r_user_ops.status_code == 403
+    assert r_user_ops.json()["error_code"] == "ROLE_FORBIDDEN"
+
+    # USER role without CSRF header on /investigations -> 403 CSRF (passes RBAC!)
+    r_user_nocsrf = client.post(
         "/api/v4/agents/investigations",
         json={"ticker": "HPG"},
         headers=_auth_headers(tokens["user"], csrf=False),
     )
-    assert r_user.status_code == 403
-    assert r_user.json()["error_code"] == "ROLE_FORBIDDEN"
+    assert r_user_nocsrf.status_code == 403
+    assert r_user_nocsrf.json().get("error_code") != "ROLE_FORBIDDEN"
 
     # RESEARCHER without CSRF header -> 403 CSRF
     r_nocsrf = client.post(

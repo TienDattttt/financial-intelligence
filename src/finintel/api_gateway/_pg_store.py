@@ -272,7 +272,7 @@ class PostgresApiGatewayStore:
             f"JOIN users u ON u.user_id = k.user_id "
             f"WHERE k.key_hash = %s "
             f"AND u.is_active = TRUE AND u.deleted_at IS NULL "
-            f"AND u.role IN ('RESEARCHER', 'INTERNAL_OPS')"
+            f"AND u.role IN ('USER', 'RESEARCHER', 'INTERNAL_OPS')"
         )
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -419,7 +419,7 @@ class PostgresApiGatewayStore:
             f") consent ON TRUE "
             f"WHERE w.is_active = TRUE "
             f"AND u.is_active = TRUE AND u.deleted_at IS NULL "
-            f"AND u.role IN ('RESEARCHER', 'INTERNAL_OPS') "
+            f"AND u.role IN ('USER', 'RESEARCHER', 'INTERNAL_OPS') "
             f"AND consent.has_consent IS TRUE "
             f"AND (jsonb_array_length(w.event_types) = 0 OR w.event_types ? %s) "
             f"ORDER BY w.created_at ASC"

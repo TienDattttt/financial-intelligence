@@ -157,7 +157,8 @@ def authenticate_api_key_request(
         if (
             owner is None
             or not owner.is_active
-            or owner.role not in (UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
+            or owner.role
+            not in (UserRole.USER, UserRole.RESEARCHER, UserRole.INTERNAL_OPS)
         ):
             raise HTTPException(
                 status_code=401,

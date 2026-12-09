@@ -495,12 +495,13 @@ def test_b2b_api_lifecycle_raw_gate_revoke_and_rate_limit(
 
     user_ctx, _, _, _ = _make_test_client(tmp_path / "u", role=UserRole.USER)
     with user_ctx as (user_client, _, _, _):
-        denied = user_client.post(
+        allowed_user = user_client.post(
             "/api/v3/b2b/keys",
-            json={"name": "Not Allowed"},
+            json={"name": "Standard User Key", "prefix_mode": "res"},
             headers={"X-Requested-With": "FinIntel-Web"},
         )
-        assert denied.status_code == 403
+        assert allowed_user.status_code == 201
+        assert allowed_user.json()["plaintext_key"].startswith("fi_res_")
 
     res_ctx, _app, _gw_store, app_store = _make_test_client(
         tmp_path / "r", role=UserRole.RESEARCHER

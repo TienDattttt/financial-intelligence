@@ -404,8 +404,10 @@ def test_private_credit_scoring_isolation_rbac_and_idor(tmp_path: Path) -> None:
             ),
         )
 
-        # USER cannot access private credit endpoints
-        assert c_user.get("/api/v3/private-credit/template.xlsx").status_code == 403
+        # USER role now also enjoys RESEARCHER private credit access
+        user_tpl_res = c_user.get("/api/v3/private-credit/template.xlsx")
+        assert user_tpl_res.status_code == 200
+        assert user_tpl_res.content.startswith(b"PK\x03\x04")
 
         # RESEARCHER downloads template
         tpl_res = c_res1.get(
