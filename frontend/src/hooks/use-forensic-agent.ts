@@ -36,7 +36,7 @@ const STOP_POLLING_STATUSES: ReadonlySet<RunStatus> = new Set([
 ]);
 
 export function canUseForensicAgent(role: string | null | undefined): boolean {
-  return role === "RESEARCHER" || role === "INTERNAL_OPS";
+  return role === "USER" || role === "RESEARCHER" || role === "INTERNAL_OPS";
 }
 
 export function isInternalOps(role: string | null | undefined): boolean {

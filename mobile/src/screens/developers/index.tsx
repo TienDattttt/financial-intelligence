@@ -573,7 +573,7 @@ export function DevelopersScreen(): React.ReactElement {
             gap: spacing[3],
           }}
         >
-          <PermissionGate allowedRoles={["RESEARCHER", "INTERNAL_OPS"]}>
+          <PermissionGate allowedRoles={["USER", "RESEARCHER", "INTERNAL_OPS"]}>
             <DevelopersContent />
           </PermissionGate>
 

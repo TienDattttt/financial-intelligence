@@ -55,10 +55,11 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 export default function PrivateScoringPage() {
   const queryClient = useQueryClient();
   const authSession = useAuthSession();
+  const isAuthenticated = authSession.data?.authenticated === true;
   const role = authSession.data?.user?.role;
   const isAllowed =
-    authSession.data?.authenticated === true &&
-    (role === "RESEARCHER" || role === "INTERNAL_OPS");
+    isAuthenticated &&
+    (role === "USER" || role === "RESEARCHER" || role === "INTERNAL_OPS");
 
   const [companyName, setCompanyName] = React.useState("");
   const [taxCode, setTaxCode] = React.useState("");
@@ -199,7 +200,7 @@ export default function PrivateScoringPage() {
 
   if (authSession.isLoading) return <PageSkeleton />;
 
-  if (!isAllowed) {
+  if (!isAuthenticated) {
     return (
       <div className="mx-auto max-w-2xl py-8">
         <Card className="border-border">
@@ -211,13 +212,41 @@ export default function PrivateScoringPage() {
           </CardHeader>
           <CardContent className="space-y-3 text-sm text-ink-muted">
             <p>
-              Tính năng tải BCTC Excel chuẩn VAS (TT200/TT99) và chấm điểm độc lập chỉ dành cho tài khoản{" "}
-              <strong>Nhà nghiên cứu</strong> hoặc <strong>Vận hành nội bộ</strong>. Dữ liệu được xử lý cục bộ trong phiên
-              làm việc riêng và không ghi vào kho thị trường công khai.
+              Vui lòng đăng nhập tài khoản FinIntel để tải BCTC Excel chuẩn VAS (TT200/TT99) và chấm điểm độc lập.
+              Dữ liệu được xử lý cục bộ trong phiên làm việc riêng và không ghi vào kho thị trường công khai.
             </p>
             <div className="flex flex-wrap gap-2">
               <Link href="/auth/login?next=/private-scoring" className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">
-                Đăng nhập tài khoản phân tích
+                Đăng nhập tài khoản
+              </Link>
+              <Link href="/screener" className="inline-flex h-9 items-center rounded-md border border-border-strong bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-hover">
+                Quay lại bảng Sàng lọc
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!isAllowed) {
+    return (
+      <div className="mx-auto max-w-2xl py-8">
+        <Card className="border-border">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base text-risk-mid">
+              <Lock className="size-4 text-risk-mid" aria-hidden="true" />
+              <span>Tài khoản hiện tại chưa đủ quyền phân tích</span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm text-ink-muted">
+            <p>
+              Tài khoản đang đăng nhập chưa được cấp quyền truy cập không gian chấm điểm doanh nghiệp chưa niêm yết.
+              Vui lòng kiểm tra trạng thái vai trò trong trang Hồ sơ cá nhân.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Link href="/profile" className="inline-flex h-9 items-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground">
+                Mở Hồ sơ cá nhân
               </Link>
               <Link href="/screener" className="inline-flex h-9 items-center rounded-md border border-border-strong bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-hover">
                 Quay lại bảng Sàng lọc

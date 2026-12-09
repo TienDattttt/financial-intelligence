@@ -349,11 +349,11 @@ describe("Task 9: /investigations/[runId] Web Route, 6-Shock HITL & Run History,
     ).not.toBeNull();
     cleanup();
 
-    // 3. USER role -> analyst role gate
+    // 3. USER role -> also enjoys RESEARCHER forensic dossier access
     authState = "user";
     renderWithQuery(<InvestigationDetailPage />);
     expect(
-      await screen.findByText(/dành cho Chuyên viên phân tích/i),
+      await screen.findByText(/Tổng hợp định lượng FPT kỳ Q1\/2026 đã vượt qua kiểm chứng toán học/i),
     ).toBeTruthy();
     cleanup();
 

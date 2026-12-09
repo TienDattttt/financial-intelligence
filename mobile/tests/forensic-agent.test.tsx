@@ -418,15 +418,21 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
     expect(computeForensicPollIntervalMs("RUNNING", new ApiError(404, "Not found"), 5_000, true)).toBe(false);
   });
 
-  it("triggers ZERO V4 API calls for USER role on InvestigationScreen and EscalationsTab", async () => {
-    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeRoleSession("USER"));
+  it("triggers ZERO escalation API calls for USER role on EscalationsTab and blocks guests on InvestigationScreen", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue({
+      ...makeRoleSession("USER"),
+      status: "guest",
+      isAuthenticated: false,
+      user: null,
+    });
     const fetchSpy = jest.fn();
     global.fetch = fetchSpy as unknown as typeof fetch;
 
-    const screen = await renderWithProviders(<InvestigationScreen runId={SAMPLE_RUN_ID} />);
-    expect(screen.getByTestId("permission-gate-denied")).toBeTruthy();
-    await screen.unmount();
+    const guestScreen = await renderWithProviders(<InvestigationScreen runId={SAMPLE_RUN_ID} />);
+    expect(guestScreen.getByTestId("permission-gate-login-btn")).toBeTruthy();
+    await guestScreen.unmount();
 
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeRoleSession("USER"));
     const esc = await renderWithProviders(<EscalationsTab enabled />);
     expect(esc.getByTestId("s25-escalations-empty")).toBeTruthy();
     await esc.unmount();

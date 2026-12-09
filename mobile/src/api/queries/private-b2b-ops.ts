@@ -164,6 +164,7 @@ export function usePrivateCreditDossiersQuery(options?: {
 }): UseQueryResult<PrivateDossierListResponse> {
   const session = useSession();
   const canAccess = hasAllowedRole(session.status, session.user?.role, [
+    "USER",
     "RESEARCHER",
     "INTERNAL_OPS",
   ]);
@@ -181,6 +182,7 @@ export function usePrivateCreditDossierQuery(
 ): UseQueryResult<PrivateDossierPreviewResponse> {
   const session = useSession();
   const canAccess = hasAllowedRole(session.status, session.user?.role, [
+    "USER",
     "RESEARCHER",
     "INTERNAL_OPS",
   ]);
@@ -426,6 +428,7 @@ export function useB2bKeysQuery(options?: {
 }): UseQueryResult<ApiKeyListResponse> {
   const session = useSession();
   const canAccess = hasAllowedRole(session.status, session.user?.role, [
+    "USER",
     "RESEARCHER",
     "INTERNAL_OPS",
   ]);
@@ -442,6 +445,7 @@ export function useB2bUsageQuery(options?: {
 }): UseQueryResult<ApiUsageSummaryResponse> {
   const session = useSession();
   const canAccess = hasAllowedRole(session.status, session.user?.role, [
+    "USER",
     "RESEARCHER",
     "INTERNAL_OPS",
   ]);
@@ -458,6 +462,7 @@ export function useB2bWebhooksQuery(options?: {
 }): UseQueryResult<B2BWebhookListResponse> {
   const session = useSession();
   const canAccess = hasAllowedRole(session.status, session.user?.role, [
+    "USER",
     "RESEARCHER",
     "INTERNAL_OPS",
   ]);

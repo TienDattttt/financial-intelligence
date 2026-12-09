@@ -4,7 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-let mockRole: "USER" | "RESEARCHER" | "INTERNAL_OPS" = "RESEARCHER";
+let mockRole: "USER" | "RESEARCHER" | "INTERNAL_OPS" | "RESTRICTED_ROLE" =
+  "RESEARCHER";
+let mockAuthenticated = true;
 let mockPathname = "/companies/CTD";
 
 const mockDownloadTemplate = vi.fn();
@@ -39,13 +41,15 @@ vi.mock("@/hooks/use-auth-workspace", () => ({
   useAuthSession: () => ({
     isLoading: false,
     data: {
-      authenticated: true,
-      user: {
-        user_id: "11111111-1111-1111-1111-111111111111",
-        email: "analyst@finintel.vn",
-        display_name: "Chuyên viên phân tích",
-        role: mockRole,
-      },
+      authenticated: mockAuthenticated,
+      user: mockAuthenticated
+        ? {
+            user_id: "11111111-1111-1111-1111-111111111111",
+            email: "analyst@finintel.vn",
+            display_name: "Chuyên viên phân tích",
+            role: mockRole,
+          }
+        : null,
     },
   }),
 }));
@@ -85,6 +89,7 @@ function renderWithQuery(ui: React.ReactElement) {
 
 beforeEach(() => {
   mockRole = "RESEARCHER";
+  mockAuthenticated = true;
   mockPathname = "/companies/CTD";
   vi.clearAllMocks();
   mockListDossiers.mockResolvedValue({ items: [] });
@@ -112,14 +117,28 @@ afterEach(() => {
 });
 
 describe("V3-30 Private Scoring Workbench & HITL Triage", () => {
-  it("restricts /private-scoring when user role is USER", () => {
+  it("grants USER role full access to /private-scoring and distinguishes guest vs insufficient-role states", () => {
     mockRole = "USER";
     renderWithQuery(<PrivateScoringPage />);
+    expect(screen.getByLabelText(/Tệp Excel BCTC/i)).toBeTruthy();
+    cleanup();
+
+    mockAuthenticated = false;
+    renderWithQuery(<PrivateScoringPage />);
     expect(
-      screen.getByText(/Không gian chấm điểm doanh nghiệp chưa niêm yết/i),
+      screen.getByRole("link", { name: /^Đăng nhập tài khoản$/i }),
     ).toBeTruthy();
-    expect(screen.getByText(/Nhà nghiên cứu/i)).toBeTruthy();
     expect(screen.queryByLabelText(/Tệp Excel BCTC/i)).toBeNull();
+    cleanup();
+
+    mockAuthenticated = true;
+    mockRole = "RESTRICTED_ROLE";
+    renderWithQuery(<PrivateScoringPage />);
+    expect(
+      screen.getByText(/Tài khoản hiện tại chưa đủ quyền phân tích/i),
+    ).toBeTruthy();
+    expect(screen.getByText(/Mở Hồ sơ cá nhân/i)).toBeTruthy();
+    expect(screen.queryByText(/Đăng nhập tài khoản phân tích/i)).toBeNull();
   });
 
   it("blocks scoring when uploaded workbook fails QG1 balance sheet identity", async () => {

@@ -699,7 +699,7 @@ export function PrivateScoringScreen(): React.ReactElement {
             gap: spacing[3],
           }}
         >
-          <PermissionGate allowedRoles={["RESEARCHER", "INTERNAL_OPS"]}>
+          <PermissionGate allowedRoles={["USER", "RESEARCHER", "INTERNAL_OPS"]}>
             <PrivateScoringContent />
           </PermissionGate>
 

@@ -45,7 +45,11 @@ export const FORENSIC_POLL_STOP_STATUSES: ReadonlySet<RunStatus> = new Set<RunSt
 export const FORENSIC_FAST_POLL_MS = 2_000;
 export const FORENSIC_SLOW_POLL_MS = 4_000;
 export const FORENSIC_FAST_POLL_WINDOW_MS = 30_000;
-export const FORENSIC_ANALYST_ROLES: readonly UserRole[] = ["RESEARCHER", "INTERNAL_OPS"];
+export const FORENSIC_ANALYST_ROLES: readonly UserRole[] = [
+  "USER",
+  "RESEARCHER",
+  "INTERNAL_OPS",
+];
 export const FORENSIC_OPS_ROLES: readonly UserRole[] = ["INTERNAL_OPS"];
 
 export function hasAllowedRole(

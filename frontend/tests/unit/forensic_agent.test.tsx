@@ -397,15 +397,22 @@ describe("V4 Forensic Agent Web Client, Hooks & UI", () => {
     expect(isSafeDisclosureUrl("https://cafefnew.mediacdn.vn:8443/doc.pdf")).toBe(false);
   });
 
-  it("gates V4 queries by role (zero calls for USER) and wipes cache on useInvalidateAuthAndWorkspace", async () => {
+  it("allows USER, RESEARCHER, and INTERNAL_OPS on V4 investigations, blocks non-ops escalations, and wipes cache on useInvalidateAuthAndWorkspace", async () => {
     expect(canUseForensicAgent("RESEARCHER")).toBe(true);
     expect(canUseForensicAgent("INTERNAL_OPS")).toBe(true);
-    expect(canUseForensicAgent("USER")).toBe(false);
+    expect(canUseForensicAgent("USER")).toBe(true);
+    expect(canUseForensicAgent(null)).toBe(false);
     expect(isInternalOps("INTERNAL_OPS")).toBe(true);
     expect(isInternalOps("RESEARCHER")).toBe(false);
+    expect(isInternalOps("USER")).toBe(false);
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input) === "/api/v3/auth/session") return makeSessionResponse("USER");
+      if (String(input) === "/api/v3/auth/session") {
+        return new Response(
+          JSON.stringify({ authenticated: false, auth_configured: true, user: null }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ detail: "forbidden" }), { status: 403 });
     });
     vi.stubGlobal("fetch", fetchMock);

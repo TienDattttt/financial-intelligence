@@ -30,6 +30,10 @@ import {
   useMyQuota,
 } from "@/hooks/use-auth-workspace";
 import { ApiError } from "@/lib/api-client";
+import {
+  formatAuditActionLabelVi,
+  formatAuditOutcomeLabelVi,
+} from "@/lib/audit-labels";
 import { authApi } from "@/lib/auth-api";
 import { PDPL_CONSENT_SUMMARY_VI } from "@/lib/compliance";
 import { formatDateVi } from "@/lib/format";
@@ -603,9 +607,11 @@ export default function ProfilePage() {
                 key={ev.audit_id}
                 className="flex items-center justify-between gap-2 border-b border-border/60 py-1.5 text-xs last:border-b-0"
               >
-                <span className="font-medium text-ink">{ev.action}</span>
+                <span className="font-medium text-ink">
+                  {formatAuditActionLabelVi(ev.action)}
+                </span>
                 <span className="num text-[11px] text-ink-muted">
-                  {ev.outcome} · {formatDateVi(ev.created_at.slice(0, 10))}
+                  {formatAuditOutcomeLabelVi(ev.outcome)} · {formatDateVi(ev.created_at.slice(0, 10))}
                 </span>
               </div>
             ))}

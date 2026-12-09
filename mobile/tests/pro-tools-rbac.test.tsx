@@ -136,18 +136,42 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     jest.restoreAllMocks();
   });
 
-  it("denies USER role with E05 PermissionGate on S21, S23, and S25 with ZERO restricted API requests", async () => {
+  it("allows USER role on S21 & S23 while denying S25 OpsQaScreen with E05 PermissionGate and ZERO ops API requests", async () => {
     jest.spyOn(SessionModule, "useSession").mockReturnValue(makeAuthenticatedRole("USER"));
-    const fetchSpy = jest.fn();
-    global.fetch = fetchSpy as unknown as typeof fetch;
+    const requestedUrls: string[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requestedUrls.push(url);
+      if (url.includes("/api/v3/private-credit/dossiers")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_PRIVATE_DOSSIERS), { status: 200 }),
+        );
+      }
+      if (url.includes("/api/v3/b2b/keys")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_B2B_KEYS), { status: 200 }),
+        );
+      }
+      if (url.includes("/api/v3/b2b/usage")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_B2B_USAGE), { status: 200 }),
+        );
+      }
+      if (url.includes("/api/v3/b2b/webhooks")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(SAMPLE_B2B_WEBHOOKS), { status: 200 }),
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    }) as unknown as typeof fetch;
 
     const s21 = await renderWithProviders(<PrivateScoringScreen />);
-    expect(s21.getByTestId("permission-gate-denied")).toBeTruthy();
+    expect(s21.queryByTestId("permission-gate-denied")).toBeNull();
     expect(s21.getByTestId("legal-footer")).toBeTruthy();
     await s21.unmount();
 
     const s23 = await renderWithProviders(<DevelopersScreen />);
-    expect(s23.getByTestId("permission-gate-denied")).toBeTruthy();
+    expect(s23.queryByTestId("permission-gate-denied")).toBeNull();
     expect(s23.getByTestId("legal-footer")).toBeTruthy();
     await s23.unmount();
 
@@ -156,15 +180,8 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(s25.getByTestId("legal-footer")).toBeTruthy();
     await s25.unmount();
 
-    const restrictedUrls = fetchSpy.mock.calls
-      .map(([input]) => (typeof input === "string" ? input : String(input)))
-      .filter(
-        (url) =>
-          url.includes("/api/v3/private-credit") ||
-          url.includes("/api/v3/developers") ||
-          url.includes("/api/v3/ops"),
-      );
-    expect(restrictedUrls).toEqual([]);
+    const opsUrls = requestedUrls.filter((url) => url.includes("/api/v3/ops"));
+    expect(opsUrls).toEqual([]);
   });
 
   it("allows RESEARCHER on S21 & S23, and denies S25 with E05 PermissionGate", async () => {

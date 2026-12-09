@@ -89,12 +89,25 @@ describe("V3-27 /developers Open Research API Portal", () => {
     cleanup();
   });
 
-  it("blocks USER role with clear Vietnamese researcher-approval guidance without calling B2B APIs", () => {
+  it("allows USER role on /developers and shows researcher-approval guidance only for restricted roles", async () => {
+    mockListKeys.mockResolvedValue({
+      items: [],
+      raw_redistribution_enabled: false,
+      default_rate_limit_per_min: 30,
+      default_daily_limit: 1000,
+    });
     mockRole = "USER";
     renderPage();
 
+    await waitFor(() => {
+      expect(mockListKeys).toHaveBeenCalled();
+    });
+    cleanup();
+    mockListKeys.mockClear();
+
+    mockRole = "GUEST_LIMITED" as "USER";
+    renderPage();
     expect(screen.getByText(/Cần quyền Nhà nghiên cứu để cấp khóa API/i)).toBeTruthy();
-    expect(screen.getByText(/Hướng dẫn xét duyệt/i)).toBeTruthy();
     expect(mockListKeys).not.toHaveBeenCalled();
   });
 
@@ -102,7 +115,7 @@ describe("V3-27 /developers Open Research API Portal", () => {
     mockAuthenticated = false;
     renderPage();
 
-    expect(screen.getByText(/Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu/i)).toBeTruthy();
+    expect(screen.getByText(/Vui lòng đăng nhập tài khoản FinIntel/i)).toBeTruthy();
     expect(mockListKeys).not.toHaveBeenCalled();
   });
 

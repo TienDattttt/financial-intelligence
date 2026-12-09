@@ -52,7 +52,11 @@ export default function DevelopersPortalPage() {
   const authSession = useAuthSession();
   const isAuthenticated = authSession.data?.authenticated === true;
   const user = authSession.data?.user ?? null;
-  const canUseOpenApi = isAuthenticated && (user?.role === "RESEARCHER" || user?.role === "INTERNAL_OPS");
+  const canUseOpenApi =
+    isAuthenticated &&
+    (user?.role === "USER" ||
+      user?.role === "RESEARCHER" ||
+      user?.role === "INTERNAL_OPS");
 
   const [keyName, setKeyName] = React.useState("");
   const [prefixMode, setPrefixMode] = React.useState<"res" | "live">("res");
@@ -175,7 +179,7 @@ export default function DevelopersPortalPage() {
         <Card>
           <CardHeader><CardTitle className="text-base">Cổng Open Research API (/developers)</CardTitle></CardHeader>
           <CardContent className="space-y-3 text-xs text-ink-muted">
-            <p>Vui lòng đăng nhập bằng tài khoản Nhà nghiên cứu hoặc Vận hành nội bộ để tạo khóa API và tích hợp Open Research API.</p>
+            <p>Vui lòng đăng nhập tài khoản FinIntel để tạo khóa API, quản lý Webhook và tích hợp Open Research API.</p>
             <div className="flex flex-wrap gap-2">
               <Link href="/auth/login?next=/developers" className={buttonVariants({ variant: "default", size: "sm" })}>Đăng nhập</Link>
               <Link href="/auth/register" className={buttonVariants({ variant: "outline", size: "sm" })}>Đăng ký tài khoản</Link>

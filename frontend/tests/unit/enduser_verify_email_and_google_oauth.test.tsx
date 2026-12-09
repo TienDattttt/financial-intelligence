@@ -109,7 +109,39 @@ describe("End-user Email Verification & Google OAuth 2.0 PKCE UI", () => {
         }
         if (url.startsWith("/api/v3/audit/my-activity")) {
           return new Response(
-            JSON.stringify({ items: [], total: 0, limit: 30, offset: 0 }),
+            JSON.stringify({
+              items: [
+                {
+                  audit_id: 1,
+                  actor_user_id: unverifiedUser.user_id,
+                  actor_subject_hash: "h1",
+                  actor_role: "USER",
+                  action: "AUTH_REGISTER",
+                  resource_type: "user",
+                  resource_id: unverifiedUser.user_id,
+                  outcome: "SUCCESS",
+                  ip_hash: "ip1",
+                  metadata_json: {},
+                  created_at: "2026-12-09T08:00:00Z",
+                },
+                {
+                  audit_id: 2,
+                  actor_user_id: unverifiedUser.user_id,
+                  actor_subject_hash: "h1",
+                  actor_role: "USER",
+                  action: "WORKSPACE_WATCHLIST_IMPORT",
+                  resource_type: "watchlist",
+                  resource_id: "wl1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip1",
+                  metadata_json: {},
+                  created_at: "2026-12-09T08:05:00Z",
+                },
+              ],
+              total: 2,
+              limit: 30,
+              offset: 0,
+            }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
@@ -126,6 +158,11 @@ describe("End-user Email Verification & Google OAuth 2.0 PKCE UI", () => {
     renderWithQuery(<ProfilePage />);
 
     expect(await screen.findByText(/Chưa xác thực email/i)).toBeTruthy();
+    expect(await screen.findByText("Đăng ký tài khoản mới")).toBeTruthy();
+    expect(
+      await screen.findByText("Đồng bộ danh sách theo dõi từ thiết bị"),
+    ).toBeTruthy();
+    expect(screen.queryByText("WORKSPACE_WATCHLIST_IMPORT")).toBeNull();
     const sendBtn = screen.getByRole("button", { name: /Gửi email xác thực/i });
     fireEvent.click(sendBtn);
 
@@ -167,7 +204,39 @@ describe("End-user Email Verification & Google OAuth 2.0 PKCE UI", () => {
         }
         if (url.startsWith("/api/v3/audit/my-activity")) {
           return new Response(
-            JSON.stringify({ items: [], total: 0, limit: 30, offset: 0 }),
+            JSON.stringify({
+              items: [
+                {
+                  audit_id: 1,
+                  actor_user_id: unverifiedUser.user_id,
+                  actor_subject_hash: "h1",
+                  actor_role: "USER",
+                  action: "AUTH_REGISTER",
+                  resource_type: "user",
+                  resource_id: unverifiedUser.user_id,
+                  outcome: "SUCCESS",
+                  ip_hash: "ip1",
+                  metadata_json: {},
+                  created_at: "2026-12-09T08:00:00Z",
+                },
+                {
+                  audit_id: 2,
+                  actor_user_id: unverifiedUser.user_id,
+                  actor_subject_hash: "h1",
+                  actor_role: "USER",
+                  action: "WORKSPACE_WATCHLIST_IMPORT",
+                  resource_type: "watchlist",
+                  resource_id: "wl1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip1",
+                  metadata_json: {},
+                  created_at: "2026-12-09T08:05:00Z",
+                },
+              ],
+              total: 2,
+              limit: 30,
+              offset: 0,
+            }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
