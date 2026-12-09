@@ -94,6 +94,16 @@ class B2BWebhookCreateRequest(BaseModel):
     event_types: list[str] = Field(default_factory=_default_event_types)
 
 
+class B2BWebhookUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, max_length=80)
+    url: str | None = Field(default=None, min_length=8, max_length=512)
+    secret_hmac: str | None = Field(default=None, min_length=16, max_length=256)
+    event_types: list[str] | None = None
+    is_active: bool | None = None
+
+
 class B2BWebhookItem(BaseModel):
     endpoint_id: UUID
     label: str
@@ -233,6 +243,7 @@ __all__ = [
     "B2BWebhookItem",
     "B2BWebhookListResponse",
     "B2BWebhookTestResponse",
+    "B2BWebhookUpdateRequest",
     "KeyPrefixMode",
     "OpenDerivedRiskResponse",
     "OpenRawStatementsResponse",

@@ -74,12 +74,25 @@ def create_open_research_router(
         OpenStressTestRequest,
         OpenStressTestResponse,
     )
+    from finintel.auth.dependencies import UserRole
+    from finintel.quota.guard import (
+        QuotaBackendUnavailableError,
+        QuotaExceededError,
+        QuotaGuard,
+        QuotaReceipt,
+    )
+    from finintel.quota.router import resolve_quota_guard_from_app
+    from finintel.serving._api_helpers import _frame_to_records
     from finintel.serving.cache import ValkeyResponseCache, build_snapshot_cache_key
     from finintel.serving.dependencies import (
         get_db_cursor,
         get_query_service,
         get_response_cache,
         get_stress_semaphore,
+    )
+    from finintel.serving.freshness import (
+        build_composite_cache_token,
+        resolve_serving_data_root,
     )
     from finintel.serving.queries import (
         DashboardQueryService,
@@ -89,8 +102,44 @@ def create_open_research_router(
         RiskTier,
         StatementScope,
     )
+    from finintel.serving.queries._guards import apply_d8_ratio_guards
 
     router = APIRouter(prefix="/api/v3/open", tags=["v3-open-research-api"])
+
+    def _resolve_composite_token(
+        snap_id: str | None, service: DashboardQueryService
+    ) -> str | None:
+        data_root = resolve_serving_data_root(
+            getattr(service.repository, "_source", None)
+        )
+        return build_composite_cache_token(snap_id, data_root) or snap_id
+
+    def _consume_open_api_quota(
+        request: Request, response: Response, ctx: ApiKeyContext
+    ) -> tuple[QuotaGuard, QuotaReceipt]:
+        app_store = get_app_store() if get_app_store is not None else None
+        owner = (
+            app_store.get_user_by_id(ctx.key.user_id) if app_store is not None else None
+        )
+        role = owner.role if owner is not None else UserRole.RESEARCHER
+        q_guard = resolve_quota_guard_from_app(request.app)
+        try:
+            q_receipt = q_guard.enforce_and_consume_for_subject(
+                user_id=ctx.key.user_id,
+                role=role,
+                meter="api_call",
+            )
+        except QuotaExceededError as exc:
+            raise HTTPException(
+                status_code=429, detail=exc.detail, headers=exc.headers
+            ) from None
+        except QuotaBackendUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=exc.detail) from None
+        if q_receipt.limit is not None and q_receipt.remaining is not None:
+            response.headers["X-Quota-Limit"] = str(q_receipt.limit)
+            response.headers["X-Quota-Remaining"] = str(q_receipt.remaining)
+            response.headers["X-Quota-Reset"] = q_receipt.reset_at.isoformat()
+        return q_guard, q_receipt
 
     require_derived_key = build_api_key_dependency(
         get_store=get_store,
@@ -112,6 +161,7 @@ def create_open_research_router(
         response_model=OpenDerivedRiskResponse,
     )
     def get_open_company_risk(
+        request: Request,
         response: Response,
         ticker: str = PathParam(..., pattern=_TICKER_PATTERN),
         statement_scope: StatementScope = Query("CONSOLIDATED"),
@@ -125,6 +175,7 @@ def create_open_research_router(
         with service.repository.snapshot_session(connection=cursor) as pinned:
             meta = pinned.get_snapshot_metadata(connection=cursor)
             snap_id = _extract_snap_id(meta)
+            composite_token = _resolve_composite_token(snap_id, service)
             try:
                 profile = DashboardQueryService(pinned).get_company_profile(
                     clean_ticker,
@@ -135,7 +186,7 @@ def create_open_research_router(
             except LookupError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from None
             etag = _build_resource_etag(
-                snap_id,
+                composite_token,
                 f"risk:{clean_ticker}:{statement_scope}:{period_view}",
             )
             if matches_if_none_match(if_none_match, etag):
@@ -151,6 +202,7 @@ def create_open_research_router(
                     headers=ctx.headers(snapshot_id=snap_id, etag=etag),
                 )
 
+        _consume_open_api_quota(request, response, ctx)
         apply_api_headers(response, ctx, snapshot_id=snap_id, etag=etag)
         record_open_api_hit(
             get_store(),
@@ -168,14 +220,15 @@ def create_open_research_router(
             period_view=profile.period_view,
             latest_taxonomy_version=profile.latest_taxonomy_version,
             latest_quality_status=profile.latest_quality_status,
-            ml_scores=profile.ml_scores.to_dicts(),
-            red_flags=profile.red_flags.to_dicts(),
-            ratios=profile.ratios_table.to_dicts(),
+            ml_scores=_frame_to_records(profile.ml_scores),
+            red_flags=_frame_to_records(profile.red_flags),
+            ratios=_frame_to_records(apply_d8_ratio_guards(profile.ratios_table)),
             disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
         )
 
     @router.get("/screener", response_model=OpenScreenerResponse)
     def get_open_screener(
+        request: Request,
         response: Response,
         statement_scope: StatementScope = Query("CONSOLIDATED"),
         period_type: PeriodType = Query("QUARTER"),
@@ -192,8 +245,9 @@ def create_open_research_router(
         with service.repository.snapshot_session(connection=cursor) as pinned:
             meta = pinned.get_snapshot_metadata(connection=cursor)
             snap_id = _extract_snap_id(meta)
+            composite_token = _resolve_composite_token(snap_id, service)
             etag = _build_resource_etag(
-                snap_id,
+                composite_token,
                 f"screener:{statement_scope}:{period_type}:{period_end_date}:{exchange}:{risk_tier}:{limit}:{offset}",
             )
             if matches_if_none_match(if_none_match, etag):
@@ -208,16 +262,21 @@ def create_open_research_router(
                     status_code=304,
                     headers=ctx.headers(snapshot_id=snap_id, etag=etag),
                 )
-            page_df, total = DashboardQueryService(pinned).screen_market(
-                period_type=period_type,
-                period_end_date=period_end_date,
-                statement_scope=statement_scope,
-                exchange=exchange,
-                risk_tier=risk_tier,
-                limit=limit,
-                offset=offset,
-                connection=cursor,
-            )
+            q_guard, q_receipt = _consume_open_api_quota(request, response, ctx)
+            try:
+                page_df, total = DashboardQueryService(pinned).screen_market(
+                    period_type=period_type,
+                    period_end_date=period_end_date,
+                    statement_scope=statement_scope,
+                    exchange=exchange,
+                    risk_tier=risk_tier,
+                    limit=limit,
+                    offset=offset,
+                    connection=cursor,
+                )
+            except Exception:
+                q_guard.refund(q_receipt)
+                raise
             resolved_end = period_end_date
             if resolved_end is None and not page_df.is_empty():
                 first = page_df["period_end_date"][0]
@@ -240,7 +299,7 @@ def create_open_research_router(
             total=total,
             limit=limit,
             offset=offset,
-            items=page_df.to_dicts(),
+            items=_frame_to_records(apply_d8_ratio_guards(page_df)),
             disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
         )
 
@@ -293,7 +352,10 @@ def create_open_research_router(
             with service.repository.snapshot_session(connection=cursor) as pinned:
                 meta = pinned.get_snapshot_metadata(connection=cursor)
                 snap_id = _extract_snap_id(meta)
-                etag = _build_resource_etag(snap_id, f"open_stress:{canon_key_text}")
+                composite_token = _resolve_composite_token(snap_id, service)
+                etag = _build_resource_etag(
+                    composite_token, f"open_stress:{canon_key_text}"
+                )
                 if matches_if_none_match(if_none_match, etag):
                     record_open_api_hit(
                         get_store(),
@@ -312,9 +374,9 @@ def create_open_research_router(
 
                 cache_key = (
                     build_snapshot_cache_key(
-                        snap_id, "v3/open/stress-test", canon_params
+                        composite_token, "v3/open/stress-test", canon_params
                     )
-                    if cache.enabled and snap_id is not None
+                    if cache.enabled and composite_token is not None
                     else None
                 )
                 if cache_key is not None:
@@ -337,15 +399,20 @@ def create_open_research_router(
                             },
                         )
 
-                inputs_df = DashboardQueryService(
-                    pinned
-                ).get_stress_test_snapshot_inputs(
-                    statement_scope=body.statement_scope,
-                    period_type=body.period_type,
-                    period_end_date=body.period_end_date,
-                    tickers=body.tickers,
-                    connection=cursor,
-                )
+                q_guard, q_receipt = _consume_open_api_quota(request, response, ctx)
+                try:
+                    inputs_df = DashboardQueryService(
+                        pinned
+                    ).get_stress_test_snapshot_inputs(
+                        statement_scope=body.statement_scope,
+                        period_type=body.period_type,
+                        period_end_date=body.period_end_date,
+                        tickers=body.tickers,
+                        connection=cursor,
+                    )
+                except Exception:
+                    q_guard.refund(q_receipt)
+                    raise
 
             apply_api_headers(response, ctx, snapshot_id=snap_id, etag=etag)
             response.headers["Cache-Control"] = "private, no-store"
@@ -359,44 +426,55 @@ def create_open_research_router(
                 fx_depreciation_pct=body.fx_depreciation_pct,
                 floating_debt_ratio=body.floating_debt_ratio,
             )
-            if inputs_df.is_empty():
-                out_model = OpenStressTestResponse(
-                    snapshot_id=snap_id,
-                    license_scope=DERIVED_RISK_LICENSE_SCOPE,
-                    scenario_name=scenario.name,
-                    statement_scope=body.statement_scope,
-                    period_type=body.period_type,
-                    period_end_date=body.period_end_date,
-                    issuers_stressed=0,
-                    newly_distressed_count=0,
-                    sectors=[],
-                    issuers=[],
-                    disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
-                )
-            else:
-                stressed_df = simulate_financial_stress(inputs_df, scenario)
-                sector_df = summarize_stress_by_sector(stressed_df)
-                newly_distressed = int(
-                    stressed_df.filter(pl.col("newly_distressed_flag")).height
-                    if "newly_distressed_flag" in stressed_df.columns
-                    else 0
-                )
-                resolved_end = inputs_df["period_end_date"][0]
-                out_model = OpenStressTestResponse(
-                    snapshot_id=snap_id,
-                    license_scope=DERIVED_RISK_LICENSE_SCOPE,
-                    scenario_name=scenario.name,
-                    statement_scope=body.statement_scope,
-                    period_type=body.period_type,
-                    period_end_date=(
-                        resolved_end if isinstance(resolved_end, date) else None
-                    ),
-                    issuers_stressed=stressed_df.height,
-                    newly_distressed_count=newly_distressed,
-                    sectors=sector_df.to_dicts(),
-                    issuers=stressed_df.head(100).to_dicts(),
-                    disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
-                )
+            try:
+                if inputs_df.is_empty():
+                    out_model = OpenStressTestResponse(
+                        snapshot_id=snap_id,
+                        license_scope=DERIVED_RISK_LICENSE_SCOPE,
+                        scenario_name=scenario.name,
+                        statement_scope=body.statement_scope,
+                        period_type=body.period_type,
+                        period_end_date=body.period_end_date,
+                        issuers_stressed=0,
+                        newly_distressed_count=0,
+                        sectors=[],
+                        issuers=[],
+                        disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
+                    )
+                else:
+                    stressed_df = simulate_financial_stress(inputs_df, scenario)
+                    guarded_df = apply_d8_ratio_guards(stressed_df)
+                    sector_df = summarize_stress_by_sector(stressed_df)
+                    newly_distressed = (
+                        int(
+                            guarded_df.filter(
+                                pl.col("newly_distressed_under_shock")
+                                .eq(True)
+                                .fill_null(False)
+                            ).height
+                        )
+                        if "newly_distressed_under_shock" in guarded_df.columns
+                        else 0
+                    )
+                    resolved_end = inputs_df["period_end_date"][0]
+                    out_model = OpenStressTestResponse(
+                        snapshot_id=snap_id,
+                        license_scope=DERIVED_RISK_LICENSE_SCOPE,
+                        scenario_name=scenario.name,
+                        statement_scope=body.statement_scope,
+                        period_type=body.period_type,
+                        period_end_date=(
+                            resolved_end if isinstance(resolved_end, date) else None
+                        ),
+                        issuers_stressed=guarded_df.height,
+                        newly_distressed_count=newly_distressed,
+                        sectors=_frame_to_records(sector_df),
+                        issuers=_frame_to_records(guarded_df.head(100)),
+                        disclaimer_vi=COMPLIANCE_DISCLAIMER_VI,
+                    )
+            except Exception:
+                q_guard.refund(q_receipt)
+                raise
 
             record_open_api_hit(
                 get_store(), ctx, endpoint="/api/v3/open/stress-test", status_code=200
@@ -418,6 +496,7 @@ def create_open_research_router(
         response_model=OpenRawStatementsResponse,
     )
     def get_open_raw_statements(
+        request: Request,
         response: Response,
         ticker: str = PathParam(..., pattern=_TICKER_PATTERN),
         statement_type: str = Query("INCOME_STATEMENT"),
@@ -432,8 +511,9 @@ def create_open_research_router(
         with service.repository.snapshot_session(connection=cursor) as pinned:
             meta = pinned.get_snapshot_metadata(connection=cursor)
             snap_id = _extract_snap_id(meta)
+            composite_token = _resolve_composite_token(snap_id, service)
             etag = _build_resource_etag(
-                snap_id,
+                composite_token,
                 f"statements:{clean_ticker}:{statement_type}:{statement_scope}:{period_type}:{periods_limit}",
             )
             try:
@@ -450,6 +530,7 @@ def create_open_research_router(
             except LookupError as exc:
                 raise HTTPException(status_code=404, detail=str(exc)) from None
 
+        _consume_open_api_quota(request, response, ctx)
         apply_api_headers(
             response,
             ctx,

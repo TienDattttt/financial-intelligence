@@ -23,7 +23,11 @@ from finintel.analytics.stress_fx import (
     BondPressureStatus,
     evaluate_bond_liquidity_signal,
 )
-from finintel.serving._api_helpers import _extract_snapshot_id, _finite_scalar
+from finintel.serving._api_helpers import (
+    _extract_snapshot_id,
+    _finite_scalar,
+    resolve_public_cache_control,
+)
 from finintel.serving.cache import ValkeyResponseCache, build_snapshot_cache_key
 from finintel.serving.dependencies import (
     get_db_cursor,
@@ -39,7 +43,10 @@ from finintel.serving.freshness import (
 from finintel.serving.queries import DashboardQueryService
 
 _TICKER_PATTERN = r"^[A-Za-z0-9]{1,10}$"
-_CACHE_CONTROL = "private, max-age=0, must-revalidate"
+
+
+def _resolve_bonds_cache_control() -> str:
+    return resolve_public_cache_control()
 
 
 class CompanyBondSignalsResponse(BaseModel):
@@ -110,10 +117,11 @@ def create_bonds_v3_router() -> APIRouter:
             if isinstance(snap_id, str) and snap_id:
                 request.state.snapshot_id = snap_id
             etag = format_composite_etag(snap_id, data_root) if snap_id else None
+            cache_control = _resolve_bonds_cache_control()
             if etag and if_none_match_matches(if_none_match, etag):
                 return Response(
                     status_code=304,
-                    headers={"ETag": etag, "Cache-Control": _CACHE_CONTROL},
+                    headers={"ETag": etag, "Cache-Control": cache_control},
                 )
 
             cache_key: str | None = None
@@ -131,7 +139,7 @@ def create_bonds_v3_router() -> APIRouter:
                 cached = cache.get_bytes(cache_key)
                 if cached is not None:
                     hdrs = {
-                        "Cache-Control": _CACHE_CONTROL,
+                        "Cache-Control": cache_control,
                         "X-Cache": "HIT",
                         **({"ETag": etag} if etag else {}),
                     }
@@ -183,14 +191,14 @@ def create_bonds_v3_router() -> APIRouter:
             source_url=_opt_str(bond_row, "source_url"),
             payload_sha256=_opt_str(bond_row, "payload_sha256"),
         )
-        response.headers["Cache-Control"] = _CACHE_CONTROL
+        response.headers["Cache-Control"] = cache_control
         if etag:
             response.headers["ETag"] = etag
         if cache_key is not None and cache.enabled:
             raw = body.model_dump_json().encode("utf-8")
             cache.set_bytes(cache_key, raw)
             hdrs = {
-                "Cache-Control": _CACHE_CONTROL,
+                "Cache-Control": cache_control,
                 "X-Cache": "MISS",
                 **({"ETag": etag} if etag else {}),
             }

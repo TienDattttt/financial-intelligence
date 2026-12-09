@@ -46,9 +46,14 @@ DEFAULT_DATA_ROOT: Path = Path(__file__).resolve().parents[3] / "data"
 
 _EXTENSION_PORT_REL_PATHS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("regulatory_events", ("regulatory_ledger", "regulatory_events.parquet")),
+    (
+        "leading_disclosure_events",
+        ("regulatory_ledger", "leading_disclosure_events.parquet"),
+    ),
     ("market_prices", ("market_prices", "market_prices.parquet")),
     ("corporate_bond_signals", ("bonds", "corporate_bond_signals.parquet")),
     ("fx_debt_exposure", ("bonds", "fx_debt_exposure.parquet")),
+    ("sbv_usd_vnd_rates", ("macro_fx", "sbv_usd_vnd_rates.parquet")),
 )
 
 _SERVER_LEAK_RE = re.compile(

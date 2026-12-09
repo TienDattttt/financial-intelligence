@@ -91,15 +91,20 @@ def mount_v3_routers(api: FastAPI, *, valkey_url: str | None = None) -> None:
     from finintel.ops.router import mount_ops_routers
     from finintel.private_credit.router import mount_private_hitl_routers
     from finintel.quota.router import mount_quota_router
+    from finintel.serving.cache import resolve_valkey_url
     from finintel.serving.exports.router import create_exports_router
     from finintel.serving.routers.bonds_v3 import create_bonds_v3_router
 
-    mount_identity_workspace_routers(api, valkey_url=valkey_url)
+    eff_valkey: str | None = (
+        resolve_valkey_url(None) if valkey_url is None else valkey_url
+    )
+
+    mount_identity_workspace_routers(api, valkey_url=eff_valkey)
     mount_alerts_router(api)
     api.include_router(create_exports_router())
     api.include_router(create_bonds_v3_router())
-    mount_quota_router(api, valkey_url=valkey_url)
+    mount_quota_router(api, valkey_url=eff_valkey)
     mount_ops_routers(api)
-    mount_api_gateway_router(api, valkey_url=valkey_url)
+    mount_api_gateway_router(api, valkey_url=eff_valkey)
     mount_private_hitl_routers(api)
     mount_agent_router(api)

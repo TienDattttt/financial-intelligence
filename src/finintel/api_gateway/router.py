@@ -296,6 +296,7 @@ def create_b2b_management_router(
         router,
         require_store=_require_store,
         get_app_store=get_app_store,
+        get_limiter=get_limiter,
     )
     return router
 

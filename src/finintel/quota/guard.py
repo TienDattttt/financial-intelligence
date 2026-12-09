@@ -757,10 +757,31 @@ class QuotaGuard:
         now: datetime | None = None,
     ) -> QuotaReceipt:
         """Atomically verify and consume user daily quota for ``meter``."""
-        policy = get_role_quota_policy(user.role)
+        return self.enforce_and_consume_for_subject(
+            user_id=user.user_id,
+            role=user.role,
+            meter=meter,
+            units=units,
+            now=now,
+        )
+
+    def enforce_and_consume_for_subject(
+        self,
+        *,
+        user_id: UUID,
+        role: UserRole | str,
+        meter: QuotaMeter,
+        units: int = 1,
+        now: datetime | None = None,
+    ) -> QuotaReceipt:
+        """Atomically verify and consume daily quota for ``(user_id, role)``."""
+        resolved_role = (
+            role if isinstance(role, UserRole) else UserRole(str(role).strip().upper())
+        )
+        policy = get_role_quota_policy(resolved_role)
         limit = policy.limit_for(meter)
         return self.store.check_and_consume_subject(
-            subject_key=f"user:{user.user_id}",
+            subject_key=f"user:{user_id}",
             meter=meter,
             limit=limit,
             unlimited=policy.unlimited,

@@ -438,6 +438,61 @@ class PostgresApiGatewayStore:
                 row = cur.fetchone()
         return self._row_to_webhook(row) if row is not None else None
 
+    def update_webhook(
+        self,
+        *,
+        user_id: UUID,
+        endpoint_id: UUID,
+        label: str | None = None,
+        url: str | None = None,
+        secret_hmac: str | None = None,
+        event_types: tuple[str, ...] | None = None,
+        is_active: bool | None = None,
+    ) -> B2BWebhookRecord | None:
+        sql = (
+            f"UPDATE b2b_webhook_endpoints SET "
+            f"label = COALESCE(%s, label), "
+            f"url = COALESCE(%s, url), "
+            f"secret_hmac = COALESCE(%s, secret_hmac), "
+            f"event_types = COALESCE(%s::jsonb, event_types), "
+            f"is_active = COALESCE(%s, is_active), "
+            f"last_error = CASE WHEN %s IS TRUE THEN NULL ELSE last_error END, "
+            f"consecutive_failures = CASE WHEN %s IS TRUE THEN 0 ELSE consecutive_failures END, "
+            f"updated_at = NOW() "
+            f"WHERE user_id = %s AND endpoint_id = %s RETURNING {_WH_COLS}"
+        )
+        clean_label = label.strip() if label is not None else None
+        clean_url = url.strip() if url is not None else None
+        clean_secret = (
+            secret_hmac.strip()
+            if secret_hmac is not None and secret_hmac.strip()
+            else None
+        )
+        events_json = json.dumps(list(event_types)) if event_types is not None else None
+        psycopg_errors = importlib.import_module("psycopg.errors")
+        try:
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        sql,
+                        (
+                            clean_label,
+                            clean_url,
+                            clean_secret,
+                            events_json,
+                            is_active,
+                            is_active,
+                            is_active,
+                            str(user_id),
+                            str(endpoint_id),
+                        ),
+                    )
+                    row = cur.fetchone()
+                conn.commit()
+        except psycopg_errors.UniqueViolation as exc:
+            raise ValueError("Webhook URL này đã được đăng ký.") from exc
+        return self._row_to_webhook(row) if row is not None else None
+
     def delete_webhook(self, user_id: UUID, endpoint_id: UUID) -> bool:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -460,8 +515,8 @@ class PostgresApiGatewayStore:
         if delivered_at is not None and error is None:
             sql = (
                 "UPDATE b2b_webhook_endpoints SET last_status = %s, last_error = NULL, "
-                "last_delivered_at = %s, consecutive_failures = 0, updated_at = NOW() "
-                "WHERE endpoint_id = %s"
+                "last_delivered_at = %s, is_active = TRUE, consecutive_failures = 0, "
+                "updated_at = NOW() WHERE endpoint_id = %s"
             )
             params: tuple[Any, ...] = (http_status, delivered_at, str(endpoint_id))
         else:

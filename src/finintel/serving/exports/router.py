@@ -156,7 +156,10 @@ def create_exports_router() -> APIRouter:
         responses={
             200: {
                 "content": {XLSX_MEDIA_TYPE: {}},
-                "description": "4-sheet VAS & quantitative risk workbook (.xlsx) for one company.",
+                "description": (
+                    "3-sheet quantitative risk workbook (.xlsx) by default "
+                    "(4-sheet including VAS statements when FININTEL_ENABLE_RAW_REDISTRIBUTION=true)."
+                ),
             },
             401: {"description": "Authentication required for Excel export."},
             404: {"description": "Ticker not found in active snapshot."},

@@ -570,6 +570,10 @@ def build_lifespan(
                 prewarm_thread.join(timeout=2.0)
             if snapshot_sync is not None:
                 snapshot_sync.stop_background_poller()
+            gw_store = getattr(app.state, "_api_gateway_store", None)
+            gw_close = getattr(gw_store, "close", None)
+            if callable(gw_close):
+                gw_close()
             response_cache.close()
             duckdb_conn.close()
 

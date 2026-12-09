@@ -49,14 +49,14 @@ from finintel.serving._api_helpers import (
     _extract_storage_backend,
     _finite_scalar,
     _frame_to_records,
+    _sanitize_csv_cell as _sanitize_csv_cell,
+    apply_quota_headers,
     build_conditional_not_modified,
     build_meta_dictionary_kwargs,
     build_screener_cache_params,
+    consume_optional_authenticated_api_quota,
     enforce_v2_statements_access_policy,
     resolve_public_cache_control,
-)
-from finintel.serving._api_helpers import (
-    _sanitize_csv_cell as _sanitize_csv_cell,
 )
 from finintel.serving._stress_helpers import (
     build_empty_stress_response_kwargs,
@@ -272,6 +272,7 @@ def _store_cached_model(
         }
         if snap_id is not None:
             headers["ETag"] = _format_etag(snap_id)
+        apply_quota_headers(headers, response.headers)
         return Response(content=raw, media_type="application/json", headers=headers)
     except Exception:
         return model
@@ -514,9 +515,7 @@ def create_app(
         )
         return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
 
-    # ------------------------------------------------------------------
     # Route 3: GET /api/v1/issuers
-    # ------------------------------------------------------------------
     @api.get(
         "/api/v1/issuers",
         response_model=IssuersPageResponse,
@@ -1018,9 +1017,7 @@ def create_app(
         )
         return _store_cached_model(cache, cache_key, response, body, snap_id=snap_id)
 
-    # ------------------------------------------------------------------
     # Route 7b: GET /api/v1/screener/export (UI-05a full CSV export)
-    # ------------------------------------------------------------------
     @api.get(
         "/api/v1/screener/export",
         tags=["screener"],
@@ -1062,6 +1059,7 @@ def create_app(
             not_modified = _conditional_not_modified(if_none_match, snap_id)
             if not_modified is not None:
                 return not_modified
+            q_pair = consume_optional_authenticated_api_quota(request)
 
             full_df = DashboardQueryService(pinned).export_screener(
                 period_type=period_type,
@@ -1092,15 +1090,14 @@ def create_app(
         }
         if snap_id is not None:
             headers["ETag"] = _format_etag(snap_id)
+        apply_quota_headers(headers, q_pair)
         return Response(
             content=csv_bytes,
             media_type="text/csv; charset=utf-8",
             headers=headers,
         )
 
-    # ------------------------------------------------------------------
     # Route 8: POST /api/v1/stress-test (event-loop bulkhead via StressBulkheadMiddleware)
-    # ------------------------------------------------------------------
     @api.post(
         "/api/v1/stress-test",
         response_model=StressTestResponse,
@@ -1138,6 +1135,9 @@ def create_app(
                 )
                 if hit is not None:
                     return hit
+                consume_optional_authenticated_api_quota(
+                    request, headers=response.headers
+                )
 
                 pinned_svc = DashboardQueryService(pinned)
                 inputs_df = pinned_svc.get_stress_test_snapshot_inputs(

@@ -470,6 +470,47 @@ def _can_use_query_result_cache(repo: ParquetRepository) -> bool:
     )
 
 
+def _attach_ducklake_for_serving(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    data_path: Path,
+    catalog_alias: str,
+    catalog_driver: Any,
+    postgres_dsn_env: str,
+) -> None:
+    from finintel.storage import object_store as _object_store_mod
+
+    helper = getattr(_object_store_mod, "attach_ducklake_with_object_store", None)
+    if callable(helper):
+        helper(
+            con,
+            data_path=data_path,
+            catalog_alias=catalog_alias,
+            catalog_driver=catalog_driver,
+            postgres_dsn_env=postgres_dsn_env,
+            read_only=True,
+        )
+        return
+    obj_cfg = _object_store_mod.ObjectStoreConfig.from_env()
+    if obj_cfg.is_remote:
+        obj_cfg.attach_remote_ducklake(
+            con,
+            catalog_alias=catalog_alias,
+            catalog_driver=catalog_driver,
+            postgres_dsn_env=postgres_dsn_env,
+            read_only=True,
+        )
+        return
+    ensure_ducklake_attached(
+        con,
+        data_path=data_path,
+        catalog_alias=catalog_alias,
+        catalog_driver=catalog_driver,
+        postgres_dsn_env=postgres_dsn_env,
+        read_only=True,
+    )
+
+
 @contextmanager
 def _pinned_table_source(
     pinned: ParquetRepository,
@@ -510,13 +551,12 @@ def _pinned_table_source(
                 )
                 yield (con, "read_parquet(?)", [param])
                 return
-            ensure_ducklake_attached(
+            _attach_ducklake_for_serving(
                 con,
                 data_path=binding.data_path,
                 catalog_alias=binding.catalog_alias,
                 catalog_driver=pinned._catalog_driver,
                 postgres_dsn_env=pinned._postgres_dsn_env,
-                read_only=True,
             )
             source_sql = (
                 f'"{binding.catalog_alias}"."{catalog_table}" '

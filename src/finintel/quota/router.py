@@ -7,6 +7,7 @@ from uuid import UUID
 
 from finintel.auth.dependencies import get_optional_user
 from finintel.quota.guard import (
+    InMemoryQuotaStore,
     QuotaBackendUnavailableError,
     QuotaGuard,
     ValkeyBackedQuotaStore,
@@ -92,8 +93,10 @@ def mount_quota_router(
             guard = QuotaGuard(
                 ValkeyBackedQuotaStore(valkey_url=resolved_valkey, pg_dsn=resolved_pg)
             )
-        else:
+        elif resolved_valkey is not None:
             guard = QuotaGuard(ValkeyBackedQuotaStore(valkey_url=resolved_valkey))
+        else:
+            guard = QuotaGuard(InMemoryQuotaStore())
     else:
         guard = quota_guard
 

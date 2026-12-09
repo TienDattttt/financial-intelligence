@@ -49,6 +49,60 @@ _V2_STMT_LIMITER_LOCK = threading.Lock()
 _CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
 
 
+def _get_statements_guard_limiter(request: Any) -> Any:
+    """Resolve or initialize the shared IP sliding-window limiter for V2 statements."""
+    from finintel.auth.rate_limit import AuthRateLimiter
+
+    app_state = getattr(getattr(request, "app", None), "state", None)
+    limiter = (
+        getattr(app_state, "_v2_statements_ip_limiter", None)
+        if app_state is not None
+        else None
+    )
+    if isinstance(limiter, AuthRateLimiter):
+        return limiter
+    with _V2_STMT_LIMITER_LOCK:
+        limiter = (
+            getattr(app_state, "_v2_statements_ip_limiter", None)
+            if app_state is not None
+            else None
+        )
+        if isinstance(limiter, AuthRateLimiter):
+            return limiter
+        raw_limit = os.getenv("FININTEL_V2_STATEMENTS_IP_LIMIT_PER_MIN", "").strip()
+        try:
+            max_ip_req = (
+                max(1, int(raw_limit))
+                if raw_limit
+                else DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
+            )
+        except ValueError:
+            max_ip_req = DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
+        cache_obj = (
+            getattr(app_state, "response_cache", None)
+            if app_state is not None
+            else None
+        )
+        if cache_obj is not None:
+            resolved_valkey: str | None = (
+                getattr(cache_obj, "url", None)
+                or getattr(cache_obj, "_url", None)
+                or getattr(cache_obj, "_valkey_url", None)
+                or ""
+            )
+        else:
+            resolved_valkey = None
+        limiter = AuthRateLimiter(
+            valkey_url=resolved_valkey,
+            max_attempts=max_ip_req,
+            window_seconds=V2_STATEMENTS_WINDOW_SECONDS,
+            key_prefix="finintel:v2:statements:ip",
+        )
+        if app_state is not None:
+            app_state._v2_statements_ip_limiter = limiter
+        return limiter
+
+
 def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> str:
     """Enforce raw-redistribution window cap, per-IP rate limit, and private cache policy."""
     from fastapi import HTTPException
@@ -56,7 +110,6 @@ def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> 
     from finintel.api_gateway.middleware import is_raw_redistribution_enabled
     from finintel.auth.dependencies import extract_client_ip
     from finintel.auth.passwords import sha256_hex
-    from finintel.auth.rate_limit import AuthRateLimiter
 
     if not is_raw_redistribution_enabled():
         if periods_limit > V2_STATEMENTS_MAX_UI_PERIODS:
@@ -67,45 +120,7 @@ def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> 
                     "bị giới hạn mặc định theo chính sách phân phối dữ liệu."
                 ),
             )
-        app_state = getattr(request.app, "state", None)
-        limiter = (
-            getattr(app_state, "_v2_statements_ip_limiter", None)
-            if app_state is not None
-            else None
-        )
-        if not isinstance(limiter, AuthRateLimiter):
-            with _V2_STMT_LIMITER_LOCK:
-                limiter = (
-                    getattr(app_state, "_v2_statements_ip_limiter", None)
-                    if app_state is not None
-                    else None
-                )
-                if not isinstance(limiter, AuthRateLimiter):
-                    raw_limit = os.getenv(
-                        "FININTEL_V2_STATEMENTS_IP_LIMIT_PER_MIN", ""
-                    ).strip()
-                    try:
-                        max_ip_req = (
-                            max(1, int(raw_limit))
-                            if raw_limit
-                            else DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
-                        )
-                    except ValueError:
-                        max_ip_req = DEFAULT_V2_STATEMENTS_IP_LIMIT_PER_MIN
-                    cache_obj = getattr(app_state, "response_cache", None)
-                    valkey_url = (
-                        getattr(cache_obj, "_valkey_url", None)
-                        if cache_obj is not None
-                        else None
-                    )
-                    limiter = AuthRateLimiter(
-                        valkey_url=valkey_url,
-                        max_attempts=max_ip_req,
-                        window_seconds=V2_STATEMENTS_WINDOW_SECONDS,
-                        key_prefix="finintel:v2:statements:ip",
-                    )
-                    if app_state is not None:
-                        app_state._v2_statements_ip_limiter = limiter
+        limiter = _get_statements_guard_limiter(request)
         ip_hash = sha256_hex(extract_client_ip(request) or "unknown")
         scope_hash = sha256_hex("v2_company_statements")
         allowed, retry_after = limiter.check_allowed(ip_hash, scope_hash)
@@ -117,6 +132,48 @@ def enforce_v2_statements_access_policy(request: Any, *, periods_limit: int) -> 
             )
         limiter.record_failure(ip_hash, scope_hash)
     return STRESS_CACHE_CONTROL_HEADER
+
+
+def apply_quota_headers(target: Any, source_or_pair: Any) -> None:
+    """Copy ``X-Quota-*`` headers from either ``(guard, receipt)`` or an HTTP headers map."""
+    if source_or_pair is None or target is None:
+        return
+    if isinstance(source_or_pair, tuple) and len(source_or_pair) == 2:
+        receipt = source_or_pair[1]
+        if receipt.limit is not None and receipt.remaining is not None:
+            target["X-Quota-Limit"] = str(receipt.limit)
+            target["X-Quota-Remaining"] = str(receipt.remaining)
+            target["X-Quota-Reset"] = receipt.reset_at.isoformat()
+        return
+    for hdr_name in ("X-Quota-Limit", "X-Quota-Remaining", "X-Quota-Reset"):
+        if hdr_name in source_or_pair:
+            target[hdr_name] = source_or_pair[hdr_name]
+
+
+def consume_optional_authenticated_api_quota(
+    request: Any, *, headers: Any | None = None
+) -> Any | None:
+    """Consume 1 ``api_call`` quota unit when the request carries an authenticated user."""
+    from fastapi import HTTPException
+
+    from finintel.auth.dependencies import get_optional_user
+    from finintel.quota.guard import QuotaBackendUnavailableError, QuotaExceededError
+    from finintel.quota.router import resolve_quota_guard_from_app
+
+    user = get_optional_user(request)
+    if user is None:
+        return None
+    guard = resolve_quota_guard_from_app(request.app)
+    try:
+        receipt = guard.enforce_and_consume(user=user, meter="api_call")
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=429, detail=exc.detail, headers=exc.headers
+        ) from None
+    except QuotaBackendUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=exc.detail) from None
+    apply_quota_headers(headers, (guard, receipt))
+    return guard, receipt
 
 
 def build_conditional_not_modified(

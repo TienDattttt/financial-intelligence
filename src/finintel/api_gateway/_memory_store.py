@@ -274,12 +274,63 @@ class InMemoryApiGatewayStore:
             rec = self._webhooks.get(endpoint_id)
             return rec if rec is not None and rec.user_id == user_id else None
 
+    def update_webhook(
+        self,
+        *,
+        user_id: UUID,
+        endpoint_id: UUID,
+        label: str | None = None,
+        url: str | None = None,
+        secret_hmac: str | None = None,
+        event_types: tuple[str, ...] | None = None,
+        is_active: bool | None = None,
+    ) -> B2BWebhookRecord | None:
+        with self._lock:
+            rec = self._webhooks.get(endpoint_id)
+            if rec is None or rec.user_id != user_id:
+                return None
+            clean_url = url.strip() if url is not None else rec.url
+            if clean_url != rec.url and any(
+                w.user_id == user_id
+                and w.endpoint_id != endpoint_id
+                and w.url == clean_url
+                for w in self._webhooks.values()
+            ):
+                raise ValueError("Webhook URL này đã được đăng ký.")
+            next_label = label.strip() if label is not None else rec.label
+            next_secret = (
+                secret_hmac.strip()
+                if secret_hmac is not None and secret_hmac.strip()
+                else rec.secret_hmac
+            )
+            next_events = event_types if event_types is not None else rec.event_types
+            next_active = is_active if is_active is not None else rec.is_active
+            if is_active is True:
+                self._webhook_failures[endpoint_id] = 0
+            updated = B2BWebhookRecord(
+                endpoint_id=rec.endpoint_id,
+                user_id=rec.user_id,
+                label=next_label,
+                url=clean_url,
+                secret_hmac=next_secret,
+                event_types=next_events,
+                is_active=next_active,
+                last_status=rec.last_status,
+                last_error=None if is_active is True else rec.last_error,
+                last_delivered_at=rec.last_delivered_at,
+                created_at=rec.created_at,
+                updated_at=datetime.now(UTC),
+            )
+            self._webhooks[endpoint_id] = updated
+            return updated
+
     def delete_webhook(self, user_id: UUID, endpoint_id: UUID) -> bool:
         with self._lock:
             rec = self._webhooks.get(endpoint_id)
             if rec is None or rec.user_id != user_id:
                 return False
             del self._webhooks[endpoint_id]
+            self._webhook_failures.pop(endpoint_id, None)
             return True
 
     def update_webhook_delivery(
@@ -296,7 +347,7 @@ class InMemoryApiGatewayStore:
                 return
             if delivered_at is not None and error is None:
                 self._webhook_failures[endpoint_id] = 0
-                next_active = rec.is_active
+                next_active = True
                 next_delivered: datetime | None = delivered_at
             else:
                 fails = self._webhook_failures.get(endpoint_id, 0) + 1

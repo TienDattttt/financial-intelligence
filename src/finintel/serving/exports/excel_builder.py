@@ -789,7 +789,7 @@ def _write_red_flags_and_lineage_sheet(
 
 
 def build_company_workbook_bytes(payload: CompanyExportPayload) -> bytes:
-    """Build a 4-sheet formatted ``.xlsx`` workbook in RAM (``BytesIO``) for one company."""
+    """Build a 3-sheet (or 4-sheet when VAS statements are permitted) ``.xlsx`` workbook in RAM."""
     xlsxwriter = _load_xlsxwriter()
     buf = io.BytesIO()
     wb = xlsxwriter.Workbook(buf, {"in_memory": True})

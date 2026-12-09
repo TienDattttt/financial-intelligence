@@ -28,12 +28,10 @@ from finintel.serving.queries._helpers import (
     load_port_parquet_for_issuer,
 )
 
-LEADING_DISCLOSURE_EVENTS_REL_PATH = (
-    Path("regulatory_ledger") / "leading_disclosure_events_685.parquet"
-)
-DISCLOSURE_PDF_CATALOG_REL_PATH = (
-    Path("regulatory_ledger") / "disclosure_pdf_catalog.parquet"
-)
+_REG_DIR = Path("regulatory_ledger")
+LEADING_DISCLOSURE_EVENTS_LIVE_REL_PATH = _REG_DIR / "leading_disclosure_events.parquet"
+LEADING_DISCLOSURE_EVENTS_REL_PATH = _REG_DIR / "leading_disclosure_events_685.parquet"
+DISCLOSURE_PDF_CATALOG_REL_PATH = _REG_DIR / "disclosure_pdf_catalog.parquet"
 
 LEADING_DISCLOSURE_EVENTS_SCHEMA = pl.Schema(
     {
@@ -89,8 +87,50 @@ def _normalize_upper_filters(values: Sequence[str] | None) -> list[str] | None:
     return list(dict.fromkeys(cleaned))
 
 
+def _load_leading_disclosure_frame(
+    issuer_id: str, roots: Sequence[Path]
+) -> pl.DataFrame | None:
+    rels = (LEADING_DISCLOSURE_EVENTS_LIVE_REL_PATH, LEADING_DISCLOSURE_EVENTS_REL_PATH)
+    for root in roots:
+        ranked = sorted(
+            (
+                ((root / rel).stat().st_mtime_ns, -idx, rel)
+                for idx, rel in enumerate(rels)
+                if (root / rel).is_file()
+            ),
+            reverse=True,
+        )
+        for _, _, chosen_rel in ranked:
+            frame = load_port_parquet_for_issuer(
+                rel_parquet_path=chosen_rel,
+                issuer_id=issuer_id,
+                candidate_roots=(root,),
+            )
+            if frame is not None:
+                return frame
+    return None
+
+
 class DisclosuresQueryMixin(_QueryServiceBase):
     """PIT-safe Extension Port queries over leading disclosure events and static PDF catalog."""
+
+    def _resolve_issuer_and_roots(
+        self,
+        clean_ticker: str,
+        port_data_root: Path | None,
+        connection: duckdb.DuckDBPyConnection | None,
+    ) -> tuple[str, tuple[Path, ...]]:
+        with self.repository.snapshot_session(connection=connection) as pinned:
+            issuer_row = _resolve_issuer_row(
+                pinned,
+                clean_ticker,
+                columns=("issuer_id", "ticker"),
+                connection=connection,
+            )
+            roots = build_port_candidate_roots(
+                self.repository._source, pinned._source, port_data_root=port_data_root
+            )
+        return str(issuer_row["issuer_id"]), tuple(roots)
 
     def get_leading_disclosure_events(
         self,
@@ -109,26 +149,10 @@ class DisclosuresQueryMixin(_QueryServiceBase):
         _validate_optional_as_of(as_of)
         _validate_optional_limit(limit)
         target_signals = _normalize_upper_filters(signal_types)
-
-        with self.repository.snapshot_session(connection=connection) as pinned:
-            issuer_row = _resolve_issuer_row(
-                pinned,
-                clean_ticker,
-                columns=("issuer_id", "ticker"),
-                connection=connection,
-            )
-            issuer_id = str(issuer_row["issuer_id"])
-            roots = build_port_candidate_roots(
-                self.repository._source,
-                pinned._source,
-                port_data_root=port_data_root,
-            )
-
-        frame = load_port_parquet_for_issuer(
-            rel_parquet_path=LEADING_DISCLOSURE_EVENTS_REL_PATH,
-            issuer_id=issuer_id,
-            candidate_roots=roots,
+        issuer_id, roots = self._resolve_issuer_and_roots(
+            clean_ticker, port_data_root, connection
         )
+        frame = _load_leading_disclosure_frame(issuer_id, roots)
         if frame is None or frame.is_empty():
             return pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA)
 
@@ -142,12 +166,10 @@ class DisclosuresQueryMixin(_QueryServiceBase):
             if not target_signals or "signal_type" not in frame.columns:
                 return pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA)
             frame = frame.filter(pl.col("signal_type").is_in(target_signals))
-
         if frame.is_empty():
             return pl.DataFrame(schema=LEADING_DISCLOSURE_EVENTS_SCHEMA)
 
-        padded = _pad_schema_columns(frame, LEADING_DISCLOSURE_EVENTS_SCHEMA)
-        sorted_df = padded.sort(
+        sorted_df = _pad_schema_columns(frame, LEADING_DISCLOSURE_EVENTS_SCHEMA).sort(
             ["event_date", "signal_type", "source_url"],
             descending=[True, False, False],
             nulls_last=True,
@@ -179,21 +201,9 @@ class DisclosuresQueryMixin(_QueryServiceBase):
             raise ValueError("fiscal_year must be an integer or None.")
         _validate_optional_limit(limit)
         target_doc_types = _normalize_upper_filters(doc_types)
-
-        with self.repository.snapshot_session(connection=connection) as pinned:
-            issuer_row = _resolve_issuer_row(
-                pinned,
-                clean_ticker,
-                columns=("issuer_id", "ticker"),
-                connection=connection,
-            )
-            issuer_id = str(issuer_row["issuer_id"])
-            roots = build_port_candidate_roots(
-                self.repository._source,
-                pinned._source,
-                port_data_root=port_data_root,
-            )
-
+        issuer_id, roots = self._resolve_issuer_and_roots(
+            clean_ticker, port_data_root, connection
+        )
         frame = load_port_parquet_for_issuer(
             rel_parquet_path=DISCLOSURE_PDF_CATALOG_REL_PATH,
             issuer_id=issuer_id,

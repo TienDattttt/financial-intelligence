@@ -215,6 +215,18 @@ class ApiGatewayStoreProtocol(Protocol):
         self, user_id: UUID, endpoint_id: UUID
     ) -> B2BWebhookRecord | None: ...
 
+    def update_webhook(
+        self,
+        *,
+        user_id: UUID,
+        endpoint_id: UUID,
+        label: str | None = None,
+        url: str | None = None,
+        secret_hmac: str | None = None,
+        event_types: tuple[str, ...] | None = None,
+        is_active: bool | None = None,
+    ) -> B2BWebhookRecord | None: ...
+
     def delete_webhook(self, user_id: UUID, endpoint_id: UUID) -> bool: ...
 
     def update_webhook_delivery(
