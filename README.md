@@ -2,7 +2,7 @@
 
 <img src="./assets/readme/finintel-logo.png" width="76" height="76" alt="FinIntel Logo" />
 
-# FinIntel — Nền tảng Cảnh báo sớm Rủi ro Tài chính & Kế toán Điều tra
+# FinIntel
 
 <p>
   <strong>Hệ thống phân tích rủi ro tài chính định lượng, chuẩn hóa báo cáo tài chính VAS (TT200 → TT99/2025/TT-BTC), mô phỏng sức chịu đựng IMF và Tác nhân Điều tra AI có kiểm chứng số học cho doanh nghiệp niêm yết Việt Nam.</strong>
