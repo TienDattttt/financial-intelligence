@@ -382,10 +382,23 @@ export function CompanyDossierScreen({
 
   const activeRedFlags = useMemo<readonly RedFlagItem[]>(() => {
     const flags = profile?.red_flags ?? [];
-    if (!periodEndDate) return deduplicateRedFlags(flags);
-    const filtered = flags.filter((item) => item.period_end_date === periodEndDate);
-    return deduplicateRedFlags(filtered.length > 0 ? filtered : flags);
-  }, [periodEndDate, profile?.red_flags]);
+    if (flags.length === 0) return [];
+    const latestFromFlags = flags.reduce<string | null>((acc, item) => {
+      const d = item.period_end_date ?? null;
+      if (!d) return acc;
+      return !acc || d > acc ? d : acc;
+    }, null);
+    const targetPeriod =
+      periodEndDate ??
+      (typeof latestRatioRow?.period_end_date === "string"
+        ? latestRatioRow.period_end_date
+        : null) ??
+      latestMl?.period_end_date ??
+      latestFromFlags;
+    if (!targetPeriod) return deduplicateRedFlags(flags);
+    const filtered = flags.filter((item) => item.period_end_date === targetPeriod);
+    return deduplicateRedFlags(filtered);
+  }, [latestMl?.period_end_date, latestRatioRow, periodEndDate, profile?.red_flags]);
 
   const isTt99Active = useMemo(() => {
     const periods = [

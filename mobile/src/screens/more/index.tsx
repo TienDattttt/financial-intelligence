@@ -79,7 +79,6 @@ const STANDARD_DIRECTORY_ENTRIES: readonly DirectoryEntry[] = [
     title: "Chấm điểm DN Chưa niêm yết",
     subtitle: "Ước tính nhóm cảnh báo rủi ro định lượng cho doanh nghiệp ngoài sàn.",
     testID: "s26-link-private-scoring",
-    badge: "Nhà nghiên cứu",
   },
   {
     id: "investigations",
@@ -87,7 +86,6 @@ const STANDARD_DIRECTORY_ENTRIES: readonly DirectoryEntry[] = [
     title: "Lịch sử Điều tra Forensic",
     subtitle: "Danh sách phiên điều tra định lượng đa bước và kết luận kiểm toán.",
     testID: "s26-link-investigations",
-    badge: "Nhà nghiên cứu",
   },
   {
     id: "methodology",
@@ -102,7 +100,6 @@ const STANDARD_DIRECTORY_ENTRIES: readonly DirectoryEntry[] = [
     title: "Nhà phát triển & API B2B",
     subtitle: "Khóa API tích hợp hệ thống, hạn mức truy vấn và kiểm thử Webhook.",
     testID: "s26-link-developers",
-    badge: "Nhà nghiên cứu",
   },
   {
     id: "profile",

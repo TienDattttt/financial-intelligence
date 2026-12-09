@@ -261,8 +261,11 @@ export function ProfileScreen(): React.ReactElement {
               }}
             />
 
-            <PasswordChangeCard />
-            <PdplExportAndDeletionCard />
+            <PasswordChangeCard hasPassword={activeProfile?.has_password !== false} />
+            <PdplExportAndDeletionCard
+              hasPassword={activeProfile?.has_password !== false}
+              accountEmail={activeProfile?.email ?? ""}
+            />
             <PublicLegalLinksCard />
             <LegalFooter showLaws />
           </View>

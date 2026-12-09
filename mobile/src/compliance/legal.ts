@@ -172,3 +172,25 @@ export function sanitizeTextVi(
   }
   return normalized;
 }
+
+/**
+ * Sanitizes mathematical ratio formulas (e.g. `IS_NET_INCOME / BS_TOTAL_ASSETS`)
+ * without triggering `INTERNAL_CODE_CS_RE`, while still blocking filesystem/SQL leaks
+ * and Decree 88 restricted wording.
+ */
+export function sanitizeFormulaDisplayVi(
+  raw: string | null | undefined,
+  fallback: string = "Công thức chuẩn hóa VAS",
+): string {
+  if (typeof raw !== "string") return fallback;
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (!normalized) return fallback;
+  if (INTERNAL_LEAK_RE.test(normalized)) {
+    return fallback;
+  }
+  if (RESTRICTED_WORDING_RE.test(normalized)) {
+    RESTRICTED_WORDING_RE.lastIndex = 0;
+    return normalized.replace(RESTRICTED_WORDING_RE, "nhóm cảnh báo định lượng").trim() || fallback;
+  }
+  return normalized;
+}

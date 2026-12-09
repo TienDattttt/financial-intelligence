@@ -56,9 +56,9 @@ import {
 function formatPdDeltaShortVi(decimalDelta: number | null | undefined): string | null {
   if (typeof decimalDelta !== "number" || !Number.isFinite(decimalDelta)) return null;
   const pp = decimalDelta * 100;
-  if (Math.abs(pp) < 0.05) return "0,0 đ%";
+  if (Math.abs(pp) < 0.05) return "0,0 điểm %";
   const formatted = formatNumberVi(Math.abs(pp), 1);
-  return pp > 0 ? `+${formatted} đ%` : `${MINUS_SIGN}${formatted} đ%`;
+  return pp > 0 ? `+${formatted} điểm %` : `${MINUS_SIGN}${formatted} điểm %`;
 }
 
 export function TickerAutocompleteChips({

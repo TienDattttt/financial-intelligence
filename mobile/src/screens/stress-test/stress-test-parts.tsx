@@ -259,13 +259,16 @@ export function SingleCompanyImpactCard({
   const { colors, radius, spacing, typography } = useTheme();
   const captionSize = typography.scale.caption.fontSize;
   const stressedIcr = item.stressed_interest_coverage ?? null;
-  const isAtRisk = stressedIcr !== null && stressedIcr < 1;
+  const hasIcr = stressedIcr !== null && Number.isFinite(stressedIcr);
+  const isAtRisk = hasIcr && stressedIcr < 1;
 
   const rows: readonly { readonly label: string; readonly before: string; readonly after: string; readonly warn?: boolean }[] = [
     {
       label: "ICR vs ngưỡng 1,0×",
       before: formatMultipleVi(item.interest_coverage, 2),
-      after: `${formatMultipleVi(stressedIcr, 2)} (${isAtRisk ? "< 1,0×" : "≥ 1,0×"})`,
+      after: hasIcr
+        ? `${formatMultipleVi(stressedIcr, 2)} (${isAtRisk ? "< 1,0×" : "≥ 1,0×"})`
+        : "Không đủ dữ liệu (N/A)",
       warn: isAtRisk,
     },
     {

@@ -199,7 +199,7 @@ export function OverviewTab({
     ? `${formatNumberVi(latestMl.relative_risk_lift, 1)}${MULTIPLY_SIGN} TB thị trường`
     : null;
   const topPctText = isFiniteNum(latestMl?.risk_market_percentile)
-    ? `Top ${formatIntegerVi(Math.max(1, Math.round(100 - latestMl.risk_market_percentile)))}% rủi ro`
+    ? `An toàn hơn ${formatIntegerVi(Math.max(0, Math.min(99, Math.round(100 - latestMl.risk_market_percentile))))}% DN`
     : null;
 
   const pdSparklinePoints = useMemo<readonly SparklinePoint[]>(

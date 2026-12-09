@@ -884,9 +884,9 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     expect(userScreen.getByTestId("s26-link-private-scoring")).toBeTruthy();
     expect(userScreen.getByTestId("s26-link-methodology")).toBeTruthy();
     expect(userScreen.getByTestId("s26-link-developers")).toBeTruthy();
-    expect(within(userScreen.getByTestId("s26-link-developers")).getByText("Nhà nghiên cứu")).toBeTruthy();
+    expect(within(userScreen.getByTestId("s26-link-developers")).queryByText("Nhà nghiên cứu")).toBeNull();
     expect(userScreen.getByTestId("s26-link-investigations")).toBeTruthy();
-    expect(within(userScreen.getByTestId("s26-link-investigations")).getByText("Nhà nghiên cứu")).toBeTruthy();
+    expect(within(userScreen.getByTestId("s26-link-investigations")).queryByText("Nhà nghiên cứu")).toBeNull();
     expect(userScreen.getByTestId("s26-link-profile")).toBeTruthy();
 
     // Theme selector toggles setPreference

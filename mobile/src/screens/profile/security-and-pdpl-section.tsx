@@ -310,7 +310,11 @@ export function ActiveSessionsCard({
   );
 }
 
-export function PasswordChangeCard(): React.ReactElement {
+export function PasswordChangeCard({
+  hasPassword = true,
+}: {
+  readonly hasPassword?: boolean;
+} = {}): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const changePasswordMutation = useChangePasswordMutation();
@@ -322,7 +326,7 @@ export function PasswordChangeCard(): React.ReactElement {
 
   const handleChangePassword = useCallback(async () => {
     if (changePasswordMutation.isPending) return;
-    if (!currentPassword) {
+    if (hasPassword && !currentPassword) {
       void triggerErrorHaptic();
       setFormError("Vui lòng nhập mật khẩu hiện tại.");
       return;
@@ -342,14 +346,20 @@ export function PasswordChangeCard(): React.ReactElement {
     setFormError(null);
     try {
       const res = await changePasswordMutation.mutateAsync({
-        current_password: currentPassword,
+        current_password: hasPassword ? currentPassword : "",
         new_password: newPassword,
       });
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       void triggerPrimaryActionHaptic();
-      showToast(sanitizeTextVi(res.message, "Đổi mật khẩu thành công."), "success");
+      showToast(
+        sanitizeTextVi(
+          res.message,
+          hasPassword ? "Đổi mật khẩu thành công." : "Thiết lập mật khẩu thành công.",
+        ),
+        "success",
+      );
     } catch (err) {
       void triggerErrorHaptic();
       setFormError(
@@ -358,7 +368,7 @@ export function PasswordChangeCard(): React.ReactElement {
           : sanitizeClientError(err instanceof Error ? err.message : "", 0),
       );
     }
-  }, [changePasswordMutation, confirmPassword, currentPassword, newPassword, showToast]);
+  }, [changePasswordMutation, confirmPassword, currentPassword, hasPassword, newPassword, showToast]);
 
   return (
     <View
@@ -383,20 +393,33 @@ export function PasswordChangeCard(): React.ReactElement {
           fontWeight: "700",
         }}
       >
-        Bảo mật & Đổi mật khẩu
+        {hasPassword ? "Bảo mật & Đổi mật khẩu" : "Thiết lập mật khẩu đăng nhập"}
       </Text>
 
-      <FormField
-        testID="s24-current-password-input"
-        label="Mật khẩu hiện tại"
-        variant="password"
-        value={currentPassword}
-        onChangeText={(next) => {
-          setCurrentPassword(next);
-          if (formError) setFormError(null);
-        }}
-        placeholder="••••••••••••"
-      />
+      {!hasPassword ? (
+        <Text
+          style={{
+            color: colors.ink.muted,
+            fontFamily: typography.fontFamily.sansPrimary,
+            fontSize: typography.scale.caption.fontSize,
+            lineHeight: typography.scale.caption.lineHeight,
+          }}
+        >
+          Tài khoản đăng nhập qua Google chưa có mật khẩu riêng. Bạn có thể thiết lập mật khẩu mới để đăng nhập song song bằng email.
+        </Text>
+      ) : (
+        <FormField
+          testID="s24-current-password-input"
+          label="Mật khẩu hiện tại"
+          variant="password"
+          value={currentPassword}
+          onChangeText={(next) => {
+            setCurrentPassword(next);
+            if (formError) setFormError(null);
+          }}
+          placeholder="••••••••••••"
+        />
+      )}
       <FormField
         testID="s24-new-password-input"
         label="Mật khẩu mới (tối thiểu 12 ký tự)"
@@ -434,7 +457,13 @@ export function PasswordChangeCard(): React.ReactElement {
   );
 }
 
-export function PdplExportAndDeletionCard(): React.ReactElement {
+export function PdplExportAndDeletionCard({
+  hasPassword = true,
+  accountEmail = "",
+}: {
+  readonly hasPassword?: boolean;
+  readonly accountEmail?: string;
+} = {}): React.ReactElement {
   const router = useRouter();
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
@@ -467,11 +496,22 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
   }, [exportMutation, showToast]);
 
   const handleDeleteConfirm = useCallback(
-    async (password?: string) => {
-      if (!password || deleteAccountMutation.isPending) return;
+    async (credential?: string) => {
+      if (!credential || deleteAccountMutation.isPending) return;
       setDeleteError(null);
       try {
-        await deleteAccountMutation.mutateAsync(password);
+        if (hasPassword) {
+          await deleteAccountMutation.mutateAsync(credential);
+        } else {
+          if (
+            accountEmail &&
+            credential.trim().toLowerCase() !== accountEmail.trim().toLowerCase()
+          ) {
+            setDeleteError("Vui lòng nhập chính xác địa chỉ email tài khoản để xác nhận xóa.");
+            return;
+          }
+          await deleteAccountMutation.mutateAsync({ confirmEmail: credential.trim() });
+        }
         setDeleteModalVisible(false);
         showToast("Tài khoản và dữ liệu cục bộ đã được xóa hoàn toàn.", "info");
         router.replace("/(tabs)" as Href);
@@ -484,7 +524,7 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
         );
       }
     },
-    [deleteAccountMutation, router, showToast],
+    [accountEmail, deleteAccountMutation, hasPassword, router, showToast],
   );
 
   return (
@@ -586,7 +626,11 @@ export function PdplExportAndDeletionCard(): React.ReactElement {
         stepOneActionLabel="Tôi hiểu rủi ro, tiếp tục"
         confirmLabel="Xóa tài khoản vĩnh viễn"
         requirePassword
-        passwordLabel="Nhập mật khẩu hiện tại để xác thực"
+        passwordLabel={
+          hasPassword
+            ? "Nhập mật khẩu hiện tại để xác thực"
+            : `Nhập chính xác email (${accountEmail}) để xác nhận xóa`
+        }
         loading={deleteAccountMutation.isPending}
         errorMessage={deleteError}
         onCancel={() => {

@@ -15,12 +15,14 @@ type Schemas = components["schemas"];
 export type UserRole = Schemas["UserRole"];
 
 // S21 Private Credit types
-export type PrivateDossierPreviewResponse = Schemas["PrivateDossierPreviewResponse"];
+export type PrivateScoreResponse = Schemas["PrivateScoreResponse"];
+export type PrivateDossierPreviewResponse = Schemas["PrivateDossierPreviewResponse"] & {
+  readonly latest_score?: PrivateScoreResponse | null;
+};
 export type PrivateDossierListResponse = Schemas["PrivateDossierListResponse"];
 export type PrivateDossierSummaryItem = Schemas["PrivateDossierSummaryItem"];
 export type PrivateDossierDeleteResponse = Schemas["PrivateDossierDeleteResponse"];
 export type PrivateScoreRequest = Schemas["PrivateScoreRequest"];
-export type PrivateScoreResponse = Schemas["PrivateScoreResponse"];
 export type PrivateParsedLineItem = Schemas["PrivateParsedLineItem"];
 export type PrivateRedFlagItem = Schemas["PrivateRedFlagItem"];
 export type Qg1DiscrepancyItem = Schemas["Qg1DiscrepancyItem"];

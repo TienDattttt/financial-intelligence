@@ -41,7 +41,9 @@ import {
 export const BACKGROUND_RELOCK_TIMEOUT_MS = 60_000;
 
 type Schemas = components["schemas"];
-export type UserProfileResponse = Schemas["UserProfileResponse"];
+export type UserProfileResponse = Schemas["UserProfileResponse"] & {
+  readonly has_password?: boolean;
+};
 export type MobileLoginResponse = Schemas["MobileLoginResponse"];
 export type MobileRefreshResponse = Schemas["MobileRefreshResponse"];
 export type AuthActionMessageResponse = Schemas["AuthActionMessageResponse"];

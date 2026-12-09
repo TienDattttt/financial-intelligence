@@ -206,27 +206,33 @@ export function QaTicketCard({
         </View>
       ) : null}
 
-      <View style={[styles.rowGap, { gap: ui.spacing[2] }]}>
-        <Button
-          testID={`s25-assign-${ticket.ticket_id}`}
-          title="Nhận xử lý"
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onPress={() => onAssignSelf(ticket.ticket_id, noteInput.trim() || "Nhận rà soát QA")}
-          style={styles.flexOne}
-        />
-        <Button
-          testID={`s25-toggle-actions-${ticket.ticket_id}`}
-          title={expanded ? "Thu gọn" : "Hiệu chỉnh & Quyết định"}
-          variant="ghost"
-          size="sm"
-          onPress={() => setExpanded((prev) => !prev)}
-          style={styles.flexOne}
-        />
-      </View>
+      {ticket.status === "RESOLVED" ? (
+        <Text style={[ui.captionMuted, { color: ui.colors.risk.low, fontWeight: "600" }]}>
+          Phiếu kiểm định đã đóng (RESOLVED), khóa chỉnh sửa và nạp lại.
+        </Text>
+      ) : (
+        <View style={[styles.rowGap, { gap: ui.spacing[2] }]}>
+          <Button
+            testID={`s25-assign-${ticket.ticket_id}`}
+            title="Nhận xử lý"
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onPress={() => onAssignSelf(ticket.ticket_id, noteInput.trim() || "Nhận rà soát QA")}
+            style={styles.flexOne}
+          />
+          <Button
+            testID={`s25-toggle-actions-${ticket.ticket_id}`}
+            title={expanded ? "Thu gọn" : "Hiệu chỉnh & Quyết định"}
+            variant="ghost"
+            size="sm"
+            onPress={() => setExpanded((prev) => !prev)}
+            style={styles.flexOne}
+          />
+        </View>
+      )}
 
-      {expanded ? (
+      {expanded && ticket.status !== "RESOLVED" ? (
         <View style={[ui.subCard, { padding: ui.spacing[3], gap: ui.spacing[2] }]}>
           <FormField
             testID={`s25-note-${ticket.ticket_id}`}
@@ -244,7 +250,7 @@ export function QaTicketCard({
           />
           <FormField
             testID={`s25-revision-url-${ticket.ticket_id}`}
-            label="URL nguồn đối chiếu (tùy chọn)"
+            label="URL nguồn đối chiếu (bắt buộc nếu không nhập SHA-256)"
             value={revisionUrl}
             onChangeText={setRevisionUrl}
             placeholder="https://..."
@@ -252,7 +258,7 @@ export function QaTicketCard({
           />
           <FormField
             testID={`s25-revision-sha256-${ticket.ticket_id}`}
-            label="Mã băm tệp gốc SHA-256 (tùy chọn)"
+            label="Mã băm tệp gốc SHA-256 (bắt buộc nếu không nhập URL)"
             value={revisionSha}
             onChangeText={setRevisionSha}
             placeholder="64 ký tự hex kiểm chứng toàn vẹn"

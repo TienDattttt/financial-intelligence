@@ -25,7 +25,9 @@ export type MyQuotaResponse = Schemas["MyQuotaResponse"];
 export type QuotaMeterStatus = Schemas["QuotaMeterStatus"];
 export type AuditLogsPageResponse = Schemas["AuditLogsPageResponse"];
 export type AuditLogItemResponse = Schemas["AuditLogItemResponse"];
-export type PasswordChangeBody = Schemas["PasswordChangeBody"];
+export type PasswordChangeBody = Omit<Schemas["PasswordChangeBody"], "current_password"> & {
+  readonly current_password?: string;
+};
 export type AuthActionMessageResponse = Schemas["AuthActionMessageResponse"];
 export type DataDeletionReceiptResponse = Schemas["DataDeletionReceiptResponse"];
 
@@ -147,6 +149,22 @@ export async function deleteAccountWithPassword(
         "X-Confirm-Password": password,
       },
       body: undefined,
+    },
+    { skipSnapshotPin: true, skipAuthRefresh: true },
+  );
+}
+
+export async function deleteAccountWithEmail(
+  confirmEmail: string,
+): Promise<DataDeletionReceiptResponse> {
+  return apiRequest<DataDeletionReceiptResponse>(
+    "/api/v3/auth/me",
+    {
+      method: "DELETE",
+      body: JSON.stringify({
+        current_password: "",
+        confirm_email: confirmEmail.trim(),
+      }),
     },
     { skipSnapshotPin: true, skipAuthRefresh: true },
   );
@@ -291,6 +309,8 @@ export function useChangePasswordMutation(): UseMutationResult<
   return useMutation<AuthActionMessageResponse, Error, PasswordChangeBody>({
     mutationFn: changeAccountPassword,
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ACCOUNT_PROFILE_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: AUTH_ME_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ACCOUNT_SESSIONS_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ACCOUNT_AUDIT_QUERY_KEY });
     },
@@ -312,15 +332,27 @@ export function useExportPdplDataMutation(): UseMutationResult<
   });
 }
 
+export type DeleteAccountInput =
+  | string
+  | { readonly password?: string; readonly confirmEmail?: string };
+
 export function useDeleteAccountMutation(): UseMutationResult<
   DataDeletionReceiptResponse,
   Error,
-  string
+  DeleteAccountInput
 > {
   const session = useSession();
 
-  return useMutation<DataDeletionReceiptResponse, Error, string>({
-    mutationFn: deleteAccountWithPassword,
+  return useMutation<DataDeletionReceiptResponse, Error, DeleteAccountInput>({
+    mutationFn: (input) => {
+      if (typeof input === "string") {
+        return deleteAccountWithPassword(input);
+      }
+      if (input.confirmEmail) {
+        return deleteAccountWithEmail(input.confirmEmail);
+      }
+      return deleteAccountWithPassword(input.password ?? "");
+    },
     onSuccess: async () => {
       if (session.resetToGuestAfterAccountDeletion) {
         await session.resetToGuestAfterAccountDeletion();

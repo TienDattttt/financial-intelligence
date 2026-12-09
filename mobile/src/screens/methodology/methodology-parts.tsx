@@ -11,7 +11,7 @@ import type {
   QualitySummaryPageResponse,
   RatioDictionaryItem,
 } from "@/api/queries/private-b2b-ops";
-import { sanitizeTextVi } from "@/compliance/legal";
+import { sanitizeFormulaDisplayVi, sanitizeTextVi } from "@/compliance/legal";
 import { formatTaxonomyLabelVi } from "@/compliance/ratio-lineage-catalog";
 import {
   Button,
@@ -363,7 +363,7 @@ export function DictionaryTabView({
                 {DIRECTION_LABELS[ratio.direction]}
               </Text>
             </View>
-            <Text selectable style={ui.monoCaption}>{`${sanitizeTextVi(ratio.formula_display)} (${ratio.unit})`}</Text>
+            <Text selectable style={ui.monoCaption}>{`${sanitizeFormulaDisplayVi(ratio.formula_display)} (${ratio.unit})`}</Text>
             <Text style={ui.bodyMuted}>{sanitizeTextVi(ratio.description_vn)}</Text>
           </View>
         ))

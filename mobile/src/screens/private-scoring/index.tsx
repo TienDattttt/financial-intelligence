@@ -176,6 +176,9 @@ function PrivateScoringContent(): React.ReactElement {
     setPrevDossierDetail(dossierDetailQuery.data);
     if (dossierDetailQuery.data?.qg1) {
       setParsedPreview(dossierDetailQuery.data);
+      if (dossierDetailQuery.data.latest_score) {
+        setScoreResult(dossierDetailQuery.data.latest_score);
+      }
     }
   }
 
