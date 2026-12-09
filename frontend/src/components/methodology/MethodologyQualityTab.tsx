@@ -79,6 +79,16 @@ export function MethodologyQualityTab({
         <CardContent className="p-0">
           {summaryQuery.isLoading ? (
             <p className="p-4 text-xs text-ink-muted">Đang tải nhật ký chất lượng...</p>
+          ) : summaryQuery.isError ? (
+            <div className="p-4">
+              <ErrorState
+                message={
+                  summaryQuery.error?.message ??
+                  "Không thể tải nhật ký kiểm tra chất lượng theo kỳ."
+                }
+                onRetry={() => void summaryQuery.refetch()}
+              />
+            </div>
           ) : (summaryQuery.data?.items.length ?? 0) === 0 ? (
             <div className="p-4">
               <EmptyState
@@ -182,6 +192,16 @@ export function MethodologyQualityTab({
         <CardContent className="p-0">
           {quarantineQuery.isLoading ? (
             <p className="p-4 text-xs text-ink-muted">Đang tải danh sách ngoại lệ...</p>
+          ) : quarantineQuery.isError ? (
+            <div className="p-4">
+              <ErrorState
+                message={
+                  quarantineQuery.error?.message ??
+                  "Không thể tải danh sách hồ sơ bị giữ lại kiểm định."
+                }
+                onRetry={() => void quarantineQuery.refetch()}
+              />
+            </div>
           ) : (quarantineQuery.data?.items.length ?? 0) === 0 ? (
             <div className="p-4">
               <EmptyState

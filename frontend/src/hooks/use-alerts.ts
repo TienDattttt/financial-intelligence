@@ -13,6 +13,7 @@ import type {
 
 export const ALERTS_NOTIFICATIONS_KEY = ["alerts", "notifications"] as const;
 export const ALERTS_SUBSCRIPTION_KEY = ["alerts", "subscription"] as const;
+export const ALERTS_DEVICES_KEY = ["alerts", "devices"] as const;
 
 const FALLBACK_QUERY_CLIENT = new QueryClient({
   defaultOptions: { queries: { retry: false, enabled: false } },
@@ -108,6 +109,35 @@ export function useTestAlertWebhookMutation() {
     {
       mutationFn: (payload: WebhookTestRequest = {}) =>
         alertsApi.testWebhook(payload),
+    },
+    client ?? FALLBACK_QUERY_CLIENT,
+  );
+}
+
+export function useAlertPushDevices(enabled: boolean) {
+  const client = useOptionalQueryClient();
+  return useQuery(
+    {
+      queryKey: ALERTS_DEVICES_KEY,
+      queryFn: ({ signal }) => alertsApi.listDevices(signal),
+      enabled: enabled && client !== undefined,
+      retry: false,
+      staleTime: 15_000,
+    },
+    client ?? FALLBACK_QUERY_CLIENT,
+  );
+}
+
+export function useDeactivatePushDeviceMutation() {
+  const client = useOptionalQueryClient();
+  return useMutation(
+    {
+      mutationFn: (deviceId: string) => alertsApi.deactivateDevice(deviceId),
+      onSuccess: async () => {
+        if (client) {
+          await client.invalidateQueries({ queryKey: ALERTS_DEVICES_KEY });
+        }
+      },
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );

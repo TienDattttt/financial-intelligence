@@ -45,8 +45,10 @@ Khi chạy cùng Docker Compose gốc, Caddy đứng trước điều hướng `
 | `/private-scoring` | Tải tệp Excel BCTC VAS để chấm điểm và Stress-Test doanh nghiệp chưa niêm yết |
 | `/developers` | Quản trị khóa B2B Open API & cấu hình Webhooks HMAC-SHA256 |
 | `/methodology` | Phương pháp luận, thẻ mô hình ML, kiểm định Walk-Forward & giới hạn pháp lý |
-| `/ops/qa` | Hàng đợi cách ly dữ liệu QA (`audit_quarantine`) & phiếu leo thang từ AI Agent |
+| `/ops/qa` | Hàng đợi cách ly dữ liệu QA (`audit_quarantine`), nhật ký kiểm toán vận hành, tổng hợp HITL & phiếu leo thang từ AI Agent |
+| `/investigations/[runId]` | Trang chi tiết Hồ sơ Điều tra Cảnh báo Sớm V4 (tương thích Universal Links / App Links `/investigations*`) |
 | `/profile` | Quản lý phiên đăng nhập, công tắc đồng thuận PDPL tách mục đích, xuất JSON & xóa tài khoản |
+| `/privacy`, `/account-deletion` | Trang công khai Chính sách Quyền riêng tư & Hướng dẫn Xóa tài khoản theo Luật PDPL 91/2025/QH15 |
 | `/auth/login`, `/auth/register`, `/auth/reset-password` | Luồng xác thực tài khoản và khôi phục mật khẩu |
 
 ---

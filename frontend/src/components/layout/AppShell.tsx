@@ -10,8 +10,10 @@ import {
   Bookmark,
   BookOpen,
   Building2,
+  FileSpreadsheet,
   Filter,
   GitCompare,
+  KeyRound,
   LayoutDashboard,
   LogIn,
   Menu,
@@ -195,6 +197,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       { id: "alerts", href: "/alerts", label: "Cảnh báo", icon: Bell },
       { id: "compare", href: "/compare", label: "So sánh", icon: GitCompare },
       { id: "stress-test", href: "/stress-test", label: "Kịch bản sốc", icon: Activity },
+      { id: "private-scoring", href: "/private-scoring", label: "Chấm điểm riêng", icon: FileSpreadsheet },
+      { id: "developers", href: "/developers", label: "Open API", icon: KeyRound },
       { id: "methodology", href: "/methodology", label: "Dữ liệu & Phương pháp", icon: BookOpen },
       ...(authUser?.role === "INTERNAL_OPS"
         ? [{ id: "ops-qa", href: "/ops/qa", label: "Ops QA", icon: ShieldCheck }]
@@ -640,16 +644,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </main>
 
       <footer className="no-print border-t border-border bg-surface px-4 py-3 text-xs text-ink-muted">
-        <div className="mx-auto flex max-w-[1440px] flex-col justify-between gap-1 sm:flex-row sm:items-center">
+        <div className="mx-auto flex max-w-[1440px] flex-col justify-between gap-1.5 sm:flex-row sm:items-center">
           <span>
             Thông tin chỉ mang tính tham khảo, không phải khuyến nghị đầu tư.
           </span>
-          <Link
-            href="/methodology"
-            className="inline-flex min-h-6 items-center text-accent-ink hover:underline"
-          >
-            Phương pháp &amp; Giới hạn mô hình →
-          </Link>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <a
+              href="/privacy"
+              className="inline-flex min-h-6 items-center text-ink-muted hover:text-ink hover:underline"
+            >
+              Chính sách Quyền riêng tư
+            </a>
+            <a
+              href="/account-deletion"
+              className="inline-flex min-h-6 items-center text-ink-muted hover:text-ink hover:underline"
+            >
+              Xóa tài khoản
+            </a>
+            <Link
+              href="/methodology"
+              className="inline-flex min-h-6 items-center text-accent-ink hover:underline"
+            >
+              Phương pháp &amp; Giới hạn mô hình →
+            </Link>
+          </div>
         </div>
       </footer>
 

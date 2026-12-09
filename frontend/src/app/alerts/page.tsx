@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Webhook,
 } from "lucide-react";
+import { PushDevicesCard } from "@/components/alerts/PushDevicesCard";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useForensicDrawerActions } from "@/components/providers/overlay-context";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -43,9 +44,12 @@ import type { AlertEventType, AlertSeverity } from "@/types/api";
 type AlertsTab = "inbox" | "channels";
 type InboxFilter = "all" | "unread";
 
+const INBOX_PAGE_SIZE = 50;
+
 export default function AlertsCenterPage() {
   const [activeTab, setActiveTab] = React.useState<AlertsTab>("inbox");
   const [inboxFilter, setInboxFilter] = React.useState<InboxFilter>("all");
+  const [inboxOffset, setInboxOffset] = React.useState(0);
 
   const authSession = useAuthSession();
   const isAuthenticated = authSession.data?.authenticated === true;
@@ -55,8 +59,8 @@ export default function AlertsCenterPage() {
   const watchlistsQuery = useServerWatchlists(isAuthenticated);
   const notificationsQuery = useAlertNotifications(isAuthenticated, {
     unreadOnly: inboxFilter === "unread",
-    limit: 50,
-    offset: 0,
+    limit: INBOX_PAGE_SIZE,
+    offset: inboxOffset,
   });
   const subscriptionQuery = useAlertSubscription(isAuthenticated);
 
@@ -68,7 +72,9 @@ export default function AlertsCenterPage() {
   const [draft, setDraft] = React.useState<{
     watchlistId?: string;
     eventTypes?: AlertEventType[];
+    isActive?: boolean;
     inAppEnabled?: boolean;
+    pushEnabled?: boolean;
     emailDigestEnabled?: boolean;
     emailFrequency?: "DAILY_DIGEST" | "INSTANT";
     telegramEnabled?: boolean;
@@ -100,7 +106,9 @@ export default function AlertsCenterPage() {
     "REGULATORY_EVENT_ISSUED",
     "MERTON_DTD_BREACH",
   ];
+  const isActive = draft.isActive ?? subData?.is_active ?? true;
   const inAppEnabled = draft.inAppEnabled ?? subData?.in_app_enabled ?? true;
+  const pushEnabled = draft.pushEnabled ?? subData?.push_enabled ?? true;
   const emailDigestEnabled =
     draft.emailDigestEnabled ?? subData?.email_digest_enabled ?? false;
   const emailFrequency =
@@ -144,6 +152,7 @@ export default function AlertsCenterPage() {
         watchlist_id: watchlistId || null,
         event_types: eventTypes,
         in_app_enabled: inAppEnabled,
+        push_enabled: pushEnabled,
         email_digest_enabled: emailDigestEnabled,
         email_frequency: emailFrequency,
         telegram_enabled: telegramEnabled,
@@ -152,7 +161,7 @@ export default function AlertsCenterPage() {
         webhook_url: webhookUrl.trim() || null,
         webhook_secret_hmac: webhookSecret.trim() || null,
         merton_dtd_threshold: parsedThreshold,
-        is_active: true,
+        is_active: isActive,
       });
       setDraft({});
       setSaveFeedback({
@@ -306,7 +315,10 @@ export default function AlertsCenterPage() {
               <SegmentedControl
                 ariaLabel="Lọc trạng thái đọc"
                 value={inboxFilter}
-                onChange={setInboxFilter}
+                onChange={(next) => {
+                  setInboxFilter(next);
+                  setInboxOffset(0);
+                }}
                 size="xs"
                 options={[
                   { value: "all", label: "Tất cả" },
@@ -369,6 +381,8 @@ export default function AlertsCenterPage() {
                       : "INFO"
                   ) as AlertSeverity;
                   const sevMeta = ALERT_SEVERITY_LABELS[sevKey];
+                  const isSystemNotice =
+                    item.ticker === "FININTEL" || item.company_url === "/alerts";
                   return (
                     <li
                       key={item.notification_id}
@@ -382,12 +396,18 @@ export default function AlertsCenterPage() {
                           <Badge className={sevMeta.badgeClass}>
                             {sevMeta.label}
                           </Badge>
-                          <Link
-                            href={item.company_url || `/companies/${item.ticker}`}
-                            className="font-mono text-xs font-semibold text-accent-ink hover:underline"
-                          >
-                            {item.ticker}
-                          </Link>
+                          {isSystemNotice ? (
+                            <span className="font-mono text-xs font-semibold text-ink-muted">
+                              {item.ticker}
+                            </span>
+                          ) : (
+                            <Link
+                              href={item.company_url || `/companies/${item.ticker}`}
+                              className="font-mono text-xs font-semibold text-accent-ink hover:underline"
+                            >
+                              {item.ticker}
+                            </Link>
+                          )}
                           <span className="num text-xs text-ink-subtle">
                             {formatDateVi(item.created_at)}
                           </span>
@@ -409,7 +429,7 @@ export default function AlertsCenterPage() {
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        {canInvestigate ? (
+                        {canInvestigate && !isSystemNotice ? (
                           <Button
                             type="button"
                             variant="outline"
@@ -425,12 +445,14 @@ export default function AlertsCenterPage() {
                             Điều tra AI
                           </Button>
                         ) : null}
-                        <Link
-                          href={item.company_url || `/companies/${item.ticker}`}
-                          className={buttonVariants({ variant: "outline", size: "xs" })}
-                        >
-                          Xem hồ sơ
-                        </Link>
+                        {!isSystemNotice ? (
+                          <Link
+                            href={item.company_url || `/companies/${item.ticker}`}
+                            className={buttonVariants({ variant: "outline", size: "xs" })}
+                          >
+                            Xem hồ sơ
+                          </Link>
+                        ) : null}
                         {!item.is_read ? (
                           <Button
                             type="button"
@@ -451,6 +473,43 @@ export default function AlertsCenterPage() {
                 })}
               </ul>
             )}
+            {(notificationsQuery.data?.total ?? 0) > INBOX_PAGE_SIZE || inboxOffset > 0 ? (
+              <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-2.5 text-xs">
+                <span className="num text-ink-muted">
+                  Hiển thị {inboxOffset + 1}–
+                  {Math.min(
+                    inboxOffset + notifications.length,
+                    notificationsQuery.data?.total ?? inboxOffset + notifications.length,
+                  )}{" "}
+                  / {notificationsQuery.data?.total ?? 0}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={inboxOffset === 0 || notificationsQuery.isFetching}
+                    onClick={() =>
+                      setInboxOffset((prev) => Math.max(0, prev - INBOX_PAGE_SIZE))
+                    }
+                  >
+                    Trang trước
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={
+                      inboxOffset + INBOX_PAGE_SIZE >= (notificationsQuery.data?.total ?? 0) ||
+                      notificationsQuery.isFetching
+                    }
+                    onClick={() => setInboxOffset((prev) => prev + INBOX_PAGE_SIZE)}
+                  >
+                    Trang sau
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       ) : (
@@ -467,6 +526,29 @@ export default function AlertsCenterPage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4 p-4">
+                <label className="flex items-center justify-between gap-3 rounded-md border border-border bg-canvas/50 p-3 text-xs">
+                  <div>
+                    <span className="block font-semibold text-ink">
+                      Trạng thái đăng ký cảnh báo
+                    </span>
+                    <span className="text-ink-muted">
+                      Tạm dừng hoặc bật lại toàn bộ kênh phân phối cảnh báo sớm.
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    aria-label="Kích hoạt nhận cảnh báo"
+                    checked={isActive}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        isActive: e.target.checked,
+                      }))
+                    }
+                    className="size-4 accent-primary"
+                  />
+                </label>
+
                 <label className="block space-y-1 text-xs">
                   <span className="font-medium text-ink">Danh mục áp dụng</span>
                   <Select
@@ -579,6 +661,14 @@ export default function AlertsCenterPage() {
                     className="size-4 accent-primary"
                   />
                 </label>
+
+                <PushDevicesCard
+                  enabled={isAuthenticated && activeTab === "channels"}
+                  pushEnabled={pushEnabled}
+                  onChangePushEnabled={(next) =>
+                    setDraft((prev) => ({ ...prev, pushEnabled: next }))
+                  }
+                />
 
                 <div className="space-y-2 rounded-md border border-border p-3 text-xs">
                   <div className="flex items-center justify-between gap-3">

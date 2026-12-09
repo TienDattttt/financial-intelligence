@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { BookmarkPlus, Check, Pencil, Trash2, X } from "lucide-react";
+import { BookmarkPlus, Check, CloudUpload, Pencil, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/primitives";
 import {
@@ -27,6 +27,9 @@ export function ScreenerSavedBar({
   onRenameSubmit,
   onDeleteScreen = deleteSavedScreen,
   isPending = false,
+  error = null,
+  pendingLocalCount = 0,
+  onSyncLocal,
 }: {
   savedScreens: readonly SavedScreen[];
   editingScreenId: string | null;
@@ -44,7 +47,11 @@ export function ScreenerSavedBar({
   onRenameSubmit: (e: React.FormEvent, id: string) => void | Promise<void>;
   onDeleteScreen?: (id: string) => void | Promise<void>;
   isPending?: boolean;
+  error?: string | null;
+  pendingLocalCount?: number;
+  onSyncLocal?: () => Promise<{ synced: number; error: string | null }>;
 }) {
+  const alertMessage = saveFeedback ?? error;
   return (
     <div className="rounded-lg border border-border bg-surface px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -132,6 +139,24 @@ export function ScreenerSavedBar({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {pendingLocalCount > 0 && onSyncLocal ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={isPending}
+              onClick={async () => {
+                setSaveFeedback(null);
+                const res = await onSyncLocal();
+                if (res.error) {
+                  setSaveFeedback(res.error);
+                }
+              }}
+            >
+              <CloudUpload className="size-3" aria-hidden="true" />
+              <span>Đồng bộ {pendingLocalCount} bộ lọc từ trình duyệt</span>
+            </Button>
+          ) : null}
           {saveFormOpen ? (
             <form
               onSubmit={onSaveCurrentScreen}
@@ -178,9 +203,9 @@ export function ScreenerSavedBar({
           )}
         </div>
       </div>
-      {saveFeedback ? (
+      {alertMessage ? (
         <p role="alert" className="mt-1.5 text-xs text-risk-high">
-          {saveFeedback}
+          {alertMessage}
         </p>
       ) : null}
     </div>

@@ -662,11 +662,18 @@ describe("Security Audit Group 3 — ECharts HTML Tooltip Escaping & Strict CSP"
 
     const nextConfigMod = await import("../../next.config");
     const nextHeaderRules = await nextConfigMod.default.headers!();
-    const nextCspHeaders = nextHeaderRules
+    const nextCspRules = nextHeaderRules.filter((rule) =>
+      rule.headers.some((h) => h.key.toLowerCase() === "content-security-policy"),
+    );
+    const nextCspHeaders = nextCspRules
       .flatMap((rule) => rule.headers)
       .filter((h) => h.key.toLowerCase() === "content-security-policy")
       .map((h) => h.value);
     expect(nextCspHeaders.length).toBeGreaterThan(0);
+    for (const rule of nextCspRules) {
+      expect(rule.source).not.toBe("/:path*");
+      expect(rule.source).not.toBe("/(.*)");
+    }
     for (const cspVal of nextCspHeaders) {
       expect(cspVal).toContain("script-src 'self'");
       expect(cspVal).toContain("script-src-attr 'none'");
@@ -678,11 +685,34 @@ describe("Security Audit Group 3 — ECharts HTML Tooltip Escaping & Strict CSP"
     ) as {
       headers: { source: string; headers: { key: string; value: string }[] }[];
     };
-    const allCspValues = vercelJson.headers
+    const vercelCspRules = vercelJson.headers.filter((rule) =>
+      rule.headers.some((h) => h.key.toLowerCase() === "content-security-policy"),
+    );
+    const allCspValues = vercelCspRules
       .flatMap((rule) => rule.headers)
       .filter((h) => h.key.toLowerCase() === "content-security-policy")
       .map((h) => h.value);
     expect(allCspValues.length).toBeGreaterThan(0);
+    for (const rule of vercelCspRules) {
+      const re = new RegExp(`^${rule.source}$`);
+      expect(re.test("/")).toBe(false);
+      expect(re.test("/screener")).toBe(false);
+      expect(re.test("/companies/HPG")).toBe(false);
+    }
+    expect(
+      vercelCspRules.some((rule) => new RegExp(`^${rule.source}$`).test("/privacy")),
+    ).toBe(true);
+    expect(
+      vercelCspRules.some((rule) => new RegExp(`^${rule.source}$`).test("/privacy.html")),
+    ).toBe(true);
+    expect(
+      vercelCspRules.some((rule) => new RegExp(`^${rule.source}$`).test("/theme-init.js")),
+    ).toBe(true);
+    expect(
+      vercelCspRules.some((rule) =>
+        new RegExp(`^${rule.source}$`).test("/.well-known/assetlinks.json"),
+      ),
+    ).toBe(true);
     for (const cspVal of allCspValues) {
       expect(cspVal).toContain("script-src-attr 'none'");
       expect(cspVal).not.toMatch(/script-src[^;]*'unsafe-inline'/);

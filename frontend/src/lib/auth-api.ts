@@ -30,6 +30,7 @@ import type {
   OpsIssuerSyncRequest,
   OpsIssuerSyncResponse,
   OpsQaQueueResponse,
+  OpsQaSyncResponse,
   OpsSubmitRevisionRequest,
   OpsTicketMutationResponse,
   PasswordChangeBody,
@@ -49,6 +50,8 @@ import type {
   UserProfileResponse,
   WatchlistResponseItem,
   WatchlistsListResponse,
+  WorkspaceHandoffResponse,
+  WorkspaceHandoffUpdateRequest,
 } from "@/types/api";
 
 const INTERNAL_LEAK_RE =
@@ -166,6 +169,33 @@ export const authApi = {
       signal,
       mutating: false,
     }),
+
+  exportMyData: async (): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch("/api/v3/auth/me/export", {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const errBody = (await res.json()) as { detail?: unknown };
+        if (typeof errBody.detail === "string") {
+          detail = errBody.detail;
+        }
+      } catch {
+        detail = "";
+      }
+      throw new ApiError(res.status, sanitizeAuthDetail(detail, res.status));
+    }
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const match = /filename="?([^";]+)"?/i.exec(disposition);
+    const filename = match?.[1]?.trim() || "finintel-pdpl-data-export.json";
+    const blob = await res.blob();
+    return { blob, filename };
+  },
 
   updateProfile: (payload: UpdateProfileRequest) =>
     authFetchJson<UserProfileResponse>("/api/v3/auth/me", {
@@ -307,6 +337,18 @@ export const workspaceApi = {
       `/api/v3/workspace/saved-screens/${encodeURIComponent(screenId)}`,
       { method: "DELETE" },
     ),
+
+  getHandoff: (signal?: AbortSignal) =>
+    authFetchJson<WorkspaceHandoffResponse | null>("/api/v3/workspace/handoff", {
+      signal,
+      mutating: false,
+    }),
+
+  putHandoff: (payload: WorkspaceHandoffUpdateRequest) =>
+    authFetchJson<WorkspaceHandoffResponse>("/api/v3/workspace/handoff", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
 };
 
 export const opsApi = {
@@ -316,6 +358,32 @@ export const opsApi = {
       signal,
       mutating: false,
     });
+  },
+
+  syncQaQueue: () =>
+    authFetchJson<OpsQaSyncResponse>("/api/v3/ops/qa-queue/sync", {
+      method: "POST",
+    }),
+
+  getAuditLogs: (
+    opts?: {
+      limit?: number;
+      offset?: number;
+      action?: string;
+      actorUserId?: string;
+    },
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+    if (opts?.action) params.set("action", opts.action);
+    if (opts?.actorUserId) params.set("actor_user_id", opts.actorUserId);
+    const qs = params.toString();
+    return authFetchJson<AuditLogsPageResponse>(
+      `/api/v3/ops/audit-logs${qs ? `?${qs}` : ""}`,
+      { signal, mutating: false },
+    );
   },
 
   assignTicket: (ticketId: string, payload: OpsAssignTicketRequest) =>
@@ -427,10 +495,9 @@ export const privateCreditApi = {
   downloadTemplate: async (
     taxonomy: "VAS_TT99_2025" | "VAS_TT200_2014" = "VAS_TT99_2025",
   ): Promise<Blob> => {
-    const res = await fetch(
-      `/api/v3/private-credit/template.xlsx?taxonomy=${encodeURIComponent(taxonomy)}`,
-      { credentials: "include" },
-    );
+    const res = await fetch(privateCreditApi.getTemplateUrl(taxonomy), {
+      credentials: "include",
+    });
     if (!res.ok) {
       let detail = "";
       try {
@@ -509,9 +576,28 @@ export const hitlApi = {
       body: JSON.stringify(payload),
     }),
 
-  getSummary: (signal?: AbortSignal) =>
-    authFetchJson<HitlSummaryResponse>("/api/v3/hitl/summary", {
-      signal,
-      mutating: false,
-    }),
+  getSummary: (
+    optsOrSignal?:
+      | { signalCode?: string; icbCodeLevel2?: string }
+      | AbortSignal,
+    signalArg?: AbortSignal,
+  ) => {
+    const isSignal =
+      typeof AbortSignal !== "undefined" && optsOrSignal instanceof AbortSignal;
+    const opts = isSignal
+      ? undefined
+      : (optsOrSignal as { signalCode?: string; icbCodeLevel2?: string } | undefined);
+    const signal = isSignal ? optsOrSignal : signalArg;
+    const params = new URLSearchParams();
+    if (opts?.signalCode) params.set("signal_code", opts.signalCode);
+    if (opts?.icbCodeLevel2) params.set("icb_code_level2", opts.icbCodeLevel2);
+    const qs = params.toString();
+    return authFetchJson<HitlSummaryResponse>(
+      `/api/v3/hitl/summary${qs ? `?${qs}` : ""}`,
+      {
+        signal,
+        mutating: false,
+      },
+    );
+  },
 };

@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/primitives";
 import { ApiError } from "@/lib/api-client";
 import { authApi } from "@/lib/auth-api";
 import { PDPL_CONSENT_SUMMARY_VI } from "@/lib/compliance";
+import { validateStrongPasswordVi } from "@/lib/password-policy";
 
 const CONSENT_POLICY_VERSION = "2026.01";
 
@@ -41,13 +42,9 @@ export default function RegisterPage() {
     if (!cleanEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanEmail)) {
       nextErrors.email = "Vui lòng nhập địa chỉ email hợp lệ.";
     }
-    if (
-      password.length < 12 ||
-      !/[a-zA-ZÀ-ỹ]/.test(password) ||
-      !/[^a-zA-ZÀ-ỹ\s]/.test(password)
-    ) {
-      nextErrors.password =
-        "Mật khẩu tối thiểu 12 ký tự và phải kết hợp chữ cái với chữ số hoặc ký tự đặc biệt.";
+    const passwordPolicyErr = validateStrongPasswordVi(password);
+    if (passwordPolicyErr) {
+      nextErrors.password = passwordPolicyErr;
     }
     if (confirmPassword !== password) {
       nextErrors.confirmPassword = "Mật khẩu xác nhận chưa trùng khớp.";
@@ -205,7 +202,17 @@ export default function RegisterPage() {
           <legend className="px-1 text-xs font-semibold text-ink">
             Đồng ý xử lý dữ liệu cá nhân (Luật 91/2025/QH15 · v{CONSENT_POLICY_VERSION})
           </legend>
-          <p className="text-[11px] leading-4 text-ink-muted">{PDPL_CONSENT_SUMMARY_VI}</p>
+          <p className="text-[11px] leading-4 text-ink-muted">
+            {PDPL_CONSENT_SUMMARY_VI}{" "}
+            <a href="/privacy" className="font-medium text-accent-ink hover:underline">
+              Chính sách Quyền riêng tư
+            </a>{" "}
+            ·{" "}
+            <a href="/account-deletion" className="font-medium text-accent-ink hover:underline">
+              Hướng dẫn xóa tài khoản
+            </a>
+            .
+          </p>
 
           <div className="space-y-1">
             <label

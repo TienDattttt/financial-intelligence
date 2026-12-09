@@ -7,6 +7,8 @@ import type {
   MarkAllReadResponse,
   NotificationReadResponse,
   NotificationsListResponse,
+  PushDeviceDeleteResponse,
+  PushDevicesListResponse,
   WebhookTestRequest,
   WebhookTestResponse,
 } from "@/types/api";
@@ -112,6 +114,18 @@ export const alertsApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  listDevices: (signal?: AbortSignal) =>
+    alertFetchJson<PushDevicesListResponse>("/api/v3/alerts/devices", {
+      signal,
+      mutating: false,
+    }),
+
+  deactivateDevice: (deviceId: string) =>
+    alertFetchJson<PushDeviceDeleteResponse>(
+      `/api/v3/alerts/devices/${encodeURIComponent(deviceId)}`,
+      { method: "DELETE" },
+    ),
 };
 
 export interface AlertEventTypeMeta {

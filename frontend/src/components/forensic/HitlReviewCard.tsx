@@ -65,6 +65,27 @@ const HitlShockFormSchema = z.object({
     "Cú sốc lãi suất tối thiểu là −500 bps.",
     "Cú sốc lãi suất tối đa là +1.500 bps.",
   ),
+  dsoShockDaysUi: strictShockNumber(
+    "cú sốc kỳ thu tiền DSO (ngày)",
+    -90,
+    180,
+    "Cú sốc DSO tối thiểu là −90 ngày.",
+    "Cú sốc DSO tối đa là +180 ngày.",
+  ),
+  dioShockDaysUi: strictShockNumber(
+    "cú sốc kỳ tồn kho DIO (ngày)",
+    -90,
+    180,
+    "Cú sốc DIO tối thiểu là −90 ngày.",
+    "Cú sốc DIO tối đa là +180 ngày.",
+  ),
+  fxDepreciationPctUi: strictShockNumber(
+    "cú sốc tỷ giá VND (%)",
+    -30,
+    50,
+    "Cú sốc tỷ giá tối thiểu là −30%.",
+    "Cú sốc tỷ giá tối đa là +50%.",
+  ),
 });
 
 function roundDec(val: number, places: number): number {
@@ -126,6 +147,15 @@ export function HitlReviewCard({
   const [irBpsInput, setIrBpsInput] = React.useState(() =>
     String(roundDec(proposed.interest_rate_shock_bps, 0)),
   );
+  const [dsoDaysInput, setDsoDaysInput] = React.useState(() =>
+    String(roundDec(proposed.dso_shock_days ?? 0, 1)),
+  );
+  const [dioDaysInput, setDioDaysInput] = React.useState(() =>
+    String(roundDec(proposed.dio_shock_days ?? 0, 1)),
+  );
+  const [fxPctInput, setFxPctInput] = React.useState(() =>
+    String(roundDec((proposed.fx_depreciation_pct ?? 0) * 100, 1)),
+  );
   const [approveEscalation, setApproveEscalation] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const intentRef = React.useRef<{ signature: string; key: string } | null>(null);
@@ -163,6 +193,9 @@ export function HitlReviewCard({
         revenueShockPctUi: revPctInput,
         grossMarginShockPpUi: gmPpInput,
         interestRateShockBpsUi: irBpsInput,
+        dsoShockDaysUi: dsoDaysInput,
+        dioShockDaysUi: dioDaysInput,
+        fxDepreciationPctUi: fxPctInput,
       });
       if (!parsed.success) {
         const nextErrors: Record<string, string> = {};
@@ -178,9 +211,9 @@ export function HitlReviewCard({
         revenue_shock_pct: roundDec(parsed.data.revenueShockPctUi / 100, 4),
         gross_margin_shock_pp: roundDec(parsed.data.grossMarginShockPpUi / 100, 4),
         interest_rate_shock_bps: roundDec(parsed.data.interestRateShockBpsUi, 1),
-        dso_shock_days: proposed.dso_shock_days ?? 0,
-        dio_shock_days: proposed.dio_shock_days ?? 0,
-        fx_depreciation_pct: proposed.fx_depreciation_pct ?? 0,
+        dso_shock_days: roundDec(parsed.data.dsoShockDaysUi, 1),
+        dio_shock_days: roundDec(parsed.data.dioShockDaysUi, 1),
+        fx_depreciation_pct: roundDec(parsed.data.fxDepreciationPctUi / 100, 4),
       };
       const sig = `${runId}|${action}|${JSON.stringify(stressOverrides)}|${approveFlag}`;
       onSubmit(
@@ -247,6 +280,21 @@ export function HitlReviewCard({
             id="hitl-ir-shock" label="Sốc lãi suất (bps)" hint="Biên độ: −500 đến +1.500 bps"
             value={irBpsInput} error={fieldErrors.interestRateShockBpsUi}
             disabled={isSubmitting} onChange={setIrBpsInput}
+          />
+          <ShockNumberField
+            id="hitl-dso-shock" label="Sốc kỳ thu tiền DSO (ngày)" hint="Biên độ: −90 đến +180 ngày"
+            value={dsoDaysInput} error={fieldErrors.dsoShockDaysUi}
+            disabled={isSubmitting} onChange={setDsoDaysInput}
+          />
+          <ShockNumberField
+            id="hitl-dio-shock" label="Sốc kỳ tồn kho DIO (ngày)" hint="Biên độ: −90 đến +180 ngày"
+            value={dioDaysInput} error={fieldErrors.dioShockDaysUi}
+            disabled={isSubmitting} onChange={setDioDaysInput}
+          />
+          <ShockNumberField
+            id="hitl-fx-shock" label="Sốc tỷ giá VND (%)" hint="Biên độ: −30% đến +50%"
+            value={fxPctInput} error={fieldErrors.fxDepreciationPctUi}
+            disabled={isSubmitting} onChange={setFxPctInput}
           />
         </div>
       </fieldset>

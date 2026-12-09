@@ -5,19 +5,25 @@ import { useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
   Activity,
+  Bell,
   Bookmark,
   BookOpen,
   Building2,
+  FileSpreadsheet,
   Filter,
   GitCompare,
+  KeyRound,
   LayoutDashboard,
   Moon,
   Search,
+  ShieldCheck,
   Sun,
+  UserCheck,
   X,
 } from "lucide-react";
 import { useAppState } from "@/components/providers/app-providers";
 import { useOverlayState } from "@/components/providers/overlay-context";
+import { useAuthSession, useServerWatchlists } from "@/hooks/use-auth-workspace";
 import { useAllIssuers } from "@/hooks/use-finintel-queries";
 import { normalizeSearchText } from "@/lib/format";
 import {
@@ -69,6 +75,27 @@ function CommandSearchDialog({
     getWatchlistSnapshot,
     getWatchlistServerSnapshot,
   );
+  const authSession = useAuthSession();
+  const isAuthenticated = authSession.data?.authenticated === true;
+  const authUser = authSession.data?.user ?? null;
+  const serverWatchlists = useServerWatchlists(isAuthenticated);
+  const effectiveWatchlist = React.useMemo<readonly string[]>(() => {
+    if (isAuthenticated && serverWatchlists.data) {
+      const unique: string[] = [];
+      const seen = new Set<string>();
+      for (const wl of serverWatchlists.data.watchlists) {
+        for (const raw of wl.items) {
+          const clean = raw.trim().toUpperCase();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            unique.push(clean);
+          }
+        }
+      }
+      return unique;
+    }
+    return watchlist;
+  }, [isAuthenticated, serverWatchlists.data, watchlist]);
   const lastViewed = React.useSyncExternalStore(
     subscribePreferences,
     getLastViewedTickerSnapshot,
@@ -127,9 +154,41 @@ function CommandSearchDialog({
         id: "screen-watchlist",
         group: "screen",
         title: "Danh sách theo dõi",
-        subtitle: `${watchlist.length} mã đang theo dõi`,
+        subtitle: `${effectiveWatchlist.length} mã đang theo dõi`,
         trailing: "/watchlist",
         onSelect: () => onNavigatePath("/watchlist"),
+      },
+      {
+        id: "screen-alerts",
+        group: "screen",
+        title: "Trung tâm cảnh báo sớm",
+        subtitle: "Hộp thư biến động BCTC, cờ đỏ kế toán & cấu hình kênh nhận",
+        trailing: "/alerts",
+        onSelect: () => onNavigatePath("/alerts"),
+      },
+      {
+        id: "screen-private-scoring",
+        group: "screen",
+        title: "Chấm điểm BCTC riêng",
+        subtitle: "Tải tệp Excel chuẩn VAS & chấm điểm doanh nghiệp chưa niêm yết",
+        trailing: "/private-scoring",
+        onSelect: () => onNavigatePath("/private-scoring"),
+      },
+      {
+        id: "screen-developers",
+        group: "screen",
+        title: "Cổng Open Research API",
+        subtitle: "Quản lý khóa API nghiên cứu, lưu lượng & Webhook HMAC",
+        trailing: "/developers",
+        onSelect: () => onNavigatePath("/developers"),
+      },
+      {
+        id: "screen-profile",
+        group: "screen",
+        title: "Hồ sơ cá nhân & Quyền dữ liệu",
+        subtitle: "Quản lý phiên đăng nhập, quyền đồng ý PDPL & xuất dữ liệu",
+        trailing: "/profile",
+        onSelect: () => onNavigatePath("/profile"),
       },
       {
         id: "screen-methodology",
@@ -139,6 +198,18 @@ function CommandSearchDialog({
         trailing: "/methodology",
         onSelect: () => onNavigatePath("/methodology"),
       },
+      ...(authUser?.role === "INTERNAL_OPS"
+        ? [
+            {
+              id: "screen-ops-qa",
+              group: "screen" as const,
+              title: "Kiểm duyệt dữ liệu Ops QA",
+              subtitle: "Hàng đợi cách ly BCTC, vòng đời niêm yết & nhật ký kiểm toán",
+              trailing: "/ops/qa",
+              onSelect: () => onNavigatePath("/ops/qa"),
+            },
+          ]
+        : []),
     ];
 
     const actions: PaletteItem[] = [
@@ -157,7 +228,7 @@ function CommandSearchDialog({
 
     if (!norm) {
       const recentTickers = Array.from(
-        new Set([...(lastViewed ? [lastViewed] : []), ...watchlist]),
+        new Set([...(lastViewed ? [lastViewed] : []), ...effectiveWatchlist]),
       ).slice(0, 4);
 
       const recentItems: PaletteItem[] = recentTickers
@@ -227,6 +298,8 @@ function CommandSearchDialog({
 
     return [...matchedCompanies, ...matchedScreens, ...matchedActions];
   }, [
+    authUser?.role,
+    effectiveWatchlist,
     handleOpenChange,
     issuers,
     lastViewed,
@@ -234,7 +307,6 @@ function CommandSearchDialog({
     query,
     resolvedTheme,
     setThemePreference,
-    watchlist,
   ]);
 
   const grouped = React.useMemo(() => {
@@ -261,6 +333,11 @@ function CommandSearchDialog({
     if (id === "screen-compare") return <GitCompare className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
     if (id === "screen-stress") return <Activity className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
     if (id === "screen-watchlist") return <Bookmark className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
+    if (id === "screen-alerts") return <Bell className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
+    if (id === "screen-private-scoring") return <FileSpreadsheet className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
+    if (id === "screen-developers") return <KeyRound className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
+    if (id === "screen-profile") return <UserCheck className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
+    if (id === "screen-ops-qa") return <ShieldCheck className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
     if (id === "screen-methodology") return <BookOpen className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />;
     return resolvedTheme === "dark" ? (
       <Sun className="size-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />

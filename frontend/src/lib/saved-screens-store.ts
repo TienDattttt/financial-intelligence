@@ -547,9 +547,7 @@ export function getSavedScreensSnapshot(): SavedScreen[] {
     cachedScreens = parseSavedScreensJson(raw);
     return cachedScreens;
   } catch {
-    cachedRawScreens = null;
-    cachedScreens = EMPTY_SAVED_SCREENS;
-    return EMPTY_SAVED_SCREENS;
+    return cachedScreens;
   }
 }
 
@@ -678,6 +676,10 @@ export function deleteSavedScreen(id: string): void {
   if (next.length !== current.length) {
     writeSavedScreens(next);
   }
+}
+
+export function clearLocalSavedScreens(): void {
+  writeSavedScreens([]);
 }
 
 export interface ScreenerSearchParamsLike {
@@ -977,5 +979,9 @@ export function countActiveScreenerFilters(filters: ScreenerFilterState): number
   return entries.filter(Boolean).length;
 }
 
-// Re-export unused types cleanly for callers
+// Re-export unused types and filter counters cleanly for callers
+export {
+  countAdvancedScreenerFilters,
+  hasActiveV3FinancialFilters,
+} from "@/lib/screener-filter-counts";
 export type { ScreenerItem, SortDirection };

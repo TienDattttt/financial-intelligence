@@ -11,12 +11,15 @@ import { KpiCell, KpiStrip } from "@/components/ui/kpi-strip";
 import { Badge, Input, Select } from "@/components/ui/primitives";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAuthSession } from "@/hooks/use-auth-workspace";
+import { ALERT_EVENT_TYPE_META } from "@/lib/alerts-api";
 import { b2bApi } from "@/lib/auth-api";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/lib/compliance";
 import { formatDateVi } from "@/lib/format";
 import type { ApiKeyMetadataItem, ApiUsageDailyPoint } from "@/types/api";
 
 type SnippetLang = "python" | "curl";
+type ApiScope = "read:derived_risk" | "write:webhooks" | "read:raw_statements";
+const ALL_WEBHOOK_EVENTS = ALERT_EVENT_TYPE_META.map((m) => m.type);
 
 const buildSnippets = (baseUrl: string): Record<SnippetLang, string> => ({
   python: `import httpx
@@ -53,12 +56,21 @@ export default function DevelopersPortalPage() {
 
   const [keyName, setKeyName] = React.useState("");
   const [prefixMode, setPrefixMode] = React.useState<"res" | "live">("res");
+  const [selectedScopes, setSelectedScopes] = React.useState<ApiScope[]>([
+    "read:derived_risk",
+    "write:webhooks",
+  ]);
+  const [expiresInDays, setExpiresInDays] = React.useState("");
   const [oneTimeSecret, setOneTimeSecret] = React.useState<string | null>(null);
   const [copiedSecret, setCopiedSecret] = React.useState(false);
   const [whLabel, setWhLabel] = React.useState("");
   const [whUrl, setWhUrl] = React.useState("");
   const [whSecret, setWhSecret] = React.useState("");
+  const [whEventTypes, setWhEventTypes] = React.useState<string[]>([...ALL_WEBHOOK_EVENTS]);
   const [oneTimeWhSecret, setOneTimeWhSecret] = React.useState<string | null>(null);
+  const [usageFrom, setUsageFrom] = React.useState("");
+  const [usageTo, setUsageTo] = React.useState("");
+  const [endpointFilter, setEndpointFilter] = React.useState("");
   const [snippetLang, setSnippetLang] = React.useState<SnippetLang>("python");
   const [copiedSnippet, setCopiedSnippet] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -66,13 +78,36 @@ export default function DevelopersPortalPage() {
 
   const keysQuery = useQuery({ queryKey: ["b2b", "keys"], queryFn: ({ signal }) => b2bApi.listKeys(signal), enabled: canUseOpenApi });
   const refNowMs = keysQuery.dataUpdatedAt > 0 ? keysQuery.dataUpdatedAt : nowMs;
-  const usageQuery = useQuery({ queryKey: ["b2b", "usage"], queryFn: ({ signal }) => b2bApi.getUsage(undefined, undefined, signal), enabled: canUseOpenApi });
+  const usageQuery = useQuery({
+    queryKey: ["b2b", "usage", usageFrom, usageTo],
+    queryFn: ({ signal }) =>
+      b2bApi.getUsage(usageFrom || undefined, usageTo || undefined, signal),
+    placeholderData: (prev) => prev,
+    enabled: canUseOpenApi,
+  });
   const webhooksQuery = useQuery({ queryKey: ["b2b", "webhooks"], queryFn: ({ signal }) => b2bApi.listWebhooks(signal), enabled: canUseOpenApi });
 
+  const rawEnabled = keysQuery.data?.raw_redistribution_enabled === true;
+
   const createKeyMut = useMutation({
-    mutationFn: () => b2bApi.createKey({ name: keyName.trim(), prefix_mode: prefixMode, scopes: ["read:derived_risk", "write:webhooks"] }),
+    mutationFn: () => {
+      const effectiveScopes: ApiScope[] = selectedScopes.filter(
+        (s) => s !== "read:raw_statements" || rawEnabled,
+      );
+      const parsedExp = expiresInDays.trim() ? Number(expiresInDays) : null;
+      const validExp =
+        parsedExp !== null && Number.isInteger(parsedExp) && parsedExp >= 1 && parsedExp <= 365
+          ? parsedExp
+          : null;
+      return b2bApi.createKey({
+        name: keyName.trim(),
+        prefix_mode: prefixMode,
+        scopes: effectiveScopes.length > 0 ? effectiveScopes : ["read:derived_risk"],
+        ...(validExp !== null ? { expires_in_days: validExp } : {}),
+      });
+    },
     onSuccess: (res) => {
-      setOneTimeSecret(res.plaintext_key); setCopiedSecret(false); setKeyName("");
+      setOneTimeSecret(res.plaintext_key); setCopiedSecret(false); setKeyName(""); setExpiresInDays("");
       setFeedback({ kind: "ok", text: `Đã tạo API Key "${res.key.name}". Hãy sao chép khóa bí mật ngay bây giờ.` });
       void queryClient.invalidateQueries({ queryKey: ["b2b", "keys"] });
     },
@@ -99,7 +134,13 @@ export default function DevelopersPortalPage() {
   });
 
   const createWhMut = useMutation({
-    mutationFn: () => b2bApi.createWebhook({ label: whLabel.trim(), url: whUrl.trim(), secret_hmac: whSecret.trim() || null }),
+    mutationFn: () =>
+      b2bApi.createWebhook({
+        label: whLabel.trim(),
+        url: whUrl.trim(),
+        secret_hmac: whSecret.trim() || null,
+        event_types: whEventTypes.length > 0 ? whEventTypes : [...ALL_WEBHOOK_EVENTS],
+      }),
     onSuccess: (res) => {
       setOneTimeWhSecret(res.secret_hmac); setWhLabel(""); setWhUrl(""); setWhSecret("");
       setFeedback({ kind: "ok", text: "Đã đăng ký Webhook nhận AlertEvent." });
@@ -176,11 +217,15 @@ export default function DevelopersPortalPage() {
   const isKeyActive = (k: ApiKeyMetadataItem): boolean =>
     k.is_active && !k.revoked_at && !isKeyExpired(k);
   const activeKeyCount = keys.filter(isKeyActive).length;
-  const dailySummary = summarizeDailyUsage(usageQuery.data?.daily ?? []);
+  const rawDailyPoints = usageQuery.data?.daily ?? [];
+  const availableEndpoints = Array.from(new Set(rawDailyPoints.map((p) => p.endpoint))).sort();
+  const filteredDailyPoints = endpointFilter
+    ? rawDailyPoints.filter((p) => p.endpoint === endpointFilter)
+    : rawDailyPoints;
+  const dailySummary = summarizeDailyUsage(filteredDailyPoints);
   const maxDayReq = Math.max(1, ...dailySummary.map((d) => d.requests));
   const totalReq = usageQuery.data?.total_requests ?? 0;
   const totalHits = usageQuery.data?.total_cache_hits ?? 0;
-  const rawEnabled = keysQuery.data?.raw_redistribution_enabled === true;
   const apiBaseUrl = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8000";
   const snippets = buildSnippets(apiBaseUrl);
 
@@ -254,19 +299,58 @@ export default function DevelopersPortalPage() {
         <Card className="lg:col-span-7">
           <CardHeader className="py-3"><CardTitle className="flex items-center gap-1.5 text-sm"><KeyRound className="size-4" aria-hidden="true" />Tạo &amp; Quản lý API Key</CardTitle></CardHeader>
           <CardContent className="space-y-4 p-4 text-xs">
-            <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); if (keyName.trim()) createKeyMut.mutate(); }}>
-              <label className="min-w-[180px] flex-1 space-y-1">
-                <span className="text-[11px] font-medium text-ink-muted">Tên khóa nghiên cứu</span>
-                <Input aria-label="Tên API Key" placeholder="VD: Luận văn rủi ro HOSE" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
-              </label>
-              <label className="space-y-1">
-                <span className="text-[11px] font-medium text-ink-muted">Tiền tố</span>
-                <Select aria-label="Loại tiền tố khóa" value={prefixMode} onChange={(e) => setPrefixMode(e.target.value as "res" | "live")}>
-                  <option value="res">fi_res_ (Nghiên cứu)</option>
-                  <option value="live">fi_live_ (Tích hợp)</option>
-                </Select>
-              </label>
-              <Button type="submit" size="sm" disabled={!keyName.trim() || createKeyMut.isPending}>Tạo API Key</Button>
+            <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (keyName.trim()) createKeyMut.mutate(); }}>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="min-w-[180px] flex-1 space-y-1">
+                  <span className="text-[11px] font-medium text-ink-muted">Tên khóa nghiên cứu</span>
+                  <Input aria-label="Tên API Key" placeholder="VD: Luận văn rủi ro HOSE" value={keyName} onChange={(e) => setKeyName(e.target.value)} />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-ink-muted">Tiền tố</span>
+                  <Select aria-label="Loại tiền tố khóa" value={prefixMode} onChange={(e) => setPrefixMode(e.target.value as "res" | "live")}>
+                    <option value="res">fi_res_ (Nghiên cứu)</option>
+                    <option value="live">fi_live_ (Tích hợp)</option>
+                  </Select>
+                </label>
+                <label className="w-36 space-y-1">
+                  <span className="text-[11px] font-medium text-ink-muted">Thời hạn (ngày)</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={365}
+                    aria-label="Thời hạn khóa (ngày)"
+                    placeholder="Không hạn"
+                    value={expiresInDays}
+                    onChange={(e) => setExpiresInDays(e.target.value)}
+                  />
+                </label>
+                <Button type="submit" size="sm" disabled={!keyName.trim() || createKeyMut.isPending}>Tạo API Key</Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-ink-muted">
+                <span className="font-medium text-ink">Phạm vi quyền (scopes):</span>
+                {(["read:derived_risk", "write:webhooks", "read:raw_statements"] as const).map((sc) => {
+                  const disabled = sc === "read:raw_statements" && !rawEnabled;
+                  const checked = !disabled && selectedScopes.includes(sc);
+                  return (
+                    <label key={sc} className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          setSelectedScopes((prev) =>
+                            e.target.checked
+                              ? Array.from(new Set([...prev, sc]))
+                              : prev.filter((item) => item !== sc),
+                          )
+                        }
+                        className="size-3.5 accent-primary disabled:opacity-50"
+                      />
+                      <span className="font-mono">{sc}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </form>
 
             {keys.length === 0 ? (
@@ -292,6 +376,10 @@ export default function DevelopersPortalPage() {
                           <td className="px-2.5 py-2">
                             <div className="font-medium text-ink">{k.name}</div>
                             <div className="font-mono text-[11px] text-ink-subtle">{k.key_prefix}_••••••••</div>
+                            <div className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                              {(k.scopes ?? []).join(", ")}
+                              {k.expires_at ? ` · Hết hạn: ${formatDateVi(k.expires_at)}` : ""}
+                            </div>
                           </td>
                           <td className="px-2.5 py-2">
                             <Badge className={active ? "bg-risk-low-soft text-risk-low" : "bg-surface-muted text-ink-subtle"}>
@@ -324,6 +412,32 @@ export default function DevelopersPortalPage() {
         <Card className="lg:col-span-5">
           <CardHeader className="py-3"><CardTitle className="text-sm">Biểu đồ lưu lượng theo ngày</CardTitle></CardHeader>
           <CardContent className="space-y-3 p-4 text-xs">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Input
+                type="date"
+                aria-label="Từ ngày sử dụng"
+                value={usageFrom}
+                onChange={(e) => setUsageFrom(e.target.value)}
+              />
+              <Input
+                type="date"
+                aria-label="Đến ngày sử dụng"
+                value={usageTo}
+                onChange={(e) => setUsageTo(e.target.value)}
+              />
+              <Select
+                aria-label="Lọc theo Endpoint"
+                value={endpointFilter}
+                onChange={(e) => setEndpointFilter(e.target.value)}
+              >
+                <option value="">Tất cả Endpoint</option>
+                {availableEndpoints.map((ep) => (
+                  <option key={ep} value={ep}>
+                    {ep}
+                  </option>
+                ))}
+              </Select>
+            </div>
             {dailySummary.length === 0 ? (
               <p className="rounded-md border border-border bg-canvas px-3 py-4 text-ink-muted">Chưa ghi nhận lượt gọi API trong 14 ngày qua.</p>
             ) : (
@@ -362,18 +476,56 @@ export default function DevelopersPortalPage() {
               <Input aria-label="Nhãn Webhook" placeholder="Nhãn (VD: Discord Relay)" value={whLabel} onChange={(e) => setWhLabel(e.target.value)} />
               <Input aria-label="URL HTTPS Webhook" placeholder="https://example.com/webhooks/finintel" value={whUrl} onChange={(e) => setWhUrl(e.target.value)} />
               <Input aria-label="HMAC Secret tùy chọn" placeholder="HMAC secret (tùy chọn >= 16 ký tự)" value={whSecret} onChange={(e) => setWhSecret(e.target.value)} className="sm:col-span-2" />
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
+                {ALERT_EVENT_TYPE_META.map((ev) => (
+                  <label key={ev.type} className="inline-flex items-center gap-1">
+                    <input
+                      type="checkbox"
+                      checked={whEventTypes.includes(ev.type)}
+                      onChange={(e) =>
+                        setWhEventTypes((prev) =>
+                          e.target.checked
+                            ? Array.from(new Set([...prev, ev.type]))
+                            : prev.filter((item) => item !== ev.type),
+                        )
+                      }
+                      className="size-3.5 accent-primary"
+                    />
+                    <span>{ev.label}</span>
+                  </label>
+                ))}
+              </div>
               <div className="sm:col-span-2 flex justify-end"><Button type="submit" size="xs" disabled={!whUrl.trim() || createWhMut.isPending}>Đăng ký Webhook</Button></div>
             </form>
             {(webhooksQuery.data?.items ?? []).map((wh) => (
-              <div key={wh.endpoint_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-canvas px-3 py-2">
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-ink">{wh.label || "Webhook Endpoint"}</div>
-                  <div className="truncate font-mono text-[11px] text-ink-muted">{wh.url}</div>
+              <div key={wh.endpoint_id} className="space-y-1.5 rounded-md border border-border bg-canvas px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink">{wh.label || "Webhook Endpoint"}</span>
+                      <Badge className={wh.is_active ? "bg-risk-low-soft text-risk-low" : "bg-risk-high-soft text-risk-high"}>
+                        {wh.is_active ? "Đang bật" : "Tạm ngắt cầu chì"}
+                      </Badge>
+                      {wh.last_status != null ? (
+                        <span className="num font-mono text-[11px] text-ink-muted">HTTP {wh.last_status}</span>
+                      ) : null}
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-ink-muted">{wh.url}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button type="button" size="xs" variant="outline" onClick={() => testWhMut.mutate(wh.endpoint_id)}>Kiểm tra</Button>
+                    <Button type="button" size="xs" variant="outline" aria-label={`Xóa webhook ${wh.label || wh.url}`} onClick={() => deleteWhMut.mutate(wh.endpoint_id)}><Trash2 className="size-3" aria-hidden="true" /></Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <Button type="button" size="xs" variant="outline" onClick={() => testWhMut.mutate(wh.endpoint_id)}>Kiểm tra</Button>
-                  <Button type="button" size="xs" variant="outline" aria-label={`Xóa webhook ${wh.label || wh.url}`} onClick={() => deleteWhMut.mutate(wh.endpoint_id)}><Trash2 className="size-3" aria-hidden="true" /></Button>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-subtle">
+                  <span className="font-mono">{(wh.event_types ?? []).join(", ")}</span>
+                  {wh.last_delivered_at ? (
+                    <span>· Gửi gần nhất: {formatDateVi(wh.last_delivered_at)}</span>
+                  ) : null}
                 </div>
+                {wh.last_error ? (
+                  <p className="text-[11px] text-risk-high">Lỗi gần nhất: {wh.last_error}</p>
+                ) : null}
               </div>
             ))}
           </CardContent>

@@ -606,7 +606,13 @@ function CompareContent() {
             failedEntries[0]?.error?.message ??
             "Không thể tải dữ liệu so sánh cho các mã đã chọn."
           }
-          onRetry={() => setTickersUrl([])}
+          onRetry={() => {
+            for (const q of [...profiles, ...summaries]) {
+              if (q.isError) {
+                void q.refetch();
+              }
+            }
+          }}
         />
       ) : (
         <>

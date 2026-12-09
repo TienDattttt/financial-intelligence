@@ -2,8 +2,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import CompanyProfilePage from "@/app/companies/[ticker]/page";
 import CompanyTearSheetPage from "@/app/companies/[ticker]/tear-sheet/page";
 import { CompanyHeader } from "@/components/company/CompanyHeader";
 import {
@@ -53,10 +55,32 @@ vi.mock("@/components/providers/app-providers", () => ({
     snapshotId: "snap_v3_tear_001",
     cacheSnapshotKey: "snap_v3_tear_001",
     publishedAt: "2026-04-25T08:00:00Z",
+    openSourceDrawer: vi.fn(),
+    closeSourceDrawer: vi.fn(),
   }),
 }));
 
+const mockUseCompanyBondSignals = vi.fn<
+  (...args: unknown[]) => { isLoading: boolean; isError: boolean; data: null }
+>(() => ({
+  isLoading: false,
+  isError: false,
+  data: null,
+}));
+
+vi.mock("@/components/charts/EChartBox", () => ({
+  EChartBox: ({ title }: { title: string }) => <div data-testid="echart-stub">{title}</div>,
+  buildSafeExportFilename: (t: string) => t,
+}));
+
 vi.mock("@/hooks/use-finintel-queries", () => ({
+  useCompanyBondSignals: (...args: unknown[]) => mockUseCompanyBondSignals(...args),
+  useCompanyBenchmarks: () => ({ isLoading: false, isError: false, data: null }),
+  useCompanyStatements: () => ({
+    isLoading: false,
+    isError: false,
+    data: { periods: [], rows: [], statement_type: "INCOME_STATEMENT", statement_scope: "CONSOLIDATED" },
+  }),
   useCompanyProfile: () => ({
     isLoading: false,
     isError: false,
@@ -173,7 +197,12 @@ vi.mock("@/hooks/use-finintel-queries", () => ({
   }),
   useCompanyMarketOverlay: () => ({
     isLoading: false,
+    isError: false,
     data: {
+      price_series: [],
+      model_markers: [],
+      regulatory_markers: [],
+      event_markers: [],
       latest_valuation: {
         trade_date: "2025-12-31",
         close_raw: 7200,
@@ -396,5 +425,93 @@ describe("V3-15 ExportActionMenu & Institutional A4 Tear-Sheet", () => {
     );
     expect(appShellSource).toMatch(/<header\s+className="no-print\b/);
     expect(appShellSource).toMatch(/<footer\s+className="no-print\b/);
+  });
+
+  it("does not clip ExportActionMenu in CompanyHeader and floats error popover absolutely (C6)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Quá giới hạn" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { container } = render(
+      <CompanyHeader
+        ticker="HBC"
+        companyName="Tập đoàn Xây dựng Hòa Bình"
+        exchange="HOSE"
+        sectorLevel2="Xây dựng"
+        riskTier="R4"
+        statementScope="CONSOLIDATED"
+        periodType="QUARTER"
+        activePeriodEnd="2025-12-31"
+        isWatched={false}
+        onToggleWatchlist={vi.fn()}
+        activeTab="overview"
+        onChangeTab={vi.fn()}
+      />,
+    );
+
+    const stickyRoot = container.firstElementChild as HTMLElement | null;
+    expect(stickyRoot).not.toBeNull();
+    expect(stickyRoot?.className).not.toContain("overflow-hidden");
+
+    fireEvent.click(screen.getByRole("button", { name: /Xuất báo cáo/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Tải Excel \(\.xlsx\)/i }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.className).toContain("absolute");
+    expect(alert.className).toContain("right-0");
+  });
+
+  it("uses credentialed fetch instead of raw <a download> on Tear-Sheet Excel export and displays 401/429/503 alerts (C13)", async () => {
+    const { container } = render(<CompanyTearSheetPage />);
+    const rawXlsxAnchor = container.querySelector('a[href*=".xlsx"]');
+    expect(rawXlsxAnchor).toBeNull();
+
+    for (const [status, expectedPattern] of [
+      [401, /đăng nhập để tải báo cáo Excel/i],
+      [429, /giới hạn lượt xuất Excel/i],
+      [503, /tạm thời chưa sẵn sàng/i],
+    ] as const) {
+      cleanup();
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ detail: "" }), {
+          status,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(<CompanyTearSheetPage />);
+      const btn = screen.getByRole("button", { name: /Tải Excel \(\.xlsx\)/i });
+      fireEvent.click(btn);
+
+      await waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(init?.credentials).toBe("include");
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toMatch(expectedPattern);
+    }
+  });
+
+  it("passes queryPeriodEndDate as the 4th argument to useCompanyBondSignals on CompanyProfilePage (C20)", () => {
+    mockUseCompanyBondSignals.mockClear();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <CompanyProfilePage />
+      </QueryClientProvider>,
+    );
+    expect(mockUseCompanyBondSignals).toHaveBeenCalledWith(
+      "HBC",
+      "CONSOLIDATED",
+      "snap_v3_tear_001",
+      "2025-12-31",
+    );
   });
 });

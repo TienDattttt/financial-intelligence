@@ -151,36 +151,19 @@ function ScreenerContent() {
   }, [mobileFiltersOpen]);
 
   React.useEffect(() => {
-    if (!columnsMenuOpen) return;
+    if (!columnsMenuOpen && !riskTierMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setColumnsMenuOpen(false);
-    };
-    const onMouseDown = (e: MouseEvent) => {
-      if (
-        columnsMenuRef.current &&
-        !columnsMenuRef.current.contains(e.target as Node)
-      ) {
+      if (e.key === "Escape") {
         setColumnsMenuOpen(false);
+        setRiskTierMenuOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("mousedown", onMouseDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("mousedown", onMouseDown);
-    };
-  }, [columnsMenuOpen]);
-
-  React.useEffect(() => {
-    if (!riskTierMenuOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setRiskTierMenuOpen(false);
-    };
     const onMouseDown = (e: MouseEvent) => {
-      if (
-        riskTierMenuRef.current &&
-        !riskTierMenuRef.current.contains(e.target as Node)
-      ) {
+      const node = e.target as Node;
+      if (columnsMenuOpen && columnsMenuRef.current && !columnsMenuRef.current.contains(node)) {
+        setColumnsMenuOpen(false);
+      }
+      if (riskTierMenuOpen && riskTierMenuRef.current && !riskTierMenuRef.current.contains(node)) {
         setRiskTierMenuOpen(false);
       }
     };
@@ -190,7 +173,7 @@ function ScreenerContent() {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mousedown", onMouseDown);
     };
-  }, [riskTierMenuOpen]);
+  }, [columnsMenuOpen, riskTierMenuOpen]);
 
   // Parse URL params safely via shared store parser (F7, L9)
   const parsedFilters = React.useMemo(
@@ -593,6 +576,9 @@ function ScreenerContent() {
         onRenameSubmit={handleRenameSubmit}
         onDeleteScreen={savedScreensWorkspace.deleteScreen}
         isPending={savedScreensWorkspace.isPending}
+        error={savedScreensWorkspace.error}
+        pendingLocalCount={savedScreensWorkspace.pendingLocalScreens.length}
+        onSyncLocal={savedScreensWorkspace.syncLocalScreens}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 lg:hidden">

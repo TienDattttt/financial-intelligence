@@ -10,6 +10,7 @@ import {
 import { ApiError } from "@/lib/api-client";
 import { authApi, workspaceApi } from "@/lib/auth-api";
 import {
+  clearLocalSavedScreens,
   DEFAULT_SCREENER_FILTERS,
   deleteSavedScreen as deleteLocalSavedScreen,
   getSavedScreensServerSnapshot,
@@ -51,6 +52,20 @@ export function useAuthSession() {
       enabled: client !== undefined,
       retry: false,
       staleTime: 30_000,
+    },
+    client ?? FALLBACK_QUERY_CLIENT,
+  );
+}
+
+export function useMyProfile(enabled: boolean) {
+  const client = useOptionalQueryClient();
+  return useQuery(
+    {
+      queryKey: ["auth", "me"] as const,
+      queryFn: ({ signal }) => authApi.getMe(signal),
+      enabled: enabled && client !== undefined,
+      retry: false,
+      staleTime: 15_000,
     },
     client ?? FALLBACK_QUERY_CLIENT,
   );
@@ -262,18 +277,12 @@ export function useSavedScreensWorkspace() {
       if (!parsedFilters.success) {
         return { ok: false, error: "Tham số bộ lọc không hợp lệ." };
       }
-      const existing = serverScreens.find(
-        (s) => s.name.toLowerCase() === cleanName.toLowerCase(),
-      );
       setPending(true);
       try {
         const created = await workspaceApi.createSavedScreen(
           cleanName,
           parsedFilters.data,
         );
-        if (existing && existing.id !== created.screen_id) {
-          await workspaceApi.deleteSavedScreen(existing.id);
-        }
         await client?.invalidateQueries({
           queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
         });
@@ -299,7 +308,7 @@ export function useSavedScreensWorkspace() {
         setPending(false);
       }
     },
-    [client, isGuest, serverScreens],
+    [client, isGuest],
   );
 
   const renameScreen = React.useCallback(
@@ -326,11 +335,40 @@ export function useSavedScreensWorkspace() {
       }
       setPending(true);
       try {
-        const created = await workspaceApi.createSavedScreen(
-          cleanName,
-          current.filters,
-        );
-        await workspaceApi.deleteSavedScreen(id);
+        let created;
+        try {
+          created = await workspaceApi.createSavedScreen(
+            cleanName,
+            current.filters,
+          );
+          if (created.screen_id !== id) {
+            await workspaceApi.deleteSavedScreen(id);
+          }
+        } catch (firstErr) {
+          if (!(firstErr instanceof ApiError && firstErr.status === 403)) {
+            throw firstErr;
+          }
+          await workspaceApi.deleteSavedScreen(id);
+          try {
+            created = await workspaceApi.createSavedScreen(
+              cleanName,
+              current.filters,
+            );
+          } catch (secondErr) {
+            try {
+              await workspaceApi.createSavedScreen(
+                current.name,
+                current.filters,
+              );
+            } catch {
+              // Best-effort rollback
+            }
+            await client?.invalidateQueries({
+              queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+            });
+            throw secondErr;
+          }
+        }
         await client?.invalidateQueries({
           queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
         });
@@ -378,8 +416,54 @@ export function useSavedScreensWorkspace() {
     [client, isGuest],
   );
 
+  const pendingLocalScreens = React.useMemo<readonly SavedScreen[]>(() => {
+    if (!isAuthenticated || localScreens.length === 0) return [];
+    const serverNames = new Set(
+      serverScreens.map((s) => s.name.trim().toLowerCase()),
+    );
+    return localScreens.filter(
+      (s) => !serverNames.has(s.name.trim().toLowerCase()),
+    );
+  }, [isAuthenticated, localScreens, serverScreens]);
+
+  const syncLocalScreens = React.useCallback(async (): Promise<{
+    synced: number;
+    error: string | null;
+  }> => {
+    if (!isAuthenticated || localScreens.length === 0) {
+      return { synced: 0, error: null };
+    }
+    setPending(true);
+    let synced = 0;
+    try {
+      for (const scr of pendingLocalScreens) {
+        await workspaceApi.createSavedScreen(scr.name, scr.filters);
+        synced += 1;
+      }
+      clearLocalSavedScreens();
+      await client?.invalidateQueries({
+        queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+      });
+      return { synced, error: null };
+    } catch (err) {
+      await client?.invalidateQueries({
+        queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY,
+      });
+      return {
+        synced,
+        error:
+          err instanceof ApiError
+            ? err.message
+            : "Không thể đồng bộ bộ lọc từ trình duyệt.",
+      };
+    } finally {
+      setPending(false);
+    }
+  }, [client, isAuthenticated, localScreens.length, pendingLocalScreens]);
+
   return {
     screens: isGuest ? localScreens : serverScreens,
+    pendingLocalScreens,
     isAuthenticated,
     isGuest,
     isReady: isGuest || (isAuthenticated && serverQuery.isSuccess),
@@ -391,10 +475,14 @@ export function useSavedScreensWorkspace() {
     saveScreen,
     renameScreen,
     deleteScreen,
+    syncLocalScreens,
   };
 }
 
-const PRIVATE_AUTH_QUERY_PREFIXES: readonly (readonly string[])[] = [
+// TanStack Query v5 prefix matching for complete auth/workspace cache isolation.
+// Source: https://tanstack.com/query/v5/docs/reference/QueryClient#queryclientremovequeries
+export const PRIVATE_AUTH_QUERY_PREFIXES: readonly (readonly string[])[] = [
+  ["auth", "me"],
   WORKSPACE_WATCHLISTS_QUERY_KEY,
   WORKSPACE_SAVED_SCREENS_QUERY_KEY,
   MY_QUOTA_QUERY_KEY,
@@ -403,6 +491,12 @@ const PRIVATE_AUTH_QUERY_PREFIXES: readonly (readonly string[])[] = [
   ["alerts"],
   ["forensic-agent"],
   ["workspace"],
+  ["b2b"],
+  ["ops-qa-queue"],
+  ["ops-issuer-lifecycle"],
+  ["ops-audit-logs"],
+  ["hitl-summary"],
+  ["private-credit-dossiers"],
 ];
 
 export function useClearAuthSessionAndWorkspace() {
@@ -441,22 +535,23 @@ export function useInvalidateAuthAndWorkspace() {
     queryClient.removeQueries({ queryKey: ["forensic-agent"] });
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: AUTH_SESSION_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: WORKSPACE_WATCHLISTS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: WORKSPACE_SAVED_SCREENS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: MY_QUOTA_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ["auth", "sessions"] }),
-      queryClient.invalidateQueries({ queryKey: ["audit", "my-activity"] }),
-      queryClient.invalidateQueries({ queryKey: ["forensic-agent"] }),
+      ...PRIVATE_AUTH_QUERY_PREFIXES.map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey }),
+      ),
     ]);
   };
 }
 
 export function useLogoutMutation() {
+  const client = useOptionalQueryClient();
   const clearAuth = useClearAuthSessionAndWorkspace();
-  return useMutation({
-    mutationFn: () => authApi.logout(),
-    onSuccess: async () => {
-      await clearAuth();
+  return useMutation(
+    {
+      mutationFn: () => authApi.logout(),
+      onSuccess: async () => {
+        await clearAuth();
+      },
     },
-  });
+    client ?? FALLBACK_QUERY_CLIENT,
+  );
 }

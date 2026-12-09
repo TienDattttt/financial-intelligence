@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node scripts/sync-well-known.mjs",
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
@@ -15,6 +16,8 @@
     "check": "npm run lint && npm run typecheck && npm run build",
     "test:unit": "vitest run",
     "test:e2e": "playwright test",
+    "sync:well-known": "node scripts/sync-well-known.mjs",
+    "verify:well-known:prod": "node scripts/sync-well-known.mjs --require-production",
     "gen:api-types": "npx openapi-typescript http://127.0.0.1:8000/openapi.json -o src/types/api.generated.ts",
     "gen:api-types:offline": "node scripts/gen-api-types-offline.mjs"
   },

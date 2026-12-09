@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
-import { LogOut, ShieldAlert, Trash2, UserCheck } from "lucide-react";
+import { Copy, Download, LogOut, ShieldAlert, Trash2, UserCheck } from "lucide-react";
 import { EmptyState, TableSkeleton } from "@/components/layout/StateBlocks";
 import { QuotaBadge } from "@/components/quota/QuotaBadge";
 import { Badge, Input } from "@/components/ui/primitives";
@@ -15,13 +15,16 @@ import {
   useAuthSessionsList,
   useClearAuthSessionAndWorkspace,
   useInvalidateAuthAndWorkspace,
+  useLogoutMutation,
   useMyAuditActivity,
+  useMyProfile,
   useMyQuota,
 } from "@/hooks/use-auth-workspace";
 import { ApiError } from "@/lib/api-client";
 import { authApi } from "@/lib/auth-api";
 import { PDPL_CONSENT_SUMMARY_VI } from "@/lib/compliance";
 import { formatDateVi } from "@/lib/format";
+import { validateStrongPasswordVi } from "@/lib/password-policy";
 import { formatUserRoleLabel } from "@/lib/watchlist-store";
 import type { ConsentPurpose } from "@/types/api";
 
@@ -40,9 +43,12 @@ export default function ProfilePage() {
   const router = useRouter();
   const invalidateAll = useInvalidateAuthAndWorkspace();
   const clearAuthSession = useClearAuthSessionAndWorkspace();
+  const logoutMutation = useLogoutMutation();
   const sessionQuery = useAuthSession();
   const isAuthenticated = sessionQuery.data?.authenticated === true;
-  const user = sessionQuery.data?.user ?? null;
+  const sessionUser = sessionQuery.data?.user ?? null;
+  const meQuery = useMyProfile(isAuthenticated);
+  const user = meQuery.data ?? sessionUser;
 
   const sessionsQuery = useAuthSessionsList(isAuthenticated);
   const activityQuery = useMyAuditActivity(isAuthenticated);
@@ -129,8 +135,13 @@ export default function ProfilePage() {
     e.preventDefault();
     setPwError(null);
     setPwSuccess(null);
-    if (!currentPassword || newPassword.length < 12) {
-      setPwError("Vui lòng nhập mật khẩu hiện tại và mật khẩu mới tối thiểu 12 ký tự.");
+    if (!currentPassword) {
+      setPwError("Vui lòng nhập mật khẩu hiện tại.");
+      return;
+    }
+    const passwordPolicyErr = validateStrongPasswordVi(newPassword);
+    if (passwordPolicyErr) {
+      setPwError(passwordPolicyErr);
       return;
     }
     setBusy(true);
@@ -144,6 +155,49 @@ export default function ProfilePage() {
       setNewPassword("");
     } catch (err) {
       setPwError(err instanceof ApiError ? err.message : "Đổi mật khẩu thất bại.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyUserId = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(user.user_id);
+      setStatusMsg("Đã sao chép mã tài khoản vào bộ nhớ tạm.");
+    } catch {
+      setErrorMsg("Trình duyệt không hỗ trợ sao chép tự động. Vui lòng bôi đen mã tài khoản.");
+    }
+  };
+
+  const handleExportPersonalData = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const { blob, filename } = await authApi.exportMyData();
+      const objectUrl = URL.createObjectURL(blob);
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+      setStatusMsg("Đã tải xuống bản sao dữ liệu cá nhân (.json).");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : "Không thể xuất dữ liệu cá nhân lúc này.",
+      );
     } finally {
       setBusy(false);
     }
@@ -224,13 +278,19 @@ export default function ProfilePage() {
             type="button"
             variant="outline"
             size="sm"
-            disabled={busy}
+            disabled={busy || logoutMutation.isPending}
             onClick={async () => {
+              setErrorMsg(null);
               setBusy(true);
               try {
-                await authApi.logout();
-                await clearAuthSession();
+                await logoutMutation.mutateAsync();
                 router.push("/");
+              } catch (err) {
+                setErrorMsg(
+                  err instanceof ApiError
+                    ? err.message
+                    : "Không thể đăng xuất lúc này.",
+                );
               } finally {
                 setBusy(false);
               }
@@ -266,6 +326,28 @@ export default function ProfilePage() {
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSaveName} className="space-y-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="profile-user-id" className="block text-xs font-medium text-ink">
+                    Mã tài khoản
+                  </label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={handleCopyUserId}
+                  >
+                    <Copy className="size-3" aria-hidden="true" />
+                    <span>Sao chép mã tài khoản</span>
+                  </Button>
+                </div>
+                <Input
+                  id="profile-user-id"
+                  value={user.user_id}
+                  readOnly
+                  className="font-mono text-xs"
+                />
+              </div>
               <div className="space-y-1">
                 <label htmlFor="profile-email" className="block text-xs font-medium text-ink">
                   Email đăng ký
@@ -381,6 +463,26 @@ export default function ProfilePage() {
               );
             })}
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-canvas px-3.5 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-ink">
+                Quyền trích xuất dữ liệu cá nhân (PDPL Data Portability)
+              </div>
+              <p className="text-[11px] text-ink-muted">
+                Tải xuống toàn bộ thông tin tài khoản, danh mục theo dõi, bộ lọc đã lưu, ghi chú phân tích và nhật ký đồng ý dưới định dạng JSON (tối đa 3 lần/giờ).
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={handleExportPersonalData}
+            >
+              <Download className="size-3.5" aria-hidden="true" />
+              <span>Tải bản sao dữ liệu cá nhân (.json)</span>
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -407,10 +509,11 @@ export default function ProfilePage() {
                 <div>
                   <div className="font-medium text-ink">
                     {sess.is_current ? "Phiên hiện tại" : "Phiên khác"}
+                    {sess.device_label ? ` · ${sess.device_label}` : ""}
                   </div>
                   <div className="text-[11px] text-ink-muted">
-                    Tạo: {formatDateVi(sess.created_at.slice(0, 10))} · Hết hạn:{" "}
-                    {formatDateVi(sess.expires_at.slice(0, 10))}
+                    Tạo: {formatDateVi(sess.created_at)} · Hoạt động gần nhất:{" "}
+                    {formatDateVi(sess.last_seen_at)} · Hết hạn: {formatDateVi(sess.expires_at)}
                   </div>
                 </div>
                 {!sess.is_current ? (

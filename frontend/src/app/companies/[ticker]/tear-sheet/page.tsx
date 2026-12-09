@@ -3,9 +3,12 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, FileSpreadsheet, Printer } from "lucide-react";
+import { ArrowLeft, FileSpreadsheet, Printer, X } from "lucide-react";
 import { formatLatestValuationCards } from "@/components/charts/PriceRiskOverlayChart";
-import { buildCompanyXlsxExportUrl } from "@/components/export/ExportActionMenu";
+import {
+  buildCompanyXlsxExportUrl,
+  downloadXlsxWithFetch,
+} from "@/components/export/ExportActionMenu";
 import { RiskBadge, RiskTierBadge } from "@/components/financial/RiskBadge";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useAppState } from "@/components/providers/app-providers";
@@ -119,6 +122,9 @@ export default function CompanyTearSheetPage() {
     return map;
   }, [dictQuery.data?.ratios]);
 
+  const [xlsxDownloading, setXlsxDownloading] = React.useState(false);
+  const [xlsxError, setXlsxError] = React.useState<string | null>(null);
+
   if (!ticker) {
     return (
       <EmptyState
@@ -208,6 +214,19 @@ export default function CompanyTearSheetPage() {
     periodEndDate: activePeriodEnd,
   });
 
+  const handleDownloadTearSheetXlsx = async () => {
+    setXlsxDownloading(true);
+    setXlsxError(null);
+    try {
+      const result = await downloadXlsxWithFetch(xlsxUrl, `finintel-${ticker}.xlsx`);
+      if (!result.ok) {
+        setXlsxError(result.error);
+      }
+    } finally {
+      setXlsxDownloading(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Screen-only Action Bar */}
@@ -225,14 +244,18 @@ export default function CompanyTearSheetPage() {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={xlsxUrl}
-            download
-            className={buttonVariants({ variant: "outline", size: "xs" })}
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={xlsxDownloading}
+            onClick={() => {
+              void handleDownloadTearSheetXlsx();
+            }}
           >
             <FileSpreadsheet className="size-3.5" aria-hidden="true" />
-            <span>Tải Excel (.xlsx)</span>
-          </a>
+            <span>{xlsxDownloading ? "Đang xuất Excel..." : "Tải Excel (.xlsx)"}</span>
+          </Button>
           <Button
             type="button"
             variant="default"
@@ -244,6 +267,23 @@ export default function CompanyTearSheetPage() {
           </Button>
         </div>
       </div>
+
+      {xlsxError ? (
+        <div
+          role="alert"
+          className="no-print flex items-center justify-between gap-2 rounded-md border border-risk-high/30 bg-risk-high-soft px-3 py-2 text-xs text-risk-high"
+        >
+          <span>{xlsxError}</span>
+          <button
+            type="button"
+            aria-label="Đóng thông báo lỗi xuất tệp"
+            onClick={() => setXlsxError(null)}
+            className="rounded p-0.5 hover:bg-surface/40"
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       {/* Printable A4 Tear-Sheet Sheet */}
       <article

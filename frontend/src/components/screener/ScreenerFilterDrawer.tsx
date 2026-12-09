@@ -7,7 +7,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/primitives";
 import { ScreenerFinancialFilters } from "@/components/screener/ScreenerFinancialFilters";
-import type { ScreenerFilterState, ScreenerRiskTier } from "@/lib/saved-screens-store";
+import {
+  countAdvancedScreenerFilters,
+  hasActiveV3FinancialFilters,
+  type ScreenerFilterState,
+  type ScreenerRiskTier,
+} from "@/lib/saved-screens-store";
 import { cn } from "@/lib/utils";
 
 export function ScreenerFilterDrawer({
@@ -280,20 +285,26 @@ export function ScreenerFilterDrawer({
               />
             </div>
 
-            <div className="hidden lg:flex lg:justify-end">
+            <div className="flex lg:justify-end">
               <Button
                 type="button"
-                variant={advancedFiltersOpen ? "secondary" : "outline"}
+                variant={
+                  advancedFiltersOpen || hasActiveV3FinancialFilters(parsedFilters)
+                    ? "secondary"
+                    : "outline"
+                }
                 size="default"
                 className="whitespace-nowrap"
-                aria-expanded={advancedFiltersOpen}
+                aria-expanded={
+                  advancedFiltersOpen || hasActiveV3FinancialFilters(parsedFilters)
+                }
                 onClick={() => setAdvancedFiltersOpen((v) => !v)}
               >
                 <SlidersHorizontal className="size-3.5" />
                 <span>Bộ lọc nâng cao</span>
-                {[beneishParam, minFParam, minProbParam, maxProbParam, minRfParam, maxRfParam].filter(Boolean).length > 0 ? (
+                {countAdvancedScreenerFilters(parsedFilters) > 0 ? (
                   <span className="num rounded-sm bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold text-accent-ink">
-                    {[beneishParam, minFParam, minProbParam, maxProbParam, minRfParam, maxRfParam].filter(Boolean).length}
+                    {countAdvancedScreenerFilters(parsedFilters)}
                   </span>
                 ) : null}
               </Button>
@@ -426,7 +437,7 @@ export function ScreenerFilterDrawer({
             </div>
           </div>
 
-          {advancedFiltersOpen ? (
+          {advancedFiltersOpen || hasActiveV3FinancialFilters(parsedFilters) ? (
             <ScreenerFinancialFilters
               filters={parsedFilters}
               updateParams={updateParams}

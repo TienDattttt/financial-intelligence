@@ -7,6 +7,11 @@ import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Lock, Play, Shi
 import { RedFlagChecklist } from "@/components/financial/RedFlagChecklist";
 import { RiskBadge } from "@/components/financial/RiskBadge";
 import { PageSkeleton } from "@/components/layout/StateBlocks";
+import {
+  PrivateDupontBreakdownCard,
+  PrivateParsedStatementsPreview,
+  PrivateQg1WarningsPanel,
+} from "@/components/private-scoring/PrivateDossierPanels";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/primitives";
@@ -59,12 +64,17 @@ export default function PrivateScoringPage() {
   const [taxCode, setTaxCode] = React.useState("");
   const [icbCodeLevel2, setIcbCodeLevel2] = React.useState("");
   const [statementScope, setStatementScope] = React.useState<"SEPARATE" | "CONSOLIDATED">("SEPARATE");
+  const [periodType, setPeriodType] = React.useState<"ANNUAL" | "QUARTER">("ANNUAL");
+  const [auditStatus, setAuditStatus] = React.useState("UNAUDITED_PRIVATE");
+  const [auditOpinion, setAuditOpinion] = React.useState("UNKNOWN");
+  const [fiscalYearStartMonth, setFiscalYearStartMonth] = React.useState("1");
   const [taxonomyVersion, setTaxonomyVersion] = React.useState<"AUTO" | "VAS_TT99_2025" | "VAS_TT200_2014">("AUTO");
   const [unitMultiplier, setUnitMultiplier] = React.useState("1");
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [rateShockBps, setRateShockBps] = React.useState("200");
   const [revShockPct, setRevShockPct] = React.useState("-15");
   const [preview, setPreview] = React.useState<PrivateDossierPreviewResponse | null>(null);
+  const [scoresByDossierId, setScoresByDossierId] = React.useState<Record<string, PrivateScoreResponse>>({});
   const [scoreResult, setScoreResult] = React.useState<PrivateScoreResponse | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
@@ -99,6 +109,7 @@ export default function PrivateScoringPage() {
         parsePrivateStressShockInputs(rateShockBps, revShockPct),
       ),
     onSuccess: (data) => {
+      setScoresByDossierId((prev) => ({ ...prev, [data.dossier_id]: data }));
       setScoreResult(data);
       setErrorMsg(null);
       setStatusMsg(`Đã hoàn tất chấm điểm độc lập (${formatNumber(data.elapsed_ms, 0)} ms) ở chế độ ACCOUNTING_ONLY_MODE.`);
@@ -110,6 +121,11 @@ export default function PrivateScoringPage() {
   const deleteMutation = useMutation({
     mutationFn: (dossierId: string) => privateCreditApi.deleteDossier(dossierId),
     onSuccess: (_res, dossierId) => {
+      setScoresByDossierId((prev) => {
+        const next = { ...prev };
+        delete next[dossierId];
+        return next;
+      });
       if (preview?.dossier_id === dossierId) {
         setPreview(null);
         setScoreResult(null);
@@ -161,6 +177,10 @@ export default function PrivateScoringPage() {
     if (taxCode.trim()) formData.append("tax_code", taxCode.trim());
     if (icbCodeLevel2.trim()) formData.append("icb_code_level2", icbCodeLevel2.trim());
     formData.append("statement_scope", statementScope);
+    formData.append("period_type", periodType);
+    formData.append("audit_status", auditStatus);
+    formData.append("audit_opinion", auditOpinion);
+    formData.append("fiscal_year_start_month", fiscalYearStartMonth);
     formData.append("taxonomy_version", taxonomyVersion);
     formData.append("unit_multiplier", unitMultiplier);
     parseMutation.mutate(formData);
@@ -171,7 +191,7 @@ export default function PrivateScoringPage() {
     try {
       const loaded = await privateCreditApi.getDossier(dossierId);
       setPreview(loaded);
-      setScoreResult(null);
+      setScoreResult(scoresByDossierId[dossierId] ?? null);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không thể tải hồ sơ đã lưu.");
     }
@@ -280,6 +300,38 @@ export default function PrivateScoringPage() {
                 <div className="space-y-1"><label htmlFor="priv-taxonomy" className="block font-medium text-ink">Chuẩn VAS</label><Select id="priv-taxonomy" value={taxonomyVersion} onChange={(e) => setTaxonomyVersion(e.target.value as "AUTO" | "VAS_TT99_2025" | "VAS_TT200_2014")}><option value="AUTO">Tự nhận diện</option><option value="VAS_TT99_2025">TT99/2025</option><option value="VAS_TT200_2014">TT200/2014</option></Select></div>
                 <div className="space-y-1"><label htmlFor="priv-unit" className="block font-medium text-ink">Đơn vị số liệu</label><Select id="priv-unit" value={unitMultiplier} onChange={(e) => setUnitMultiplier(e.target.value)}><option value="1">Đồng (VND)</option><option value="1000">Nghìn đồng</option><option value="1000000">Triệu đồng</option><option value="1000000000">Tỷ đồng</option></Select></div>
               </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="space-y-1">
+                  <label htmlFor="priv-period-type" className="block font-medium text-ink">Kỳ báo cáo</label>
+                  <Select id="priv-period-type" value={periodType} onChange={(e) => setPeriodType(e.target.value as "ANNUAL" | "QUARTER")}>
+                    <option value="ANNUAL">Năm</option>
+                    <option value="QUARTER">Quý</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="priv-audit-status" className="block font-medium text-ink">Trạng thái kiểm toán</label>
+                  <Select id="priv-audit-status" value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)}>
+                    <option value="UNAUDITED_PRIVATE">Chưa kiểm toán</option>
+                    <option value="REVIEWED">Soát xét bán niên</option>
+                    <option value="AUDITED">Đã kiểm toán</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="priv-audit-opinion" className="block font-medium text-ink">Ý kiến kiểm toán</label>
+                  <Select id="priv-audit-opinion" value={auditOpinion} onChange={(e) => setAuditOpinion(e.target.value)}>
+                    <option value="UNKNOWN">Chưa xác định</option>
+                    <option value="UNQUALIFIED">Chấp nhận toàn phần</option>
+                    <option value="EMPHASIS_OF_MATTER">Vấn đề cần nhấn mạnh</option>
+                    <option value="QUALIFIED">Ngoại trừ</option>
+                    <option value="DISCLAIMER">Từ chối đưa ra ý kiến</option>
+                    <option value="ADVERSE">Trái ngược</option>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="priv-fy-month" className="block font-medium text-ink">Tháng bắt đầu năm tài chính</label>
+                  <Input id="priv-fy-month" type="number" min={1} max={12} value={fiscalYearStartMonth} onChange={(e) => setFiscalYearStartMonth(e.target.value)} />
+                </div>
+              </div>
               <div className="space-y-1">
                 <label htmlFor="priv-file-input" className="block font-medium text-ink">Tệp Excel BCTC (tối đa 15 MB, chỉ .xlsx)</label>
                 <input id="priv-file-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)} className="block w-full rounded border border-border bg-canvas px-2.5 py-2 text-xs text-ink file:mr-2 file:rounded file:border-0 file:bg-surface-muted file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-ink" />
@@ -289,8 +341,8 @@ export default function PrivateScoringPage() {
             {(dossiersQuery.data?.items?.length ?? 0) > 0 ? (
               <div className="mt-4 space-y-2 border-t border-border pt-3">
                 <p className="text-xs font-semibold text-ink">Hồ sơ trong phiên cá nhân</p>
-                <div className="space-y-1.5">
-                  {dossiersQuery.data?.items.slice(0, 5).map((item) => (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                  {dossiersQuery.data?.items.map((item) => (
                     <div key={item.dossier_id} className="flex items-center justify-between gap-2 rounded border border-border bg-canvas px-2.5 py-1.5 text-xs">
                       <button type="button" onClick={() => void handleLoadDossier(item.dossier_id)} className="min-w-0 flex-1 text-left hover:text-accent-ink">
                         <span className="block truncate font-medium text-ink">{item.company_name}</span>
@@ -345,6 +397,12 @@ export default function PrivateScoringPage() {
                     </ul>
                   </div>
                 ) : null}
+
+                <PrivateQg1WarningsPanel warnings={preview.qg1.warnings} />
+                <PrivateParsedStatementsPreview
+                  lines={preview.lines}
+                  periods={preview.periods}
+                />
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="space-y-1">
@@ -428,6 +486,8 @@ export default function PrivateScoringPage() {
               </CardContent>
             </Card>
           </div>
+
+          <PrivateDupontBreakdownCard dupont={scoreResult.dupont} />
 
           <Card>
             <CardHeader className="pb-2">

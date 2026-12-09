@@ -9,15 +9,6 @@ import {
   CompanyHeader,
   type CompanyTab,
 } from "@/components/company/CompanyHeader";
-
-const COMPANY_TABS: readonly { id: CompanyTab; label: string }[] = [
-  { id: "overview", label: "Tổng quan 1 trang" },
-  { id: "statements", label: "Báo cáo tài chính" },
-  { id: "ratios", label: "Tỷ số & Ngành" },
-  { id: "quality", label: "Chất lượng LN & Cờ đỏ" },
-  { id: "model", label: "Mô hình & SHAP" },
-  { id: "lineage", label: "Nguồn dữ liệu" },
-];
 import { FinancialsTab } from "@/components/company/FinancialsTab";
 import { ModelShapTab } from "@/components/company/ModelShapTab";
 import { OverviewTab } from "@/components/company/OverviewTab";
@@ -50,6 +41,10 @@ import { formatChartNumber, useChartTheme } from "@/lib/echarts-theme";
 import { formatNumber, formatPeriodLabel } from "@/lib/format";
 import { useAuthSession, useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
 import { canUseForensicAgent } from "@/hooks/use-forensic-agent";
+import {
+  parseWebCompanyTab,
+  usePutWorkspaceHandoffMutation,
+} from "@/hooks/use-workspace-handoff";
 import {
   getDensityServerSnapshot,
   getDensitySnapshot,
@@ -116,9 +111,7 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
   );
   const isWatched = watchlist.tickers.includes(ticker);
 
-  const rawTab = searchParams.get("tab") as CompanyTab | null;
-  const activeTab: CompanyTab =
-    rawTab && COMPANY_TABS.some((t) => t.id === rawTab) ? rawTab : "overview";
+  const activeTab: CompanyTab = parseWebCompanyTab(searchParams.get("tab"));
 
   const metricParam = (searchParams.get("metric") as RatioName | null) ?? "roe_total";
 
@@ -168,15 +161,51 @@ function CompanyProfileBody({ ticker }: { ticker: string }) {
     querySnapshotKey,
     queryPeriodEndDate,
   );
-  const bondSignalsQuery = useCompanyBondSignals(ticker, statementScope, querySnapshotKey);
+  const bondSignalsQuery = useCompanyBondSignals(
+    ticker,
+    statementScope,
+    querySnapshotKey,
+    queryPeriodEndDate,
+  );
 
   const loadedTicker = profileQuery.data?.ticker;
+  const isAuthenticated = authSession.data?.authenticated === true;
+  const { mutate: publishWebHandoff } = usePutWorkspaceHandoffMutation();
+  const lastHandoffSigRef = React.useRef<string | null>(null);
   const { prefetchCompanyTab } = useFinintelPrefetch();
   React.useEffect(() => {
     if (loadedTicker) {
       setLastViewedTicker(loadedTicker);
     }
   }, [loadedTicker]);
+
+  React.useEffect(() => {
+    if (!isAuthenticated || !loadedTicker) return;
+    const cleanTicker = loadedTicker.trim().toUpperCase();
+    const effectivePeriod = queryPeriodEndDate ?? periodEndDate ?? null;
+    const sig = `${cleanTicker}|${activeTab}|${statementScope}|${effectivePeriod ?? ""}`;
+    if (lastHandoffSigRef.current === sig) return;
+    const timer = window.setTimeout(() => {
+      lastHandoffSigRef.current = sig;
+      publishWebHandoff({
+        route: `/companies/${encodeURIComponent(cleanTicker)}`,
+        ticker: cleanTicker,
+        tab: activeTab,
+        period: effectivePeriod,
+        scope: statementScope,
+        source_device: "web",
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    isAuthenticated,
+    loadedTicker,
+    periodEndDate,
+    publishWebHandoff,
+    queryPeriodEndDate,
+    statementScope,
+  ]);
 
   React.useEffect(() => {
     if (!loadedTicker || activeTab !== "overview") return;

@@ -60,17 +60,71 @@ function formatXlsxError(status: number | null, detail?: string | null): string 
   if (status === null) {
     return "Không thể kết nối máy chủ để tải tệp Excel. Vui lòng thử lại.";
   }
+  if (status === 401) {
+    return "Vui lòng đăng nhập để tải báo cáo Excel (.xlsx).";
+  }
+  if (status === 403) {
+    return "Tài khoản hiện tại chưa đủ quyền xuất báo cáo Excel này.";
+  }
   if (status === 404) {
     return "Không tìm thấy dữ liệu xuất Excel cho yêu cầu hiện tại.";
   }
   if (status === 422) {
     return "Tham số lọc không hợp lệ, không thể xuất Excel.";
   }
+  if (status === 429) {
+    return "Bạn đã đạt giới hạn lượt xuất Excel trong ngày. Vui lòng kiểm tra hạn mức tại Hồ sơ.";
+  }
+  if (status === 503) {
+    return "Dịch vụ xuất báo cáo Excel hiện tạm thời chưa sẵn sàng.";
+  }
   const cleaned = (detail ?? "").replace(/\s+/g, " ").trim();
   if (cleaned && !INTERNAL_LEAK_RE.test(cleaned)) {
     return `Xuất Excel thất bại: ${cleaned.slice(0, 160)}`;
   }
   return "Xuất tệp Excel thất bại do lỗi máy chủ phân tích.";
+}
+
+export async function downloadXlsxWithFetch(
+  xlsxUrl: string,
+  fallbackFilename: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await fetch(xlsxUrl, {
+      credentials: "include",
+      headers: { Accept: XLSX_MIME_ACCEPT },
+    });
+    observeResponseSnapshotHeader(res);
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const payload = (await res.json()) as { detail?: unknown };
+        if (typeof payload.detail === "string") detail = payload.detail;
+      } catch {
+        detail = "";
+      }
+      return { ok: false, error: formatXlsxError(res.status, detail) };
+    }
+    const blob = await res.blob();
+    const filename = parseContentDispositionFilename(
+      res.headers.get("Content-Disposition"),
+      fallbackFilename,
+    );
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: formatXlsxError(null) };
+  }
 }
 
 export interface ExportActionMenuProps {
@@ -125,40 +179,11 @@ export function ExportActionMenu({
     setLocalError(null);
     onError?.(null);
     try {
-      const res = await fetch(xlsxUrl, {
-        headers: { Accept: XLSX_MIME_ACCEPT },
-      });
-      observeResponseSnapshotHeader(res);
-      if (!res.ok) {
-        let detail = "";
-        try {
-          const payload = (await res.json()) as { detail?: unknown };
-          if (typeof payload.detail === "string") detail = payload.detail;
-        } catch {
-          detail = "";
-        }
-        const msg = formatXlsxError(res.status, detail);
-        setLocalError(msg);
-        onError?.(msg);
-        return;
+      const result = await downloadXlsxWithFetch(xlsxUrl, xlsxFallbackFilename);
+      if (!result.ok) {
+        setLocalError(result.error);
+        onError?.(result.error);
       }
-      const blob = await res.blob();
-      const filename = parseContentDispositionFilename(
-        res.headers.get("Content-Disposition"),
-        xlsxFallbackFilename,
-      );
-      const objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(objectUrl);
-    } catch {
-      const msg = formatXlsxError(null);
-      setLocalError(msg);
-      onError?.(msg);
     } finally {
       setDownloading(false);
     }
@@ -246,14 +271,14 @@ export function ExportActionMenu({
       {localError && !onError ? (
         <div
           role="alert"
-          className="mt-1.5 flex items-center justify-between gap-2 rounded-md border border-risk-high/30 bg-risk-high-soft px-2.5 py-1.5 text-[11px] text-risk-high"
+          className="absolute right-0 z-40 mt-1.5 flex w-72 max-w-[90vw] items-start justify-between gap-2 rounded-md border border-risk-high/30 bg-surface p-2.5 text-[11px] text-risk-high shadow-popover"
         >
           <span>{localError}</span>
           <button
             type="button"
             aria-label="Đóng thông báo lỗi xuất tệp"
             onClick={() => setLocalError(null)}
-            className="rounded p-0.5 hover:bg-surface/40"
+            className="shrink-0 rounded p-0.5 hover:bg-surface-hover"
           >
             <X className="size-3" />
           </button>

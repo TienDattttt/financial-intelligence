@@ -5,18 +5,47 @@ import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, FileWarning, RefreshCw, ShieldAlert } from "lucide-react";
 import { EscalationsTab } from "@/components/forensic/EscalationsTab";
-import { PageSkeleton } from "@/components/layout/StateBlocks";
+import { ErrorState, PageSkeleton, TableSkeleton } from "@/components/layout/StateBlocks";
+import { OpsAuditLogsTab } from "@/components/ops/OpsAuditLogsTab";
+import { OpsHitlSummaryTab } from "@/components/ops/OpsHitlSummaryTab";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/primitives";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAuthSession } from "@/hooks/use-auth-workspace";
+import { ApiError } from "@/lib/api-client";
 import { opsApi } from "@/lib/auth-api";
 import { formatDateVi } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { OpsQuarantineTicketItem } from "@/types/api";
 
-type OpsTab = "qa-queue" | "lifecycle" | "escalations";
+type OpsTab =
+  | "qa-queue"
+  | "lifecycle"
+  | "escalations"
+  | "hitl-summary"
+  | "audit-logs";
+
+const LC_PAGE_SIZE = 50;
+
+const DECISION_LABELS_VI: Record<string, string> = {
+  APPROVE_REINGEST: "Duyệt nạp lại (APPROVE_REINGEST)",
+  KEEP_QUARANTINED: "Giữ cách ly (KEEP_QUARANTINED)",
+};
+
+function parseDetailsEntries(raw: string): Array<[string, string]> {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    return Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [
+      k,
+      typeof v === "string" ? v : JSON.stringify(v),
+    ]);
+  } catch {
+    return [];
+  }
+}
 
 const STATUS_BADGE: Record<OpsQuarantineTicketItem["status"], string> = {
   OPEN: "border-red-500/40 bg-red-50/80 text-red-800 dark:bg-red-950/40 dark:text-red-200",
@@ -46,6 +75,7 @@ export default function OpsQaPage() {
 
   const [lcSearch, setLcSearch] = React.useState("");
   const [lcExchange, setLcExchange] = React.useState("");
+  const [lcOffset, setLcOffset] = React.useState(0);
   const [syncTicker, setSyncTicker] = React.useState("");
   const [syncExchange, setSyncExchange] = React.useState<
     "HOSE" | "HNX" | "UPCOM" | "DELISTED"
@@ -53,7 +83,9 @@ export default function OpsQaPage() {
   const [syncEventType, setSyncEventType] = React.useState<
     "IPO_LISTING" | "EXCHANGE_TRANSFER" | "DELISTING" | "FY_END_CHANGE" | "METADATA_SYNC"
   >("METADATA_SYNC");
-  const [syncDate, setSyncDate] = React.useState("2026-04-01");
+  const [syncDate, setSyncDate] = React.useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
   const [syncFyMonth, setSyncFyMonth] = React.useState("12");
   const [syncSourceUrl, setSyncSourceUrl] = React.useState("");
   const [syncNotes, setSyncNotes] = React.useState("");
@@ -69,17 +101,18 @@ export default function OpsQaPage() {
   });
 
   const lifecycleQuery = useQuery({
-    queryKey: ["ops-issuer-lifecycle", lcExchange, lcSearch],
+    queryKey: ["ops-issuer-lifecycle", lcExchange, lcSearch, lcOffset],
     queryFn: ({ signal }) =>
       opsApi.getIssuerLifecycle(
         {
           exchange: lcExchange || undefined,
           q: lcSearch.trim() || undefined,
-          limit: 50,
-          offset: 0,
+          limit: LC_PAGE_SIZE,
+          offset: lcOffset,
         },
         signal,
       ),
+    placeholderData: (prev) => prev,
     enabled: isOps && tab === "lifecycle",
   });
 
@@ -93,6 +126,19 @@ export default function OpsQaPage() {
 
   const invalidateQueue = () =>
     queryClient.invalidateQueries({ queryKey: ["ops-qa-queue"] });
+
+  const syncQueueMutation = useMutation({
+    mutationFn: () => opsApi.syncQaQueue(),
+    onSuccess: (res) => {
+      setActionErr(null);
+      setActionMsg(`Đã đồng bộ ${res.synced_count} phiếu cách ly từ Snapshot hiện tại.`);
+      void invalidateQueue();
+    },
+    onError: (err: Error) => {
+      setActionMsg(null);
+      setActionErr(err.message);
+    },
+  });
 
   const assignMutation = useMutation({
     mutationFn: (ticketId: string) =>
@@ -248,6 +294,8 @@ export default function OpsQaPage() {
             },
             { value: "lifecycle", label: "Vòng đời niêm yết" },
             { value: "escalations", label: "Giám sát AI" },
+            { value: "hitl-summary", label: "Tổng hợp HITL" },
+            { value: "audit-logs", label: "Nhật ký kiểm toán" },
           ]}
         />
       </div>
@@ -271,28 +319,55 @@ export default function OpsQaPage() {
       >
       {tab === "escalations" ? (
         <EscalationsTab />
+      ) : tab === "hitl-summary" ? (
+        <OpsHitlSummaryTab />
+      ) : tab === "audit-logs" ? (
+        <OpsAuditLogsTab />
       ) : tab === "qa-queue" ? (
         <div className="grid gap-4 lg:grid-cols-12">
           <Card className="lg:col-span-5">
-            <CardHeader className="flex flex-row items-center justify-between gap-2 py-2.5">
+            <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-2 py-2.5">
               <CardTitle className="flex items-center gap-1.5 text-sm">
                 <FileWarning className="size-4 text-amber-700" aria-hidden="true" />
                 Phiếu cách ly chất lượng
               </CardTitle>
-              <Select
-                aria-label="Lọc trạng thái phiếu QA"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="h-7 text-xs"
-              >
-                <option value="">Tất cả trạng thái</option>
-                <option value="OPEN">OPEN</option>
-                <option value="IN_REVIEW">IN_REVIEW</option>
-                <option value="RESOLVED">RESOLVED</option>
-              </Select>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={syncQueueMutation.isPending}
+                  onClick={() => syncQueueMutation.mutate()}
+                >
+                  <RefreshCw className="size-3" aria-hidden="true" />
+                  <span>Đồng bộ từ Snapshot</span>
+                </Button>
+                <Select
+                  aria-label="Lọc trạng thái phiếu QA"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="h-7 text-xs"
+                >
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="OPEN">OPEN</option>
+                  <option value="IN_REVIEW">IN_REVIEW</option>
+                  <option value="RESOLVED">RESOLVED</option>
+                </Select>
+              </div>
             </CardHeader>
             <CardContent className="space-y-2 p-3">
-              {tickets.length === 0 ? (
+              {queueQuery.isLoading ? (
+                <TableSkeleton rows={4} />
+              ) : queueQuery.isError ? (
+                <ErrorState
+                  message={
+                    queueQuery.error instanceof ApiError
+                      ? queueQuery.error.message
+                      : "Không thể tải hàng đợi cách ly QA."
+                  }
+                  onRetry={() => void queueQuery.refetch()}
+                />
+              ) : tickets.length === 0 ? (
                 <p className="text-xs text-ink-muted">Không có phiếu cách ly nào khớp bộ lọc.</p>
               ) : (
                 tickets.map((t) => (
@@ -334,8 +409,46 @@ export default function OpsQaPage() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 p-3.5 text-xs">
-              {activeTicket ? (
+              {activeTicket ? (() => {
+                const ticketResolved = activeTicket.status === "RESOLVED";
+                const detailEntries = parseDetailsEntries(activeTicket.details_json);
+                return (
                 <>
+                  {(detailEntries.length > 0 ||
+                    activeTicket.root_cause_note ||
+                    activeTicket.decision ||
+                    activeTicket.resolved_at) ? (
+                    <div className="space-y-1.5 rounded-md border border-border bg-canvas p-2.5">
+                      <div className="font-semibold text-ink">Thông tin chẩn đoán &amp; quyết định</div>
+                      {activeTicket.decision ? (
+                        <div className="text-[11px] text-ink">
+                          Quyết định:{" "}
+                          <strong>
+                            {DECISION_LABELS_VI[activeTicket.decision] ?? activeTicket.decision}
+                          </strong>
+                          {activeTicket.resolved_at
+                            ? ` · Hoàn tất: ${formatDateVi(activeTicket.resolved_at)}`
+                            : ""}
+                        </div>
+                      ) : null}
+                      {activeTicket.root_cause_note ? (
+                        <div className="text-[11px] text-ink-muted">
+                          Nguyên nhân gốc: <span className="text-ink">{activeTicket.root_cause_note}</span>
+                        </div>
+                      ) : null}
+                      {detailEntries.length > 0 ? (
+                        <dl className="grid grid-cols-1 gap-1 pt-1 text-[11px] sm:grid-cols-2">
+                          {detailEntries.map(([key, val]) => (
+                            <div key={key} className="rounded border border-border/60 bg-surface px-2 py-1">
+                              <dt className="font-mono text-[10px] text-ink-subtle">{key}</dt>
+                              <dd className="num font-medium text-ink">{val}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   <div className="space-y-1.5 rounded-md border border-border bg-canvas p-2.5">
                     <div className="font-semibold text-ink">Lịch sử phiên bản bất biến</div>
                     {(activeTicket.revisions ?? []).map((rev) => (
@@ -357,6 +470,7 @@ export default function OpsQaPage() {
                     <Input
                       aria-label="Ghi chú nguyên nhân gốc"
                       placeholder="Ghi chú nguyên nhân gốc..."
+                      disabled={ticketResolved}
                       value={assignNote}
                       onChange={(e) => setAssignNote(e.target.value)}
                       className="h-8 flex-1 text-xs"
@@ -365,7 +479,7 @@ export default function OpsQaPage() {
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={assignMutation.isPending}
+                      disabled={ticketResolved || assignMutation.isPending}
                       onClick={() => assignMutation.mutate(activeTicket.ticket_id)}
                     >
                       Nhận xử lý
@@ -379,6 +493,7 @@ export default function OpsQaPage() {
                     <Input
                       aria-label="URL công bố gốc"
                       placeholder="https://congbothongtin.ssc.gov.vn/..."
+                      disabled={ticketResolved}
                       value={sourceUrl}
                       onChange={(e) => setSourceUrl(e.target.value)}
                       className="h-8 text-xs"
@@ -386,6 +501,7 @@ export default function OpsQaPage() {
                     <Input
                       aria-label="Mã băm SHA-256 tệp gốc"
                       placeholder="SHA-256 (64 ký tự hex, tùy chọn nếu đã có URL)"
+                      disabled={ticketResolved}
                       value={rawSha256}
                       onChange={(e) => setRawSha256(e.target.value)}
                       className="h-8 font-mono text-xs"
@@ -393,6 +509,7 @@ export default function OpsQaPage() {
                     <Input
                       aria-label="Lý do đính chính"
                       placeholder="Lý do đính chính (tối thiểu 5 ký tự)..."
+                      disabled={ticketResolved}
                       value={revReason}
                       onChange={(e) => setRevReason(e.target.value)}
                       className="h-8 text-xs"
@@ -400,7 +517,7 @@ export default function OpsQaPage() {
                     <Button
                       type="button"
                       size="xs"
-                      disabled={revisionMutation.isPending}
+                      disabled={ticketResolved || revisionMutation.isPending}
                       onClick={() => revisionMutation.mutate(activeTicket.ticket_id)}
                     >
                       Gửi phiên bản đính chính
@@ -411,6 +528,7 @@ export default function OpsQaPage() {
                     <Input
                       aria-label="Ghi chú quyết định"
                       placeholder="Ghi chú phê duyệt / giữ cách ly..."
+                      disabled={ticketResolved}
                       value={decisionNote}
                       onChange={(e) => setDecisionNote(e.target.value)}
                       className="h-8 flex-1 text-xs"
@@ -418,7 +536,7 @@ export default function OpsQaPage() {
                     <Button
                       type="button"
                       size="xs"
-                      disabled={decideMutation.isPending}
+                      disabled={ticketResolved || decideMutation.isPending}
                       onClick={() =>
                         decideMutation.mutate({
                           ticketId: activeTicket.ticket_id,
@@ -432,7 +550,7 @@ export default function OpsQaPage() {
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={decideMutation.isPending}
+                      disabled={ticketResolved || decideMutation.isPending}
                       onClick={() =>
                         decideMutation.mutate({
                           ticketId: activeTicket.ticket_id,
@@ -444,7 +562,8 @@ export default function OpsQaPage() {
                     </Button>
                   </div>
                 </>
-              ) : null}
+                );
+              })() : null}
             </CardContent>
           </Card>
         </div>
@@ -458,13 +577,19 @@ export default function OpsQaPage() {
                   aria-label="Tìm mã doanh nghiệp"
                   placeholder="Tìm mã..."
                   value={lcSearch}
-                  onChange={(e) => setLcSearch(e.target.value)}
+                  onChange={(e) => {
+                    setLcSearch(e.target.value);
+                    setLcOffset(0);
+                  }}
                   className="h-7 w-28 text-xs"
                 />
                 <Select
                   aria-label="Lọc sàn niêm yết"
                   value={lcExchange}
-                  onChange={(e) => setLcExchange(e.target.value)}
+                  onChange={(e) => {
+                    setLcExchange(e.target.value);
+                    setLcOffset(0);
+                  }}
                   className="h-7 text-xs"
                 >
                   <option value="">Tất cả sàn</option>
@@ -476,28 +601,84 @@ export default function OpsQaPage() {
               </div>
             </CardHeader>
             <CardContent className="overflow-x-auto p-0">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-surface-muted/70 text-ink-muted">
-                    <th className="px-3 py-2 text-left">Mã</th>
-                    <th className="px-3 py-2 text-left">Sàn</th>
-                    <th className="px-3 py-2 text-right">Tháng kết thúc NĐ</th>
-                    <th className="px-3 py-2 text-right">Sự kiện gần đây</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(lifecycleQuery.data?.items ?? []).map((item) => (
-                    <tr key={item.ticker} className="border-b border-border/60">
-                      <td className="px-3 py-2 font-mono font-semibold text-ink">{item.ticker}</td>
-                      <td className="px-3 py-2 text-ink-muted">{item.exchange}</td>
-                      <td className="num px-3 py-2 text-right">Tháng {item.fy_end_month}</td>
-                      <td className="num px-3 py-2 text-right">
-                        {(item.recent_events ?? []).length}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {lifecycleQuery.isLoading ? (
+                <div className="p-4">
+                  <TableSkeleton rows={5} />
+                </div>
+              ) : lifecycleQuery.isError ? (
+                <div className="p-4">
+                  <ErrorState
+                    message={
+                      lifecycleQuery.error instanceof ApiError
+                        ? lifecycleQuery.error.message
+                        : "Không thể tải danh sách vòng đời niêm yết."
+                    }
+                    onRetry={() => void lifecycleQuery.refetch()}
+                  />
+                </div>
+              ) : (
+                <>
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border bg-surface-muted/70 text-ink-muted">
+                        <th className="px-3 py-2 text-left">Mã</th>
+                        <th className="px-3 py-2 text-left">Sàn</th>
+                        <th className="px-3 py-2 text-right">Tháng kết thúc NĐ</th>
+                        <th className="px-3 py-2 text-right">Sự kiện gần đây</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(lifecycleQuery.data?.items ?? []).map((item) => (
+                        <tr key={item.ticker} className="border-b border-border/60">
+                          <td className="px-3 py-2 font-mono font-semibold text-ink">{item.ticker}</td>
+                          <td className="px-3 py-2 text-ink-muted">{item.exchange}</td>
+                          <td className="num px-3 py-2 text-right">Tháng {item.fy_end_month}</td>
+                          <td className="num px-3 py-2 text-right">
+                            {(item.recent_events ?? []).length}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {(lifecycleQuery.data?.total ?? 0) > LC_PAGE_SIZE || lcOffset > 0 ? (
+                    <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs">
+                      <span className="num text-ink-muted">
+                        Hiển thị {lcOffset + 1}–
+                        {Math.min(
+                          lcOffset + (lifecycleQuery.data?.items.length ?? 0),
+                          lifecycleQuery.data?.total ?? 0,
+                        )}{" "}
+                        / {lifecycleQuery.data?.total ?? 0}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={lcOffset === 0 || lifecycleQuery.isFetching}
+                          onClick={() =>
+                            setLcOffset((prev) => Math.max(0, prev - LC_PAGE_SIZE))
+                          }
+                        >
+                          Trang trước
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={
+                            lcOffset + LC_PAGE_SIZE >= (lifecycleQuery.data?.total ?? 0) ||
+                            lifecycleQuery.isFetching
+                          }
+                          onClick={() => setLcOffset((prev) => prev + LC_PAGE_SIZE)}
+                        >
+                          Trang sau
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </>
+              )}
             </CardContent>
           </Card>
 

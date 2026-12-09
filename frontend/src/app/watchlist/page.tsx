@@ -3,14 +3,17 @@
 import * as React from "react";
 import Link from "next/link";
 import {
+  Check,
   CloudUpload,
   Download,
   FileText,
   FolderPlus,
   GitCompare,
+  Pencil,
   Plus,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { RiskBadge, RiskTierBadge } from "@/components/financial/RiskBadge";
 import { EmptyState, ErrorState } from "@/components/layout/StateBlocks";
@@ -90,16 +93,18 @@ export default function WatchlistPage() {
   const pendingLocalTickers = React.useMemo(() => {
     if (!isAuthenticated || localWatchlist.length === 0) return [];
     const serverSet = new Set(
-      (activeServerWatchlist?.items ?? []).map((t) => t.trim().toUpperCase()),
+      serverWatchlists.flatMap((wl) => wl.items.map((t) => t.trim().toUpperCase())),
     );
     return localWatchlist.filter((t) => !serverSet.has(t.trim().toUpperCase()));
-  }, [isAuthenticated, activeServerWatchlist, localWatchlist]);
+  }, [isAuthenticated, serverWatchlists, localWatchlist]);
 
   const [tickerInput, setTickerInput] = React.useState("");
   const [tickerError, setTickerError] = React.useState<string | null>(null);
   const [importStatus, setImportStatus] = React.useState<string | null>(null);
   const [newWatchlistName, setNewWatchlistName] = React.useState("");
   const [creatingWatchlist, setCreatingWatchlist] = React.useState(false);
+  const [renamingWatchlistId, setRenamingWatchlistId] = React.useState<string | null>(null);
+  const [renameWatchlistDraft, setRenameWatchlistDraft] = React.useState("");
   const [selectedNoteTicker, setSelectedNoteTicker] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -249,6 +254,29 @@ export default function WatchlistPage() {
     } catch (err) {
       setTickerError(
         err instanceof ApiError ? err.message : "Không thể tạo danh mục mới.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameWatchlist = async (
+    e: React.FormEvent<HTMLFormElement>,
+    watchlistId: string,
+  ) => {
+    e.preventDefault();
+    const cleanName = renameWatchlistDraft.trim();
+    if (!cleanName) return;
+    setBusy(true);
+    setTickerError(null);
+    try {
+      await workspaceApi.renameWatchlist(watchlistId, cleanName);
+      setRenamingWatchlistId(null);
+      setRenameWatchlistDraft("");
+      await refreshServerWatchlists();
+    } catch (err) {
+      setTickerError(
+        err instanceof ApiError ? err.message : "Không thể đổi tên danh mục.",
       );
     } finally {
       setBusy(false);
@@ -412,6 +440,44 @@ export default function WatchlistPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             {serverWatchlists.map((wl) => {
               const active = activeServerWatchlist?.watchlist_id === wl.watchlist_id;
+              if (renamingWatchlistId === wl.watchlist_id) {
+                return (
+                  <form
+                    key={wl.watchlist_id}
+                    onSubmit={(e) => void handleRenameWatchlist(e, wl.watchlist_id)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-canvas px-1.5 py-0.5"
+                  >
+                    <input
+                      type="text"
+                      value={renameWatchlistDraft}
+                      onChange={(e) => setRenameWatchlistDraft(e.target.value)}
+                      maxLength={60}
+                      aria-label="Tên mới cho danh mục theo dõi"
+                      className="h-5 w-36 bg-transparent text-xs text-ink focus:outline-none"
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !renameWatchlistDraft.trim()}
+                      aria-label="Xác nhận đổi tên danh mục"
+                      className="inline-flex size-6 items-center justify-center rounded text-risk-low hover:bg-surface-muted"
+                    >
+                      <Check className="size-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Hủy đổi tên danh mục"
+                      onClick={() => {
+                        setRenamingWatchlistId(null);
+                        setRenameWatchlistDraft("");
+                      }}
+                      className="inline-flex size-6 items-center justify-center rounded text-ink-muted hover:bg-surface-muted"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </form>
+                );
+              }
               return (
                 <div key={wl.watchlist_id} className="inline-flex items-center gap-1">
                   <button
@@ -428,6 +494,21 @@ export default function WatchlistPage() {
                     <span>{wl.name}</span>
                     <span className="num text-[11px] opacity-80">({wl.items.length})</span>
                   </button>
+                  {active ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={busy}
+                      aria-label={`Đổi tên danh mục ${wl.name}`}
+                      onClick={() => {
+                        setRenamingWatchlistId(wl.watchlist_id);
+                        setRenameWatchlistDraft(wl.name);
+                      }}
+                    >
+                      <Pencil className="size-3 text-ink-muted" aria-hidden="true" />
+                    </Button>
+                  ) : null}
                   {active && serverWatchlists.length > 1 ? (
                     <Button
                       type="button"

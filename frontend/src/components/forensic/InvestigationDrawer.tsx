@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Dialog } from "@base-ui/react/dialog";
-import { FileSearch, RefreshCw, ShieldAlert, X } from "lucide-react";
+import { ExternalLink, FileSearch, RefreshCw, ShieldAlert, X } from "lucide-react";
 import {
   AbstentionsSection,
   InvestigationLaunchCard,
@@ -21,8 +22,8 @@ import {
 import { HitlReviewCard } from "@/components/forensic/HitlReviewCard";
 import { ToolTraceAccordion } from "@/components/forensic/ToolTraceAccordion";
 import { useOverlayState } from "@/components/providers/overlay-context";
-import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/primitives";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Select, Skeleton } from "@/components/ui/primitives";
 import { useAuthSession, useOptionalQueryClient } from "@/hooks/use-auth-workspace";
 import {
   canUseForensicAgent,
@@ -63,12 +64,23 @@ export function InvestigationDrawer() {
 
   const [includePdf, setIncludePdf] = React.useState(true);
   const [hitlEnabled, setHitlEnabled] = React.useState(true);
+  const historyContextKey = `${ticker}|${triggerEventId ?? ""}`;
+  const [selectedHistoryState, setSelectedHistoryState] = React.useState<{
+    key: string;
+    runId: string;
+  } | null>(null);
+  const selectedHistoryRunId =
+    selectedHistoryState?.key === historyContextKey
+      ? selectedHistoryState.runId
+      : null;
 
   const listQuery = useForensicInvestigations(
     { ticker, trigger_event_id: triggerEventId ?? undefined, limit: 5 },
     { enabled: open && allowed && Boolean(ticker) && !explicitRunId },
   );
-  const resolvedRunId = explicitRunId ?? listQuery.data?.items[0]?.run_id ?? null;
+  const historyItems = listQuery.data?.items ?? [];
+  const resolvedRunId =
+    explicitRunId ?? selectedHistoryRunId ?? historyItems[0]?.run_id ?? null;
 
   const detailQuery = useForensicInvestigation(resolvedRunId, {
     enabled: open && allowed && Boolean(resolvedRunId),
@@ -218,6 +230,16 @@ export function InvestigationDrawer() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {allowed && resolvedRunId ? (
+                <Link
+                  href={`/investigations/${encodeURIComponent(resolvedRunId)}`}
+                  onClick={() => closeDrawer?.()}
+                  className={buttonVariants({ variant: "outline", size: "xs" })}
+                >
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                  <span className="hidden sm:inline">Mở toàn trang</span>
+                </Link>
+              ) : null}
               {canForceRefresh ? (
                 <Button
                   type="button"
@@ -259,6 +281,31 @@ export function InvestigationDrawer() {
               </div>
             ) : (
               <>
+                {!explicitRunId && historyItems.length > 1 ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-canvas px-3 py-2 text-xs">
+                    <span className="font-medium text-ink-muted">Lịch sử phiên:</span>
+                    <Select
+                      aria-label="Chọn phiên điều tra trong lịch sử"
+                      value={resolvedRunId ?? ""}
+                      onChange={(e) =>
+                        setSelectedHistoryState(
+                          e.target.value
+                            ? { key: historyContextKey, runId: e.target.value }
+                            : null,
+                        )
+                      }
+                      className="h-7 flex-1 text-xs"
+                    >
+                      {historyItems.map((item) => (
+                        <option key={item.run_id} value={item.run_id}>
+                          {formatDateVi(item.as_of_date)} ·{" "}
+                          {RUN_STATUS_META[item.status]?.label ?? item.status}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                ) : null}
+
                 {activeError ? (
                   <AgentErrorBanner
                     error={activeError}

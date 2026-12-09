@@ -202,6 +202,8 @@ function StressTestContent() {
     statementScope,
   ]);
 
+  const [retrySeq, setRetrySeq] = React.useState(0);
+
   React.useEffect(() => {
     if (!canRunSimulation) {
       return;
@@ -235,7 +237,7 @@ function StressTestContent() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [canRunSimulation, payload]);
+  }, [canRunSimulation, payload, retrySeq]);
 
   const activeResult = canRunSimulation ? result : null;
   const activeErrorMsg = canRunSimulation ? errorMsg : null;
@@ -774,7 +776,7 @@ function StressTestContent() {
               />
             )
           ) : activeErrorMsg && !activeResult ? (
-            <ErrorState message={activeErrorMsg} />
+            <ErrorState message={activeErrorMsg} onRetry={() => setRetrySeq((n) => n + 1)} />
           ) : !activeResult ? (
             <PageSkeleton />
           ) : activeResult.total_issuers_evaluated === 0 ? (
@@ -792,7 +794,9 @@ function StressTestContent() {
                 </div>
               ) : null}
 
-              {activeErrorMsg ? <ErrorState message={activeErrorMsg} /> : null}
+              {activeErrorMsg ? (
+                <ErrorState message={activeErrorMsg} onRetry={() => setRetrySeq((n) => n + 1)} />
+              ) : null}
               {shocks.fxPct !== 0 ? (
                 <p className="rounded border border-border bg-surface-muted/60 px-3 py-1.5 text-xs text-ink-muted">
                   Cú sốc tỷ giá ({formatPercent(shocks.fxPct / 100, { signed: true, decimals: 0 })}) chỉ áp dụng cho {formatNumber(activeResult.fx_disclosed_issuers_count, 0)}/{formatNumber(activeResult.total_issuers_evaluated, 0)} DN có công bố nợ ngoại tệ ròng.

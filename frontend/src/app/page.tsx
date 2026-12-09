@@ -12,6 +12,7 @@ import { AnimatedNumber } from "@/components/ui/animated-number";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useWatchlistWorkspace } from "@/hooks/use-auth-workspace";
+import { MobileHandoffBanner } from "@/components/workspace/MobileHandoffBanner";
 import {
   useAllIssuers,
   useMarketChanges,
@@ -286,6 +287,8 @@ export default function MarketOverviewPage() {
           </Link>
         </div>
       </div>
+
+      <MobileHandoffBanner enabled={watchlistWorkspace.isAuthenticated} />
 
       <div className="animate-enter-fade flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">

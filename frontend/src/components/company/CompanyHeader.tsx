@@ -92,7 +92,7 @@ export function CompanyHeader({
     .join(" ");
 
   return (
-    <div className="md:sticky md:top-[52px] lg:top-[89px] md:z-20 overflow-hidden rounded-lg border border-border bg-surface">
+    <div className="md:sticky md:top-[52px] lg:top-[89px] md:z-20 rounded-lg border border-border bg-surface">
       {/* Compact Single-Row Sticky Ticker Strip (~52px on desktop) */}
       <div className="flex flex-col items-stretch justify-between gap-2 px-3.5 py-2 sm:flex-row sm:flex-wrap sm:items-center lg:flex-nowrap">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex-nowrap">
@@ -181,7 +181,7 @@ export function CompanyHeader({
       </div>
 
       {/* WAI-ARIA Underline Tab Bar */}
-      <div className="no-print border-t border-border bg-canvas/40 px-2">
+      <div className="no-print rounded-b-lg border-t border-border bg-canvas/40 px-2">
         <SegmentedControl
           ariaLabel="Các mục hồ sơ doanh nghiệp"
           variant="underline"

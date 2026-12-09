@@ -118,6 +118,8 @@ export type AnalystNoteCreateRequest = Schema["AnalystNoteCreateRequest"];
 export type AnalystNoteUpdateRequest = Schema["AnalystNoteUpdateRequest"];
 export type SavedScreenItem = Schema["SavedScreenItem"];
 export type SavedScreensListResponse = Schema["SavedScreensListResponse"];
+export type WorkspaceHandoffResponse = Schema["WorkspaceHandoffResponse"];
+export type WorkspaceHandoffUpdateRequest = Schema["WorkspaceHandoffUpdateRequest"];
 export type AuditLogItemResponse = Schema["AuditLogItemResponse"];
 export type AuditLogsPageResponse = Schema["AuditLogsPageResponse"];
 
@@ -135,6 +137,9 @@ export type AlertSubscriptionResponse = Schema["AlertSubscriptionResponse"];
 export type AlertSubscriptionUpdateRequest = Schema["AlertSubscriptionUpdateRequest"];
 export type WebhookTestRequest = Schema["WebhookTestRequest"];
 export type WebhookTestResponse = Schema["WebhookTestResponse"];
+export type PushDeviceItem = Schema["PushDeviceItem"];
+export type PushDevicesListResponse = Schema["PushDevicesListResponse"];
+export type PushDeviceDeleteResponse = Schema["PushDeviceDeleteResponse"];
 
 export type QuotaMeterStatus = Schema["QuotaMeterStatus"];
 export type MyQuotaResponse = Schema["MyQuotaResponse"];
@@ -146,6 +151,7 @@ export type AnomalyDriversResponse = Schema["AnomalyDriversResponse"];
 export type OpsRevisionItem = Schema["OpsRevisionItem"];
 export type OpsQuarantineTicketItem = Schema["OpsQuarantineTicketItem"];
 export type OpsQaQueueResponse = Schema["OpsQaQueueResponse"];
+export type OpsQaSyncResponse = Schema["OpsQaSyncResponse"];
 export type OpsAssignTicketRequest = Schema["OpsAssignTicketRequest"];
 export type OpsSubmitRevisionRequest = Schema["OpsSubmitRevisionRequest"];
 export type OpsDecisionRequest = Schema["OpsDecisionRequest"];
