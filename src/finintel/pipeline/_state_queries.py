@@ -377,7 +377,7 @@ class _PostgresStateQueriesMixin:
                         )
 
     def has_archived_filing_on_or_after(self, ticker: str, pub_date: date) -> bool:
-        """Return True when ``filings_manifest`` holds an exact-dated filing for ``ticker`` on ``pub_date``."""
+        """Return True when ``filings_manifest`` holds an exact-dated filing for ``ticker`` on or after ``pub_date``."""
         clean_ticker = ticker.strip().upper()
         if not clean_ticker or not self.table_exists("filings_manifest"):
             return False
@@ -389,7 +389,7 @@ class _PostgresStateQueriesMixin:
             WHERE ticker_at_filing = %s
               AND published_at IS NOT NULL
               AND published_at_basis != 'STATUTORY_LAG'
-              AND LEFT(published_at, 10) = %s
+              AND LEFT(published_at, 10) >= %s
             LIMIT 1
             """,
             (clean_ticker, iso_date),

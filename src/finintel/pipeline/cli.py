@@ -63,6 +63,7 @@ class Settings:
     analytics: Mapping[str, object] = field(default_factory=dict)
     quality: Mapping[str, object] = field(default_factory=dict)
     storage: Mapping[str, object] = field(default_factory=dict)
+    orchestration: Mapping[str, object] = field(default_factory=dict)
 
 
 def load_settings(path: Path) -> Settings:
@@ -81,6 +82,7 @@ def load_settings(path: Path) -> Settings:
     analytics = content.get("analytics", {})
     quality = content.get("quality", {})
     storage = content.get("storage", {})
+    orchestration = content.get("orchestration", {})
     if not isinstance(raw_data_root, str) or not raw_data_root.strip():
         raise ValueError("data_root must be a nonempty path.")
     if type(min_space) is not int or min_space < 0:
@@ -109,7 +111,17 @@ def load_settings(path: Path) -> Settings:
         not isinstance(key, str) for key in storage
     ):
         raise ValueError("storage must be a YAML mapping.")
-    env_data_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
+    if not isinstance(orchestration, dict) or any(
+        not isinstance(key, str) for key in orchestration
+    ):
+        raise ValueError("orchestration must be a YAML mapping.")
+    raw_env_name = orchestration.get("data_root_env", "FININTEL_DATA_ROOT")
+    data_root_env_name = (
+        raw_env_name.strip()
+        if isinstance(raw_env_name, str) and raw_env_name.strip()
+        else "FININTEL_DATA_ROOT"
+    )
+    env_data_root = os.getenv(data_root_env_name, "").strip()
     if env_data_root:
         resolved_data_root = Path(env_data_root).resolve()
     else:
@@ -130,6 +142,7 @@ def load_settings(path: Path) -> Settings:
         analytics,
         quality,
         storage,
+        orchestration,
     )
 
 
@@ -269,6 +282,8 @@ def main(
                     config_dir,
                     settings.analytics,
                     quality_settings=settings.quality,
+                    storage_settings=settings.storage,
+                    orchestration_settings=settings.orchestration,
                 ),
                 Stage.QUALITY_GATE_2: QualityGate2Handler(
                     store, config_dir, settings.analytics

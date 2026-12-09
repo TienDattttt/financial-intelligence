@@ -576,3 +576,52 @@ class ObjectStoreConfig:
             use_ssl=use_ssl,
             url_style=url_style,
         )
+
+
+def attach_ducklake_with_object_store(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    data_path: Path,
+    catalog_alias: str,
+    catalog_driver: Literal["postgres"] = "postgres",
+    postgres_dsn_env: str = "FININTEL_DUCKLAKE_PG_DSN",
+    read_only: bool = True,
+    override_data_path: bool = False,
+    object_store: ObjectStoreConfig | None = None,
+) -> None:
+    """Attach a DuckLake catalog via R2/S3 ``httpfs`` when remote, or local disk otherwise."""
+    cfg = object_store if object_store is not None else ObjectStoreConfig.from_env()
+    if cfg.is_remote:
+        cfg.attach_remote_ducklake(
+            connection,
+            catalog_alias=catalog_alias,
+            catalog_driver=catalog_driver,
+            postgres_dsn_env=postgres_dsn_env,
+            read_only=read_only,
+            override_data_path=override_data_path,
+        )
+        return
+    from finintel.storage.ducklake_store import ensure_ducklake_attached
+
+    ensure_ducklake_attached(
+        connection,
+        data_path=data_path,
+        catalog_alias=catalog_alias,
+        catalog_driver=catalog_driver,
+        postgres_dsn_env=postgres_dsn_env,
+        read_only=read_only,
+        override_data_path=override_data_path,
+    )
+
+
+__all__ = [
+    "DEFAULT_OBJECT_PREFIX",
+    "DEFAULT_S3_ACCESS_KEY_ENV",
+    "DEFAULT_S3_SECRET_KEY_ENV",
+    "DEFAULT_S3_SESSION_TOKEN_ENV",
+    "DuckDBSecretType",
+    "ObjectStoreBackend",
+    "ObjectStoreConfig",
+    "ObjectStoreUrlStyle",
+    "attach_ducklake_with_object_store",
+]

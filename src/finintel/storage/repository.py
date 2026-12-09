@@ -43,7 +43,6 @@ from finintel.storage.ducklake_store import (
     SNAPSHOT_AUDIT_TABLE,
     CatalogDriver,
     PostgresActiveSnapshotPointer,
-    ensure_ducklake_attached,
     read_postgres_active_snapshot,
     validate_sql_identifier,
 )
@@ -72,7 +71,10 @@ from finintel.storage._table_compat import (
     resolve_enable_table_data_cache,
     validate_read_table_inputs,
 )
-from finintel.storage.object_store import ObjectStoreConfig
+from finintel.storage.object_store import (
+    ObjectStoreConfig,
+    attach_ducklake_with_object_store,
+)
 from finintel.storage.schemas import MODEL_CARD_META_TABLE
 from finintel.storage.snapshot_publisher import (
     KNOWN_TABLES,
@@ -656,8 +658,10 @@ class ParquetRepository:
         lake_data: Path,
         snapshot_id: str,
     ) -> _DuckLakeBindingKey:
+        obj_cfg = ObjectStoreConfig.from_env()
+        data_loc = obj_cfg.duckdb_data_path(lake_data)
         return (
-            str(lake_data),
+            data_loc,
             self._catalog_alias,
             self._catalog_driver,
             self._postgres_dsn_env,
@@ -758,7 +762,7 @@ class ParquetRepository:
             owns_conn = active_conn is None
             con = duckdb.connect(":memory:") if active_conn is None else active_conn
             try:
-                ensure_ducklake_attached(
+                attach_ducklake_with_object_store(
                     con,
                     data_path=lake_data,
                     catalog_alias=self._catalog_alias,
@@ -1407,7 +1411,7 @@ class ParquetRepository:
                 duckdb.connect(":memory:") if active_conn is None else active_conn
             )
             try:
-                ensure_ducklake_attached(
+                attach_ducklake_with_object_store(
                     work_con,
                     data_path=binding.data_path,
                     catalog_alias=binding.catalog_alias,
@@ -1577,7 +1581,7 @@ class ParquetRepository:
                                     f"Corrupt Parquet header for table {filename!r}."
                                 )
                     else:
-                        ensure_ducklake_attached(
+                        attach_ducklake_with_object_store(
                             con,
                             data_path=binding.data_path,
                             catalog_alias=binding.catalog_alias,
@@ -1740,7 +1744,7 @@ class ParquetRepository:
                 )
                 arrow = con.execute(query, [param, as_of_date]).fetch_arrow_table()
             else:
-                ensure_ducklake_attached(
+                attach_ducklake_with_object_store(
                     con,
                     data_path=binding.data_path,
                     catalog_alias=binding.catalog_alias,
@@ -1911,7 +1915,7 @@ class ParquetRepository:
                         force_empty=prep.force_empty,
                     )
                 else:
-                    ensure_ducklake_attached(
+                    attach_ducklake_with_object_store(
                         con,
                         data_path=binding.data_path,
                         catalog_alias=binding.catalog_alias,

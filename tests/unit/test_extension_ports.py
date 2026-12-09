@@ -381,7 +381,8 @@ def test_f2_resolve_ml_config_loads_regulatory_events_in_incremental_score_mode(
     assert inc_cfg.regulatory_events is not None
     assert inc_cfg.regulatory_events.height == 2
 
-    # 2. Dagster incremental_score without regulatory_events_path remains optional (None)
+    # 2. Dagster incremental_score without regulatory_events_path remains None when ledger absent,
+    #    and auto-loads data/regulatory_ledger/regulatory_events.parquet when present (A4).
     inc_none = _resolve_ml_config(
         PublishMartsConfig(
             ml_enabled=False,
@@ -393,6 +394,24 @@ def test_f2_resolve_ml_config_loads_regulatory_events_in_incremental_score_mode(
     )
     assert inc_none.mode == "incremental_score"
     assert inc_none.regulatory_events is None
+
+    default_reg_dir = paths.resolved_data_root() / "regulatory_ledger"
+    default_reg_dir.mkdir(parents=True, exist_ok=True)
+    _sample_regulatory_events().write_parquet(
+        default_reg_dir / "regulatory_events.parquet"
+    )
+    inc_autoload = _resolve_ml_config(
+        PublishMartsConfig(
+            ml_enabled=False,
+            ml_mode="incremental_score",
+            target_mode="REGULATORY_DISTRESS",
+            regulatory_events_path=None,
+        ),
+        paths=paths,
+    )
+    assert inc_autoload.mode == "incremental_score"
+    assert inc_autoload.regulatory_events is not None
+    assert inc_autoload.regulatory_events.height == 2
 
     # 3. Dagster disabled mode does not load regulatory_events
     dis_cfg = _resolve_ml_config(

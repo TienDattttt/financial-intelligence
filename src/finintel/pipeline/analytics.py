@@ -26,12 +26,14 @@ from finintel.analytics.tables import (
     RATIOS_TABLE,
     RED_FLAGS_TABLE,
 )
+from finintel.config import load_settings_mapping, resolved_ml_models_dir
 from finintel.exceptions import ContractViolationError
 from finintel.normalization.supplement_merge import merge_vietcap_supplement_facts
 from finintel.pipeline.normalize import NORMALIZATION_METADATA, _period_filter
 from finintel.pipeline.runner import StepContext, StepOutcome
 from finintel.pipeline.state_store import StateStore
 from finintel.ports.market_prices import validate_market_prices
+from finintel.ports.regulatory import validate_regulatory_events
 from finintel.quality.rules import QualityGateConfig
 from finintel.storage.repository import ParquetRepository
 from finintel.storage.schemas import (
@@ -49,7 +51,9 @@ from finintel.transform.incremental import (
     PriorShiftCalibrationMode,
     load_transform_state,
     run_incremental_analytics_transform,
+    write_ml_artifact_bundle,
 )
+from finintel.transform.publish_service import resolve_effective_storage_config
 
 logger = logging.getLogger("finintel.pipeline.analytics")
 
@@ -87,11 +91,87 @@ class AnalyticsHandler:
         settings: Mapping[str, object],
         *,
         quality_settings: Mapping[str, object] | None = None,
+        storage_settings: Mapping[str, object] | None = None,
+        orchestration_settings: Mapping[str, object] | None = None,
     ) -> None:
         self.state = state
         self.config_dir = config_dir
         self.settings = settings
         self.quality_settings = quality_settings or {}
+        self.storage_settings = storage_settings
+        self.orchestration_settings = orchestration_settings
+
+    def _effective_storage_mapping(self) -> Mapping[str, object] | None:
+        if self.storage_settings is not None:
+            return self.storage_settings
+        inline = self.settings.get("storage")
+        if isinstance(inline, Mapping):
+            return inline
+        loaded = load_settings_mapping(self.config_dir / "settings.yaml")
+        from_file = loaded.get("storage")
+        return from_file if isinstance(from_file, Mapping) else None
+
+    def _effective_orchestration_mapping(self) -> Mapping[str, object]:
+        if self.orchestration_settings is not None:
+            return self.orchestration_settings
+        inline = self.settings.get("orchestration")
+        if isinstance(inline, Mapping):
+            return inline
+        loaded = load_settings_mapping(self.config_dir / "settings.yaml")
+        from_file = loaded.get("orchestration")
+        return from_file if isinstance(from_file, Mapping) else {}
+
+    def _build_storage_repository(self, data_root: Path) -> ParquetRepository:
+        cfg = resolve_effective_storage_config(
+            self._effective_storage_mapping(),
+            config_dir=self.config_dir,
+            data_root=data_root,
+            project_root=self.config_dir.resolve().parent,
+        )
+        return ParquetRepository(
+            data_root=data_root,
+            lakehouse_data_path=cfg.data_path,
+            catalog_alias=cfg.catalog_alias,
+            catalog_driver=cfg.catalog.driver,
+            postgres_dsn_env=cfg.catalog.postgres_dsn_env,
+            backend=cfg.backend,
+        )
+
+    def _resolve_cli_model_artifact_dir(self, raw_ml: Mapping[str, object]) -> Path:
+        project_root = self.config_dir.resolve().parent
+        raw_explicit = raw_ml.get("model_artifact_dir")
+        if raw_explicit is not None:
+            if not isinstance(raw_explicit, str) or not raw_explicit.strip():
+                raise ContractViolationError(
+                    "Analytics ml.model_artifact_dir must be a nonempty path string."
+                )
+            return resolved_ml_models_dir(
+                artifact_dir=raw_explicit.strip(), project_root=project_root
+            )
+        import os
+
+        env_dir = os.getenv("FININTEL_ML_ARTIFACT_DIR", "").strip()
+        if env_dir:
+            return resolved_ml_models_dir(
+                artifact_dir=env_dir, project_root=project_root
+            )
+        orch = self._effective_orchestration_mapping()
+        raw_orch_dir = orch.get("ml_artifact_dir")
+        if isinstance(raw_orch_dir, str) and raw_orch_dir.strip():
+            trimmed = raw_orch_dir.strip()
+            default_data_root = (project_root / "data").resolve()
+            if (
+                trimmed == "../data/metadata/ml_models"
+                and self.state.data_root.resolve() != default_data_root
+            ):
+                return (self.state.metadata_dir / "ml_models").resolve()
+            cand = Path(trimmed)
+            return (
+                cand if cand.is_absolute() else self.config_dir.resolve() / cand
+            ).resolve()
+        return resolved_ml_models_dir(
+            metadata_dir=self.state.metadata_dir, project_root=project_root
+        )
 
     def _quality_config(
         self,
@@ -217,35 +297,16 @@ class AnalyticsHandler:
         else:
             needs_optional_lde_autoload = False
         if leading_disclosure_events_df is None and needs_optional_lde_autoload:
-            reg_dir = data_root / "regulatory_ledger"
-            for lde_name in (
-                "leading_disclosure_events_685.parquet",
-                "leading_disclosure_events.parquet",
-            ):
-                lde_candidate = reg_dir / lde_name
-                if lde_candidate.is_file():
-                    from finintel.analytics.disclosure_signals import (
-                        validate_leading_disclosure_events,
-                    )
-
-                    try:
-                        leading_disclosure_events_df = (
-                            validate_leading_disclosure_events(
-                                pl.read_parquet(lde_candidate)
-                            )
-                        )
-                    except (OSError, pl.exceptions.PolarsError) as exc:
-                        raise ContractViolationError(
-                            "Analytics requires readable leading_disclosure_events Parquet input."
-                        ) from exc
-                    break
+            leading_disclosure_events_df = (
+                self._load_default_leading_disclosure_events_by_mtime(data_root)
+            )
 
         if (
             previous_state is not None
             and previous_snapshot_id is not None
             and previous_state.get("snapshot_id") == previous_snapshot_id
         ):
-            repo = ParquetRepository(data_root=data_root)
+            repo = self._build_storage_repository(data_root)
             try:
                 with repo.snapshot_session() as pinned:
                     previous_ratios = _read_optional_snapshot_table(
@@ -386,14 +447,72 @@ class AnalyticsHandler:
                 encoding="utf-8",
             )
             staging.rename(parent / context.run_id)
+        if (
+            bundle.ml_artifact_payload is not None
+            and ml_cfg.model_artifact_dir is not None
+        ):
+            write_ml_artifact_bundle(
+                ml_cfg.model_artifact_dir, bundle.ml_artifact_payload
+            )
         return StepOutcome()
 
+    @staticmethod
+    def _load_default_leading_disclosure_events_by_mtime(
+        data_root: Path,
+    ) -> pl.DataFrame | None:
+        reg_dir = data_root / "regulatory_ledger"
+        existing: list[tuple[int, bool, Path]] = []
+        for lde_name in (
+            "leading_disclosure_events.parquet",
+            "leading_disclosure_events_685.parquet",
+        ):
+            cand = reg_dir / lde_name
+            if cand.is_file():
+                try:
+                    existing.append(
+                        (
+                            cand.stat().st_mtime_ns,
+                            lde_name == "leading_disclosure_events.parquet",
+                            cand,
+                        )
+                    )
+                except OSError:
+                    continue
+        if not existing:
+            return None
+        existing.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        from finintel.analytics.disclosure_signals import (
+            validate_leading_disclosure_events,
+        )
+
+        try:
+            return validate_leading_disclosure_events(pl.read_parquet(existing[0][2]))
+        except (OSError, pl.exceptions.PolarsError) as exc:
+            raise ContractViolationError(
+                "Analytics requires readable leading_disclosure_events Parquet input."
+            ) from exc
+
     def _load_optional_regulatory_events(
-        self, raw_ml: Mapping[str, object]
+        self,
+        raw_ml: Mapping[str, object],
+        *,
+        allow_default_data_root: bool = False,
     ) -> pl.DataFrame | None:
         raw_reg_path = raw_ml.get("regulatory_events_path")
         if raw_reg_path is None:
-            return None
+            if not allow_default_data_root:
+                return None
+            default_reg = (
+                self.state.data_root / "regulatory_ledger" / "regulatory_events.parquet"
+            )
+            if not default_reg.is_file():
+                return None
+            try:
+                return validate_regulatory_events(pl.read_parquet(default_reg))
+            except (OSError, pl.exceptions.PolarsError) as exc:
+                raise ContractViolationError(
+                    "Analytics default regulatory_events.parquet is unreadable."
+                ) from exc
         reg_path = self._confined_ml_input_path(
             raw_reg_path, "ml.regulatory_events_path"
         )
@@ -405,11 +524,18 @@ class AnalyticsHandler:
             ) from exc
 
     def _load_optional_leading_disclosure_events(
-        self, raw_ml: Mapping[str, object]
+        self,
+        raw_ml: Mapping[str, object],
+        *,
+        allow_default_data_root: bool = False,
     ) -> pl.DataFrame | None:
         raw_lde_path = raw_ml.get("leading_disclosure_events_path")
         if raw_lde_path is None:
-            return None
+            if not allow_default_data_root:
+                return None
+            return self._load_default_leading_disclosure_events_by_mtime(
+                self.state.data_root
+            )
         lde_path = self._confined_ml_input_path(
             raw_lde_path, "ml.leading_disclosure_events_path"
         )
@@ -440,9 +566,12 @@ class AnalyticsHandler:
                 return MLTransformConfig(
                     enabled=False,
                     mode="incremental_score",
-                    regulatory_events=self._load_optional_regulatory_events(raw_ml),
+                    model_artifact_dir=self._resolve_cli_model_artifact_dir(raw_ml),
+                    regulatory_events=self._load_optional_regulatory_events(
+                        raw_ml, allow_default_data_root=True
+                    ),
                     leading_disclosure_events=self._load_optional_leading_disclosure_events(
-                        raw_ml
+                        raw_ml, allow_default_data_root=True
                     ),
                 )
             return MLTransformConfig(enabled=False)
@@ -527,6 +656,7 @@ class AnalyticsHandler:
 
         return MLTransformConfig(
             enabled=True,
+            model_artifact_dir=self._resolve_cli_model_artifact_dir(raw_ml),
             validation_start=validation_start,
             test_start=test_start,
             approved_target=approved_target,

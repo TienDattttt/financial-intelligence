@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import math
 import numbers
+import os
 from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -326,7 +328,131 @@ def resolve_audit_path(ml_config: Any) -> Path | None:
     sibling = md_path.parent / "survivorship_audit_report.json"
     if sibling.is_file():
         return sibling
-    return md_path.parent.parent / "metadata" / "survivorship_audit_report.json"
+    parent_meta = md_path.parent.parent / "metadata" / "survivorship_audit_report.json"
+    if parent_meta.is_file():
+        return parent_meta
+    env_data_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
+    if env_data_root:
+        env_cand = (
+            Path(env_data_root) / "metadata" / "survivorship_audit_report.json"
+        ).resolve()
+        if env_cand.is_file():
+            return env_cand
+    return parent_meta
+
+
+def ensure_local_survivorship_audit_report(
+    *,
+    data_root: Path,
+    issuers: pl.DataFrame,
+    regulatory_events: pl.DataFrame | None = None,
+    start_year: int = 2018,
+    end_year: int = 2025,
+) -> Path:
+    """Ensure ``data_root / metadata / survivorship_audit_report.json`` exists without overwriting."""
+    out_path = (data_root / "metadata" / "survivorship_audit_report.json").resolve()
+    if out_path.is_file():
+        return out_path
+
+    sy = _sint(start_year, "start_year")
+    ey = _sint(end_year, "end_year")
+    if ey < sy:
+        raise ContractViolationError("end_year must be >= start_year.")
+
+    catalog_tickers: set[str] = set()
+    non_corp_tickers: set[str] = set(DEFAULT_NON_CORPORATE_TICKERS)
+    forced_by_ticker: dict[str, int] = {}
+
+    if not issuers.is_empty() and "ticker" in issuers.columns:
+        for row in issuers.to_dicts():
+            tk = str(row.get("ticker") or "").strip().upper()
+            if not tk:
+                continue
+            catalog_tickers.add(tk)
+            regime = str(row.get("accounting_regime") or "CORPORATE").strip().upper()
+            if regime != "CORPORATE":
+                non_corp_tickers.add(tk)
+            del_dt = row.get("delisted_date")
+            exch = str(row.get("exchange") or "").strip().upper()
+            if isinstance(del_dt, date) and sy <= del_dt.year <= ey:
+                forced_by_ticker.setdefault(tk, del_dt.year)
+            elif exch == "DELISTED" and tk not in forced_by_ticker:
+                snap_dt = row.get("industry_snapshot_date")
+                yr = (
+                    snap_dt.year
+                    if isinstance(snap_dt, date) and sy <= snap_dt.year <= ey
+                    else ey
+                )
+                forced_by_ticker[tk] = yr
+
+    v3_tickers: set[str] = set()
+    if regulatory_events is not None and not regulatory_events.is_empty():
+        for row in regulatory_events.to_dicts():
+            tk = str(row.get("ticker") or row.get("issuer_id") or "").strip().upper()
+            if tk:
+                v3_tickers.add(tk)
+            ev_type = str(row.get("event_type") or "").strip().upper()
+            ev_dt = row.get("event_date")
+            if tk and ev_type == "FORCED_DELISTING" and isinstance(ev_dt, date):
+                if sy <= ev_dt.year <= ey:
+                    forced_by_ticker[tk] = ev_dt.year
+
+    by_year: dict[str, dict[str, Any]] = {}
+    all_missing: list[str] = []
+    total_forced = len(forced_by_ticker)
+    covered_total = 0
+    for yr in range(sy, ey + 1):
+        yr_tks = sorted(tk for tk, y in forced_by_ticker.items() if y == yr)
+        yr_cov = sum(1 for tk in yr_tks if tk in catalog_tickers)
+        yr_miss_tks = [tk for tk in yr_tks if tk not in catalog_tickers]
+        covered_total += yr_cov
+        all_missing.extend(yr_miss_tks)
+        by_year[str(yr)] = {
+            "total_forced": len(yr_tks),
+            "covered": yr_cov,
+            "missing": len(yr_miss_tks),
+            "missing_tickers": yr_miss_tks,
+        }
+
+    missing_total = len(all_missing)
+    non_corp_missing = sorted(tk for tk in all_missing if tk in non_corp_tickers)
+    corp_forced_total = sum(1 for tk in forced_by_ticker if tk not in non_corp_tickers)
+    corp_missing_total = sum(1 for tk in all_missing if tk not in non_corp_tickers)
+    absent_from_v3 = sorted(
+        tk for tk in forced_by_ticker if tk in catalog_tickers and tk not in v3_tickers
+    )
+
+    payload: dict[str, Any] = {
+        "generated_by": "ensure_local_survivorship_audit_report",
+        "window": {"start_year": sy, "end_year": ey},
+        "forced_delisting_summary": {
+            "total_forced_delisted_tickers": total_forced,
+            "covered_in_catalog_count": covered_total,
+            "missing_from_catalog_count": missing_total,
+            "non_corporate_missing_forced_tickers": non_corp_missing,
+            "missing_delisted_tickers": sorted(all_missing),
+            "corporate_only_forced_total": corp_forced_total,
+            "corporate_only_missing_forced_count": corp_missing_total,
+            "survivorship_omission_rate": (
+                missing_total / total_forced if total_forced > 0 else 0.0
+            ),
+            "corporate_only_omission_rate": (
+                corp_missing_total / corp_forced_total if corp_forced_total > 0 else 0.0
+            ),
+            "by_year": by_year,
+        },
+        "v3_ledger_cross_check": {
+            "external_forced_in_catalog_absent_from_v3_tickers": absent_from_v3,
+        },
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(".json.tmp")
+    tmp_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    os.replace(tmp_path, out_path)
+    return out_path
 
 
 def build_card_survivorship_and_limitations(

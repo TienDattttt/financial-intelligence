@@ -18,11 +18,8 @@ from typing import TYPE_CHECKING
 import duckdb
 
 from finintel.exceptions import ContractViolationError
-from finintel.storage.ducklake_store import (
-    SNAPSHOT_AUDIT_TABLE,
-    ensure_ducklake_attached,
-)
-from finintel.storage.object_store import ObjectStoreConfig
+from finintel.storage.ducklake_store import SNAPSHOT_AUDIT_TABLE
+from finintel.storage.object_store import attach_ducklake_with_object_store
 
 if TYPE_CHECKING:
     from finintel.storage.repository import ParquetRepository
@@ -94,24 +91,14 @@ def _pin_ducklake_snapshot(
     owns_conn = active_conn is None
     con = duckdb.connect(":memory:") if active_conn is None else active_conn
     try:
-        object_store = ObjectStoreConfig.from_env()
-        if object_store.is_remote:
-            object_store.attach_remote_ducklake(
-                con,
-                catalog_alias=repo._catalog_alias,
-                catalog_driver=repo._catalog_driver,
-                postgres_dsn_env=repo._postgres_dsn_env,
-                read_only=True,
-            )
-        else:
-            ensure_ducklake_attached(
-                con,
-                data_path=lake_data,
-                catalog_alias=repo._catalog_alias,
-                catalog_driver=repo._catalog_driver,
-                postgres_dsn_env=repo._postgres_dsn_env,
-                read_only=True,
-            )
+        attach_ducklake_with_object_store(
+            con,
+            data_path=lake_data,
+            catalog_alias=repo._catalog_alias,
+            catalog_driver=repo._catalog_driver,
+            postgres_dsn_env=repo._postgres_dsn_env,
+            read_only=True,
+        )
 
         audit_meta_json: str | None = None
         try:

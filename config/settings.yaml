@@ -34,6 +34,10 @@ orchestration:
   timezone: Asia/Ho_Chi_Minh
   ml_artifact_dir: ../data/metadata/ml_models
   ml_retrain_cron: "0 2 1 1,4,7,10 *"
+  ml_retrain:
+    feature_set: v2_parsimonious_multimodal
+    prior_shift_calibration: prior_adjusted_recent8q
+    target_mode: REGULATORY_DISTRESS
   # Runbook (shared FININTEL_DATA_ROOT between Dagster & FastAPI):
   #   set FININTEL_DATA_ROOT=data
   #   DAGSTER_HOME=config uv run dagster dev -h 127.0.0.1 -p 3000 -m finintel.orchestration.definitions
