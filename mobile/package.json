@@ -16,6 +16,7 @@
     "brand:assets": "node scripts/generate-brand-assets.mjs",
     "brand:assets:check": "node scripts/generate-brand-assets.mjs --check",
     "verify:release": "node scripts/verify-release-readiness.mjs --ci",
+    "verify:apk": "node scripts/verify-release-readiness.mjs --apk",
     "gen:api-types": "npx openapi-typescript http://127.0.0.1:8010/openapi.json -o src/types/api.generated.ts"
   },
   "dependencies": {

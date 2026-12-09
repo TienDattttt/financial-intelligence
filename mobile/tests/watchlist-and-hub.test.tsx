@@ -203,6 +203,7 @@ function makeUserProfile(
     ],
     active_sessions_count: 1,
     created_at: "2026-04-01T00:00:00Z",
+    email_verified: true,
   };
 }
 

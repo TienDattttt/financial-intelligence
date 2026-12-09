@@ -172,7 +172,9 @@ export function redirectSystemPath(event: {
       collapsedPath.length > 1 ? collapsedPath.replace(/\/+$/, "") : collapsedPath;
 
     let normalizedPath = trimmedPath;
-    const authMatch = trimmedPath.match(/^\/auth\/(reset-password|login|register)$/i);
+    const authMatch = trimmedPath.match(
+      /^\/auth\/(reset-password|verify-email|google-callback|login|register)$/i,
+    );
     if (authMatch) {
       normalizedPath = `/${authMatch[1].toLowerCase()}`;
     } else if (/^\/company(?:\/|$)/i.test(trimmedPath)) {

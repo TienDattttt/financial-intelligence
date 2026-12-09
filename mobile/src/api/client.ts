@@ -21,6 +21,8 @@ const UNPINNED_PATHS = new Set<string>([
 const AUTH_NO_REFRESH_PATHS = new Set<string>([
   "/api/v3/auth/mobile/refresh",
   "/api/v3/auth/mobile/login",
+  "/api/v3/auth/google/mobile-exchange",
+  "/api/v3/auth/google/status",
 ]);
 
 export class ApiError extends Error {

@@ -17,6 +17,7 @@ import {
   AuthScreenShell,
   EyeIcon,
 } from "./auth-shared";
+import { GoogleOAuthButton } from "./google-oauth-button";
 
 export function LoginScreen(): React.ReactElement {
   const router = useRouter();
@@ -155,6 +156,8 @@ export function LoginScreen(): React.ReactElement {
           onPress={handleSubmit}
           loading={submitting}
         />
+
+        <GoogleOAuthButton disabled={submitting} onError={setErrorMessage} />
 
         <AuthButton
           testID="s02-guest-btn"

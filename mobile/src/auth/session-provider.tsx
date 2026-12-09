@@ -45,6 +45,7 @@ export type UserProfileResponse = Schemas["UserProfileResponse"];
 export type MobileLoginResponse = Schemas["MobileLoginResponse"];
 export type MobileRefreshResponse = Schemas["MobileRefreshResponse"];
 export type AuthActionMessageResponse = Schemas["AuthActionMessageResponse"];
+export type EmailVerificationConfirmResponse = Schemas["EmailVerificationConfirmResponse"];
 export type ImportLocalWatchlistResponse = Schemas["ImportLocalWatchlistResponse"];
 
 export type SessionStatus = "loading" | "guest" | "locked" | "authenticated";
@@ -86,6 +87,14 @@ export interface SessionContextValue {
     token: string,
     newPassword: string,
   ) => Promise<AuthActionMessageResponse>;
+  readonly completeGoogleLogin?: (
+    ticket: string,
+    deviceLabel?: string | null,
+  ) => Promise<LoginResultSummary>;
+  readonly requestEmailVerification?: () => Promise<AuthActionMessageResponse>;
+  readonly confirmEmailVerification?: (
+    token: string,
+  ) => Promise<EmailVerificationConfirmResponse>;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
@@ -114,6 +123,8 @@ function fallbackProfileFromSummary(summary: StoredUserSummary): UserProfileResp
     consents: [],
     active_sessions_count: 1,
     created_at: "",
+    email_verified: false,
+    email_verified_at: null,
   };
 }
 
@@ -426,22 +437,8 @@ export function SessionProvider({
     }
   }, []);
 
-  const login = useCallback(
-    async (credentials: LoginCredentials): Promise<LoginResultSummary> => {
-      const payload = {
-        email: credentials.email.trim(),
-        password: credentials.password,
-        device_label: credentials.deviceLabel ?? buildNonPiiDeviceLabel(),
-      };
-      const res = await apiRequest<MobileLoginResponse>(
-        "/api/v3/auth/mobile/login",
-        {
-          method: "POST",
-          body: JSON.stringify(payload),
-        },
-        { skipAuthRefresh: true, skipSnapshotPin: true },
-      );
-
+  const activateMobileSessionEnvelope = useCallback(
+    async (res: MobileLoginResponse): Promise<LoginResultSummary> => {
       sessionEpochRef.current += 1;
       advanceApiAuthEpoch();
       await clearPrivateQueryCache(queryClientRef.current);
@@ -475,6 +472,47 @@ export function SessionProvider({
       };
     },
     [importLocalGuestWatchlist, setSessionStatus],
+  );
+
+  const login = useCallback(
+    async (credentials: LoginCredentials): Promise<LoginResultSummary> => {
+      const payload = {
+        email: credentials.email.trim(),
+        password: credentials.password,
+        device_label: credentials.deviceLabel ?? buildNonPiiDeviceLabel(),
+      };
+      const res = await apiRequest<MobileLoginResponse>(
+        "/api/v3/auth/mobile/login",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+        { skipAuthRefresh: true, skipSnapshotPin: true },
+      );
+      return activateMobileSessionEnvelope(res);
+    },
+    [activateMobileSessionEnvelope],
+  );
+
+  const completeGoogleLogin = useCallback(
+    async (
+      ticket: string,
+      deviceLabel?: string | null,
+    ): Promise<LoginResultSummary> => {
+      const res = await apiRequest<MobileLoginResponse>(
+        "/api/v3/auth/google/mobile-exchange",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ticket: ticket.trim(),
+            device_label: deviceLabel ?? buildNonPiiDeviceLabel(),
+          }),
+        },
+        { skipAuthRefresh: true, skipSnapshotPin: true },
+      );
+      return activateMobileSessionEnvelope(res);
+    },
+    [activateMobileSessionEnvelope],
   );
 
   const register = useCallback(
@@ -599,6 +637,32 @@ export function SessionProvider({
     [clearLocalSessionState],
   );
 
+  const requestEmailVerification = useCallback(async (): Promise<AuthActionMessageResponse> => {
+    return apiRequest<AuthActionMessageResponse>(
+      "/api/v3/auth/verify-email/request",
+      { method: "POST" },
+      { skipSnapshotPin: true },
+    );
+  }, []);
+
+  const confirmEmailVerification = useCallback(
+    async (token: string): Promise<EmailVerificationConfirmResponse> => {
+      const res = await apiRequest<EmailVerificationConfirmResponse>(
+        "/api/v3/auth/verify-email/confirm",
+        {
+          method: "POST",
+          body: JSON.stringify({ token: token.trim() }),
+        },
+        { skipAuthRefresh: true, skipSnapshotPin: true },
+      );
+      if (tokenRef.current) {
+        await fetchUserProfile();
+      }
+      return res;
+    },
+    [fetchUserProfile],
+  );
+
   const value = useMemo<SessionContextValue>(
     () => ({
       status,
@@ -615,15 +679,21 @@ export function SessionProvider({
       refreshProfile: fetchUserProfile,
       requestPasswordReset,
       confirmPasswordReset,
+      completeGoogleLogin,
+      requestEmailVerification,
+      confirmEmailVerification,
     }),
     [
       clearLocalSessionState,
+      completeGoogleLogin,
+      confirmEmailVerification,
       confirmPasswordReset,
       fetchUserProfile,
       isPrivacyShieldVisible,
       lockedEmail,
       login,
       register,
+      requestEmailVerification,
       requestPasswordReset,
       signOut,
       status,

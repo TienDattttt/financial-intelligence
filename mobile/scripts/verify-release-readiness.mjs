@@ -28,6 +28,7 @@ const ASSET_SPECS = [
 
 const args = new Set(process.argv.slice(2));
 const strictStore = args.has("--strict-store");
+const apkMode = args.has("--apk");
 
 const failures = [];
 
@@ -46,7 +47,7 @@ function checkEasJson() {
   if (!devEnv?.EXPO_PUBLIC_API_BASE_URL || !devEnv?.EXPO_PUBLIC_WEB_DOMAIN) {
     failures.push("mobile/eas.json build.development.env must define EXPO_PUBLIC_API_BASE_URL and EXPO_PUBLIC_WEB_DOMAIN.");
   }
-  for (const profile of ["development-testflight", "preview", "production"]) {
+  for (const profile of ["development-testflight", "preview", "apk", "production"]) {
     const env = eas?.build?.[profile]?.env;
     const apiUrl = String(env?.EXPO_PUBLIC_API_BASE_URL ?? "");
     const webDomain = String(env?.EXPO_PUBLIC_WEB_DOMAIN ?? "");
@@ -56,6 +57,12 @@ function checkEasJson() {
     if (!webDomain || /localhost|127\.0\.0\.1/.test(webDomain)) {
       failures.push(`mobile/eas.json build.${profile}.env.EXPO_PUBLIC_WEB_DOMAIN must be a non-localhost domain.`);
     }
+  }
+  if (eas?.build?.apk?.distribution !== "internal" || eas?.build?.apk?.android?.buildType !== "apk") {
+    failures.push("mobile/eas.json build.apk must declare distribution='internal' and android.buildType='apk'.");
+  }
+  if (eas?.build?.preview?.android?.buildType !== "apk") {
+    failures.push("mobile/eas.json build.preview.android.buildType must be 'apk' for direct Android installation.");
   }
 }
 
@@ -182,6 +189,7 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
+const modeLabel = strictStore ? "strict-store" : apkMode ? "apk" : "ci";
 console.log(
-  `FinIntel Mobile Release Readiness Check PASSED (${strictStore ? "strict-store" : "ci"} mode).`,
+  `FinIntel Mobile Release Readiness Check PASSED (${modeLabel} mode).`,
 );

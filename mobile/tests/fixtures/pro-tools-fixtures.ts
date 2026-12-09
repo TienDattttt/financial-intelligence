@@ -374,6 +374,7 @@ export const SAMPLE_OPS_QUARANTINE: AuditQuarantinePageResponse = {
 
 export const SAMPLE_OPS_QA_QUEUE: OpsQaQueueResponse = {
   snapshot_id: "snap-ops-1",
+  etl_sync_mode: "LOCAL_WRITABLE",
   total: 1,
   items: [
     {

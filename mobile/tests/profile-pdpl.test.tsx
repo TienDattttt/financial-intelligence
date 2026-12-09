@@ -214,6 +214,7 @@ function makeProfile(alertActive: boolean): Schemas["UserProfileResponse"] {
     ],
     active_sessions_count: 2,
     created_at: "2026-11-01T08:00:00Z",
+    email_verified: true,
   };
 }
 

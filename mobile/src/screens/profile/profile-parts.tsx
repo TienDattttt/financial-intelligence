@@ -1,9 +1,11 @@
 import React, { useCallback, useState } from "react";
 import { StyleSheet, Switch, Text, View } from "react-native";
 import Constants from "expo-constants";
+import { useRouter, type Href } from "expo-router";
 
-import { ApiError } from "@/api/client";
+import { ApiError, apiRequest } from "@/api/client";
 import {
+  type AuthActionMessageResponse,
   type ConsentStatusItem,
   useUpdateAccountProfileMutation,
 } from "@/api/queries/account";
@@ -112,6 +114,7 @@ export interface ProfileIdentityCardProps {
 export function ProfileIdentityCard({
   profile,
 }: ProfileIdentityCardProps): React.ReactElement {
+  const router = useRouter();
   const { colors, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const session = useSession();
@@ -121,6 +124,34 @@ export function ProfileIdentityCard({
   const [draftName, setDraftName] = useState(profile.display_name);
   const [nameError, setNameError] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [sendingVerify, setSendingVerify] = useState(false);
+
+  const handleRequestEmailVerification = useCallback(async () => {
+    if (sendingVerify) return;
+    setSendingVerify(true);
+    try {
+      const res = session.requestEmailVerification
+        ? await session.requestEmailVerification()
+        : await apiRequest<AuthActionMessageResponse>(
+            "/api/v3/auth/verify-email/request",
+            { method: "POST" },
+            { skipSnapshotPin: true },
+          );
+      void triggerPrimaryActionHaptic();
+      showToast(
+        sanitizeTextVi(res.message, "Đã gửi hướng dẫn xác thực địa chỉ email."),
+        "success",
+      );
+    } catch (err) {
+      void triggerErrorHaptic();
+      showToast(
+        err instanceof ApiError ? err.message : sanitizeClientError("", 500),
+        "error",
+      );
+    } finally {
+      setSendingVerify(false);
+    }
+  }, [sendingVerify, session, showToast]);
 
   const handleSignOutDevice = useCallback(async () => {
     if (signingOut) return;
@@ -287,6 +318,38 @@ export function ProfileIdentityCard({
             {formatDateVi(profile.created_at)}
           </Text>
         </View>
+        <View
+          style={[
+            styles.metaRow,
+            {
+              paddingVertical: spacing["2_5"],
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: colors.border.default,
+            },
+          ]}
+        >
+          <Text
+            style={{
+              color: colors.ink.muted,
+              fontFamily: typography.fontFamily.sansPrimary,
+              fontSize: typography.scale.caption.fontSize,
+              flexShrink: 1,
+            }}
+          >
+            Trạng thái email
+          </Text>
+          <Text
+            testID="s24-email-verified-status"
+            style={{
+              color: profile.email_verified ? colors.risk.low : colors.risk.mid,
+              fontFamily: typography.fontFamily.sansPrimary,
+              fontSize: typography.scale.caption.fontSize,
+              fontWeight: "700",
+            }}
+          >
+            {profile.email_verified ? "Đã xác thực" : "Chưa xác thực"}
+          </Text>
+        </View>
         <View style={[styles.metaRow, { paddingVertical: spacing["2_5"] }]}>
           <Text
             style={{
@@ -313,6 +376,28 @@ export function ProfileIdentityCard({
           </Text>
         </View>
       </View>
+
+      {!profile.email_verified ? (
+        <View style={[styles.inlineActions, { gap: spacing[2] }]}>
+          <Button
+            testID="s24-request-verify-email-btn"
+            title="Gửi email xác thực"
+            variant="secondary"
+            size="sm"
+            loading={sendingVerify}
+            onPress={() => {
+              void handleRequestEmailVerification();
+            }}
+          />
+          <Button
+            testID="s24-open-verify-email-btn"
+            title="Nhập mã xác thực"
+            variant="ghost"
+            size="sm"
+            onPress={() => router.push("/(auth)/verify-email" as Href)}
+          />
+        </View>
+      ) : null}
 
       {isEditingName ? (
         <View style={{ gap: spacing[2] }}>

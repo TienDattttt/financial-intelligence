@@ -27,6 +27,20 @@
     "preview": {
       "distribution": "internal",
       "channel": "preview",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.finintel.vn",
+        "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"
+      }
+    },
+    "apk": {
+      "distribution": "internal",
+      "channel": "apk",
+      "android": {
+        "buildType": "apk"
+      },
       "env": {
         "EXPO_PUBLIC_API_BASE_URL": "https://api.finintel.vn",
         "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"

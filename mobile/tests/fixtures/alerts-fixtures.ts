@@ -44,6 +44,7 @@ export function createProfile(alertConsent: boolean): Schemas["UserProfileRespon
     email: "analyst@finintel.vn",
     display_name: "Chuyên viên Phân tích",
     role: "USER",
+    email_verified: true,
     consents: [
       {
         purpose: "ACCOUNT_CORE",

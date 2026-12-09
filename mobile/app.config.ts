@@ -11,6 +11,8 @@ const UUID_V4_RE =
 const UNIVERSAL_LINK_PATH_PREFIXES = [
   "/companies",
   "/auth/reset-password",
+  "/auth/verify-email",
+  "/verify-email",
   "/alerts",
   "/investigations",
 ] as const;

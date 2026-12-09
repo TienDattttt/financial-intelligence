@@ -23,6 +23,7 @@ import {
   CheckMarkIcon,
   EyeIcon,
 } from "./auth-shared";
+import { GoogleOAuthButton } from "./google-oauth-button";
 
 function PdplConsentCheckbox({
   meta,
@@ -337,6 +338,12 @@ export function RegisterScreen(): React.ReactElement {
           label="Hoàn tất đăng ký"
           onPress={handleSubmit}
           loading={submitting}
+        />
+
+        <GoogleOAuthButton
+          testID="s03-google-oauth-btn"
+          disabled={submitting}
+          onError={setErrorMessage}
         />
 
         <View style={styles.footerRow}>
