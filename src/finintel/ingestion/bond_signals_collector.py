@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import os
 import re
 import time
 from collections.abc import Collection, Mapping, Sequence
@@ -21,7 +23,7 @@ from typing import Any
 import httpx
 import polars as pl
 
-from finintel.exceptions import ContractViolationError
+from finintel.exceptions import ContractViolationError, TransientSourceError
 from finintel.ingestion.ssrf_guard import (
     DEFAULT_HTTPS_TIMEOUT_SECONDS,
     MAX_HTML_JSON_BYTES,
@@ -30,10 +32,13 @@ from finintel.ingestion.ssrf_guard import (
     validate_https_allowlisted_url,
 )
 from finintel.ports.bonds import (
+    CORPORATE_BOND_SIGNALS_KEY,
     CORPORATE_BOND_SIGNALS_SCHEMA,
     CorporateBondSignalProvider,
     validate_corporate_bond_signals,
 )
+
+logger = logging.getLogger("finintel.ingestion.bond_signals_collector")
 
 BOND_ALLOWED_HOSTS: frozenset[str] = frozenset(
     {
@@ -227,6 +232,7 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
         min_request_interval_seconds: float = DEFAULT_MIN_REQUEST_INTERVAL_SECONDS,
         client: httpx.Client | None = None,
         resolver: AddrInfoResolver | None = None,
+        feed_dir: Path | None = None,
     ) -> None:
         sample_url = url_template.format(
             ticker="HPG", as_of=date(2026, 1, 1).isoformat()
@@ -240,6 +246,8 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
             raise ContractViolationError(
                 "min_request_interval_seconds must be finite and >= 0."
             )
+        if feed_dir is not None and feed_dir.is_symlink():
+            raise ContractViolationError("Bond feed_dir cannot be a symbolic link.")
         self.url_template = url_template
         self.source_provider = source_provider.strip()
         self.allowed_hosts = frozenset(allowed_hosts)
@@ -248,7 +256,42 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
         self.min_request_interval_seconds = float(min_request_interval_seconds)
         self.client = client
         self.resolver = resolver
+        self.feed_dir = feed_dir.resolve() if feed_dir is not None else None
         self._last_request_monotonic: float | None = None
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        client: httpx.Client | None = None,
+        resolver: AddrInfoResolver | None = None,
+        min_request_interval_seconds: float = DEFAULT_MIN_REQUEST_INTERVAL_SECONDS,
+    ) -> HnxCbondsCollector:
+        """Build collector honoring ``FININTEL_CBONDS_*`` environment overrides."""
+        tmpl = (
+            os.getenv("FININTEL_CBONDS_URL_TEMPLATE", "").strip()
+            or DEFAULT_HNX_CBONDS_URL_TEMPLATE
+        )
+        provider = (
+            os.getenv("FININTEL_CBONDS_SOURCE_PROVIDER", "").strip() or "hnx_cbonds"
+        )
+        raw_hosts = os.getenv("FININTEL_CBONDS_ALLOWED_HOSTS", "").strip()
+        hosts = (
+            BOND_ALLOWED_HOSTS
+            | frozenset(h.strip().lower() for h in raw_hosts.split(",") if h.strip())
+            if raw_hosts
+            else BOND_ALLOWED_HOSTS
+        )
+        raw_feed_dir = os.getenv("FININTEL_CBONDS_FEED_DIR", "").strip()
+        return cls(
+            url_template=tmpl,
+            source_provider=provider,
+            allowed_hosts=hosts,
+            min_request_interval_seconds=min_request_interval_seconds,
+            client=client,
+            resolver=resolver,
+            feed_dir=Path(raw_feed_dir) if raw_feed_dir else None,
+        )
 
     def _pace_request(self) -> None:
         if self.min_request_interval_seconds <= 0.0:
@@ -276,6 +319,21 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
         url = self.url_template.format(
             ticker=clean_ticker, as_of=resolved_as_of.isoformat()
         )
+        if self.feed_dir is not None:
+            local_json = (self.feed_dir / f"{clean_ticker}.json").resolve()
+            if (
+                local_json.is_relative_to(self.feed_dir)
+                and not local_json.is_symlink()
+                and local_json.is_file()
+            ):
+                return parse_hnx_cbonds_payload(
+                    local_json.read_bytes(),
+                    issuer_id=resolved_issuer,
+                    ticker=clean_ticker,
+                    as_of_date=resolved_as_of,
+                    source_provider=self.source_provider,
+                    source_url=url,
+                )
         self._pace_request()
         raw_bytes = fetch_guarded_https_bytes(
             url,
@@ -300,20 +358,111 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
         tickers: Sequence[str] | None = None,
         as_of: date | None = None,
         issuer_id_by_ticker: Mapping[str, str] | None = None,
+        isolate_ticker_errors: bool = False,
+        max_retries: int = 0,
+        circuit_breaker_threshold: int = 10,
     ) -> pl.DataFrame:
         """Collect validated Port 4 bond signals for ``tickers`` (empty schema when none)."""
         if not tickers:
             return pl.DataFrame(schema=CORPORATE_BOND_SIGNALS_SCHEMA)
         frames: list[pl.DataFrame] = []
         id_map = {k.strip().upper(): v for k, v in (issuer_id_by_ticker or {}).items()}
-        for raw_ticker in dict.fromkeys(_normalize_ticker(t) for t in tickers):
-            frames.append(
-                self.collect_ticker(
-                    raw_ticker,
-                    issuer_id=id_map.get(raw_ticker, raw_ticker),
-                    as_of=as_of,
+        clean_tickers = list(dict.fromkeys(_normalize_ticker(t) for t in tickers))
+        resolved_as_of = as_of or datetime.now(tz=UTC).date()
+        failed_tickers = 0
+        consecutive_failures = 0
+
+        for raw_ticker in clean_tickers:
+            if not isolate_ticker_errors:
+                frames.append(
+                    self.collect_ticker(
+                        raw_ticker,
+                        issuer_id=id_map.get(raw_ticker, raw_ticker),
+                        as_of=resolved_as_of,
+                    )
                 )
+                continue
+
+            if (
+                circuit_breaker_threshold > 0
+                and consecutive_failures >= circuit_breaker_threshold
+            ):
+                raise TransientSourceError(
+                    f"Corporate bond signals circuit breaker tripped after "
+                    f"{consecutive_failures} consecutive failures."
+                )
+
+            url = self.url_template.format(
+                ticker=raw_ticker, as_of=resolved_as_of.isoformat()
             )
+            raw_bytes: bytes | None = None
+            if self.feed_dir is not None:
+                local_json = (self.feed_dir / f"{raw_ticker}.json").resolve()
+                if (
+                    local_json.is_relative_to(self.feed_dir)
+                    and not local_json.is_symlink()
+                    and local_json.is_file()
+                ):
+                    raw_bytes = local_json.read_bytes()
+
+            if raw_bytes is None:
+                attempts = max(1, int(max_retries) + 1)
+                for attempt_idx in range(attempts):
+                    self._pace_request()
+                    try:
+                        raw_bytes = fetch_guarded_https_bytes(
+                            url,
+                            allowed_hosts=self.allowed_hosts,
+                            max_bytes=self.max_bytes,
+                            timeout_seconds=self.timeout_seconds,
+                            client=self.client,
+                            resolver=self.resolver,
+                        )
+                        break
+                    except ContractViolationError:
+                        raise
+                    except Exception as exc:
+                        if attempt_idx + 1 >= attempts:
+                            logger.warning(
+                                "Bond signals fetch isolated failure for %s: %s",
+                                raw_ticker,
+                                type(exc).__name__,
+                            )
+            if raw_bytes is None:
+                failed_tickers += 1
+                consecutive_failures += 1
+                continue
+
+            try:
+                frames.append(
+                    parse_hnx_cbonds_payload(
+                        raw_bytes,
+                        issuer_id=id_map.get(raw_ticker, raw_ticker),
+                        ticker=raw_ticker,
+                        as_of_date=resolved_as_of,
+                        source_provider=self.source_provider,
+                        source_url=url,
+                    )
+                )
+                consecutive_failures = 0
+            except Exception as exc:
+                failed_tickers += 1
+                consecutive_failures += 1
+                logger.warning(
+                    "Bond signals parse isolated failure for %s: %s",
+                    raw_ticker,
+                    type(exc).__name__,
+                )
+
+        if (
+            isolate_ticker_errors
+            and len(clean_tickers) >= 5
+            and failed_tickers >= max(1, int(0.8 * len(clean_tickers)))
+        ):
+            raise TransientSourceError(
+                f"Corporate bond signals upstream outage ({failed_tickers}/{len(clean_tickers)} tickers failed)."
+            )
+
         combined = (
             pl.concat(frames)
             if frames
@@ -322,13 +471,36 @@ class HnxCbondsCollector(CorporateBondSignalProvider):
         return validate_corporate_bond_signals(combined)
 
 
-def write_bond_signals_parquet(frame: pl.DataFrame, target_path: Path) -> Path:
-    """Validate and atomically persist ``corporate_bond_signals.parquet``."""
+def write_bond_signals_parquet(
+    frame: pl.DataFrame,
+    target_path: Path,
+    *,
+    merge_existing: bool = True,
+) -> Path:
+    """Validate and atomically PIT-upsert ``corporate_bond_signals.parquet``."""
     validated = validate_corporate_bond_signals(frame)
+    if merge_existing and target_path.is_file():
+        existing = validate_corporate_bond_signals(pl.read_parquet(target_path))
+        validated = validate_corporate_bond_signals(
+            pl.concat([existing, validated])
+            .unique(
+                subset=list(CORPORATE_BOND_SIGNALS_KEY),
+                keep="last",
+                maintain_order=True,
+            )
+            .sort(list(CORPORATE_BOND_SIGNALS_KEY))
+        )
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.with_suffix(".parquet.tmp")
-    validated.write_parquet(tmp_path)
-    tmp_path.replace(target_path)
+    try:
+        validated.write_parquet(tmp_path)
+        os.replace(tmp_path, target_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     return target_path
 
 

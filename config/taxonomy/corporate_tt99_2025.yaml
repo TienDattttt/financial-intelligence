@@ -116,6 +116,11 @@ metrics:
   IS_INVESTMENT_PROPERTY_DISPOSAL_GAIN_LOSS:
     code: "21"
     labels: ["Lãi/lỗ của hoạt động bán, thanh lý bất động sản đầu tư"]
+    fhsc: ["lailocuahoatdongbanthanhlybatdongsandautu"]
+    fhsc_fallback:
+      - "lailotuhoatdongbanthanhlybatdongsandautu"
+      - "lailobanthanhlybatdongsandautu"
+      - "lailothanhlybatdongsandautu"
   IS_FINANCIAL_REVENUE:
     code: "22"
     labels: ["Doanh thu hoạt động tài chính"]

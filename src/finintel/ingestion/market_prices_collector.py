@@ -31,6 +31,7 @@ from finintel.exceptions import (
     RateLimitOrCircuitOpenError,
     TransientSourceError,
 )
+from finintel.ingestion._market_price_sync_guard import MarketPriceSyncStats
 from finintel.ingestion.ssrf_guard import (
     DisclosureCooldownStoreProtocol,
     HostCircuitBreaker,
@@ -955,6 +956,7 @@ def sync_incremental_market_prices(
     overlap_sessions: int = DEFAULT_OVERLAP_SESSIONS,
     split_adj_tol: float = SPLIT_CLOSE_ADJ_TOLERANCE,
     include_marketcap: bool = True,
+    stats_out: list[MarketPriceSyncStats] | None = None,
 ) -> tuple[pl.DataFrame, tuple[str, ...]]:
     """Incrementally sync EOD prices with 5-session corporate-action split detection."""
     effective_end = end_date if end_date is not None else datetime.now(VN_TZ).date()
@@ -967,12 +969,12 @@ def sync_incremental_market_prices(
     norm_exchanges = {k.strip().upper(): v for k, v in (exchange_map or {}).items()}
     processed_issuers: set[str] = set()
     updated_frames: list[pl.DataFrame] = []
-    refetched: list[str] = []
+    refetched, failed_tks = [], set()
 
     def _collect(
         tk: str, iid: str, ex: str, s_dt: date, r_dir: Path, *, allow_cf: bool = True
     ) -> tuple[list[MarketPriceBar], TickerPriceCollectionOutcome]:
-        return collect_ticker_market_prices(
+        bars, out = collect_ticker_market_prices(
             ticker=tk,
             issuer_id=iid,
             current_exchange=ex,
@@ -984,6 +986,9 @@ def sync_incremental_market_prices(
             include_marketcap=include_marketcap,
             allow_cafef_fallback=allow_cf,
         )
+        if out.errors:
+            failed_tks.add(tk)
+        return bars, out
 
     def _coalesce_old_shares(
         new_df: pl.DataFrame, old_df: pl.DataFrame, *, keep_older_rows: bool
@@ -1054,6 +1059,8 @@ def sync_incremental_market_prices(
         else:
             updated_frames.append(existing_tk)
 
+    if stats_out is not None:
+        stats_out.append(MarketPriceSyncStats(len(tickers), len(failed_tks)))
     untouched = base.filter(~pl.col("issuer_id").is_in(list(processed_issuers)))
     parts = [f for f in [untouched, *updated_frames] if not f.is_empty()]
     if not parts:
