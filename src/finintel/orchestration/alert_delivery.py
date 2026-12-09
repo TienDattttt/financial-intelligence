@@ -1,28 +1,30 @@
 """Deliver alerts from committed publications outside the financial ETL run."""
 
+import inspect
 import os
 from pathlib import Path
+from typing import Any
 
 import dagster as dg
 import duckdb
 import polars as pl
+import psycopg
 
+from finintel.alerts._expo_push import ExpoPushAdapter
 from finintel.alerts._pg_store import PostgresAlertStore
 from finintel.alerts.detector import detect_snapshot_alerts
 from finintel.alerts.dispatcher import AlertDispatcher
+from finintel.api_gateway._pg_store import PostgresApiGatewayStore
 from finintel.auth._pg_store import resolve_app_pg_dsn
 from finintel.config import resolve_runtime_config
 from finintel.exceptions import ContractViolationError
-from finintel.storage.ducklake_store import (
-    SNAPSHOT_AUDIT_TABLE,
-    ensure_ducklake_attached,
-)
+from finintel.storage.ducklake_store import SNAPSHOT_AUDIT_TABLE
+from finintel.storage.object_store import attach_ducklake_with_object_store
 from finintel.storage.schemas import (
     FILINGS_MANIFEST_TABLE,
     ML_SCORES_TABLE,
     RED_FLAGS_TABLE,
 )
-
 
 _PUBLISHED_ASSET = dg.AssetKey("published_financial_marts")
 _INPUT_TABLES = (
@@ -31,6 +33,72 @@ _INPUT_TABLES = (
     ML_SCORES_TABLE,
     RED_FLAGS_TABLE,
 )
+_REGULATORY_EVENTS_TABLE = "regulatory_events.parquet"
+_MERTON_DTD_TABLE = "merton_dtd.parquet"
+
+
+def _attach_optional_extension_port_tables(
+    tables: dict[str, pl.DataFrame],
+    *,
+    data_root: Path,
+    snapshot_dir: Path | None = None,
+    ducklake_con: duckdb.DuckDBPyConnection | None = None,
+    catalog_alias: str | None = None,
+    ducklake_version: int | None = None,
+) -> dict[str, pl.DataFrame]:
+    reg_candidates = [data_root / "regulatory_ledger" / _REGULATORY_EVENTS_TABLE]
+    if snapshot_dir is not None:
+        reg_candidates.insert(0, snapshot_dir / _REGULATORY_EVENTS_TABLE)
+    for cand in reg_candidates:
+        if cand.is_file():
+            tables[_REGULATORY_EVENTS_TABLE] = pl.read_parquet(cand)
+            break
+
+    if (
+        ducklake_con is not None
+        and catalog_alias is not None
+        and ducklake_version is not None
+    ):
+        try:
+            tables[_MERTON_DTD_TABLE] = ducklake_con.execute(
+                f'SELECT * FROM "{catalog_alias}"."merton_dtd" '
+                f"AT (VERSION => {int(ducklake_version)})"
+            ).pl()
+        except duckdb.Error:
+            pass
+
+    if _MERTON_DTD_TABLE not in tables:
+        merton_candidates = [
+            data_root / "market_prices" / _MERTON_DTD_TABLE,
+            data_root / "curated" / _MERTON_DTD_TABLE,
+        ]
+        if snapshot_dir is not None:
+            merton_candidates.insert(0, snapshot_dir / _MERTON_DTD_TABLE)
+        for cand in merton_candidates:
+            if cand.is_file():
+                tables[_MERTON_DTD_TABLE] = pl.read_parquet(cand)
+                break
+
+    if _MERTON_DTD_TABLE not in tables:
+        try:
+            from finintel.alerts import _merton_snapshot as merton_mod
+
+            derive_fn = getattr(merton_mod, "derive_snapshot_merton_dtd_frame", None)
+            if callable(derive_fn):
+                derived = derive_fn(
+                    data_root=data_root,
+                    issuers_df=tables.get("issuers.parquet"),
+                    snapshot_dir=snapshot_dir,
+                    ducklake_con=ducklake_con,
+                    catalog_alias=catalog_alias,
+                    ducklake_version=ducklake_version,
+                )
+                if isinstance(derived, pl.DataFrame) and not derived.is_empty():
+                    tables[_MERTON_DTD_TABLE] = derived
+        except Exception:
+            pass
+
+    return tables
 
 
 def _snapshot_inputs(snapshot_id: str) -> dict[str, pl.DataFrame]:
@@ -45,10 +113,13 @@ def _snapshot_inputs(snapshot_id: str) -> dict[str, pl.DataFrame]:
         directory = config.data_root / "published" / "snapshots" / snapshot_id
         if not directory.is_dir():
             raise FileNotFoundError(directory)
-        return {name: pl.read_parquet(directory / name) for name in _INPUT_TABLES}
+        loaded = {name: pl.read_parquet(directory / name) for name in _INPUT_TABLES}
+        return _attach_optional_extension_port_tables(
+            loaded, data_root=config.data_root, snapshot_dir=directory
+        )
     with duckdb.connect(":memory:") as connection:
         alias = config.catalog_alias
-        ensure_ducklake_attached(
+        attach_ducklake_with_object_store(
             connection,
             data_path=config.lakehouse_data_path,
             catalog_alias=alias,
@@ -65,13 +136,34 @@ def _snapshot_inputs(snapshot_id: str) -> dict[str, pl.DataFrame]:
             raise ContractViolationError(
                 "Alert publication is missing from the DuckLake audit."
             )
-        return {
+        ver_int = int(version[0])
+        loaded = {
             name: connection.execute(
                 f'SELECT * FROM "{alias}"."{name.removesuffix(".parquet")}" '
-                f"AT (VERSION => {int(version[0])})"
+                f"AT (VERSION => {ver_int})"
             ).pl()
             for name in _INPUT_TABLES
         }
+        return _attach_optional_extension_port_tables(
+            loaded,
+            data_root=config.data_root,
+            ducklake_con=connection,
+            catalog_alias=alias,
+            ducklake_version=ver_int,
+        )
+
+
+def _is_agent_alert_enqueue_enabled() -> bool:
+    raw = os.getenv("FININTEL_AGENT_ALERT_ENQUEUE_ENABLED", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def _enqueue_forensic_alerts_for_snapshot(dsn: str, snapshot_id: str) -> None:
+    from finintel.agents.alert_enqueue import enqueue_alert_investigations_in_tx
+
+    with psycopg.connect(dsn, connect_timeout=5) as conn:
+        with conn.transaction():
+            enqueue_alert_investigations_in_tx(conn, snapshot_id=snapshot_id)
 
 
 class AlertPublication(dg.Config):
@@ -86,14 +178,27 @@ def dispatch_snapshot_alerts(
     dsn = resolve_app_pg_dsn()
     if dsn is None:
         raise ContractViolationError("Alert delivery requires FININTEL_APP_PG_DSN.")
-    events = detect_snapshot_alerts(
-        _snapshot_inputs(config.previous_snapshot_id),
-        _snapshot_inputs(config.snapshot_id),
-        snapshot_id=config.snapshot_id,
-    )
-    summary = AlertDispatcher(alert_store=PostgresAlertStore(dsn)).dispatch_events(
-        events
-    )
+    prev_inputs = _snapshot_inputs(config.previous_snapshot_id)
+    curr_inputs = _snapshot_inputs(config.snapshot_id)
+
+    detect_kwargs: dict[str, Any] = {"snapshot_id": config.snapshot_id}
+    if "scan_all_thresholds" in inspect.signature(detect_snapshot_alerts).parameters:
+        detect_kwargs["scan_all_thresholds"] = True
+    events = detect_snapshot_alerts(prev_inputs, curr_inputs, **detect_kwargs)
+
+    b2b_store = PostgresApiGatewayStore(dsn)
+    try:
+        summary = AlertDispatcher(
+            alert_store=PostgresAlertStore(dsn),
+            b2b_webhook_store=b2b_store,
+            expo_push_adapter=ExpoPushAdapter(),
+        ).dispatch_events(events, entry_point="dagster_sensor")
+        if events and _is_agent_alert_enqueue_enabled():
+            _enqueue_forensic_alerts_for_snapshot(dsn, config.snapshot_id)
+    finally:
+        close_fn = getattr(b2b_store, "close", None)
+        if callable(close_fn):
+            close_fn()
     context.log.info("Processed %d alert events: %s", len(events), summary)
 
 

@@ -44,8 +44,12 @@ DEFAULT_CONCURRENCY_POOL_LIMITS: dict[str, int] = {
 _TICKER_RE = re.compile(r"^[A-Z0-9]{1,16}$")
 
 
-def load_corporate_tickers(issuers_path: Path) -> tuple[str, ...]:
-    """Load sorted, validated corporate tickers from ``issuers.parquet``."""
+def load_corporate_tickers(
+    issuers_path: Path,
+    *,
+    include_delisted: bool = False,
+) -> tuple[str, ...]:
+    """Load sorted, validated active corporate tickers from ``issuers.parquet``."""
     resolved = issuers_path.resolve()
     if not resolved.is_file():
         raise ContractViolationError(
@@ -53,9 +57,11 @@ def load_corporate_tickers(issuers_path: Path) -> tuple[str, ...]:
         )
     try:
         schema = pl.read_parquet_schema(resolved)
-        cols = ["ticker"]
-        if "accounting_regime" in schema:
-            cols.append("accounting_regime")
+        cols = [
+            c
+            for c in ("ticker", "accounting_regime", "exchange", "delisted_date")
+            if c in schema
+        ]
         frame = pl.read_parquet(resolved, columns=cols)
     except (OSError, pl.exceptions.PolarsError) as exc:
         raise ContractViolationError(
@@ -68,6 +74,20 @@ def load_corporate_tickers(issuers_path: Path) -> tuple[str, ...]:
         )
     if "accounting_regime" in frame.columns:
         frame = frame.filter(pl.col("accounting_regime") == "CORPORATE")
+    if not include_delisted:
+        if "delisted_date" in frame.columns:
+            frame = frame.filter(pl.col("delisted_date").is_null())
+        if "exchange" in frame.columns:
+            frame = frame.filter(
+                pl.col("exchange").is_null()
+                | (
+                    pl.col("exchange")
+                    .cast(pl.String)
+                    .str.strip_chars()
+                    .str.to_uppercase()
+                    != "DELISTED"
+                )
+            )
 
     raw_values = frame["ticker"].drop_nulls().cast(pl.String).to_list()
     cleaned: list[str] = []

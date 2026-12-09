@@ -32,7 +32,11 @@ import httpx
 import yaml  # type: ignore[import-untyped]
 from pydantic import PrivateAttr
 
-from finintel.config import resolve_runtime_config
+from finintel.config import (
+    DEFAULT_SETTINGS_PATH,
+    load_settings_mapping,
+    resolve_runtime_config,
+)
 from finintel.exceptions import ContractViolationError
 from finintel.ingestion.issuer_bootstrap import bootstrap_issuer_reference
 from finintel.ingestion.ssrf_guard import (
@@ -102,8 +106,24 @@ class FinIntelPathsResource(dg.ConfigurableResource["FinIntelPathsResource"]):
         return _resolve_under(self.resolved_project_root(), self.config_dir)
 
     def resolved_data_root(self) -> Path:
-        env_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
-        if env_root and self.data_root == "data" and self.project_root == ".":
+        from finintel.orchestration._config_resolvers import (
+            resolve_orchestration_env_name,
+        )
+
+        settings = self.load_settings_dict()
+        orch = settings.get("orchestration")
+        has_custom_env = isinstance(orch, Mapping) and isinstance(
+            orch.get("data_root_env"), str
+        )
+        env_name = resolve_orchestration_env_name(
+            settings, "data_root_env", "FININTEL_DATA_ROOT"
+        )
+        env_root = os.getenv(env_name, "").strip()
+        if (
+            env_root
+            and self.data_root == "data"
+            and (self.project_root == "." or has_custom_env)
+        ):
             return Path(env_root).resolve()
         return _resolve_under(self.resolved_project_root(), self.data_root)
 
@@ -166,7 +186,16 @@ class StateStoreResource(dg.ConfigurableResource["StateStoreResource"]):
     schema_name: str = DEFAULT_STATE_SCHEMA
 
     def resolved_data_root(self) -> Path:
-        env_root = os.getenv("FININTEL_DATA_ROOT", "").strip()
+        from finintel.orchestration._config_resolvers import (
+            resolve_orchestration_env_name,
+        )
+
+        env_name = resolve_orchestration_env_name(
+            load_settings_mapping(DEFAULT_SETTINGS_PATH),
+            "data_root_env",
+            "FININTEL_DATA_ROOT",
+        )
+        env_root = os.getenv(env_name, "").strip()
         if env_root and self.data_root == "data":
             return Path(env_root).resolve()
         return Path(self.data_root).resolve()
@@ -626,17 +655,33 @@ class DisclosureFetcherResource(dg.ConfigurableResource["DisclosureFetcherResour
             if owned:
                 client.close()
 
-    def effective_fetch_online(self) -> bool:
-        """Resolve online disclosure fetching from explicit field or ``FININTEL_DISCLOSURE_FETCH_ONLINE``."""
+    def effective_fetch_online(
+        self, *, settings: Mapping[str, object] | None = None
+    ) -> bool:
+        """Resolve online disclosure fetching from explicit field or configured env var."""
+        from finintel.orchestration._config_resolvers import (
+            resolve_orchestration_env_name,
+        )
+
         if self.fetch_online is not None:
             return bool(self.fetch_online)
-        raw_env = os.getenv("FININTEL_DISCLOSURE_FETCH_ONLINE", "true").strip().lower()
+        loaded_settings = (
+            settings
+            if settings is not None
+            else load_settings_mapping(DEFAULT_SETTINGS_PATH)
+        )
+        env_name = resolve_orchestration_env_name(
+            loaded_settings,
+            "disclosure_fetch_online_env",
+            "FININTEL_DISCLOSURE_FETCH_ONLINE",
+        )
+        raw_env = os.getenv(env_name, "true").strip().lower()
         if raw_env in {"0", "false", "no", "off"}:
             return False
         if raw_env in {"1", "true", "yes", "on", ""}:
             return True
         raise ContractViolationError(
-            "FININTEL_DISCLOSURE_FETCH_ONLINE must be a boolean string ('true'/'false')."
+            f"{env_name} must be a boolean string ('true'/'false')."
         )
 
     def fetch_payload(
@@ -697,7 +742,15 @@ def bootstrap_dagster_instance(
             f"Dagster home directory does not exist: {resolved_home}"
         )
 
-    default_yaml = (resolved_home / "universe_tickers.yaml").resolve()
+    from finintel.orchestration._config_resolvers import (
+        resolve_configured_universe_tickers_path,
+    )
+
+    home_paths = FinIntelPathsResource(
+        project_root=str(resolved_home.parent),
+        config_dir=str(resolved_home),
+    )
+    default_yaml = resolve_configured_universe_tickers_path(home_paths)
     effective_universe_yaml = (
         universe_tickers_path.resolve()
         if universe_tickers_path is not None
@@ -778,14 +831,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Remove stale dynamic partitions absent from the ticker manifest.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    from finintel.orchestration.partitions import (
-        DEFAULT_UNIVERSE_TICKERS_PATH,
-        load_universe_tickers_yaml,
+    from finintel.orchestration._config_resolvers import (
+        resolve_configured_universe_tickers_path,
     )
+    from finintel.orchestration.partitions import load_universe_tickers_yaml
 
     paths = FinIntelPathsResource()
     issuers_path = args.issuers_path or paths.resolved_issuers_path()
-    universe_path = args.universe_tickers_path or DEFAULT_UNIVERSE_TICKERS_PATH
+    universe_path = (
+        args.universe_tickers_path or resolve_configured_universe_tickers_path(paths)
+    )
     if not issuers_path.is_file():
         state_res = StateStoreResource()
         with state_res.pipeline_write_lock():

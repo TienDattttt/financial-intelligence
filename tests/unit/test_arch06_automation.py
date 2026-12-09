@@ -1221,7 +1221,8 @@ def test_task04_fhsc_429_persists_cooldown_and_has_archived_filing_pit_safety(
         state_store.has_archived_filing_on_or_after("HPG", date(2026, 4, 19)) is False
     )
 
-    # 2. Restated historical filing published on 2026-04-20 must NOT suppress a distinct filing published on 2026-04-19!
+    # 2. Restated/later filing published on 2026-04-20 satisfies on_or_after (>=) for 2026-04-19 and 2026-04-20,
+    #    while returning False for a strictly newer 2026-04-21 feed disclosure (A16).
     restate_meta = FilingMetadata(
         issuer_id="VN_HPG",
         ticker_at_filing="HPG",
@@ -1250,10 +1251,11 @@ def test_task04_fhsc_429_persists_cooldown_and_has_archived_filing_pit_safety(
             filings=(RawFiling(restate_meta, {"is": 2.0}, "/data/0"),),
         )
     )
-    assert (
-        state_store.has_archived_filing_on_or_after("HPG", date(2026, 4, 19)) is False
-    )
+    assert state_store.has_archived_filing_on_or_after("HPG", date(2026, 4, 19)) is True
     assert state_store.has_archived_filing_on_or_after("HPG", date(2026, 4, 20)) is True
+    assert (
+        state_store.has_archived_filing_on_or_after("HPG", date(2026, 4, 21)) is False
+    )
 
     # 3. FHSC 429 inside raw_fhsc_filings records fhsc_cooldown:api.fiinquant.vn and increments consecutive_failures.
     def _fake_call(self: Any, ctx: Any) -> Any:

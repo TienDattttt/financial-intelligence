@@ -15,8 +15,7 @@ import subprocess
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime, timedelta, timezone
-from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Literal, cast
+from pathlib import Path
 
 import dagster as dg
 import polars as pl
@@ -42,15 +41,29 @@ from finintel.ingestion.disclosure_enricher import (
     DisclosureRecord,
     DisclosureSlot,
     enrich_fhsc_manifest_disclosures,
+    load_fhsc_standalone_consolidated_slots,
     merge_disclosure_records,
     parse_cafef_bctc_disclosures,
     parse_vietcap_iq_disclosures,
+)
+from finintel.ingestion.pdf_catalog_builder import (
+    parse_cafef_html_bytes,
+    upsert_disclosure_pdf_catalog,
 )
 from finintel.normalization.archive import (
     NORMALIZATION_METADATA,
     normalize_archive_incremental,
 )
 from finintel.normalization.supplement_merge import merge_vietcap_supplement_facts
+from finintel.orchestration._config_resolvers import (
+    _load_optional_leading_disclosure_events_from_data_root as _load_optional_leading_disclosure_events_from_data_root,
+    _resolve_as_of_date as _resolve_as_of_date,
+    _resolve_confined_regulatory_events_path as _resolve_confined_regulatory_events_path,
+    _resolve_ml_config as _resolve_ml_config,
+    _resolve_model_artifact_dir as _resolve_model_artifact_dir,
+    _resolve_quality_config as _resolve_quality_config,
+    resolve_configured_ml_retrain_cron,
+)
 from finintel.orchestration.partitions import (
     CORPORATE_TICKERS,
     FHSC_API_POOL,
@@ -75,9 +88,7 @@ from finintel.pipeline.runner import (
 )
 from finintel.pipeline.state_store import StateStore
 from finintel.ports.market_prices import validate_market_prices
-from finintel.ports.regulatory import validate_regulatory_events
 from finintel.quality.io import write_quarantine_forensics
-from finintel.quality.rules import QualityGateConfig
 from finintel.storage.schemas import (
     AUDIT_QUARANTINE_TABLE,
     BENCHMARKS_TABLE,
@@ -90,16 +101,11 @@ from finintel.storage.schemas import (
 )
 from finintel.storage.snapshot_publisher import TableInput
 from finintel.transform import (
-    MLTransformConfig,
     load_transform_state,
     run_blocking_publish_audits,
     run_incremental_analytics_transform,
 )
-from finintel.transform.incremental import (
-    MLFeatureSet,
-    PriorShiftCalibrationMode,
-    write_ml_artifact_bundle,
-)
+from finintel.transform.incremental import write_ml_artifact_bundle
 from finintel.transform.publish_service import (
     PipelinePublishService,
     build_snapshot_id,
@@ -334,6 +340,24 @@ def _resolve_facts_path_for_publish(
 
     curated = paths.resolved_curated_root()
     batches_parent = curated / "financial_facts"
+    if batches_parent.is_dir():
+        retry_candidates: list[tuple[int, Path]] = []
+        prefix = f"{dagster_run_id}_r"
+        for entry in batches_parent.iterdir():
+            if (
+                entry.is_dir()
+                and not entry.is_symlink()
+                and entry.name.startswith(prefix)
+            ):
+                suffix = entry.name[len(prefix) :]
+                if suffix.isdigit() and _is_valid_full_normalize_batch(
+                    entry, source=config.source
+                ):
+                    retry_candidates.append((int(suffix), entry))
+        if retry_candidates:
+            retry_candidates.sort(key=lambda item: item[0], reverse=True)
+            return (retry_candidates[0][1] / "financial_facts.parquet").resolve()
+
     same_run = batches_parent / dagster_run_id / "financial_facts.parquet"
     if same_run.is_file():
         return same_run.resolve()
@@ -350,297 +374,6 @@ def _resolve_facts_path_for_publish(
 
     raise ContractViolationError(
         "No normalized financial_facts.parquet batch is available for publication."
-    )
-
-
-def _resolve_as_of_date(
-    config: PublishMartsConfig, settings: Mapping[str, object]
-) -> date:
-    if config.as_of is not None:
-        try:
-            return date.fromisoformat(config.as_of)
-        except ValueError as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.as_of must be YYYY-MM-DD."
-            ) from exc
-    analytics_cfg = settings.get("analytics")
-    if isinstance(analytics_cfg, Mapping):
-        raw_as_of = analytics_cfg.get("as_of")
-        if isinstance(raw_as_of, str) and raw_as_of.strip():
-            try:
-                return date.fromisoformat(raw_as_of.strip())
-            except ValueError as exc:
-                raise ContractViolationError(
-                    "settings.yaml analytics.as_of must be YYYY-MM-DD."
-                ) from exc
-    return datetime.now(VN_TZ).date()
-
-
-def _resolve_quality_config(
-    config: PublishMartsConfig, settings: Mapping[str, object]
-) -> QualityGateConfig:
-    if config.max_critical_issuer_ratio is not None:
-        return QualityGateConfig(
-            max_critical_issuer_ratio=config.max_critical_issuer_ratio
-        )
-    quality_cfg = settings.get("quality")
-    if isinstance(quality_cfg, Mapping):
-        raw_ratio = quality_cfg.get("max_critical_issuer_ratio")
-        if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool):
-            return QualityGateConfig(max_critical_issuer_ratio=float(raw_ratio))
-    return QualityGateConfig()
-
-
-def _resolve_confined_regulatory_events_path(
-    raw_path: str, paths: FinIntelPathsResource | None
-) -> Path:
-    if not raw_path.strip():
-        raise ContractViolationError(
-            "PublishMartsConfig.regulatory_events_path must be a nonempty relative path."
-        )
-    candidate = Path(raw_path)
-    posix_candidate = PurePosixPath(raw_path)
-    win_candidate = PureWindowsPath(raw_path)
-    if (
-        candidate.is_absolute()
-        or candidate.drive
-        or candidate.root
-        or posix_candidate.is_absolute()
-        or win_candidate.is_absolute()
-        or bool(win_candidate.drive)
-        or bool(win_candidate.root)
-    ):
-        raise ContractViolationError(
-            "PublishMartsConfig.regulatory_events_path must be a relative path confined to the workspace."
-        )
-    if paths is None:
-        raise ContractViolationError(
-            "FinIntelPathsResource is required to resolve PublishMartsConfig.regulatory_events_path."
-        )
-    project_root = paths.resolved_project_root()
-    data_root = paths.resolved_data_root()
-    config_dir = paths.resolved_config_dir()
-    allowed_roots = (project_root, data_root, config_dir)
-
-    for base in (project_root, data_root, config_dir):
-        raw_target = base / candidate
-        if raw_target.is_symlink():
-            raise ContractViolationError(
-                "PublishMartsConfig.regulatory_events_path cannot be a symbolic link."
-            )
-        resolved = raw_target.resolve()
-        if not any(resolved.is_relative_to(root) for root in allowed_roots):
-            raise ContractViolationError(
-                "PublishMartsConfig.regulatory_events_path escapes the confined workspace directory."
-            )
-        if resolved.is_file():
-            return resolved
-    raise ContractViolationError(
-        "PublishMartsConfig.regulatory_events_path does not point to a readable Parquet file."
-    )
-
-
-def _resolve_model_artifact_dir(
-    config: PublishMartsConfig, *, paths: FinIntelPathsResource | None
-) -> Path | None:
-    from finintel.config import resolved_ml_models_dir
-
-    if config.ml_model_dir is not None:
-        raw = config.ml_model_dir.strip()
-        if not raw:
-            raise ContractViolationError(
-                "PublishMartsConfig.ml_model_dir must be non-empty when specified."
-            )
-        return resolved_ml_models_dir(
-            artifact_dir=raw,
-            project_root=paths.resolved_project_root() if paths else None,
-        )
-    if paths is not None:
-        return resolved_ml_models_dir(
-            metadata_dir=paths.resolved_metadata_dir(),
-            project_root=paths.resolved_project_root(),
-        )
-    return resolved_ml_models_dir()
-
-
-def _load_optional_leading_disclosure_events_from_data_root(
-    data_root: Path,
-) -> pl.DataFrame | None:
-    """Load optional leading disclosure events Parquet from ``data_root / regulatory_ledger``."""
-    reg_dir = data_root / "regulatory_ledger"
-    for filename in (
-        "leading_disclosure_events_685.parquet",
-        "leading_disclosure_events.parquet",
-    ):
-        candidate = reg_dir / filename
-        if candidate.is_file():
-            from finintel.analytics.disclosure_signals import (
-                validate_leading_disclosure_events,
-            )
-
-            try:
-                raw_lde = pl.read_parquet(candidate)
-            except (OSError, pl.exceptions.PolarsError) as exc:
-                raise ContractViolationError(
-                    f"Optional leading disclosure ledger is unreadable: {candidate}"
-                ) from exc
-            return validate_leading_disclosure_events(raw_lde)
-    return None
-
-
-def _resolve_ml_config(
-    config: PublishMartsConfig, *, paths: FinIntelPathsResource | None = None
-) -> MLTransformConfig:
-    if config.target_mode not in ("FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"):
-        raise ContractViolationError(
-            "PublishMartsConfig.target_mode must be 'FUNDAMENTAL_DISTRESS' or 'REGULATORY_DISTRESS'."
-        )
-    if config.ml_mode not in ("disabled", "incremental_score", "retrain"):
-        raise ContractViolationError(
-            "PublishMartsConfig.ml_mode must be 'disabled', 'incremental_score', or 'retrain'."
-        )
-    if config.ml_feature_set not in (
-        "sector_adjusted",
-        "base",
-        "v2_parsimonious_multimodal",
-    ):
-        raise ContractViolationError(
-            "PublishMartsConfig.ml_feature_set must be 'sector_adjusted', 'base', "
-            "or 'v2_parsimonious_multimodal'."
-        )
-    if config.ml_prior_shift_calibration not in ("none", "prior_adjusted_recent8q"):
-        raise ContractViolationError(
-            "PublishMartsConfig.ml_prior_shift_calibration must be 'none' or 'prior_adjusted_recent8q'."
-        )
-    effective_feature_set = cast(MLFeatureSet, config.ml_feature_set)
-    effective_prior_shift = cast(
-        PriorShiftCalibrationMode, config.ml_prior_shift_calibration
-    )
-    effective_target_mode: Literal["FUNDAMENTAL_DISTRESS", "REGULATORY_DISTRESS"] = (
-        "REGULATORY_DISTRESS"
-        if config.target_mode == "REGULATORY_DISTRESS"
-        else "FUNDAMENTAL_DISTRESS"
-    )
-    effective_mode: Literal["disabled", "incremental_score", "retrain"]
-    if config.ml_enabled or config.ml_mode == "retrain":
-        effective_mode = "retrain"
-    elif config.ml_mode == "disabled":
-        effective_mode = "disabled"
-    else:
-        effective_mode = "incremental_score"
-    artifact_dir = _resolve_model_artifact_dir(config, paths=paths)
-    model_run_id = (
-        config.ml_model_run_id.strip()
-        if isinstance(config.ml_model_run_id, str) and config.ml_model_run_id.strip()
-        else None
-    )
-
-    if effective_mode == "disabled":
-        return MLTransformConfig(
-            enabled=False,
-            mode="disabled",
-            model_artifact_dir=artifact_dir,
-            model_run_id=model_run_id,
-            feature_set=effective_feature_set,
-            prior_shift_calibration=effective_prior_shift,
-            target_mode=effective_target_mode,
-        )
-
-    regulatory_events_df: pl.DataFrame | None = None
-    if config.regulatory_events_path is not None:
-        reg_path = _resolve_confined_regulatory_events_path(
-            config.regulatory_events_path, paths
-        )
-        try:
-            raw_reg = pl.read_parquet(reg_path)
-        except (OSError, pl.exceptions.PolarsError) as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.regulatory_events_path must point to a readable Parquet file."
-            ) from exc
-        regulatory_events_df = validate_regulatory_events(raw_reg)
-
-    leading_disclosure_events_df: pl.DataFrame | None = None
-    if effective_mode == "incremental_score":
-        needs_optional_lde_autoload = True
-    elif effective_mode == "retrain":
-        from finintel.analytics.disclosure_signals import DISCLOSURE_SIGNAL_FEATURES
-        from finintel.ml.supervised.train import resolve_feature_set
-
-        needs_optional_lde_autoload = bool(
-            set(resolve_feature_set(effective_feature_set))
-            & set(DISCLOSURE_SIGNAL_FEATURES)
-        )
-    else:
-        needs_optional_lde_autoload = False
-    if config.leading_disclosure_events_path is not None:
-        from finintel.analytics.disclosure_signals import (
-            validate_leading_disclosure_events,
-        )
-
-        lde_path = _resolve_confined_regulatory_events_path(
-            config.leading_disclosure_events_path, paths
-        )
-        try:
-            raw_lde = pl.read_parquet(lde_path)
-        except (OSError, pl.exceptions.PolarsError) as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.leading_disclosure_events_path must point to a readable Parquet file."
-            ) from exc
-        leading_disclosure_events_df = validate_leading_disclosure_events(raw_lde)
-    elif paths is not None and needs_optional_lde_autoload:
-        leading_disclosure_events_df = (
-            _load_optional_leading_disclosure_events_from_data_root(
-                paths.resolved_data_root()
-            )
-        )
-
-    if effective_mode != "retrain":
-        return MLTransformConfig(
-            enabled=False,
-            mode=effective_mode,
-            model_artifact_dir=artifact_dir,
-            model_run_id=model_run_id,
-            feature_set=effective_feature_set,
-            prior_shift_calibration=effective_prior_shift,
-            target_mode=effective_target_mode,
-            regulatory_events=regulatory_events_df,
-            leading_disclosure_events=leading_disclosure_events_df,
-        )
-    val_start: date | None = None
-    test_start: date | None = None
-    if config.ml_validation_start is not None:
-        try:
-            val_start = date.fromisoformat(config.ml_validation_start)
-        except ValueError as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.ml_validation_start must be YYYY-MM-DD."
-            ) from exc
-    if config.ml_test_start is not None:
-        try:
-            test_start = date.fromisoformat(config.ml_test_start)
-        except ValueError as exc:
-            raise ContractViolationError(
-                "PublishMartsConfig.ml_test_start must be YYYY-MM-DD."
-            ) from exc
-
-    if effective_target_mode == "REGULATORY_DISTRESS" and regulatory_events_df is None:
-        raise ContractViolationError(
-            "PublishMartsConfig.regulatory_events_path is required when target_mode='REGULATORY_DISTRESS'."
-        )
-
-    return MLTransformConfig(
-        enabled=True,
-        mode="retrain",
-        model_artifact_dir=artifact_dir,
-        validation_start=val_start,
-        test_start=test_start,
-        approved_target=config.ml_approved_target,
-        require_exact_filing=True,
-        feature_set=effective_feature_set,
-        prior_shift_calibration=effective_prior_shift,
-        target_mode=effective_target_mode,
-        regulatory_events=regulatory_events_df,
-        leading_disclosure_events=leading_disclosure_events_df,
     )
 
 
@@ -820,7 +553,9 @@ def raw_public_disclosures(
     disclosure_fetcher.validate_config()
     state_store = state.initialize()
     batch_tickers = tuple(context.partition_keys)
-    online_enabled = disclosure_fetcher.effective_fetch_online()
+    online_enabled = disclosure_fetcher.effective_fetch_online(
+        settings=paths.load_settings_dict()
+    )
     if not online_enabled and disclosure_fetcher.raw_disclosures_dir is None:
         for ticker in batch_tickers:
             yield dg.AssetMaterialization(
@@ -843,28 +578,28 @@ def raw_public_disclosures(
         return
 
     archive = RawArchive(paths.resolved_raw_root(), state_store)
+    standalone_slots = load_fhsc_standalone_consolidated_slots(archive, batch_tickers)
     max_date = disclosure_fetcher.parsed_max_date()
     vietcap_records: list[DisclosureRecord] = []
     cafef_records: list[DisclosureRecord] = []
+    cafef_html_by_ticker: dict[str, bytes] = {}
     evidence_payloads: dict[str, bytes] = {}
     config_dir = paths.resolved_config_dir()
     attempted_fetches, failed_fetches, parse_errors = 0, 0, 0
 
     with disclosure_fetcher.session():
         for ticker in batch_tickers:
-            for label, tmpl, ext, parser, sink in (
+            for label, tmpl, ext, sink in (
                 (
                     "Vietcap IQ",
                     disclosure_fetcher.vietcap_url_template,
                     "json",
-                    parse_vietcap_iq_disclosures,
                     vietcap_records,
                 ),
                 (
                     "CafeF BCTC",
                     disclosure_fetcher.cafef_url_template,
                     "html",
-                    parse_cafef_bctc_disclosures,
                     cafef_records,
                 ),
             ):
@@ -892,9 +627,25 @@ def raw_public_disclosures(
                     )
                 if raw_payload is not None:
                     try:
-                        parsed = parser(
-                            ticker, raw_payload, source_url=src_url, max_date=max_date
-                        )
+                        if label == "CafeF BCTC":
+                            parsed = parse_cafef_bctc_disclosures(
+                                ticker,
+                                raw_payload,
+                                source_url=src_url,
+                                max_date=max_date,
+                                allow_unscoped_standalone_as_consolidated=True,
+                                standalone_consolidated_slots=standalone_slots.get(
+                                    ticker, set()
+                                ),
+                            )
+                            cafef_html_by_ticker[ticker] = raw_payload
+                        else:
+                            parsed = parse_vietcap_iq_disclosures(
+                                ticker,
+                                raw_payload,
+                                source_url=src_url,
+                                max_date=max_date,
+                            )
                         evidence_payloads[src_url] = raw_payload
                         sink.extend(parsed)
                     except Exception as exc:
@@ -935,6 +686,34 @@ def raw_public_disclosures(
         run_id=context.run.run_id,
         tickers=batch_tickers,
     )
+    if cafef_html_by_ticker:
+        issuer_id_map: dict[str, str] = {}
+        issuers_path = paths.resolved_issuers_path()
+        if issuers_path.is_file():
+            issuers_df = pl.read_parquet(issuers_path)
+            if {"issuer_id", "ticker"}.issubset(set(issuers_df.columns)):
+                issuer_id_map = {
+                    str(r["ticker"]).strip().upper(): str(r["issuer_id"])
+                    for r in issuers_df.select("issuer_id", "ticker").to_dicts()
+                }
+        catalog_rows: list[dict[str, object]] = []
+        for tk, html_bytes in cafef_html_by_ticker.items():
+            clean_tk = tk.strip().upper()
+            catalog_rows.extend(
+                parse_cafef_html_bytes(
+                    clean_tk,
+                    html_bytes,
+                    issuer_id=issuer_id_map.get(clean_tk, clean_tk),
+                )
+            )
+        if catalog_rows:
+            catalog_path = (
+                paths.resolved_data_root()
+                / "regulatory_ledger"
+                / "disclosure_pdf_catalog.parquet"
+            )
+            with state.pipeline_write_lock():
+                upsert_disclosure_pdf_catalog(catalog_rows, catalog_path)
 
     final_status = (
         "SKIPPED_OFFLINE"
@@ -1013,20 +792,20 @@ def normalized_financial_facts(
 
     parent = paths.resolved_curated_root() / "financial_facts"
     parent.mkdir(parents=True, exist_ok=True)
-    destination = parent / context.run.run_id
+    git_sha = _resolve_git_commit_sha(paths.resolved_project_root())
+    norm_run_id = _allocate_pipeline_run_id(state_store, context.run.run_id)
+    destination = (parent / norm_run_id).resolve()
     previous_batch_dir = (
         _find_latest_full_normalize_batch(
             state_store,
             parent,
             source=config.source,
-            exclude_run_id=context.run.run_id,
+            exclude_run_id=norm_run_id,
         )
         if config.period is None
         else None
     )
 
-    git_sha = _resolve_git_commit_sha(paths.resolved_project_root())
-    norm_run_id = _allocate_pipeline_run_id(state_store, context.run.run_id)
     state_store.start_run(
         norm_run_id,
         TriggerMode.SCHEDULED_CRON.value,
@@ -1399,6 +1178,7 @@ lakehouse_maintenance_schedule = dg.ScheduleDefinition(
     job=lakehouse_maintenance_job,
     cron_schedule="0 3 * * 0",
     execution_timezone="Asia/Ho_Chi_Minh",
+    default_status=dg.DefaultScheduleStatus.RUNNING,
     description="Weekly Sunday 03:00 Asia/Ho_Chi_Minh lakehouse maintenance and curated GC.",
 )
 
@@ -1539,7 +1319,7 @@ def downstream_publish_sensor(
 @dg.schedule(
     name="quarterly_ml_retrain_schedule",
     job=quarterly_ml_retrain_job,
-    cron_schedule="0 2 1 1,4,7,10 *",
+    cron_schedule=resolve_configured_ml_retrain_cron(),
     execution_timezone="Asia/Ho_Chi_Minh",
     default_status=dg.DefaultScheduleStatus.RUNNING,
     description="Quarterly Walk-Forward ML retrain schedule persisting versioned artifacts.",
