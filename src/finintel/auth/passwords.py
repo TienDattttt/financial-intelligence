@@ -72,8 +72,30 @@ def make_unusable_oauth_password_hash() -> str:
 def has_usable_password(password_hash: str | None) -> bool:
     """Return True if the account has a user-settable local Argon2id password."""
     return bool(
-        password_hash
-        and not password_hash.startswith(OAUTH_UNUSABLE_PASSWORD_PREFIX)
+        password_hash and not password_hash.startswith(OAUTH_UNUSABLE_PASSWORD_PREFIX)
+    )
+
+
+def verify_account_deletion_reauth(
+    *,
+    password_hash: str,
+    account_email: str,
+    current_password: str = "",
+    confirm_email: str | None = None,
+) -> tuple[bool, str]:
+    """Verify re-authentication for PDPL account erasure (password or OAuth email)."""
+    if has_usable_password(password_hash):
+        ok = bool(current_password and verify_password(password_hash, current_password))
+        return ok, "Cần xác thực lại mật khẩu chính xác để xóa tài khoản."
+    ok = bool(
+        confirm_email
+        and constant_time_equals(
+            confirm_email.strip().lower(), account_email.strip().lower()
+        )
+    )
+    return (
+        ok,
+        "Tài khoản đăng nhập qua Google cần nhập chính xác địa chỉ email đăng nhập để xác nhận xóa tài khoản.",
     )
 
 
@@ -139,6 +161,7 @@ __all__ = [
     "needs_rehash",
     "sha256_hex",
     "validate_password_strength",
+    "verify_account_deletion_reauth",
     "verify_dummy_password",
     "verify_password",
 ]

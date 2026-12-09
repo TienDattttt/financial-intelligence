@@ -37,7 +37,9 @@ from finintel.private_credit.schemas import (
 from finintel.workspace.service import WorkspaceService
 
 
-def _make_oauth_user(store: InMemoryAppStore, email: str = "oauth.user@gmail.com") -> AuthenticatedUser:
+def _make_oauth_user(
+    store: InMemoryAppStore, email: str = "oauth.user@gmail.com"
+) -> AuthenticatedUser:
     uid = uuid4()
     now = datetime.now(UTC)
     store.create_user(
@@ -70,7 +72,9 @@ def _make_oauth_user(store: InMemoryAppStore, email: str = "oauth.user@gmail.com
     )
 
 
-def test_p0_1_google_oauth_user_has_password_false_can_set_password_and_delete_by_email() -> None:
+def test_p0_1_google_oauth_user_has_password_false_can_set_password_and_delete_by_email() -> (
+    None
+):
     """P0-1: OAuth-only users have has_password=False, can set password without current, or delete via email."""
     store = InMemoryAppStore()
     auth_svc = AuthService(store, rate_limiter=AuthRateLimiter(valkey_url=""))
@@ -89,7 +93,9 @@ def test_p0_1_google_oauth_user_has_password_false_can_set_password_and_delete_b
     assert bad_del.value.status_code == 401
 
     # Matching confirm_email completes PDPL erasure cleanly
-    receipt = auth_svc.delete_account(user=oauth_user, confirm_email="OAUTH.DEL@gmail.com")
+    receipt = auth_svc.delete_account(
+        user=oauth_user, confirm_email="OAUTH.DEL@gmail.com"
+    )
     assert receipt.status == "COMPLETED"
     assert store.get_user_by_id(oauth_user.user_id) is None
 
@@ -113,7 +119,9 @@ def test_p0_1_google_oauth_user_has_password_false_can_set_password_and_delete_b
     assert receipt2.status == "COMPLETED"
 
 
-def test_p0_2_and_p1_2_alerts_block_unverified_email_and_preserve_dedup_on_no_consent() -> None:
+def test_p0_2_and_p1_2_alerts_block_unverified_email_and_preserve_dedup_on_no_consent() -> (
+    None
+):
     """P0-2 & P1-2: Unverified email gets zero outbound emails; SKIPPED_NO_CONSENT never burns dedup_key."""
     app_store = InMemoryAppStore()
     auth_svc = AuthService(app_store, rate_limiter=AuthRateLimiter(valkey_url=""))
@@ -128,7 +136,9 @@ def test_p0_2_and_p1_2_alerts_block_unverified_email_and_preserve_dedup_on_no_co
         accept_account_core=True,
         accept_alert_notifications=False,
     )
-    login = auth_svc.login(email="unverified@example.com", password="StrongPassword!2026")
+    login = auth_svc.login(
+        email="unverified@example.com", password="StrongPassword!2026"
+    )
     actor = auth_svc.authenticate_session_token(login.session_token)
     assert actor is not None
     wl = ws_svc.create_watchlist(user=actor, name="Chính")
@@ -215,10 +225,16 @@ def test_p0_3_hitl_rejects_private_tax_codes_and_protects_ops_verdict() -> None:
         )
 
     ops_actor = AuthenticatedUser(
-        user_id=ops_id, email="ops@finintel.vn", role=UserRole.INTERNAL_OPS, consents=frozenset()
+        user_id=ops_id,
+        email="ops@finintel.vn",
+        role=UserRole.INTERNAL_OPS,
+        consents=frozenset(),
     )
     user_actor = AuthenticatedUser(
-        user_id=user_id, email="user@finintel.vn", role=UserRole.USER, consents=frozenset()
+        user_id=user_id,
+        email="user@finintel.vn",
+        role=UserRole.USER,
+        consents=frozenset(),
     )
 
     # Private SME tax code and "PRIVATE" are rejected
@@ -333,7 +349,6 @@ def test_p1_3_private_dossier_preview_returns_persisted_latest_score() -> None:
     """P1-3: GET /private-credit/dossiers/{id} includes latest_score when already scored."""
     store = InMemoryPrivateCreditStore()
     uid = uuid4()
-    now = datetime.now(UTC)
     rec = store.create_dossier(
         user_id=uid,
         company_name="Công ty TNHH Minh Họa",
@@ -346,7 +361,12 @@ def test_p1_3_private_dossier_preview_returns_persisted_latest_score() -> None:
         source_sha256="a" * 64,
         periods=[date(2025, 12, 31)],
         qg1_status="PASS",
-        qg1_report_json={"status": "PASS", "discrepancies": [], "warnings": [], "info_signals": []},
+        qg1_report_json={
+            "status": "PASS",
+            "discrepancies": [],
+            "warnings": [],
+            "info_signals": [],
+        },
         facts=[],
     )
     score = PrivateScoreResponse(
@@ -360,7 +380,9 @@ def test_p1_3_private_dossier_preview_returns_persisted_latest_score() -> None:
         ratios={"roa": 0.12},
         ratio_flags={"roa": "VALID"},
         dupont=PrivateDupontBreakdown(dupont_valid_flag=True, roe_total=0.18),
-        classical=PrivateClassicalScores(altman_z_double_prime=6.2, altman_zone="SAFE_ZONE"),
+        classical=PrivateClassicalScores(
+            altman_z_double_prime=6.2, altman_zone="SAFE_ZONE"
+        ),
         red_flags=[],
         ml_assessment=PrivateMlAccountingOnlyResult(
             calibrated_distress_prob=0.05,

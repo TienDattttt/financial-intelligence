@@ -41,6 +41,7 @@ from finintel.auth.passwords import (
     needs_rehash,
     sha256_hex,
     validate_password_strength,
+    verify_account_deletion_reauth,
     verify_dummy_password,
     verify_password,
 )
@@ -932,22 +933,22 @@ class AuthService:
         db_user = self._store.get_user_by_id(user.user_id)
         if db_user is None:
             raise AuthError(404, "Tài khoản không tồn tại.")
-        has_pw = has_usable_password(db_user.password_hash)
-        verified = (
-            bool(current_password and verify_password(db_user.password_hash, current_password))
-            if has_pw
-            else bool(confirm_email and confirm_email.strip().lower() == db_user.email.strip().lower())
+        verified, deny_msg = verify_account_deletion_reauth(
+            password_hash=db_user.password_hash,
+            account_email=db_user.email,
+            current_password=current_password,
+            confirm_email=confirm_email,
         )
         if not verified:
             record_audit_event(
-                self._store, actor_user_id=user.user_id, actor_role=user.role.value,
-                action="AUTH_ACCOUNT_DELETE_DENIED", resource_type="user",
-                resource_id=str(user.user_id), outcome="DENIED", client_ip=client_ip,
-            )
-            deny_msg = (
-                "Cần xác thực lại mật khẩu chính xác để xóa tài khoản."
-                if has_pw
-                else "Tài khoản đăng nhập qua Google cần nhập chính xác địa chỉ email đăng nhập để xác nhận xóa tài khoản."
+                self._store,
+                actor_user_id=user.user_id,
+                actor_role=user.role.value,
+                action="AUTH_ACCOUNT_DELETE_DENIED",
+                resource_type="user",
+                resource_id=str(user.user_id),
+                outcome="DENIED",
+                client_ip=client_ip,
             )
             raise AuthError(401, deny_msg)
 
