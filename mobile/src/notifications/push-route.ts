@@ -39,6 +39,7 @@ const ALLOWED_PATHNAME_PATTERNS: readonly RegExp[] = [
   /^\/profile$/,
   /^\/\(tabs\)(?:\/(?:index|screener|watchlist|more|company-entry))?$/,
   /^\/companies\/[A-Za-z0-9]{1,10}(?:\/tear-sheet)?$/,
+  /^\/investigations$/,
   /^\/investigations\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
 ];
 
@@ -135,9 +136,22 @@ export function resolveNotificationTargetHref(data: unknown): string | null {
 
   const { pathname, search } = splitRouteParts(String(route).trim());
   const params = new URLSearchParams(search);
+  const rawEventType = record.event_type ?? record.eventType;
+  const normalizedEventType =
+    typeof rawEventType === "string" ? rawEventType.trim().toUpperCase() : "";
 
-  if (typeof tab === "string" && tab.trim()) {
-    params.set("tab", tab.trim());
+  const effectiveTab =
+    typeof tab === "string" && tab.trim()
+      ? tab.trim()
+      : (params.get("tab")?.trim() ?? "");
+
+  if (effectiveTab) {
+    const normalizedTab =
+      normalizedEventType === "NEW_RED_FLAG_TRIGGERED" &&
+      effectiveTab.toLowerCase() === "risk"
+        ? "quality"
+        : effectiveTab;
+    params.set("tab", normalizedTab);
   }
 
   const qs = params.toString();

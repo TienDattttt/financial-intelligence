@@ -259,7 +259,11 @@ export function buildTearSheetHtml({
   const mertonDtd = finiteOrNull(mertonPoint?.merton_dtd);
   const naiveEdf = finiteOrNull(mertonPoint?.naive_edf);
   const eqVol = finiteOrNull(mertonPoint?.equity_volatility_1y);
-  const peTtm = finiteOrNull(mertonPoint?.pe_ttm);
+  const isPeFlagAllowed =
+    !mertonPoint?.pe_flag ||
+    mertonPoint.pe_flag === "VALID" ||
+    mertonPoint.pe_flag === "OK";
+  const peTtm = isPeFlagAllowed ? finiteOrNull(mertonPoint?.pe_ttm) : null;
   const pbRatio = finiteOrNull(mertonPoint?.pb_ratio);
   const mcapVnd = finiteOrNull(mertonPoint?.market_cap_vnd);
   const closeRaw = finiteOrNull(mertonPoint?.close_raw);

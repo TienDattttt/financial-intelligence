@@ -642,3 +642,7 @@ export function useSession(): SessionContextValue {
   }
   return ctx;
 }
+
+export function useOptionalSession(): SessionContextValue | null {
+  return useContext(SessionContext);
+}

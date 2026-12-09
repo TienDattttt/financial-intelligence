@@ -6,10 +6,11 @@ import { fireEvent, render, waitFor, within } from "@testing-library/react-nativ
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { resetApiClientForTests } from "@/api/client";
-import type {
-  CompanyBondSignalsResponse,
-  CompanyMarketOverlayResponse,
-  CompanyStatementsResponse,
+import {
+  buildCompanyStatementsPath,
+  type CompanyBondSignalsResponse,
+  type CompanyMarketOverlayResponse,
+  type CompanyStatementsResponse,
 } from "@/api/queries/company";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
@@ -967,9 +968,13 @@ describe("S08 OverviewTab & S09 StatementsTab", () => {
     await fireEvent.press(screen.getByTestId("s09-mode-yoy"));
     await fireEvent.press(screen.getByTestId("s09-mode-value"));
 
-    await fireEvent.press(screen.getByTestId("s09-periods-12"));
+    expect(screen.queryByTestId("s09-periods-12")).toBeNull();
+    expect(
+      buildCompanyStatementsPath("DGC", "INCOME_STATEMENT", "CONSOLIDATED", "QUARTER", 12),
+    ).toContain("periods_limit=8");
+    await fireEvent.press(screen.getByTestId("s09-periods-4"));
     await waitFor(() => {
-      expect(statementUrls.some((u) => u.includes("periods_limit=12"))).toBe(true);
+      expect(statementUrls.some((u) => u.includes("periods_limit=4"))).toBe(true);
       expect(screen.getByTestId("s09-statements-table-row-pin-IS_NET_REVENUE")).toBeTruthy();
     });
 

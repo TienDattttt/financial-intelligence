@@ -26,12 +26,14 @@ import {
   useAddWatchlistTickerMutation,
   useCreateWatchlistMutation,
   useDeleteWatchlistMutation,
+  useImportLocalWatchlistMutation,
   useRemoveWatchlistTickerMutation,
   useRenameWatchlistMutation,
   useWatchlistsQuery,
   type WatchlistResponseItem,
 } from "@/api/queries/workspace";
 import { useSession } from "@/auth/session-provider";
+import { parseWatchlistImportJson } from "@/cache/guest-watchlist-core";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
   Button,
@@ -49,6 +51,12 @@ import {
 } from "@/components";
 import { useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
+import {
+  JSON_MIME_TYPE,
+  JSON_UTI,
+  exportTextFile,
+  pickJsonTextFile,
+} from "@/utils/export-file-io";
 import { TABULAR_NUMS_STYLE } from "@/utils/format-vn";
 import {
   triggerDestructiveWarningHaptic,
@@ -87,6 +95,7 @@ export function WatchlistScreen(): React.ReactElement {
   const deleteWatchlistMutation = useDeleteWatchlistMutation();
   const addTickerMutation = useAddWatchlistTickerMutation();
   const removeTickerMutation = useRemoveWatchlistTickerMutation();
+  const importWatchlistMutation = useImportLocalWatchlistMutation();
 
   const watchlists = useMemo<readonly WatchlistResponseItem[]>(
     () => watchlistsQuery.data?.watchlists ?? [],
@@ -111,6 +120,7 @@ export function WatchlistScreen(): React.ReactElement {
   const [confirmDeleteWl, setConfirmDeleteWl] = useState<WatchlistResponseItem | null>(null);
   const [deleteWlError, setDeleteWlError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [jsonBusy, setJsonBusy] = useState(false);
 
   const activeWatchlist = useMemo<WatchlistResponseItem | null>(() => {
     if (watchlists.length === 0) return null;
@@ -348,6 +358,67 @@ export function WatchlistScreen(): React.ReactElement {
     router.push(`/compare?tickers=${subset}` as Href);
   }, [activeWatchlist, router]);
 
+  const handleExportCloudJson = useCallback(async () => {
+    if (jsonBusy) return;
+    setJsonBusy(true);
+    try {
+      const itemsToExport = activeWatchlist?.items ?? [];
+      await exportTextFile({
+        content: JSON.stringify(itemsToExport, null, 2),
+        filename: "finintel-watchlist.json",
+        mimeType: JSON_MIME_TYPE,
+        uti: JSON_UTI,
+        dialogTitle: "Xuất danh sách theo dõi (JSON)",
+      });
+      void triggerPrimaryActionHaptic();
+      showToast("Đã xuất tệp finintel-watchlist.json.", "success");
+    } catch {
+      void triggerErrorHaptic();
+      showToast("Không thể xuất tệp JSON danh sách theo dõi.", "error");
+    } finally {
+      setJsonBusy(false);
+    }
+  }, [activeWatchlist, jsonBusy, showToast]);
+
+  const handleImportCloudJson = useCallback(async () => {
+    if (jsonBusy || importWatchlistMutation.isPending) return;
+    setJsonBusy(true);
+    try {
+      const picked = await pickJsonTextFile();
+      if (picked.status === "canceled") {
+        return;
+      }
+      if (picked.status === "error") {
+        void triggerErrorHaptic();
+        setTickerError(picked.errorVi);
+        showToast(picked.errorVi, "error");
+        return;
+      }
+      const parsed = parseWatchlistImportJson(picked.text);
+      if (!parsed.ok) {
+        void triggerErrorHaptic();
+        setTickerError(parsed.errorVi);
+        showToast(parsed.errorVi, "error");
+        return;
+      }
+      setTickerError(null);
+      const res = await importWatchlistMutation.mutateAsync({ tickers: parsed.tickers });
+      setSelectedWatchlistId(res.watchlist.watchlist_id);
+      void triggerPrimaryActionHaptic();
+      showToast(`Đã nhập ${res.added_count} mã vào danh sách theo dõi Cloud.`, "success");
+    } catch (err) {
+      void triggerErrorHaptic();
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : sanitizeClientError(err instanceof Error ? err.message : "", 0);
+      setTickerError(msg);
+      showToast(msg, "error");
+    } finally {
+      setJsonBusy(false);
+    }
+  }, [importWatchlistMutation, jsonBusy, showToast]);
+
   return (
     <View style={[styles.flexOne, { backgroundColor: colors.surface.canvas }]}>
       <ContinuityTopBar variant="root" />
@@ -488,6 +559,30 @@ export function WatchlistScreen(): React.ReactElement {
                     onPress={() => {
                       setShowCreateForm((prev) => !prev);
                       setCreateNameError(null);
+                    }}
+                  />
+                </View>
+
+                <View style={[styles.inlineActionsRow, { gap: spacing[2] }]}>
+                  <Button
+                    testID="s16-export-json-btn"
+                    title="Xuất JSON"
+                    variant="secondary"
+                    size="sm"
+                    disabled={jsonBusy}
+                    onPress={() => {
+                      void handleExportCloudJson();
+                    }}
+                  />
+                  <Button
+                    testID="s16-import-json-btn"
+                    title="Nhập JSON"
+                    variant="secondary"
+                    size="sm"
+                    loading={importWatchlistMutation.isPending}
+                    disabled={jsonBusy}
+                    onPress={() => {
+                      void handleImportCloudJson();
                     }}
                   />
                 </View>

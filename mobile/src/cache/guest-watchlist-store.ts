@@ -78,3 +78,39 @@ export async function clearGuestWatchlistTickers(): Promise<void> {
   const db = await getDatabase();
   await db.runAsync("DELETE FROM guest_watchlist;");
 }
+
+export async function importGuestWatchlistTickers(
+  rawTickers: readonly string[],
+): Promise<{ tickers: string[]; addedCount: number }> {
+  const normalizedIncoming = normalizeGuestTickerList(rawTickers);
+  const current = await getGuestWatchlistTickers();
+  if (normalizedIncoming.length === 0 || current.length >= MAX_GUEST_WATCHLIST_ITEMS) {
+    return { tickers: current, addedCount: 0 };
+  }
+
+  const existingSet = new Set(current);
+  const toInsert: string[] = [];
+  for (const ticker of normalizedIncoming) {
+    if (existingSet.has(ticker)) continue;
+    existingSet.add(ticker);
+    toInsert.push(ticker);
+    if (current.length + toInsert.length >= MAX_GUEST_WATCHLIST_ITEMS) {
+      break;
+    }
+  }
+
+  if (toInsert.length === 0) {
+    return { tickers: current, addedCount: 0 };
+  }
+
+  const db = await getDatabase();
+  const baseTs = Date.now();
+  for (let i = 0; i < toInsert.length; i += 1) {
+    await db.runAsync(
+      "INSERT OR IGNORE INTO guest_watchlist (ticker, added_at) VALUES (?, ?);",
+      [toInsert[i]!, baseTs + i],
+    );
+  }
+  const updated = await getGuestWatchlistTickers();
+  return { tickers: updated, addedCount: toInsert.length };
+}

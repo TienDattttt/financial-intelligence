@@ -4,6 +4,7 @@ import { useRouter, type Href } from "expo-router";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { useIssuerSearchQuery, type IssuerItem } from "@/api/queries/meta-and-issuers";
+import { useOptionalSession } from "@/auth/session-provider";
 import {
   ChevronRightIcon,
   CloseIcon,
@@ -98,6 +99,13 @@ export const FININTEL_MODULE_SHORTCUTS: readonly FinIntelModuleShortcut[] = [
   },
 ] as const;
 
+export const OPS_QA_MODULE_SHORTCUT: FinIntelModuleShortcut = {
+  id: "ops-qa",
+  label: "Ops QA",
+  subtitle: "Hàng đợi QA, cách ly dữ liệu & thẩm định HITL",
+  getRoute: () => "/ops/qa",
+};
+
 const FINANCIAL_INSTITUTION_TICKERS = new Set<string>([
   "VCB",
   "BID",
@@ -185,6 +193,16 @@ export function CommandSearchSheet(): React.ReactElement {
   const { colors, radius, spacing, typography } = useTheme();
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
   const { lastTicker, setLastTicker } = useGlobalContext();
+  const session = useOptionalSession();
+  const isInternalOps =
+    session?.status === "authenticated" && session.user?.role === "INTERNAL_OPS";
+  const availableShortcuts = useMemo<readonly FinIntelModuleShortcut[]>(
+    () =>
+      isInternalOps
+        ? [...FININTEL_MODULE_SHORTCUTS, OPS_QA_MODULE_SHORTCUT]
+        : FININTEL_MODULE_SHORTCUTS,
+    [isInternalOps],
+  );
   const {
     searchSheetRef,
     isSearchOpen,
@@ -229,11 +247,11 @@ export function CommandSearchSheet(): React.ReactElement {
   const normQuery = useMemo(() => normalizeSearchText(deferredInputValue), [deferredInputValue]);
 
   const matchedShortcuts = useMemo(() => {
-    if (!normQuery) return FININTEL_MODULE_SHORTCUTS;
-    return FININTEL_MODULE_SHORTCUTS.filter((mod) =>
+    if (!normQuery) return availableShortcuts;
+    return availableShortcuts.filter((mod) =>
       normalizeSearchText(`${mod.label} ${mod.subtitle}`).includes(normQuery),
     );
-  }, [normQuery]);
+  }, [availableShortcuts, normQuery]);
 
   const matchedIssuers = useMemo(
     () => rankMatchedIssuers(issuersQuery.data?.items ?? [], normQuery),
@@ -289,7 +307,7 @@ export function CommandSearchSheet(): React.ReactElement {
       keyboardBehavior="interactive"
       onDismiss={handleSheetDismiss}
       title="Tìm kiếm & Lệnh nhanh"
-      subtitle="Tra cứu mã niêm yết hoặc mở nhanh 11 phân hệ FinIntel"
+      subtitle={`Tra cứu mã niêm yết hoặc mở nhanh ${availableShortcuts.length} phân hệ FinIntel`}
     >
       <View
         style={[
@@ -434,7 +452,7 @@ export function CommandSearchSheet(): React.ReactElement {
                 fontWeight: "600",
               }}
             >
-              Lối tắt 11 Phân hệ FinIntel
+              {`Lối tắt ${availableShortcuts.length} Phân hệ FinIntel`}
             </Text>
             <View style={[styles.chipWrap, { gap: spacing[2] }]}>
               {matchedShortcuts.map((shortcut) => (

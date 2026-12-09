@@ -3,6 +3,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -19,10 +20,13 @@ import {
   STRESS_DEBOUNCE_MS,
   STRESS_PRESETS,
   STRESS_SHOCK_BOUNDS,
+  buildStressIssuersCsv,
   buildStressScenarioRequest,
+  buildStressShareUrl,
   clampStressUiShocks,
   isAbortError,
   isExtremeStressScenario,
+  parseStressRouteParams,
   runStressTest,
   type ResolvedStressUiShocks,
   type StressPresetDef,
@@ -54,9 +58,15 @@ import {
 } from "@/components";
 import { StressImpactSvg } from "@/components/charts/stress-impact-svg";
 import { STATEMENT_SCOPE_LABELS, useGlobalContext } from "@/context/global-context";
+import { resolvePublicWebBaseUrl } from "@/screens/profile/profile-parts";
 import { useTheme } from "@/theme/theme-context";
+import { CSV_MIME_TYPE, CSV_UTI, exportTextFile } from "@/utils/export-file-io";
 import { TABULAR_NUMS_STYLE, formatPeriodLabelVi } from "@/utils/format-vn";
-import { triggerFilterToggleHaptic, triggerPrimaryActionHaptic } from "@/utils/haptics";
+import {
+  triggerErrorHaptic,
+  triggerFilterToggleHaptic,
+  triggerPrimaryActionHaptic,
+} from "@/utils/haptics";
 import {
   Bulkhead503Banner,
   ScenarioCompareCard,
@@ -84,7 +94,13 @@ const ISSUER_LIST_TABS: readonly TabOption<IssuerListTab>[] = [
   { key: "newly", label: "Mới vượt ngưỡng", testID: "s20-tab-newly-distressed" },
 ];
 
-export function StressTestScreen(): React.ReactElement {
+export interface StressTestScreenProps {
+  readonly initialRouteParams?: Record<string, string | string[] | undefined> | null;
+}
+
+export function StressTestScreen({
+  initialRouteParams = null,
+}: StressTestScreenProps = {}): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const insets = useContext(SafeAreaInsetsContext) ?? ZERO_INSETS;
@@ -98,16 +114,39 @@ export function StressTestScreen(): React.ReactElement {
     ? spacing.semantic.gutterCompact375
     : spacing.semantic.gutterStandard390;
 
-  const [simScope, setSimScope] = useState<StressSimulationScope>("MARKET");
-  const [companyTicker, setCompanyTicker] = useState<string>(ctx.lastTicker || "HPG");
+  const [parsedInitialRoute] = useState(() => parseStressRouteParams(initialRouteParams));
+
+  const [simScope, setSimScope] = useState<StressSimulationScope>(
+    parsedInitialRoute.hasRouteParams ? parsedInitialRoute.scope : "MARKET",
+  );
+  const [companyTicker, setCompanyTicker] = useState<string>(
+    parsedInitialRoute.companyTicker ?? (ctx.lastTicker || "HPG"),
+  );
+  const [sharedWatchlistTickers, setSharedWatchlistTickers] = useState<readonly string[] | null>(
+    parsedInitialRoute.hasRouteParams &&
+      parsedInitialRoute.scope === "WATCHLIST" &&
+      parsedInitialRoute.watchlistTickers.length > 0
+      ? parsedInitialRoute.watchlistTickers
+      : null,
+  );
   const [companyQuery, setCompanyQuery] = useState<string>("");
   const [debouncedCompanyQuery, setDebouncedCompanyQuery] = useState<string>("");
   const [guestTickers, setGuestTickers] = useState<string[]>([]);
   const [selectedWatchlistId, setSelectedWatchlistId] = useState<string | null>(null);
 
-  const [shocks, setShocks] = useState<ResolvedStressUiShocks>(DEFAULT_STRESS_SHOCKS);
-  const [scenarioName, setScenarioName] = useState<string>(DEFAULT_CUSTOM_SCENARIO_NAME_VI);
-  const [showWorkingCapFx, setShowWorkingCapFx] = useState<boolean>(false);
+  const [shocks, setShocks] = useState<ResolvedStressUiShocks>(
+    parsedInitialRoute.hasRouteParams ? parsedInitialRoute.shocks : DEFAULT_STRESS_SHOCKS,
+  );
+  const [scenarioName, setScenarioName] = useState<string>(
+    parsedInitialRoute.hasRouteParams ? parsedInitialRoute.scenarioName : DEFAULT_CUSTOM_SCENARIO_NAME_VI,
+  );
+  const [showWorkingCapFx, setShowWorkingCapFx] = useState<boolean>(
+    parsedInitialRoute.hasRouteParams &&
+      (parsedInitialRoute.shocks.dsoShockDays !== 0 ||
+        parsedInitialRoute.shocks.dioShockDays !== 0 ||
+        parsedInitialRoute.shocks.fxDepreciationPct !== 0),
+  );
+  const [exportingCsv, setExportingCsv] = useState<boolean>(false);
   const [result, setResult] = useState<StressTestResponse | null>(null);
   const [pinnedA, setPinnedA] = useState<PinnedScenarioA | null>(null);
   const [isFetching, setIsFetching] = useState<boolean>(true);
@@ -170,12 +209,18 @@ export function StressTestScreen(): React.ReactElement {
     return list.find((w) => w.is_default) ?? list[0] ?? null;
   }, [selectedWatchlistId, watchlistsQuery.data?.watchlists]);
 
+  const effectiveWatchlistTickers = useMemo<readonly string[]>(() => {
+    if (sharedWatchlistTickers && sharedWatchlistTickers.length > 0) {
+      return sharedWatchlistTickers;
+    }
+    return isAuthenticated ? (activeWatchlist?.items ?? []) : guestTickers;
+  }, [activeWatchlist?.items, guestTickers, isAuthenticated, sharedWatchlistTickers]);
+
   const scopeTickersKey = useMemo(() => {
     if (simScope === "MARKET") return "__MARKET__";
     if (simScope === "COMPANY") return companyTicker ? companyTicker : "";
-    const items = isAuthenticated ? (activeWatchlist?.items ?? []) : guestTickers;
-    return items.join(",");
-  }, [activeWatchlist?.items, companyTicker, guestTickers, isAuthenticated, simScope]);
+    return effectiveWatchlistTickers.join(",");
+  }, [companyTicker, effectiveWatchlistTickers, simScope]);
 
   const activeScopeTickers = useMemo<string[] | null>(() => {
     if (scopeTickersKey === "__MARKET__") return null;
@@ -342,6 +387,55 @@ export function StressTestScreen(): React.ReactElement {
     void executeSimulation(shocksRef.current, pinnedARef.current, scenarioNameRef.current);
   }, [clearPendingDebounce, executeSimulation]);
 
+  const handleShareScenarioUrl = useCallback(async () => {
+    const shareUrl = buildStressShareUrl(resolvePublicWebBaseUrl(), {
+      scope: simScope,
+      companyTicker,
+      watchlistTickers: effectiveWatchlistTickers,
+      shocks: shocksRef.current,
+      scenarioName: scenarioNameRef.current,
+    });
+    try {
+      if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        void triggerPrimaryActionHaptic();
+        showToast("Đã sao chép liên kết kịch bản Stress-Test.", "success");
+        return;
+      }
+      await Share.share({
+        title: "Kịch bản Stress-Test FinIntel",
+        message: shareUrl,
+        url: shareUrl,
+      });
+      void triggerPrimaryActionHaptic();
+    } catch {
+      void triggerErrorHaptic();
+      showToast("Không thể chia sẻ liên kết kịch bản.", "error");
+    }
+  }, [companyTicker, effectiveWatchlistTickers, showToast, simScope]);
+
+  const handleExportIssuersCsv = useCallback(async (itemsToExport: readonly StressTestResponse["top_stressed_issuers"][number][]) => {
+    if (exportingCsv || itemsToExport.length === 0) return;
+    setExportingCsv(true);
+    try {
+      const csvContent = buildStressIssuersCsv(itemsToExport);
+      await exportTextFile({
+        content: csvContent,
+        filename: "finintel-stress-test.csv",
+        mimeType: CSV_MIME_TYPE,
+        uti: CSV_UTI,
+        dialogTitle: "Xuất kết quả Stress-Test (CSV)",
+      });
+      void triggerPrimaryActionHaptic();
+      showToast("Đã xuất bảng kết quả Stress-Test (CSV).", "success");
+    } catch {
+      void triggerErrorHaptic();
+      showToast("Không thể xuất tệp CSV kết quả mô phỏng.", "error");
+    } finally {
+      setExportingCsv(false);
+    }
+  }, [exportingCsv, showToast]);
+
   const pinnedSectorMap = useMemo<ReadonlyMap<string, StressSectorSummaryItem> | undefined>(() => {
     if (!pinnedA) return undefined;
     return new Map(pinnedA.response.sector_summary.map((s) => [s.icb_code_level2, s]));
@@ -391,7 +485,66 @@ export function StressTestScreen(): React.ReactElement {
         }}
       >
         <View style={{ gap: spacing[2] }}>
-          <SegmentedTabs testID="s20-scope-tabs" options={SCOPE_TABS} value={simScope} onChange={setSimScope} />
+          <SegmentedTabs
+            testID="s20-scope-tabs"
+            options={SCOPE_TABS}
+            value={simScope}
+            onChange={(nextScope) => {
+              if (nextScope !== "WATCHLIST") {
+                setSharedWatchlistTickers(null);
+              }
+              setSimScope(nextScope);
+            }}
+          />
+
+          <View style={[styles.shareExportRow, { gap: spacing[2] }]}>
+            <Pressable
+              testID="s20-share-url-btn"
+              onPress={() => {
+                void handleShareScenarioUrl();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Chia sẻ liên kết kịch bản Stress-Test đồng bộ Web và Mobile"
+              style={({ pressed }) => [
+                styles.presetChip,
+                styles.flexOne,
+                {
+                  backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surface,
+                  borderColor: colors.border.strong,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing[3],
+                },
+              ]}
+            >
+              <Text style={{ color: colors.brand.accentInk, fontFamily: typography.fontFamily.sansPrimary, fontSize: captionSize, fontWeight: "700" }}>
+                Chia sẻ kịch bản
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="s20-export-csv-btn"
+              disabled={exportingCsv || displayedIssuers.length === 0}
+              onPress={() => {
+                void handleExportIssuersCsv(displayedIssuers);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Xuất danh sách doanh nghiệp chịu cú sốc ra tệp CSV"
+              style={({ pressed }) => [
+                styles.presetChip,
+                styles.flexOne,
+                {
+                  backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surface,
+                  borderColor: colors.border.strong,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing[3],
+                  opacity: displayedIssuers.length === 0 ? 0.5 : 1,
+                },
+              ]}
+            >
+              <Text style={{ color: colors.ink.primary, fontFamily: typography.fontFamily.sansPrimary, fontSize: captionSize, fontWeight: "700" }}>
+                {exportingCsv ? "Đang xuất CSV…" : "Xuất CSV"}
+              </Text>
+            </Pressable>
+          </View>
 
           {simScope === "COMPANY" ? (
             <View style={[styles.card, { backgroundColor: colors.surface.surface, borderColor: colors.border.default, borderRadius: radius.md, padding: spacing["2_5"], gap: spacing[2] }]}>
@@ -447,7 +600,10 @@ export function StressTestScreen(): React.ReactElement {
                     return (
                       <Pressable
                         key={wl.watchlist_id}
-                        onPress={() => setSelectedWatchlistId(wl.watchlist_id)}
+                        onPress={() => {
+                          setSharedWatchlistTickers(null);
+                          setSelectedWatchlistId(wl.watchlist_id);
+                        }}
                         accessibilityRole="tab"
                         accessibilityLabel={`Chọn danh mục ${wl.name}`}
                         accessibilityState={{ selected: active }}
@@ -820,6 +976,7 @@ export function StressTestScreen(): React.ReactElement {
 
 const styles = StyleSheet.create({
   flexOne: { flex: 1 },
+  shareExportRow: { flexDirection: "row", alignItems: "center" },
   card: { borderWidth: 1, borderCurve: "continuous" },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   searchInput: { minHeight: 38, borderWidth: 1, borderCurve: "continuous" },

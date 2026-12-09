@@ -12,6 +12,7 @@ import {
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
+import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
   type HitlFeedbackRequest,
   type OpsIssuerLifecycleResponse,
@@ -30,6 +31,7 @@ import {
   useSubmitHitlFeedbackMutation,
 } from "@/api/queries/private-b2b-ops";
 import { sanitizeClientError } from "@/api/sanitizer";
+import { resolveLatestFiscalQuarterEndDate } from "@/compliance/audit-labels";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
   Button,
@@ -45,6 +47,7 @@ import {
   useToast,
   type TabOption,
 } from "@/components";
+import { useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
 import { TABULAR_NUMS_STYLE, formatDateVi, formatIntegerVi } from "@/utils/format-vn";
 import {
@@ -136,7 +139,8 @@ function IssuerLifecycleTabView({
   const [ticker, setTicker] = useState("");
   const [exchange, setExchange] = useState<LifecycleExchange>("HOSE");
   const [eventType, setEventType] = useState<LifecycleEventType>("IPO_LISTING");
-  const [effectiveDate, setEffectiveDate] = useState("2026-01-15");
+  const [defaultEffectiveDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [effectiveDate, setEffectiveDate] = useState(defaultEffectiveDate);
   const [fyEndMonth, setFyEndMonth] = useState("12");
   const [previousExchange, setPreviousExchange] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
@@ -150,7 +154,7 @@ function IssuerLifecycleTabView({
       ticker: cleanTicker,
       exchange,
       event_type: eventType,
-      effective_date: effectiveDate.trim() || "2026-01-15",
+      effective_date: effectiveDate.trim() || defaultEffectiveDate,
       fy_end_month:
         Number.isFinite(parsedMonth) && parsedMonth >= 1 && parsedMonth <= 12
           ? parsedMonth
@@ -501,6 +505,16 @@ function OpsQaContent(): React.ReactElement {
   const hitlSummaryQuery = useHitlSummaryQuery({
     enabled: activeTab === "hitl",
   });
+  const globalCtx = useGlobalContext();
+  const metaPeriodsQuery = useMetaPeriodsQuery({
+    enabled: activeTab === "hitl" && !globalCtx.periodEndDate,
+  });
+  const defaultHitlPeriodEndDate =
+    globalCtx.periodEndDate ??
+    metaPeriodsQuery.data?.freshness?.bctc_latest_period_end_date ??
+    metaPeriodsQuery.data?.available_periods?.CONSOLIDATED?.QUARTER?.[0] ??
+    metaPeriodsQuery.data?.available_periods?.CONSOLIDATED?.ANNUAL?.[0] ??
+    resolveLatestFiscalQuarterEndDate();
   const auditLogsQuery = useOpsAuditLogsQuery(25, 0, null, {
     enabled: activeTab === "audit",
   });
@@ -749,6 +763,7 @@ function OpsQaContent(): React.ReactElement {
           <HitlPanelView
             summary={hitlSummaryQuery.data}
             submitting={hitlMutation.isPending}
+            defaultPeriodEndDate={defaultHitlPeriodEndDate}
             onSubmitFeedback={handleSubmitHitl}
           />
         )

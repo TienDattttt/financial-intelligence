@@ -970,4 +970,51 @@ describe("S10 Ratios & S11 Quality Components", () => {
     await fireEvent.press(filingsScreen.getByTestId("s13-formula-row-current_ratio"));
     expect(onOpenRatioSource).toHaveBeenCalledWith("current_ratio", "Hệ số thanh toán hiện hành", 3.15);
   });
+
+  it("discloses Beneish M-8 catalog proxies and explicit component fallback statuses honestly in QualityTab (D15)", async () => {
+    const onOpenSource = jest.fn();
+    const validScreen = await renderWithProviders(
+      <QualityTab
+        ticker="DGC"
+        periodType="QUARTER"
+        periodEndDate="2026-03-31"
+        coreEarningsSeries={RICH_PROFILE.core_earnings_series}
+        latestRatioRow={{ ...RICH_PROFILE.ratios_table[0], dso: 45 }}
+        latestMl={{ ...RICH_PROFILE.ml_scores[0], beneish_m8_score: -2.41, beneish_flag: "VALID" }}
+        activeRedFlags={[]}
+        onOpenSource={onOpenSource}
+        onOpenModelSource={jest.fn()}
+        onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+    expect(validScreen.getByText(/Tham chiếu DSO:/)).toBeTruthy();
+    expect(validScreen.getAllByText("Tính gộp tại máy chủ (M-8)").length).toBeGreaterThanOrEqual(1);
+    await fireEvent.press(validScreen.getByTestId("s11-beneish-proxy-DSRI"));
+    expect(onOpenSource).toHaveBeenCalledWith(expect.objectContaining({ kind: "ratio", ratioName: "dso" }));
+    await validScreen.unmount();
+
+    const directCfScreen = await renderWithProviders(
+      <QualityTab
+        ticker="DGC"
+        periodType="QUARTER"
+        periodEndDate="2026-03-31"
+        coreEarningsSeries={[]}
+        latestRatioRow={null}
+        latestMl={{
+          ...RICH_PROFILE.ml_scores[0],
+          beneish_m8_score: null,
+          beneish_flag: "MISSING_DEPRECIATION_DIRECT_CF",
+        }}
+        activeRedFlags={[]}
+        onOpenSource={jest.fn()}
+        onOpenModelSource={jest.fn()}
+        onOpenRedFlagSource={jest.fn()}
+      />,
+    );
+    expect(directCfScreen.getByText("Lược bỏ (LCTT trực tiếp)")).toBeTruthy();
+    expect(
+      directCfScreen.getAllByText("Thiếu dữ liệu thành phần (chưa đủ 8 chỉ số)").length,
+    ).toBeGreaterThanOrEqual(1);
+    await directCfScreen.unmount();
+  });
 });

@@ -99,12 +99,21 @@ export function buildCompanyProfileQueryKey(
   return ["company", "profile", normalizeCompanyTicker(ticker), scope, periodView] as const;
 }
 
+export const MAX_UI_STATEMENT_PERIODS = 8;
+
+export function clampStatementPeriodsLimit(periodsLimit: number = MAX_UI_STATEMENT_PERIODS): number {
+  if (!Number.isFinite(periodsLimit)) {
+    return MAX_UI_STATEMENT_PERIODS;
+  }
+  return Math.min(MAX_UI_STATEMENT_PERIODS, Math.max(1, Math.trunc(periodsLimit)));
+}
+
 export function buildCompanyStatementsQueryKey(
   ticker: string,
   statementType: StatementType,
   scope: StatementScope,
   periodType: PeriodType,
-  periodsLimit: number = 8,
+  periodsLimit: number = MAX_UI_STATEMENT_PERIODS,
 ) {
   return [
     "company",
@@ -113,7 +122,7 @@ export function buildCompanyStatementsQueryKey(
     statementType,
     scope,
     periodType,
-    periodsLimit,
+    clampStatementPeriodsLimit(periodsLimit),
   ] as const;
 }
 
@@ -265,13 +274,13 @@ export function buildCompanyStatementsPath(
   statementType: StatementType,
   scope: StatementScope,
   periodType: PeriodType,
-  periodsLimit: number = 8,
+  periodsLimit: number = MAX_UI_STATEMENT_PERIODS,
 ): string {
   return buildCompanyUrl("v2", ticker, "statements", [
     ["statement_type", statementType],
     ["statement_scope", scope],
     ["period_type", periodType],
-    ["periods_limit", periodsLimit],
+    ["periods_limit", clampStatementPeriodsLimit(periodsLimit)],
   ]);
 }
 

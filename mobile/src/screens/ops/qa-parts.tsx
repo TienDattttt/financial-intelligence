@@ -9,6 +9,13 @@ import type {
   HitlSummaryResponse,
   OpsQuarantineTicketItem,
 } from "@/api/queries/private-b2b-ops";
+import {
+  formatAuditActionLabelVi,
+  formatAuditActorRoleLabelVi,
+  formatAuditOutcomeLabelVi,
+  formatAuditResourceTypeLabelVi,
+  resolveLatestFiscalQuarterEndDate,
+} from "@/compliance/audit-labels";
 import { sanitizeTextVi } from "@/compliance/legal";
 import { formatTaxonomyLabelVi } from "@/compliance/ratio-lineage-catalog";
 import { Button, EmptyState, FormField, KpiMetricTile } from "@/components";
@@ -36,54 +43,6 @@ const SEVERITY_LABELS_VI: Record<string, string> = {
   WARNING: "Cảnh báo",
   INFO: "Thông tin",
 };
-const ACTOR_ROLE_LABELS_VI: Record<string, string> = {
-  INTERNAL_OPS: "Vận hành nội bộ",
-  RESEARCHER: "Nhà nghiên cứu",
-  USER: "Nhà đầu tư",
-  SYSTEM: "Hệ thống",
-};
-const OUTCOME_LABELS_VI: Record<string, string> = {
-  SUCCESS: "Thành công",
-  DENIED: "Bị từ chối",
-  FAILURE: "Thất bại",
-  FAILED: "Thất bại",
-  BLOCKED: "Bị chặn",
-  RATE_LIMITED: "Giới hạn tần suất",
-};
-const RESOURCE_TYPE_LABELS_VI: Record<string, string> = {
-  qa_queue: "Hàng đợi QA",
-  qa_ticket: "Phiếu QA",
-  quarantine: "Cách ly dữ liệu",
-  hitl: "Thẩm định chuyên gia",
-  issuer_lifecycle: "Vòng đời tổ chức",
-  auth: "Tài khoản",
-  session: "Phiên đăng nhập",
-  workspace: "Không gian làm việc",
-  alert_subscription: "Cảnh báo",
-  b2b_api_key: "Khóa API",
-  b2b_webhook: "Webhook",
-  private_credit: "Hồ sơ chưa niêm yết",
-};
-const OPS_ACTION_LABELS_VI: Record<string, string> = {
-  OPS_QA_SYNC: "Đồng bộ hàng đợi QA",
-  OPS_QA_ASSIGN: "Nhận xử lý phiếu QA",
-  OPS_QA_TICKET_ASSIGN: "Nhận xử lý phiếu QA",
-  OPS_QA_REVISION: "Gửi bản chỉnh sửa QA",
-  OPS_QA_TICKET_REVISION: "Gửi bản chỉnh sửa QA",
-  OPS_QA_DECISION: "Phê duyệt quyết định QA",
-  OPS_QA_TICKET_DECISION: "Phê duyệt quyết định QA",
-  OPS_ISSUER_SYNC_REQUEST: "Yêu cầu đồng bộ vòng đời tổ chức",
-  HITL_FEEDBACK_SUBMITTED: "Gửi phản hồi thẩm định",
-  AUTH_LOGIN: "Đăng nhập tài khoản",
-  AUTH_MOBILE_LOGIN: "Đăng nhập di động",
-  AUTH_LOGOUT: "Đăng xuất tài khoản",
-  AUTH_LOGOUT_ALL: "Đăng xuất tất cả thiết bị",
-  AUTH_SESSION_REVOKED: "Thu hồi phiên đăng nhập",
-  B2B_API_KEY_CREATED: "Tạo khóa API",
-  B2B_API_KEY_ROTATED: "Xoay vòng khóa API",
-  B2B_API_KEY_REVOKED: "Thu hồi khóa API",
-};
-
 const VERDICT_OPTIONS: readonly { readonly value: HitlFeedbackRequest["verdict"]; readonly label: string }[] = [
   { value: "CONFIRMED_RISK", label: "Xác nhận rủi ro" },
   { value: "BENIGN_DOMAIN_EXCEPTION", label: "Ngoại lệ đặc thù ngành" },
@@ -99,23 +58,18 @@ const HITL_REASON_OPTIONS: readonly { readonly value: HitlReasonCategory; readon
   { value: "OTHER", label: "Lý do chuyên môn khác" },
 ];
 
-const RAW_CODE_RE = /^[A-Z0-9_\s-]+$/;
-
 const formatScopeVi = (raw?: string | null) => (raw ? SCOPE_LABELS_VI[raw.trim().toUpperCase()] ?? "BCTC" : "BCTC");
 const formatSeverityVi = (raw?: string | null) => (raw ? SEVERITY_LABELS_VI[raw.trim().toUpperCase()] ?? "Cảnh báo" : "Cảnh báo");
-const formatActorRoleVi = (raw?: string | null) => (raw ? ACTOR_ROLE_LABELS_VI[raw.trim().toUpperCase()] ?? "Người dùng" : "Hệ thống");
-const formatResourceTypeVi = (raw?: string | null) => (raw ? RESOURCE_TYPE_LABELS_VI[raw.trim().toLowerCase()] ?? "Hệ thống" : "Hệ thống");
+const formatActorRoleVi = (raw?: string | null) => formatAuditActorRoleLabelVi(raw);
+const formatResourceTypeVi = (raw?: string | null) => formatAuditResourceTypeLabelVi(raw);
 
 function formatOutcomeVi(raw?: string | null): string {
-  if (!raw) return "Không xác định";
-  const key = raw.trim().toUpperCase();
-  return OUTCOME_LABELS_VI[key] ?? (RAW_CODE_RE.test(key) ? "Không xác định" : sanitizeTextVi(raw, "Không xác định"));
+  return formatAuditOutcomeLabelVi(raw, "Không xác định");
 }
 
 function formatOpsActionVi(raw?: string | null): string {
   if (!raw) return "Thao tác hệ thống";
-  const key = raw.trim().toUpperCase();
-  return OPS_ACTION_LABELS_VI[key] ?? (RAW_CODE_RE.test(key) ? "Thao tác vận hành" : sanitizeTextVi(raw, "Thao tác vận hành"));
+  return formatAuditActionLabelVi(raw, "Thao tác vận hành");
 }
 
 function useOpsStyles() {
@@ -379,20 +333,29 @@ export function QuarantineListView({
 export function HitlPanelView({
   summary,
   submitting,
+  defaultPeriodEndDate,
   onSubmitFeedback,
 }: {
   readonly summary: HitlSummaryResponse | undefined;
   readonly submitting: boolean;
+  readonly defaultPeriodEndDate?: string | null;
   readonly onSubmitFeedback: (payload: HitlFeedbackRequest) => Promise<boolean>;
 }): React.ReactElement {
   const ui = useOpsStyles();
+  const resolvedFallbackDate = useMemo(
+    () =>
+      (typeof defaultPeriodEndDate === "string" && defaultPeriodEndDate.trim()) ||
+      resolveLatestFiscalQuarterEndDate(),
+    [defaultPeriodEndDate],
+  );
   const [ticker, setTicker] = useState("");
-  const [periodEndDate, setPeriodEndDate] = useState("2025-12-31");
+  const [periodDraft, setPeriodDraft] = useState<string | null>(null);
   const [signalCode, setSignalCode] = useState("RF_01");
   const [verdict, setVerdict] = useState<HitlFeedbackRequest["verdict"]>("CONFIRMED_RISK");
   const [reasonCategory, setReasonCategory] = useState<HitlReasonCategory>("CONFIRMED_FUNDAMENTAL_RISK");
   const [citationPage, setCitationPage] = useState("");
   const [note, setNote] = useState("");
+  const periodEndDate = periodDraft ?? resolvedFallbackDate;
 
   const handleSelectVerdict = (next: HitlFeedbackRequest["verdict"]) => {
     setVerdict(next);
@@ -406,7 +369,7 @@ export function HitlPanelView({
     const parsedPage = Number.parseInt(citationPage.trim(), 10);
     const ok = await onSubmitFeedback({
       ticker: cleanTicker,
-      period_end_date: periodEndDate.trim() || "2025-12-31",
+      period_end_date: periodEndDate.trim() || resolvedFallbackDate,
       signal_code: signalCode.trim() || "RF_01",
       verdict,
       reason_category: reasonCategory,
@@ -462,7 +425,13 @@ export function HitlPanelView({
       <View style={[ui.cardLg, { padding: ui.spacing[4], gap: ui.spacing[2] }]}>
         <Text style={ui.sectionTitle}>Ghi nhận phản hồi chuyên gia (SR 11-7)</Text>
         <FormField testID="s25-hitl-ticker" label="Mã cổ phiếu" value={ticker} onChangeText={setTicker} placeholder="DGC" autoCapitalize="characters" />
-        <FormField testID="s25-hitl-period" label="Ngày kết thúc kỳ (YYYY-MM-DD)" value={periodEndDate} onChangeText={setPeriodEndDate} monospace />
+        <FormField
+          testID="s25-hitl-period"
+          label="Ngày kết thúc kỳ (YYYY-MM-DD)"
+          value={periodEndDate}
+          onChangeText={setPeriodDraft}
+          monospace
+        />
         <FormField testID="s25-hitl-signal" label="Mã quy tắc cảnh báo" value={signalCode} onChangeText={setSignalCode} monospace />
 
         <View style={[styles.rowGap, { gap: ui.spacing[2] }]}>

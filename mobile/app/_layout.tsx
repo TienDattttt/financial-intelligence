@@ -34,7 +34,10 @@ import { NetworkProvider, useNetworkStatus } from "@/cache/network-context";
 import { PUBLIC_CACHE_MAX_AGE_MS, createPublicSqlitePersister } from "@/cache/sqlite-persister";
 import { OfflineStaleBanner, ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
-import { attachNotificationResponseListener } from "@/notifications/push-manager";
+import {
+  attachNotificationResponseListener,
+  configureForegroundNotificationHandler,
+} from "@/notifications/push-manager";
 import { UnlockScreen } from "@/screens/auth/unlock-screen";
 import { CommandSearchSheet } from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
@@ -84,6 +87,7 @@ function RootShell({ fontsReady }: { readonly fontsReady: boolean }): React.Reac
   const splashHiddenRef = useRef(false);
 
   useEffect(() => {
+    configureForegroundNotificationHandler();
     return attachNotificationResponseListener((href) => {
       router.push(href as Href);
     });
@@ -247,7 +251,11 @@ export default function RootLayout(): React.ReactElement {
   }, []);
 
   useEffect(() => {
-    return persister.attachSnapshotRollover(queryClient);
+    const detachRollover = persister.attachSnapshotRollover(queryClient);
+    return () => {
+      detachRollover();
+      queryClient.clear();
+    };
   }, [persister, queryClient]);
 
   const fontsReady = fontsLoaded || Boolean(fontError);

@@ -7,8 +7,9 @@ import {
 } from "@tanstack/react-query";
 
 import { apiRequest } from "@/api/client";
+import { V3_NUMERIC_ROUTE_PARAM_KEYS } from "@/api/queries/screener";
 import { useSession } from "@/auth/session-provider";
-import { normalizeGuestTicker } from "@/cache/guest-watchlist-core";
+import { normalizeGuestTicker, normalizeGuestTickerList } from "@/cache/guest-watchlist-core";
 import type { components } from "@/types/api.generated";
 
 type Schemas = components["schemas"];
@@ -18,6 +19,8 @@ export type WatchlistLimitsInfo = Schemas["WatchlistLimitsInfo"];
 export type WatchlistsListResponse = Schemas["WatchlistsListResponse"];
 export type WatchlistCreateRequest = Schemas["WatchlistCreateRequest"];
 export type WatchlistRenameRequest = Schemas["WatchlistRenameRequest"];
+export type ImportLocalWatchlistRequest = Schemas["ImportLocalWatchlistRequest"];
+export type ImportLocalWatchlistResponse = Schemas["ImportLocalWatchlistResponse"];
 export type WorkspaceDeleteResponse = Schemas["WorkspaceDeleteResponse"];
 
 export type AnalystNoteItem = Schemas["AnalystNoteItem"];
@@ -111,6 +114,20 @@ export async function removeWatchlistTicker(
   return apiRequest<WorkspaceDeleteResponse>(
     `/api/v3/workspace/watchlists/${encodeURIComponent(watchlistId)}/items/${encodeURIComponent(normalized)}`,
     { method: "DELETE" },
+    { skipSnapshotPin: true },
+  );
+}
+
+export async function importLocalWatchlist(
+  rawTickers: readonly string[],
+): Promise<ImportLocalWatchlistResponse> {
+  const tickers = normalizeGuestTickerList(rawTickers);
+  return apiRequest<ImportLocalWatchlistResponse>(
+    "/api/v3/workspace/watchlists/import-local",
+    {
+      method: "POST",
+      body: JSON.stringify({ tickers }),
+    },
     { skipSnapshotPin: true },
   );
 }
@@ -350,6 +367,38 @@ export function useRemoveWatchlistTickerMutation(): UseMutationResult<
   });
 }
 
+export function useImportLocalWatchlistMutation(): UseMutationResult<
+  ImportLocalWatchlistResponse,
+  Error,
+  { readonly tickers: readonly string[] }
+> {
+  const queryClient = useQueryClient();
+  return useMutation<
+    ImportLocalWatchlistResponse,
+    Error,
+    { readonly tickers: readonly string[] }
+  >({
+    mutationFn: ({ tickers }) => importLocalWatchlist(tickers),
+    onSuccess: (res) => {
+      queryClient.setQueryData<WatchlistsListResponse>(WATCHLISTS_QUERY_KEY, (prev) => {
+        if (!prev) return prev;
+        const exists = prev.watchlists.some(
+          (item) => item.watchlist_id === res.watchlist.watchlist_id,
+        );
+        return {
+          ...prev,
+          watchlists: exists
+            ? prev.watchlists.map((item) =>
+                item.watchlist_id === res.watchlist.watchlist_id ? res.watchlist : item,
+              )
+            : [...prev.watchlists, res.watchlist],
+        };
+      });
+      void queryClient.invalidateQueries({ queryKey: WATCHLISTS_QUERY_KEY });
+    },
+  });
+}
+
 export function useNotesQuery(
   ticker: string | null | undefined,
   options?: { readonly enabled?: boolean },
@@ -519,6 +568,25 @@ function readStringFilter(
   return null;
 }
 
+function readScalarFilter(
+  filters: Record<string, unknown>,
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    const val = filters[key];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return String(val);
+    }
+    if (typeof val === "boolean") {
+      return val ? "true" : "false";
+    }
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
 export function buildScreenerHrefFromSavedScreen(screen: SavedScreenItem): string {
   const filters = screen.filters_json ?? {};
   const params = new URLSearchParams();
@@ -538,13 +606,8 @@ export function buildScreenerHrefFromSavedScreen(screen: SavedScreenItem): strin
   const beneishFlag = readStringFilter(filters, ["beneish_flag", "beneishFlag"]);
   if (beneishFlag) params.set("beneish_flag", beneishFlag);
 
-  const minFScore = filters.min_f_score ?? filters.minFScore;
-  if (
-    (typeof minFScore === "number" && Number.isFinite(minFScore)) ||
-    (typeof minFScore === "string" && minFScore.trim().length > 0)
-  ) {
-    params.set("min_f_score", String(minFScore).trim());
-  }
+  const minFScore = readScalarFilter(filters, ["min_f_score", "minFScore"]);
+  if (minFScore !== null) params.set("min_f_score", minFScore);
 
   const rawTiers = filters.risk_tiers ?? filters.riskTiers;
   if (Array.isArray(rawTiers) && rawTiers.length > 0) {
@@ -561,6 +624,37 @@ export function buildScreenerHrefFromSavedScreen(screen: SavedScreenItem): strin
     }
   }
 
+  const minDistressProb = readScalarFilter(filters, ["min_distress_prob", "minDistressProb"]);
+  if (minDistressProb !== null) params.set("min_distress_prob", minDistressProb);
+
+  const maxDistressProb = readScalarFilter(filters, ["max_distress_prob", "maxDistressProb"]);
+  if (maxDistressProb !== null) params.set("max_distress_prob", maxDistressProb);
+
+  const minRedFlags = readScalarFilter(filters, ["min_red_flags", "minRedFlags"]);
+  if (minRedFlags !== null) params.set("min_red_flags", minRedFlags);
+
+  const maxRedFlags = readScalarFilter(filters, ["max_red_flags", "maxRedFlags"]);
+  if (maxRedFlags !== null) params.set("max_red_flags", maxRedFlags);
+
+  const anomalyFlag = readScalarFilter(filters, ["anomaly_flag", "anomalyFlag"]);
+  if (anomalyFlag !== null) params.set("anomaly_flag", anomalyFlag);
+
+  const clusterId = readScalarFilter(filters, ["cluster_id", "clusterId"]);
+  if (clusterId !== null) params.set("cluster_id", clusterId);
+
+  for (const key of V3_NUMERIC_ROUTE_PARAM_KEYS) {
+    const val = readScalarFilter(filters, [key]);
+    if (val !== null) {
+      params.set(key, val);
+    }
+  }
+
+  const sortBy = readStringFilter(filters, ["sort_by", "sortBy"]);
+  if (sortBy) params.set("sort_by", sortBy);
+
+  const sortDir = readStringFilter(filters, ["sort_dir", "sortDir"]);
+  if (sortDir) params.set("sort_dir", sortDir);
+
   const qs = params.toString();
   return qs ? `/(tabs)/screener?${qs}` : "/(tabs)/screener";
 }
@@ -569,6 +663,12 @@ const ALTMAN_ZONE_LABELS_VI: Readonly<Record<string, string>> = {
   SAFE_ZONE: "Altman: An toàn",
   GREY_ZONE: "Altman: Vùng xám",
   DISTRESS_ZONE: "Altman: Nguy cơ",
+};
+
+const BENEISH_SAVED_LABELS_VI: Readonly<Record<string, string>> = {
+  VALID: "Beneish: Hợp lệ",
+  HIGH_MANIPULATION_RISK_SCREEN: "Beneish: Nghi vấn LN",
+  MIXED_TAXONOMY: "Beneish: Giao thời chuẩn mực",
 };
 
 export function summarizeSavedScreenFilters(
@@ -599,12 +699,41 @@ export function summarizeSavedScreenFilters(
     chips.push(ALTMAN_ZONE_LABELS_VI[normalizedZone] ?? altmanZone);
   }
 
-  const minFScore = filters.min_f_score ?? filters.minFScore;
-  if (
-    (typeof minFScore === "number" && Number.isFinite(minFScore)) ||
-    (typeof minFScore === "string" && minFScore.trim().length > 0)
-  ) {
-    chips.push(`F-Score ≥ ${String(minFScore).trim()}`);
+  const beneishFlag = readStringFilter(filters, ["beneish_flag", "beneishFlag"]);
+  if (beneishFlag) {
+    const normalizedFlag = beneishFlag.toUpperCase();
+    chips.push(BENEISH_SAVED_LABELS_VI[normalizedFlag] ?? beneishFlag);
+  }
+
+  const minFScore = readScalarFilter(filters, ["min_f_score", "minFScore"]);
+  if (minFScore !== null) {
+    chips.push(`F-Score ≥ ${minFScore}`);
+  }
+
+  const minRedFlags = readScalarFilter(filters, ["min_red_flags", "minRedFlags"]);
+  const maxRedFlags = readScalarFilter(filters, ["max_red_flags", "maxRedFlags"]);
+  if (minRedFlags !== null || maxRedFlags !== null) {
+    chips.push(
+      minRedFlags !== null && maxRedFlags !== null
+        ? `Cờ đỏ ${minRedFlags}–${maxRedFlags}`
+        : minRedFlags !== null
+          ? `Cờ đỏ ≥ ${minRedFlags}`
+          : `Cờ đỏ ≤ ${maxRedFlags}`,
+    );
+  }
+
+  const anomalyFlag = readScalarFilter(filters, ["anomaly_flag", "anomalyFlag"]);
+  if (anomalyFlag === "true") chips.push("Ngoại lai ML");
+  else if (anomalyFlag === "false") chips.push("Bình thường ML");
+
+  const clusterId = readScalarFilter(filters, ["cluster_id", "clusterId"]);
+  if (clusterId !== null) chips.push(`Cụm #${clusterId}`);
+
+  const activeV3Count = V3_NUMERIC_ROUTE_PARAM_KEYS.filter(
+    (k) => readScalarFilter(filters, [k]) !== null,
+  ).length;
+  if (activeV3Count > 0) {
+    chips.push(`${activeV3Count} ngưỡng chỉ số V3`);
   }
 
   const q = readStringFilter(filters, ["q"]);

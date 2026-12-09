@@ -167,4 +167,72 @@ describe("EAS configuration, archive hygiene & app.config.ts store contract", ()
     const extraEas = (cfg.extra as { eas?: { projectId?: string } } | undefined)?.eas;
     expect(extraEas?.projectId).toBeUndefined();
   });
+
+  it("injects extra.eas.projectId, updates.url, googleServicesFile, and Sentry auto-upload toggle dynamically from env", () => {
+    const validUuid = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    const tmpGoogleServices = path.join(MOBILE_ROOT, "package.json");
+    const cfg = evaluateAppConfig({
+      EAS_PROJECT_ID: validUuid,
+      EXPO_PUBLIC_EAS_PROJECT_ID: undefined,
+      EXPO_PUBLIC_EAS_UPDATES_URL: undefined,
+      GOOGLE_SERVICES_JSON: tmpGoogleServices,
+      SENTRY_ORG: undefined,
+      SENTRY_PROJECT: undefined,
+      SENTRY_AUTH_TOKEN: undefined,
+    });
+
+    expect((cfg.extra as { eas?: { projectId?: string } })?.eas?.projectId).toBe(validUuid);
+    expect(cfg.updates?.url).toBe(`https://u.expo.dev/${validUuid}`);
+    expect(cfg.android?.googleServicesFile).toBe(tmpGoogleServices);
+
+    const sentryPlugin = (cfg.plugins ?? []).find(
+      (p): p is [string, Record<string, unknown>] =>
+        Array.isArray(p) && p[0] === "@sentry/react-native/expo",
+    );
+    expect(sentryPlugin).toBeDefined();
+    expect(sentryPlugin?.[1]?.disableAutoUpload).toBe(true);
+    expect(sentryPlugin?.[1]?.authToken).toBeUndefined();
+
+    const cfgWithSentry = evaluateAppConfig({
+      SENTRY_ORG: "finintel-org",
+      SENTRY_PROJECT: "finintel-mobile",
+      SENTRY_AUTH_TOKEN: "sntrys_ci_token",
+    });
+    const activeSentry = (cfgWithSentry.plugins ?? []).find(
+      (p): p is [string, Record<string, unknown>] =>
+        Array.isArray(p) && p[0] === "@sentry/react-native/expo",
+    );
+    expect(activeSentry?.[1]).toMatchObject({
+      organization: "finintel-org",
+      project: "finintel-mobile",
+      disableAutoUpload: false,
+    });
+    expect(activeSentry?.[1]?.authToken).toBeUndefined();
+
+    expect(() =>
+      evaluateAppConfig({ EAS_PROJECT_ID: "TEAM_ID_PENDING_NOT_A_UUID" }),
+    ).toThrow(/EAS_PROJECT_ID/i);
+  });
+
+  it("declares explicit non-localhost production/preview env blocks in eas.json, Sentry Metro wrapper, and port 8010 in gen:api-types", () => {
+    const eas = JSON.parse(fs.readFileSync(path.join(MOBILE_ROOT, "eas.json"), "utf8")) as {
+      build?: Record<string, { env?: Record<string, string> }>;
+    };
+    expect(eas.build?.development?.env?.EXPO_PUBLIC_API_BASE_URL).toBe("http://127.0.0.1:8010");
+    expect(eas.build?.development?.env?.EXPO_PUBLIC_WEB_DOMAIN).toBe("app.finintel.vn");
+    for (const profileName of ["development-testflight", "preview", "production"]) {
+      const env = eas.build?.[profileName]?.env;
+      expect(env?.EXPO_PUBLIC_API_BASE_URL).toBe("https://api.finintel.vn");
+      expect(env?.EXPO_PUBLIC_WEB_DOMAIN).toBe("app.finintel.vn");
+    }
+
+    const metroRaw = fs.readFileSync(path.join(MOBILE_ROOT, "metro.config.js"), "utf8");
+    expect(metroRaw).toContain("getSentryExpoConfig");
+    expect(metroRaw).toContain("includeWebReplay: false");
+
+    const pkg = JSON.parse(fs.readFileSync(path.join(MOBILE_ROOT, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+    expect(pkg.scripts?.["gen:api-types"]).toContain("127.0.0.1:8010/openapi.json");
+  });
 });

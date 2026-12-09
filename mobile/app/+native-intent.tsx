@@ -5,19 +5,44 @@ const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)/;
 const UNSAFE_QUERY_SCHEME_RE = /(?::\/\/|javascript:|data:|vbscript:)/i;
 const MAX_DECODE_PASSES = 3;
 
+const DEFAULT_ALLOWED_WEB_DOMAINS = [
+  "app.finintel.vn",
+  "finintel.vn",
+  "finintel.vercel.app",
+  "finintel-web.vercel.app",
+] as const;
+
+function normalizeAllowedHostname(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+function parseAdditionalWebDomains(): string[] {
+  const rawExtra = process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS?.trim() || "";
+  if (!rawExtra) {
+    return [];
+  }
+  return rawExtra
+    .split(",")
+    .map((entry) => normalizeAllowedHostname(entry))
+    .filter((entry) => entry.length > 0);
+}
+
 function resolveAllowedWebDomains(): Set<string> {
+  const extraDomains = parseAdditionalWebDomains();
   const raw = process.env.EXPO_PUBLIC_WEB_DOMAIN?.trim() || "";
   if (raw) {
-    const normalized = raw
-      .replace(/^https?:\/\//i, "")
-      .replace(/\/.*$/, "")
-      .replace(/:\d+$/, "")
-      .toLowerCase();
+    const normalized = normalizeAllowedHostname(raw);
     if (normalized) {
-      return new Set<string>([normalized]);
+      return new Set<string>([normalized, ...extraDomains]);
     }
   }
-  return new Set<string>(["app.finintel.vn", "finintel.vn"]);
+  return new Set<string>([...DEFAULT_ALLOWED_WEB_DOMAINS, ...extraDomains]);
 }
 
 function decodeBounded(value: string, maxPasses: number = MAX_DECODE_PASSES): string {

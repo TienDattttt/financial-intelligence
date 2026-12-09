@@ -2,9 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import React from "react";
 import { Text } from "react-native";
-import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import * as SecureStore from "expo-secure-store";
+import * as Sharing from "expo-sharing";
 
 import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
 import {
@@ -25,7 +28,11 @@ import {
   resetTokenStorageForTests,
 } from "@/auth/token-storage";
 import {
+  parseWatchlistImportJson,
+} from "@/cache/guest-watchlist-core";
+import {
   getGuestWatchlistTickers,
+  importGuestWatchlistTickers,
   resetGuestWatchlistStoreForTests,
 } from "@/cache/guest-watchlist-store";
 import { NetworkProvider } from "@/cache/network-context";
@@ -58,6 +65,23 @@ jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
   usePathname: () => "/(tabs)/watchlist",
   useLocalSearchParams: () => ({}),
+}));
+
+jest.mock("expo-sharing", () => ({
+  isAvailableAsync: jest.fn(async () => true),
+  shareAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("expo-file-system/legacy", () => ({
+  cacheDirectory: "file:///cache/",
+  documentDirectory: "file:///docs/",
+  EncodingType: { UTF8: "utf8", Base64: "base64" },
+  writeAsStringAsync: jest.fn(async () => undefined),
+  readAsStringAsync: jest.fn(async () => '["DGC", "MWG"]'),
+}));
+
+jest.mock("expo-document-picker", () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
 }));
 
 jest.mock("expo-haptics", () => ({
@@ -859,6 +883,9 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
     expect(userScreen.getByTestId("s26-link-private-scoring")).toBeTruthy();
     expect(userScreen.getByTestId("s26-link-methodology")).toBeTruthy();
     expect(userScreen.getByTestId("s26-link-developers")).toBeTruthy();
+    expect(within(userScreen.getByTestId("s26-link-developers")).getByText("Nhà nghiên cứu")).toBeTruthy();
+    expect(userScreen.getByTestId("s26-link-investigations")).toBeTruthy();
+    expect(within(userScreen.getByTestId("s26-link-investigations")).getByText("Nhà nghiên cứu")).toBeTruthy();
     expect(userScreen.getByTestId("s26-link-profile")).toBeTruthy();
 
     // Theme selector toggles setPreference
@@ -935,5 +962,192 @@ describe("Plan 2 Task 9: S16 Watchlist & S26 Institutional Directory Hub", () =>
       expect(content).not.toMatch(bannedSuppressions);
       expect(content).not.toMatch(prohibitedCopy);
     }
+  });
+
+  it("validates Watchlist JSON imports and exports/imports finintel-watchlist.json in both Guest and Cloud modes (D12)", async () => {
+    expect(parseWatchlistImportJson("{invalid-json")).toEqual({
+      ok: false,
+      errorVi: expect.stringMatching(/JSON/i),
+    });
+    expect(parseWatchlistImportJson("[]")).toEqual({
+      ok: false,
+      errorVi: expect.stringMatching(/mã chứng khoán|hợp lệ/i),
+    });
+    expect(parseWatchlistImportJson(JSON.stringify(["../bad", "???", ""]))).toEqual({
+      ok: false,
+      errorVi: expect.stringMatching(/mã chứng khoán|hợp lệ/i),
+    });
+    expect(parseWatchlistImportJson(JSON.stringify([" fpt ", "DGC", "FPT", "../bad"]))).toEqual({
+      ok: true,
+      tickers: ["FPT", "DGC"],
+    });
+    expect(parseWatchlistImportJson(JSON.stringify({ tickers: ["vnm", "hpg"] }))).toEqual({
+      ok: true,
+      tickers: ["VNM", "HPG"],
+    });
+
+    const importedLocal = await importGuestWatchlistTickers(["hpg", "FPT", "HPG"]);
+    expect(importedLocal).toEqual({ tickers: ["HPG", "FPT"], addedCount: 2 });
+    mockGuestRows.clear();
+
+    // 1. Guest Mode JSON export & import + oversized (>256 KB) rejection
+    mockGuestRows.set("HPG", { ticker: "HPG", added_at: 100 });
+    const guestScreen = await renderWithAppProviders(<WatchlistTabRoute />);
+    await waitFor(() => {
+      expect(guestScreen.getByTestId("s16-guest-ticker-HPG")).toBeTruthy();
+    });
+
+    await fireEvent.press(guestScreen.getByTestId("s16-export-json-btn"));
+    await waitFor(() => {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
+        expect.stringContaining("finintel-watchlist.json"),
+        JSON.stringify(["HPG"], null, 2),
+        expect.any(Object),
+      );
+      expect(Sharing.shareAsync).toHaveBeenCalled();
+    });
+
+    // Oversized > 256 KB file rejected gracefully with Vietnamese message
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          name: "huge.json",
+          uri: "file:///cache/huge.json",
+          size: 300_000,
+          mimeType: "application/json",
+          lastModified: Date.now(),
+        },
+      ],
+    });
+    await fireEvent.press(guestScreen.getByTestId("s16-import-json-btn"));
+    await waitFor(() => {
+      expect(guestScreen.getAllByText(/256 KB/i).length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Valid Guest JSON import
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          name: "finintel-watchlist.json",
+          uri: "file:///cache/finintel-watchlist.json",
+          size: 28,
+          mimeType: "application/json",
+          lastModified: Date.now(),
+        },
+      ],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValueOnce(
+      JSON.stringify([" dgc ", "MWG", "../bad"]),
+    );
+    await fireEvent.press(guestScreen.getByTestId("s16-import-json-btn"));
+    await waitFor(() => {
+      expect(guestScreen.getByTestId("s16-guest-ticker-DGC")).toBeTruthy();
+      expect(guestScreen.getByTestId("s16-guest-ticker-MWG")).toBeTruthy();
+    });
+    await guestScreen.unmount();
+
+    // 2. Cloud Authenticated Mode JSON export & import via POST /api/v3/workspace/watchlists/import-local
+    mockGuestRows.clear();
+    mockInstallRows.clear();
+    mockSecureStore.clear();
+
+    let cloudItems = ["VNM", "FPT"];
+    let importLocalPayload: Record<string, unknown> | null = null;
+
+    fetchSpy.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v3/auth/mobile/login") && method === "POST") {
+        return makeJsonResponse({
+          session_token: "tok-auth-import",
+          token_type: "Bearer",
+          expires_at: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+          max_expires_at: new Date(Date.now() + 28 * 86_400_000).toISOString(),
+          user: makeUserProfile("USER"),
+        } satisfies Schemas["MobileLoginResponse"]);
+      }
+      if (url.endsWith("/api/v3/workspace/watchlists") && method === "GET") {
+        return makeJsonResponse({
+          watchlists: [{ ...SAMPLE_WATCHLIST_DEFAULT, items: cloudItems }],
+          limits: SAMPLE_LIMITS,
+        } satisfies Schemas["WatchlistsListResponse"]);
+      }
+      if (url.endsWith("/api/v3/workspace/watchlists/import-local") && method === "POST") {
+        importLocalPayload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const incoming = Array.isArray(importLocalPayload.tickers)
+          ? (importLocalPayload.tickers as string[])
+          : [];
+        const merged = Array.from(new Set([...cloudItems, ...incoming]));
+        const added = merged.length - cloudItems.length;
+        cloudItems = merged;
+        return makeJsonResponse({
+          added_count: added,
+          skipped_duplicates: incoming.length - added,
+          truncated_by_limit: 0,
+          watchlist: { ...SAMPLE_WATCHLIST_DEFAULT, items: cloudItems },
+        } satisfies Schemas["ImportLocalWatchlistResponse"]);
+      }
+      if (url.includes("/api/v2/market/changes")) {
+        return makeJsonResponse({ snapshot_id: "snap-wl-1", total: 0, items: [] });
+      }
+      if (url.includes("/api/v3/workspace/notes/")) {
+        return makeJsonResponse({ ticker: "VNM", notes: [] });
+      }
+      if (url.endsWith("/api/v3/workspace/saved-screens")) {
+        return makeJsonResponse({ screens: [] });
+      }
+      return makeJsonResponse({}, 404);
+    });
+
+    const { useSession } = require("@/auth/session-provider") as typeof import("@/auth/session-provider");
+    function CloudImportHarness(): React.ReactElement {
+      const session = useSession();
+      React.useEffect(() => {
+        if (session.status === "guest") {
+          void session.login({ email: "analyst@finintel.vn", password: "Password123!" });
+        }
+      }, [session]);
+      return <WatchlistScreen />;
+    }
+
+    (FileSystem.writeAsStringAsync as jest.Mock).mockClear();
+    const cloudScreen = await renderWithAppProviders(<CloudImportHarness />);
+    await waitFor(() => {
+      expect(cloudScreen.getByTestId("s16-cloud-ticker-VNM")).toBeTruthy();
+    });
+
+    await fireEvent.press(cloudScreen.getByTestId("s16-export-json-btn"));
+    await waitFor(() => {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
+        expect.stringContaining("finintel-watchlist.json"),
+        JSON.stringify(["VNM", "FPT"], null, 2),
+        expect.any(Object),
+      );
+    });
+
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({
+      canceled: false,
+      assets: [
+        {
+          name: "finintel-watchlist.json",
+          uri: "file:///cache/finintel-watchlist.json",
+          size: 24,
+          mimeType: "application/json",
+          lastModified: Date.now(),
+        },
+      ],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValueOnce(
+      JSON.stringify(["DGC", "MWG"]),
+    );
+
+    await fireEvent.press(cloudScreen.getByTestId("s16-import-json-btn"));
+    await waitFor(() => {
+      expect(importLocalPayload).toEqual({ tickers: ["DGC", "MWG"] });
+      expect(cloudScreen.getByTestId("s16-cloud-ticker-DGC")).toBeTruthy();
+      expect(cloudScreen.getByTestId("s16-cloud-ticker-MWG")).toBeTruthy();
+    });
   });
 });

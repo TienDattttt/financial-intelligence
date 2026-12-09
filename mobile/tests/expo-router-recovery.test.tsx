@@ -84,6 +84,48 @@ describe("Expo Router Recovery & Deep-Link Hardening", () => {
       }
     });
 
+    it("accepts finintel.vercel.app and finintel-web.vercel.app by default when EXPO_PUBLIC_WEB_DOMAIN is unset, plus EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS", () => {
+      const prevDomain = process.env.EXPO_PUBLIC_WEB_DOMAIN;
+      const prevAdditional = process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS;
+      delete process.env.EXPO_PUBLIC_WEB_DOMAIN;
+      delete process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS;
+      try {
+        expect(
+          redirectSystemPath({
+            path: "https://finintel.vercel.app/auth/reset-password?token=xyz",
+          }),
+        ).toBe("/reset-password?token=xyz");
+        expect(
+          redirectSystemPath({
+            path: "https://finintel-web.vercel.app/companies/HPG",
+          }),
+        ).toBe("/companies/HPG");
+
+        process.env.EXPO_PUBLIC_WEB_DOMAIN = "app.finintel.vn";
+        process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS =
+          "finintel.vercel.app, https://staging.finintel.vn:8443/app";
+        expect(
+          redirectSystemPath({ path: "https://finintel.vercel.app/alerts" }),
+        ).toBe("/alerts");
+        expect(
+          redirectSystemPath({
+            path: "https://staging.finintel.vn/companies/DGC",
+          }),
+        ).toBe("/companies/DGC");
+      } finally {
+        if (prevDomain === undefined) {
+          delete process.env.EXPO_PUBLIC_WEB_DOMAIN;
+        } else {
+          process.env.EXPO_PUBLIC_WEB_DOMAIN = prevDomain;
+        }
+        if (prevAdditional === undefined) {
+          delete process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS;
+        } else {
+          process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS = prevAdditional;
+        }
+      }
+    });
+
     it("collapses repeated slashes cleanly", () => {
       expect(redirectSystemPath({ path: "//companies/FPT" })).toBe("/companies/FPT");
       expect(redirectSystemPath({ path: "///companies///FPT///" })).toBe("/companies/FPT");

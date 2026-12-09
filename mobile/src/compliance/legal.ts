@@ -47,13 +47,19 @@ export const PDPL_PURPOSES_VI: Record<ConsentPurpose, PdplPurposeMeta> = {
 };
 
 export const NEGATIVE_EQUITY_FLAG = "NEGATIVE_OR_ZERO_EQUITY";
+export const NEGATIVE_EQUITY_FLAGS = new Set<string>([
+  "NEGATIVE_OR_ZERO_EQUITY",
+  "NEGATIVE_EQUITY",
+  "NEGATIVE_DENOMINATOR",
+]);
 export const NEGATIVE_EQUITY_LABEL_VI = "N/A · VCSH âm";
 
 /**
  * Renders the canonical Vietnamese label strictly from the backend flag with zero client math.
  */
 export function formatNegativeEquityLabel(flag: string | null | undefined): string | null {
-  return flag === NEGATIVE_EQUITY_FLAG ? NEGATIVE_EQUITY_LABEL_VI : null;
+  if (!flag) return null;
+  return NEGATIVE_EQUITY_FLAGS.has(flag.trim()) ? NEGATIVE_EQUITY_LABEL_VI : null;
 }
 
 export interface TaxonomyPeriodLike {

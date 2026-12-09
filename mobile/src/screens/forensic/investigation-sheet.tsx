@@ -4,9 +4,11 @@ import { useRouter, type Href } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 
-import { ApiError, setPinnedSnapshotId } from "@/api/client";
 import {
-  FORENSIC_INVESTIGATIONS_KEY,
+   ApiError,
+  setPinnedSnapshotId,
+} from "@/api/client";
+import {
   useForensicInvestigationsQuery,
   useStartForensicInvestigationMutation,
 } from "@/api/queries/forensic-agent";
@@ -27,6 +29,7 @@ import {
   RUN_STATUS_META,
   formatDateTimeVi,
   formatForensicErrorVi,
+  invalidateSnapshotBoundQueries,
 } from "./forensic-helpers";
 import { InvestigationBody } from "./investigation-body";
 
@@ -143,15 +146,9 @@ export function InvestigationSheet({
     setPinnedSnapshotId(null);
     setStartError(null);
     setIsSnapshotExpired(false);
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["health"] }),
-      queryClient.invalidateQueries({ queryKey: ["meta-periods"] }),
-      queryClient.invalidateQueries({ queryKey: ["overview"] }),
-      queryClient.invalidateQueries({ queryKey: ["company", ticker.trim().toUpperCase()] }),
-      queryClient.invalidateQueries({ queryKey: FORENSIC_INVESTIGATIONS_KEY }),
-    ]);
+    await invalidateSnapshotBoundQueries(queryClient);
     showToast("Đã làm mới phiên bản dữ liệu. Vui lòng khởi tạo lại điều tra.", "info");
-  }, [queryClient, showToast, ticker]);
+  }, [queryClient, showToast]);
 
   const handleOpenFullScreen = useCallback(() => {
     if (!activeRunId) return;

@@ -8,10 +8,15 @@ import { resetApiClientForTests, setPinnedSnapshotId } from "@/api/client";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { isPublicPersistableQueryKey } from "@/cache/public-cache-policy";
+import {
+  formatAuditActionLabelVi,
+  resolveLatestFiscalQuarterEndDate,
+} from "@/compliance/audit-labels";
 import { ToastProvider } from "@/components";
 import { GlobalContextProvider } from "@/context/global-context";
 import { DevelopersScreen } from "@/screens/developers";
 import { MethodologyScreen, parseMethodologyTab } from "@/screens/methodology";
+import { AuditLogsListView, HitlPanelView } from "@/screens/ops/qa-parts";
 import { OpsQaScreen } from "@/screens/ops/qa-screen";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { PrivateScoringScreen } from "@/screens/private-scoring";
@@ -806,5 +811,95 @@ describe("Plan 3 Task 7: S21 Private SME, S22 Methodology, S23 Developers & S25 
     expect(isPublicPersistableQueryKey(["hitl", "summary"])).toBe(false);
     expect(isPublicPersistableQueryKey(["meta", "dictionary"])).toBe(true);
     expect(isPublicPersistableQueryKey(["methodology", "quality-summary"])).toBe(true);
+  });
+
+  it("maps all live Backend audit actions/resources in Ops AuditLogsListView and initializes HitlPanelView without hardcoded dates (D16, D17)", async () => {
+    const requiredActions = [
+      "API_KEY_CREATED",
+      "API_KEY_ROTATED",
+      "API_KEY_REVOKED",
+      "AGENT_INVESTIGATION_CREATED",
+      "AGENT_INVESTIGATION_RESUMED",
+      "AGENT_INVESTIGATION_CANCELLED",
+      "AGENT_ESCALATION_UPDATED",
+      "OPS_ISSUER_SYNC_REQUESTED",
+      "OPS_QA_TICKET_ASSIGNED",
+      "OPS_QA_REVISION_SUBMITTED",
+      "ALERT_PUSH_DEVICE_DETACHED",
+    ] as const;
+
+    const seenLabels = new Set<string>();
+    for (const code of requiredActions) {
+      const label = formatAuditActionLabelVi(code);
+      expect(label).not.toBe("Thao tác tài khoản");
+      expect(label).not.toBe("Thao tác vận hành");
+      expect(label).not.toBe(code);
+      seenLabels.add(label);
+    }
+    expect(seenLabels.size).toBe(requiredActions.length);
+
+    expect(resolveLatestFiscalQuarterEndDate(new Date("2026-02-10T00:00:00Z"))).toBe("2025-12-31");
+    expect(resolveLatestFiscalQuarterEndDate(new Date("2026-05-15T00:00:00Z"))).toBe("2026-03-31");
+    expect(resolveLatestFiscalQuarterEndDate(new Date("2026-12-09T00:00:00Z"))).toBe("2026-09-30");
+
+    const auditScreen = await renderWithProviders(
+      <AuditLogsListView
+        total={2}
+        items={[
+          {
+            audit_id: 901,
+            actor_user_id: "u-1",
+            actor_subject_hash: "subj-1",
+            actor_role: "RESEARCHER",
+            action: "AGENT_INVESTIGATION_CREATED",
+            resource_type: "forensic_investigation",
+            resource_id: "run-1",
+            outcome: "SUCCESS",
+            ip_hash: "ip-1",
+            created_at: "2026-12-09T06:00:00Z",
+            metadata_json: {},
+          },
+          {
+            audit_id: 902,
+            actor_user_id: null,
+            actor_subject_hash: "subj-anon",
+            actor_role: "ANONYMOUS",
+            action: "API_KEY_CREATED",
+            resource_type: "api_key",
+            resource_id: "key-1",
+            outcome: "SUCCESS",
+            ip_hash: "ip-2",
+            created_at: "2026-12-09T06:05:00Z",
+            metadata_json: {},
+          },
+        ]}
+      />,
+    );
+    expect(auditScreen.queryByText("Thao tác vận hành")).toBeNull();
+    expect(auditScreen.getByText(formatAuditActionLabelVi("AGENT_INVESTIGATION_CREATED"))).toBeTruthy();
+    expect(auditScreen.getByText(formatAuditActionLabelVi("API_KEY_CREATED"))).toBeTruthy();
+    await auditScreen.unmount();
+
+    const hitlScreen = await renderWithProviders(
+      <HitlPanelView
+        summary={SAMPLE_HITL_SUMMARY}
+        submitting={false}
+        defaultPeriodEndDate="2026-09-30"
+        onSubmitFeedback={async () => true}
+      />,
+    );
+    expect(hitlScreen.getByTestId("s25-hitl-period").props.value).toBe("2026-09-30");
+    await hitlScreen.unmount();
+
+    const qaPartsSrc = fs.readFileSync(
+      path.resolve(__dirname, "..", "src", "screens", "ops", "qa-parts.tsx"),
+      "utf8",
+    );
+    const qaScreenSrc = fs.readFileSync(
+      path.resolve(__dirname, "..", "src", "screens", "ops", "qa-screen.tsx"),
+      "utf8",
+    );
+    expect(qaPartsSrc).not.toContain("2025-12-31");
+    expect(qaScreenSrc).not.toContain("2026-01-15");
   });
 });

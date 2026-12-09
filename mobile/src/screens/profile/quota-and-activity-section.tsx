@@ -5,6 +5,10 @@ import {
   type AuditLogsPageResponse,
   type MyQuotaResponse,
 } from "@/api/queries/account";
+import {
+  formatAuditActionLabelVi,
+  formatAuditOutcomeLabelVi,
+} from "@/compliance/audit-labels";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
   Button,
@@ -27,8 +31,6 @@ const QUOTA_METER_LABELS_VI: Readonly<Record<string, string>> = {
   stress_test: "Mô phỏng kịch bản sốc vĩ mô",
 };
 
-const RAW_CODE_RE = /^[A-Z0-9_\s-]+$/;
-
 function formatQuotaMeterLabelVi(meter: string): string {
   const mapped = QUOTA_METER_LABELS_VI[meter] ?? QUOTA_METER_LABELS_VI[meter.toLowerCase()];
   if (mapped) return mapped;
@@ -38,88 +40,12 @@ function formatQuotaMeterLabelVi(meter: string): string {
   return sanitizeTextVi(meter, "Hạn mức sử dụng tài khoản");
 }
 
-const AUDIT_ACTION_LABELS_VI: Record<string, string> = {
-  AUTH_REGISTER: "Đăng ký tài khoản mới",
-  AUTH_REGISTER_RATE_LIMITED: "Đăng ký bị giới hạn tần suất",
-  AUTH_REGISTER_CONFLICT: "Đăng ký trùng email đã tồn tại",
-  AUTH_LOGIN: "Đăng nhập phiên Web",
-  AUTH_LOGIN_SUCCESS: "Đăng nhập phiên Web thành công",
-  AUTH_LOGIN_FAILED: "Đăng nhập thất bại",
-  AUTH_LOGIN_LOCKED: "Tài khoản tạm khóa do đăng nhập sai",
-  AUTH_LOGIN_RATE_LIMITED: "Đăng nhập bị giới hạn tần suất",
-  AUTH_MOBILE_LOGIN: "Đăng nhập ứng dụng di động",
-  AUTH_MOBILE_LOGIN_SUCCESS: "Đăng nhập ứng dụng di động thành công",
-  AUTH_MOBILE_REFRESH: "Gia hạn phiên di động",
-  AUTH_MOBILE_TOKEN_REUSE_REVOKED: "Thu hồi phiên do phát hiện truy cập bất thường",
-  AUTH_LOGOUT: "Đăng xuất thiết bị",
-  AUTH_LOGOUT_ALL: "Đăng xuất tất cả thiết bị",
-  AUTH_SESSION_REVOKED: "Thu hồi phiên đăng nhập",
-  AUTH_PASSWORD_CHANGE: "Đổi mật khẩu tài khoản",
-  AUTH_PASSWORD_RESET_REQUEST: "Yêu cầu đặt lại mật khẩu",
-  AUTH_PASSWORD_RESET_RATE_LIMITED: "Đặt lại mật khẩu bị giới hạn tần suất",
-  AUTH_PASSWORD_RESET_CONFIRM: "Xác nhận đặt lại mật khẩu",
-  AUTH_PROFILE_UPDATED: "Cập nhật hồ sơ tài khoản",
-  AUTH_CONSENT_UPDATED: "Cập nhật đồng thuận PDPL",
-  AUTH_ACCOUNT_DELETE_DENIED: "Từ chối xóa tài khoản",
-  AUTH_ACCOUNT_DELETED: "Xóa tài khoản & ẩn danh dữ liệu",
-  PDPL_DATA_EXPORT: "Xuất dữ liệu cá nhân PDPL (JSON)",
-  PRIVATE_CREDIT_SCORE: "Chấm điểm doanh nghiệp chưa niêm yết",
-  PRIVATE_CREDIT_DOSSIER_PARSED: "Phân tích hồ sơ BCTC chưa niêm yết",
-  PRIVATE_CREDIT_DOSSIER_DELETED: "Xóa hồ sơ doanh nghiệp chưa niêm yết",
-  WORKSPACE_WATCHLIST_CREATE: "Tạo danh sách theo dõi",
-  WORKSPACE_WATCHLIST_RENAME: "Đổi tên danh sách theo dõi",
-  WORKSPACE_WATCHLIST_DELETE: "Xóa danh sách theo dõi",
-  WORKSPACE_WATCHLIST_ITEM_ADD: "Thêm mã vào danh sách theo dõi",
-  WORKSPACE_WATCHLIST_ITEM_REMOVE: "Xóa mã khỏi danh sách theo dõi",
-  WORKSPACE_WATCHLIST_IMPORT: "Đồng bộ danh sách theo dõi từ thiết bị",
-  WORKSPACE_NOTE_CREATE: "Tạo ghi chú phân tích",
-  WORKSPACE_NOTE_UPDATE: "Cập nhật ghi chú phân tích",
-  WORKSPACE_NOTE_DELETE: "Xóa ghi chú phân tích",
-  WORKSPACE_SAVED_SCREEN_UPSERT: "Lưu bộ lọc sàng lọc",
-  WORKSPACE_SAVED_SCREEN_DELETE: "Xóa bộ lọc sàng lọc",
-  ALERT_SUBSCRIPTION_UPDATED: "Cập nhật cấu hình kênh cảnh báo",
-  ALERT_PUSH_DEVICE_REGISTERED: "Đăng ký thiết bị nhận thông báo đẩy",
-  ALERT_PUSH_DEVICE_DEACTIVATED: "Gỡ thiết bị nhận thông báo đẩy",
-  B2B_API_KEY_CREATED: "Tạo khóa API tích hợp",
-  B2B_API_KEY_ROTATED: "Xoay vòng khóa API tích hợp",
-  B2B_API_KEY_REVOKED: "Thu hồi khóa API tích hợp",
-  B2B_WEBHOOK_CREATED: "Đăng ký Webhook B2B",
-  B2B_WEBHOOK_DELETED: "Xóa Webhook B2B",
-  B2B_WEBHOOK_TESTED: "Kiểm thử gửi Webhook B2B",
-  OPS_QA_SYNC: "Đồng bộ hàng đợi kiểm định",
-  OPS_QA_ASSIGN: "Nhận xử lý phiếu kiểm định",
-  OPS_QA_REVISION: "Gửi bản chỉnh sửa kiểm định",
-  OPS_QA_DECISION: "Phê duyệt quyết định kiểm định",
-  HITL_FEEDBACK_SUBMITTED: "Gửi phản hồi thẩm định chuyên gia",
-};
-
-const AUDIT_OUTCOME_LABELS_VI: Record<string, string> = {
-  SUCCESS: "Thành công",
-  DENIED: "Bị từ chối",
-  FAILURE: "Thất bại",
-  FAILED: "Thất bại",
-  BLOCKED: "Bị chặn",
-  RATE_LIMITED: "Giới hạn tần suất",
-};
-
 function formatAuditActionVi(action: string): string {
-  const key = action.trim().toUpperCase();
-  const mapped = AUDIT_ACTION_LABELS_VI[action] ?? AUDIT_ACTION_LABELS_VI[key];
-  if (mapped) return mapped;
-  if (!key || RAW_CODE_RE.test(key)) {
-    return "Thao tác tài khoản";
-  }
-  return sanitizeTextVi(action, "Thao tác tài khoản");
+  return formatAuditActionLabelVi(action, "Thao tác tài khoản");
 }
 
 function formatAuditOutcomeVi(outcome: string): string {
-  const normalized = outcome.trim().toUpperCase();
-  const mapped = AUDIT_OUTCOME_LABELS_VI[normalized];
-  if (mapped) return mapped;
-  if (!normalized || RAW_CODE_RE.test(normalized)) {
-    return "Không xác định";
-  }
-  return sanitizeTextVi(outcome, "Không xác định");
+  return formatAuditOutcomeLabelVi(outcome, "Không xác định");
 }
 
 export interface QuotaUsageCardProps {

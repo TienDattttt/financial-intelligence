@@ -1,4 +1,7 @@
+import type { QueryClient } from "@tanstack/react-query";
+
 import { ApiError } from "@/api/client";
+import { FORENSIC_INVESTIGATIONS_KEY } from "@/api/queries/forensic-agent";
 import type {
   ClaimCategory,
   ClaimUnit,
@@ -358,6 +361,34 @@ export function formatForensicErrorVi(err: unknown): string {
     return err.message || mapped || sanitizeClientError("", err.status);
   }
   return sanitizeClientError(err instanceof Error ? err.message : "", 0);
+}
+
+export const SNAPSHOT_REFRESH_QUERY_KEYS: readonly (readonly string[])[] = [
+  ["meta", "periods"],
+  ["meta"],
+  ["overview"],
+  ["sectors"],
+  ["market-changes"],
+  ["company"],
+  ["screener"],
+  ["issuers"],
+  ["compare"],
+  ["methodology"],
+  ["watchlist"],
+  ["alerts"],
+  ["workspace"],
+  ["ops"],
+  FORENSIC_INVESTIGATIONS_KEY,
+];
+
+export async function invalidateSnapshotBoundQueries(
+  queryClient: QueryClient,
+): Promise<void> {
+  await Promise.all(
+    SNAPSHOT_REFRESH_QUERY_KEYS.map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey }),
+    ),
+  );
 }
 
 export function indexRunsByEventId(

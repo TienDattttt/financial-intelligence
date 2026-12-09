@@ -11,10 +11,14 @@ import {
 import { FlashList } from "@shopify/flash-list";
 import { useRouter, type Href } from "expo-router";
 
+import { ApiError } from "@/api/client";
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
   SCREENER_SEARCH_MAX_LENGTH,
   SCREENER_SORT_OPTIONS,
+  buildScreenerCsvExportPath,
+  buildScreenerQueryParams,
+  buildScreenerXlsxExportPath,
   countActiveScreenerFilters,
   useInfiniteScreenerQuery,
   useScreenerFilters,
@@ -23,6 +27,8 @@ import {
   type ScreenerRouteFilterParams,
   type ScreenerSortBy,
 } from "@/api/queries/screener";
+import { sanitizeClientError } from "@/api/sanitizer";
+import { useOptionalSession } from "@/auth/session-provider";
 import { sanitizeTextVi } from "@/compliance/legal";
 import {
   ChevronDownIcon,
@@ -46,6 +52,13 @@ import {
 import { ScreenerScatterSkia } from "@/components/charts/screener-scatter-skia";
 import { STATEMENT_SCOPE_LABELS, useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
+import {
+  CSV_MIME_TYPE,
+  CSV_UTI,
+  XLSX_MIME_TYPE,
+  XLSX_UTI,
+  downloadBinaryExportFile,
+} from "@/utils/export-file-io";
 import {
   TABULAR_NUMS_STYLE,
   formatIntegerVi,
@@ -158,6 +171,7 @@ export function ScreenerScreen({
   const { colors, platform, radius, spacing, typography } = useTheme();
   const { showToast } = useToast();
   const { scope, periodType, periodEndDate, setLastTicker } = useGlobalContext();
+  const session = useOptionalSession();
 
   const filterSheetRef = useRef<ContinuitySheetRef | null>(null);
   const presetsSheetRef = useRef<ContinuitySheetRef | null>(null);
@@ -166,6 +180,7 @@ export function ScreenerScreen({
   const [viewMode, setViewMode] = useState<ScreenerViewMode>("cards");
   const [tableColGroup, setTableColGroup] = useState<ScreenerTableColumnGroup>("risk");
   const [selectedTickers, setSelectedTickers] = useState<string[]>([]);
+  const [exportingFormat, setExportingFormat] = useState<"csv" | "xlsx" | null>(null);
 
   const resolvedRouteParams = useMemo<string | null | ScreenerRouteFilterParams>(
     () => (initialRouteFilters ? { ...initialRouteFilters, sector: initialRouteFilters.sector ?? initialSector } : initialSector),
@@ -353,6 +368,83 @@ export function ScreenerScreen({
       void screenerQuery.fetchNextPage();
     }
   }, [screenerQuery]);
+
+  const formatExportErrorMessageVi = useCallback((err: unknown): string => {
+    if (err instanceof ApiError) {
+      if (err.status === 401) {
+        return "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại để xuất Excel.";
+      }
+      if (err.status === 429) {
+        return err.retryAfterSec
+          ? `Bạn đã gửi quá nhiều yêu cầu xuất dữ liệu (vượt hạn mức). Vui lòng thử lại sau ${err.retryAfterSec} giây.`
+          : "Bạn đã gửi quá nhiều yêu cầu xuất dữ liệu (vượt hạn mức). Vui lòng thử lại sau.";
+      }
+      if (err.status === 503) {
+        return "Hệ thống xuất báo cáo hiện tạm thời bận. Vui lòng thử lại sau giây lát.";
+      }
+      return err.message;
+    }
+    return sanitizeClientError(err instanceof Error ? err.message : "", 0);
+  }, []);
+
+  const handleExportCsv = useCallback(async () => {
+    if (exportingFormat !== null) return;
+    setExportingFormat("csv");
+    try {
+      const exportParams = buildScreenerQueryParams({
+        scope,
+        periodType,
+        periodEndDate,
+        filters,
+      });
+      await downloadBinaryExportFile({
+        apiPath: buildScreenerCsvExportPath(exportParams),
+        acceptMimeType: CSV_MIME_TYPE,
+        uti: CSV_UTI,
+        fallbackFilename: "finintel-screener.csv",
+        dialogTitle: "Xuất danh sách sàng lọc (CSV)",
+      });
+      void triggerPrimaryActionHaptic();
+      showToast("Đã xuất danh sách sàng lọc (CSV).", "success");
+    } catch (err) {
+      void triggerErrorHaptic();
+      showToast(formatExportErrorMessageVi(err), "error");
+    } finally {
+      setExportingFormat(null);
+    }
+  }, [exportingFormat, filters, formatExportErrorMessageVi, periodEndDate, periodType, scope, showToast]);
+
+  const handleExportXlsx = useCallback(async () => {
+    if (exportingFormat !== null) return;
+    if (!session || session.status !== "authenticated") {
+      void triggerFilterToggleHaptic();
+      showToast("Vui lòng đăng nhập để xuất bảng tính Excel (.xlsx).", "info");
+      return;
+    }
+    setExportingFormat("xlsx");
+    try {
+      const exportParams = buildScreenerQueryParams({
+        scope,
+        periodType,
+        periodEndDate,
+        filters,
+      });
+      await downloadBinaryExportFile({
+        apiPath: buildScreenerXlsxExportPath(exportParams),
+        acceptMimeType: XLSX_MIME_TYPE,
+        uti: XLSX_UTI,
+        fallbackFilename: "finintel-screener.xlsx",
+        dialogTitle: "Xuất bảng tính sàng lọc (Excel)",
+      });
+      void triggerPrimaryActionHaptic();
+      showToast("Đã xuất bảng tính sàng lọc (.xlsx).", "success");
+    } catch (err) {
+      void triggerErrorHaptic();
+      showToast(formatExportErrorMessageVi(err), "error");
+    } finally {
+      setExportingFormat(null);
+    }
+  }, [exportingFormat, filters, formatExportErrorMessageVi, periodEndDate, periodType, scope, session, showToast]);
 
   const showCompareBar = selectedTickers.length >= MIN_COMPARE_TICKERS;
   const bottomSpacer = showCompareBar ? 88 : spacing[6];
@@ -542,9 +634,57 @@ export function ScreenerScreen({
           </Pressable>
         </View>
 
-        <Text numberOfLines={1} style={[typography.scale.caption, { color: colors.ink.muted }]}>
-          {`${scopeLabel} · ${periodLabel} · ${formatIntegerVi(totalCount)} kết quả`}
-        </Text>
+        <View style={[styles.summaryExportRow, { gap: spacing[2] }]}>
+          <Text numberOfLines={1} style={[typography.scale.caption, styles.flexOne, { color: colors.ink.muted }]}>
+            {`${scopeLabel} · ${periodLabel} · ${formatIntegerVi(totalCount)} kết quả`}
+          </Text>
+          <View style={[styles.exportBtnGroup, { gap: spacing["1_5"] }]}>
+            <Pressable
+              testID="s06-export-csv-btn"
+              disabled={exportingFormat !== null}
+              onPress={() => {
+                void handleExportCsv();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Xuất danh sách sàng lọc ra tệp CSV"
+              style={({ pressed }) => [
+                styles.exportMiniBtn,
+                {
+                  backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surface,
+                  borderColor: colors.border.strong,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing[2],
+                },
+              ]}
+            >
+              <Text style={[typography.scale.caption, { color: colors.ink.primary, fontWeight: "700" }]}>
+                {exportingFormat === "csv" ? "CSV…" : "CSV"}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="s06-export-xlsx-btn"
+              disabled={exportingFormat !== null}
+              onPress={() => {
+                void handleExportXlsx();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Xuất danh sách sàng lọc ra bảng tính Excel XLSX"
+              style={({ pressed }) => [
+                styles.exportMiniBtn,
+                {
+                  backgroundColor: pressed ? colors.surface.surfaceHover : colors.surface.surface,
+                  borderColor: colors.border.strong,
+                  borderRadius: radius.pill,
+                  paddingHorizontal: spacing[2],
+                },
+              ]}
+            >
+              <Text style={[typography.scale.caption, { color: colors.brand.accentInk, fontWeight: "700" }]}>
+                {exportingFormat === "xlsx" ? "XLSX…" : "XLSX"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
 
         {activeFilterChips.length > 0 ? (
           <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.activeChipsRow, { gap: spacing["1_5"] }]}>
@@ -681,6 +821,9 @@ const styles = StyleSheet.create({
   clearSearchBtn: { minWidth: 28, minHeight: 28, alignItems: "center", justifyContent: "center" },
   compactToolBtn: { minHeight: 42, minWidth: 44, borderWidth: 1, borderCurve: "continuous", flexDirection: "row", alignItems: "center", justifyContent: "center" },
   controlRow: { flexDirection: "row", alignItems: "center" },
+  summaryExportRow: { flexDirection: "row", alignItems: "center" },
+  exportBtnGroup: { flexDirection: "row", alignItems: "center" },
+  exportMiniBtn: { minHeight: 28, borderWidth: 1, flexDirection: "row", alignItems: "center", justifyContent: "center" },
   viewTabsFlex: { flex: 1 },
   sortTriggerBtn: { minHeight: 42, borderWidth: 1, borderCurve: "continuous", flexDirection: "row", alignItems: "center", justifyContent: "center" },
   activeChipsRow: { flexDirection: "row", alignItems: "center" },

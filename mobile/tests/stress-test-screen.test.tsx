@@ -1,16 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import React from "react";
+import { Share } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
 
 import { resetApiClientForTests } from "@/api/client";
 import {
   STRESS_PRESETS,
+  buildStressIssuersCsv,
   buildStressScenarioRequest,
+  buildStressShareUrl,
   isExtremeStressScenario,
+  parseStressRouteParams,
   type StressTestResponse,
 } from "@/api/queries/pro-analytics";
+import { buildCsvContent } from "@/utils/export-file-io-shared";
 import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { ToastProvider } from "@/components";
@@ -34,6 +41,23 @@ jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
   usePathname: () => "/stress-test",
   useLocalSearchParams: () => ({}),
+}));
+
+jest.mock("expo-sharing", () => ({
+  isAvailableAsync: jest.fn(async () => true),
+  shareAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("expo-file-system/legacy", () => ({
+  cacheDirectory: "file:///cache/",
+  documentDirectory: "file:///docs/",
+  EncodingType: { UTF8: "utf8", Base64: "base64" },
+  writeAsStringAsync: jest.fn(async () => undefined),
+  readAsStringAsync: jest.fn(async () => "[]"),
+}));
+
+jest.mock("expo-document-picker", () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
 }));
 
 jest.mock("expo-haptics", () => ({
@@ -836,6 +860,134 @@ describe("S20 Stress-Test Screen & StressImpactSvg", () => {
           (b) => Array.isArray(b.tickers) && b.tickers.includes("HPG") && b.tickers.includes("FPT"),
         ),
       ).toBe(true);
+    });
+  });
+
+  it("hydrates shared Web Stress-Test URL params, neutralizes CSV formula injection, exports finintel-stress-test.csv, and shares Web URL while preserving Ghim A (D12)", async () => {
+    const csvSample = buildCsvContent(
+      ["Mã", "Doanh nghiệp", "Sốc (%)"],
+      [
+        ["FPT", "=CMD()|' /C calc'!A0", "-15.4"],
+        ["HPG", "+SUM(A1:A2)", -12.5],
+        ["VNM", "@ALERT(1)", "CTCP Sữa Việt Nam"],
+      ],
+    );
+    expect(csvSample.startsWith("\uFEFF")).toBe(true);
+    expect(csvSample).toContain("'=CMD()|' /C calc'!A0");
+    expect(csvSample).toContain("'+SUM(A1:A2)");
+    expect(csvSample).toContain("'@ALERT(1)");
+    expect(csvSample).toContain(",-15.4");
+    expect(csvSample).toContain(",-12.5");
+
+    const parsedInit = parseStressRouteParams({
+      scope: "COMPANY",
+      tickers: "FPT",
+      rev: "-15",
+      gm: "-2",
+      rate: "200",
+      dso: "15",
+      dio: "10",
+      fx: "5",
+      name: "Kịch bản chia sẻ",
+    });
+    expect(parsedInit.hasRouteParams).toBe(true);
+    expect(parsedInit.scope).toBe("COMPANY");
+    expect(parsedInit.companyTicker).toBe("FPT");
+    expect(parsedInit.shocks).toEqual({
+      revenuePct: -15,
+      grossMarginPp: -2,
+      interestRateBps: 200,
+      dsoShockDays: 15,
+      dioShockDays: 10,
+      fxDepreciationPct: 5,
+    });
+
+    const shareUrl = buildStressShareUrl("https://app.finintel.vn", {
+      scope: "COMPANY",
+      companyTicker: "FPT",
+      watchlistTickers: [],
+      shocks: parsedInit.shocks,
+      scenarioName: "Kịch bản chia sẻ",
+    });
+    expect(shareUrl).toContain("https://app.finintel.vn/stress-test?");
+    expect(shareUrl).toContain("scope=COMPANY");
+    expect(shareUrl).toContain("tickers=FPT");
+    expect(shareUrl).toContain("rev=-15");
+    expect(shareUrl).toContain("gm=-2");
+    expect(shareUrl).toContain("rate=200");
+    expect(shareUrl).toContain("dso=15");
+    expect(shareUrl).toContain("dio=10");
+    expect(shareUrl).toContain("fx=5");
+
+    const issuersCsv = buildStressIssuersCsv(makeStressResponse().top_stressed_issuers);
+    expect(issuersCsv).toContain("HPG");
+    expect(issuersCsv).toContain("CTCP Tập đoàn Hòa Phát");
+
+    const sentBodies: Record<string, unknown>[] = [];
+    global.fetch = jest.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/stress-test")) {
+        sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(JSON.stringify(makeStressResponse()), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    }) as unknown as typeof fetch;
+
+    const shareSpy = jest
+      .spyOn(Share, "share")
+      .mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+
+    const screen = await renderWithProviders(
+      <StressTestScreen
+        initialRouteParams={{
+          scope: "COMPANY",
+          tickers: "FPT",
+          rev: "-15",
+          gm: "-2",
+          rate: "200",
+          dso: "15",
+          dio: "10",
+          fx: "5",
+          name: "Kịch bản chia sẻ",
+        }}
+      />,
+    );
+
+    await screen.findByTestId("s20-stress-summary");
+    expect(sentBodies[0]).toMatchObject({
+      scenario_name: "Kịch bản chia sẻ",
+      revenue_shock_pct: -0.15,
+      gross_margin_shock_pp: -0.02,
+      interest_rate_shock_bps: 200,
+      dso_shock_days: 15,
+      dio_shock_days: 10,
+      fx_depreciation_pct: 0.05,
+      tickers: ["FPT"],
+    });
+    expect(screen.getByTestId("s20-pin-scenario-a-btn")).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("s20-share-url-btn"));
+    await waitFor(() => {
+      expect(shareSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining("https://app.finintel.vn/stress-test?"),
+        }),
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("s20-export-csv-btn"));
+    await waitFor(() => {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
+        expect.stringContaining("finintel-stress-test.csv"),
+        expect.stringContaining("HPG"),
+        expect.any(Object),
+      );
+      expect(Sharing.shareAsync).toHaveBeenCalled();
     });
   });
 });

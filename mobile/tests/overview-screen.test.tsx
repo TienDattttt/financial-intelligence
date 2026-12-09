@@ -25,7 +25,9 @@ import {
   buildMarketOverviewQueryKey,
   buildSectorRiskSummaryPath,
   buildSectorRiskSummaryQueryKey,
+  isHandoffFreshFromWeb,
 } from "@/api/queries/overview";
+import * as OverviewQueries from "@/api/queries/overview";
 import { SectorHeatmapSvg } from "@/components/charts/sector-heatmap-svg";
 import { OverviewScreen } from "@/screens/overview";
 import OverviewTabScreen from "../app/(tabs)/index";
@@ -856,5 +858,89 @@ describe("S05 OverviewScreen", () => {
     await fireEvent.press(view.getByTestId("sector-heatmap-mode-ranked"));
     expect(view.getByTestId("sector-heatmap-ranked-list")).toBeTruthy();
     expect(view.getByTestId("sector-heatmap-rank-8600")).toBeTruthy();
+  });
+
+  it("restores scope BEFORE periodEndDate on handoff resume, normalizes lineage->filings, and blocks blank '/' web dismiss ping-pong (D4)", async () => {
+    expect(
+      isHandoffFreshFromWeb({
+        route: "/",
+        ticker: null,
+        tab: null,
+        period: null,
+        scope: null,
+        source_device: "web",
+        updated_at: new Date().toISOString(),
+      }),
+    ).toBe(false);
+
+    expect(
+      isHandoffFreshFromWeb({
+        route: "/stress-test",
+        ticker: null,
+        tab: null,
+        period: null,
+        scope: null,
+        source_device: "web",
+        updated_at: new Date().toISOString(),
+      }),
+    ).toBe(true);
+
+    const applyFn = (
+      OverviewQueries as unknown as {
+        applyWorkspaceHandoffContext?: (
+          h: WorkspaceHandoffResponse,
+          actions: {
+            setLastTicker: (t: string) => void;
+            setScope: (s: "CONSOLIDATED" | "SEPARATE") => void;
+            setPeriod: (endDate: string | null, label?: string) => void;
+            setPeriodType: (pt: "QUARTER" | "ANNUAL") => void;
+          },
+          currentPt: "QUARTER" | "ANNUAL",
+        ) => void;
+      }
+    ).applyWorkspaceHandoffContext;
+    expect(typeof applyFn).toBe("function");
+
+    const setScope = jest.fn();
+    const setPeriod = jest.fn();
+    const setPeriodType = jest.fn();
+    const setLastTicker = jest.fn();
+
+    applyFn!(
+      {
+        route: "/companies/FPT",
+        ticker: "FPT",
+        tab: "lineage",
+        period: "2025-09-30",
+        scope: "SEPARATE",
+        source_device: "web",
+        updated_at: new Date().toISOString(),
+      },
+      { setLastTicker, setScope, setPeriod, setPeriodType },
+      "QUARTER",
+    );
+
+    expect(setLastTicker).toHaveBeenCalledWith("FPT");
+    expect(setScope.mock.invocationCallOrder[0]).toBeLessThan(
+      setPeriod.mock.invocationCallOrder[0],
+    );
+    expect(setScope).toHaveBeenCalledWith("SEPARATE");
+    expect(setPeriod).toHaveBeenCalledWith("2025-09-30", expect.stringContaining("25"));
+
+    setPeriod.mockClear();
+    applyFn!(
+      {
+        route: "/companies/FPT",
+        ticker: "FPT",
+        tab: "overview",
+        period: null,
+        scope: "CONSOLIDATED",
+        source_device: "web",
+        updated_at: new Date().toISOString(),
+      },
+      { setLastTicker, setScope, setPeriod, setPeriodType },
+      "QUARTER",
+    );
+    expect(setPeriod).toHaveBeenCalledWith(null);
   });
 });

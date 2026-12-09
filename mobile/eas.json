@@ -8,21 +8,37 @@
       "developmentClient": true,
       "autoIncrement": true,
       "distribution": "internal",
-      "channel": "development"
+      "channel": "development",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "http://127.0.0.1:8010",
+        "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"
+      }
     },
     "development-testflight": {
       "developmentClient": true,
       "autoIncrement": true,
       "distribution": "store",
-      "channel": "development"
+      "channel": "development",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.finintel.vn",
+        "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"
+      }
     },
     "preview": {
       "distribution": "internal",
-      "channel": "preview"
+      "channel": "preview",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.finintel.vn",
+        "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"
+      }
     },
     "production": {
       "autoIncrement": true,
-      "channel": "production"
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.finintel.vn",
+        "EXPO_PUBLIC_WEB_DOMAIN": "app.finintel.vn"
+      }
     }
   },
   "submit": {

@@ -14,13 +14,18 @@ import { ContinuitySheet as WebContinuitySheet } from "@/components/continuity-s
 import { GlobalContextProvider, useGlobalContext } from "@/context/global-context";
 import { ThemeProvider } from "@/theme/theme-context";
 import { useMetaPeriodsQuery, useIssuerSearchQuery } from "@/api/queries/meta-and-issuers";
-import { CommandSearchSheet, FININTEL_MODULE_SHORTCUTS } from "@/screens/overlays/command-search-sheet";
+import {
+  CommandSearchSheet,
+  FININTEL_MODULE_SHORTCUTS,
+  OPS_QA_MODULE_SHORTCUT,
+} from "@/screens/overlays/command-search-sheet";
 import { GlobalContextSheet } from "@/screens/overlays/global-context-sheet";
 import {
   OverlayProvider,
   useOptionalOverlayActions,
   useOverlays,
 } from "@/screens/overlays/overlay-provider";
+import { SAMPLE_USER, makeSessionMock } from "./fixtures/company-dossier-fixtures";
 
 const MOBILE_ROOT = path.resolve(__dirname, "..");
 
@@ -760,5 +765,48 @@ describe("Plan 2 Task 6: Global Overlays O01 Context Sheet & O02 Server-Search C
       expect(src.split(/\r?\n/).length).toBeLessThanOrEqual(1000);
       expect(src).not.toMatch(hexRegex);
     }
+  });
+
+  it("hides o02-module-ops-qa for Guest/USER/RESEARCHER (keeping FININTEL_MODULE_SHORTCUTS length 11) and exposes /ops/qa for INTERNAL_OPS (D17)", async () => {
+    expect(FININTEL_MODULE_SHORTCUTS).toHaveLength(11);
+    expect(OPS_QA_MODULE_SHORTCUT).toMatchObject({
+      id: "ops-qa",
+      label: "Ops QA",
+    });
+
+    global.fetch = jest.fn(async () =>
+      makeJsonResponse(200, { snapshot_id: "snap-1", total: 0, limit: 20, offset: 0, items: [] }),
+    ) as typeof fetch;
+
+    const sessionSpy = jest.spyOn(SessionModule, "useOptionalSession");
+
+    for (const nonOps of [
+      makeSessionMock("guest"),
+      makeSessionMock("authenticated", { ...SAMPLE_USER, role: "USER" }),
+      makeSessionMock("authenticated", { ...SAMPLE_USER, role: "RESEARCHER" }),
+    ]) {
+      sessionSpy.mockReturnValue(nonOps);
+      const qc = makeQueryClient();
+      const screen = await renderOverlaysApp(qc);
+      await fireEvent.press(screen.getByTestId("top-bar-search-btn"));
+      expect(screen.queryByTestId("o02-module-ops-qa")).toBeNull();
+      expect(screen.getByText("Lối tắt 11 Phân hệ FinIntel")).toBeTruthy();
+      await screen.unmount();
+      qc.clear();
+    }
+
+    sessionSpy.mockReturnValue(
+      makeSessionMock("authenticated", { ...SAMPLE_USER, role: "INTERNAL_OPS" }),
+    );
+    const opsQc = makeQueryClient();
+    const opsScreen = await renderOverlaysApp(opsQc);
+    await fireEvent.press(opsScreen.getByTestId("top-bar-search-btn"));
+    expect(opsScreen.getByTestId("o02-module-ops-qa")).toBeTruthy();
+    expect(opsScreen.getByText("Lối tắt 12 Phân hệ FinIntel")).toBeTruthy();
+    await fireEvent.press(opsScreen.getByTestId("o02-module-ops-qa"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/ops/qa");
+    await opsScreen.unmount();
+    opsQc.clear();
+    sessionSpy.mockRestore();
   });
 });

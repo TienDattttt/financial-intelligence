@@ -242,8 +242,11 @@ describe("Clean VN regulatory compliance module", () => {
     expect(COMPLIANCE_LAW_REFERENCES_VI.length).toBe(3);
   });
 
-  it("renders 'N/A · VCSH âm' strictly when flag === 'NEGATIVE_OR_ZERO_EQUITY' (zero math)", () => {
+  it("renders 'N/A · VCSH âm' strictly when flag is a negative-equity/denominator flag (zero math, D14)", () => {
     expect(formatNegativeEquityLabel("NEGATIVE_OR_ZERO_EQUITY")).toBe("N/A · VCSH âm");
+    expect(formatNegativeEquityLabel("NEGATIVE_EQUITY")).toBe("N/A · VCSH âm");
+    expect(formatNegativeEquityLabel("NEGATIVE_DENOMINATOR")).toBe("N/A · VCSH âm");
+    expect(formatNegativeEquityLabel("OK")).toBeNull();
     expect(formatNegativeEquityLabel("VALID")).toBeNull();
     expect(formatNegativeEquityLabel("MISSING_INPUT")).toBeNull();
     expect(formatNegativeEquityLabel(null)).toBeNull();

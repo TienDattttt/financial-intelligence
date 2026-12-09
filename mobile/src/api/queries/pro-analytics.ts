@@ -9,6 +9,7 @@ import {
 } from "@/context/global-context";
 import { isExcludedCorporateEntity } from "@/screens/company/company-dossier-utils";
 import type { components } from "@/types/api.generated";
+import { buildCsvContent } from "@/utils/export-file-io-shared";
 import {
   buildCompanyBenchmarksSummaryQueryKey,
   buildCompanyProfileQueryKey,
@@ -199,6 +200,211 @@ export function isExtremeStressScenario(shocks: StressUiShocks): boolean {
     shocks.interestRateBps >= 600 ||
     (shocks.dsoShockDays ?? 0) >= 90
   );
+}
+
+export interface ParsedStressRouteInit {
+  readonly hasRouteParams: boolean;
+  readonly scope: StressSimulationScope;
+  readonly companyTicker: string | null;
+  readonly watchlistTickers: readonly string[];
+  readonly shocks: ResolvedStressUiShocks;
+  readonly scenarioName: string;
+}
+
+const STRESS_ROUTE_PARAM_KEYS = [
+  "scope",
+  "tickers",
+  "ticker",
+  "rev",
+  "gm",
+  "rate",
+  "dso",
+  "dio",
+  "fx",
+  "name",
+] as const;
+
+function readSingleStressParam(value: string | string[] | undefined): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+function parseOptionalShockNumber(raw: string | null): number {
+  if (!raw) return 0;
+  const parsed = Number(raw.replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function normalizeStressRouteTickers(raw: string | null, maxCount = 50): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const token of raw.split(/[\s,;]+/)) {
+    const normalized = normalizeCompanyTicker(token);
+    if (!normalized || !isValidCompanyTicker(normalized) || seen.has(normalized)) {
+      continue;
+    }
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+export function parseStressRouteParams(
+  params: Record<string, string | string[] | undefined> | null | undefined,
+): ParsedStressRouteInit {
+  if (!params) {
+    return {
+      hasRouteParams: false,
+      scope: "MARKET",
+      companyTicker: null,
+      watchlistTickers: [],
+      shocks: DEFAULT_STRESS_SHOCKS,
+      scenarioName: "Kịch bản tùy chỉnh",
+    };
+  }
+  const hasRouteParams = STRESS_ROUTE_PARAM_KEYS.some(
+    (key) => readSingleStressParam(params[key]) !== null,
+  );
+  if (!hasRouteParams) {
+    return {
+      hasRouteParams: false,
+      scope: "MARKET",
+      companyTicker: null,
+      watchlistTickers: [],
+      shocks: DEFAULT_STRESS_SHOCKS,
+      scenarioName: "Kịch bản tùy chỉnh",
+    };
+  }
+
+  const rawScope = readSingleStressParam(params.scope)?.toUpperCase();
+  const scope: StressSimulationScope =
+    rawScope === "COMPANY" || rawScope === "WATCHLIST" ? rawScope : "MARKET";
+
+  const tickersRaw =
+    readSingleStressParam(params.tickers) ?? readSingleStressParam(params.ticker);
+  const parsedTickers = normalizeStressRouteTickers(tickersRaw, 50);
+
+  const shocks = clampStressUiShocks({
+    revenuePct: parseOptionalShockNumber(readSingleStressParam(params.rev)),
+    grossMarginPp: parseOptionalShockNumber(readSingleStressParam(params.gm)),
+    interestRateBps: parseOptionalShockNumber(readSingleStressParam(params.rate)),
+    dsoShockDays: parseOptionalShockNumber(readSingleStressParam(params.dso)),
+    dioShockDays: parseOptionalShockNumber(readSingleStressParam(params.dio)),
+    fxDepreciationPct: parseOptionalShockNumber(readSingleStressParam(params.fx)),
+  });
+
+  const rawName = readSingleStressParam(params.name)?.slice(0, 120) ?? "";
+  const matchedPreset = STRESS_PRESETS.find(
+    (p) =>
+      p.shocks.revenuePct === shocks.revenuePct &&
+      p.shocks.grossMarginPp === shocks.grossMarginPp &&
+      p.shocks.interestRateBps === shocks.interestRateBps &&
+      p.shocks.dsoShockDays === shocks.dsoShockDays &&
+      p.shocks.dioShockDays === shocks.dioShockDays &&
+      p.shocks.fxDepreciationPct === shocks.fxDepreciationPct,
+  );
+  const scenarioName =
+    rawName || matchedPreset?.scenarioName || "Kịch bản tùy chỉnh";
+
+  return {
+    hasRouteParams: true,
+    scope,
+    companyTicker: scope === "COMPANY" ? (parsedTickers[0] ?? null) : null,
+    watchlistTickers: scope === "WATCHLIST" ? parsedTickers : [],
+    shocks,
+    scenarioName,
+  };
+}
+
+export function buildStressShareUrl(
+  baseWebUrl: string,
+  state: {
+    readonly scope: StressSimulationScope;
+    readonly companyTicker: string | null;
+    readonly watchlistTickers: readonly string[];
+    readonly shocks: ResolvedStressUiShocks;
+    readonly scenarioName: string;
+  },
+): string {
+  let origin = "https://app.finintel.vn";
+  const trimmedBase = baseWebUrl.trim();
+  if (trimmedBase) {
+    try {
+      const candidate = /^https?:\/\//i.test(trimmedBase)
+        ? trimmedBase
+        : `https://${trimmedBase}`;
+      origin = new URL(candidate).origin;
+    } catch {
+      origin = "https://app.finintel.vn";
+    }
+  }
+
+  const clamped = clampStressUiShocks(state.shocks);
+  const search = new URLSearchParams();
+  search.set("scope", state.scope);
+
+  if (state.scope === "COMPANY") {
+    const cleanTicker = normalizeCompanyTicker(state.companyTicker ?? "");
+    if (cleanTicker && isValidCompanyTicker(cleanTicker)) {
+      search.set("tickers", cleanTicker);
+    }
+  } else if (state.scope === "WATCHLIST") {
+    const cleanList = sanitizeStressTickers(state.watchlistTickers);
+    if (cleanList && cleanList.length > 0) {
+      search.set("tickers", cleanList.join(","));
+    }
+  }
+
+  search.set("rev", String(clamped.revenuePct));
+  search.set("gm", String(clamped.grossMarginPp));
+  search.set("rate", String(clamped.interestRateBps));
+  search.set("dso", String(clamped.dsoShockDays));
+  search.set("dio", String(clamped.dioShockDays));
+  search.set("fx", String(clamped.fxDepreciationPct));
+
+  const safeName = state.scenarioName.trim().slice(0, 60);
+  if (safeName) {
+    search.set("name", safeName);
+  }
+
+  return `${origin}/stress-test?${search.toString()}`;
+}
+
+const STRESS_ISSUERS_CSV_HEADERS = [
+  "Mã",
+  "Doanh nghiệp",
+  "Ngành",
+  "Tổng nợ vay (tỷ)",
+  "ICR cơ sở (x)",
+  "ICR sau sốc (x)",
+  "EBIT TTM (tỷ)",
+  "EBIT sau sốc (tỷ)",
+  "CFO TTM (tỷ)",
+  "CFO sau sốc (tỷ)",
+] as const;
+
+function formatOptionalBillionCsv(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value)
+    ? (value / 1e9).toFixed(1)
+    : "";
+}
+
+export function buildStressIssuersCsv(items: readonly StressIssuerItem[]): string {
+  const rows = items.map((it) => [
+    it.ticker,
+    it.company_name_vn ?? "",
+    it.icb_name_level2 ?? "",
+    formatOptionalBillionCsv(it.total_debt),
+    it.interest_coverage ?? "",
+    it.stressed_interest_coverage ?? "",
+    formatOptionalBillionCsv(it.ebit_ttm),
+    formatOptionalBillionCsv(it.stressed_ebit_ttm),
+    formatOptionalBillionCsv(it.cfo_ttm),
+    formatOptionalBillionCsv(it.stressed_cfo_ttm),
+  ]);
+  return buildCsvContent(STRESS_ISSUERS_CSV_HEADERS, rows);
 }
 
 /**

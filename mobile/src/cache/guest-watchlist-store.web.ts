@@ -113,3 +113,32 @@ export async function removeGuestWatchlistTicker(rawTicker: string): Promise<str
 export async function clearGuestWatchlistTickers(): Promise<void> {
   writeStoredList([]);
 }
+
+export async function importGuestWatchlistTickers(
+  rawTickers: readonly string[],
+): Promise<{ tickers: string[]; addedCount: number }> {
+  const normalizedIncoming = normalizeGuestTickerList(rawTickers);
+  const current = readStoredList();
+  if (normalizedIncoming.length === 0 || current.length >= MAX_GUEST_WATCHLIST_ITEMS) {
+    return { tickers: current, addedCount: 0 };
+  }
+
+  const existingSet = new Set(current);
+  const toAppend: string[] = [];
+  for (const ticker of normalizedIncoming) {
+    if (existingSet.has(ticker)) continue;
+    existingSet.add(ticker);
+    toAppend.push(ticker);
+    if (current.length + toAppend.length >= MAX_GUEST_WATCHLIST_ITEMS) {
+      break;
+    }
+  }
+
+  if (toAppend.length === 0) {
+    return { tickers: current, addedCount: 0 };
+  }
+
+  const next = [...current, ...toAppend];
+  writeStoredList(next);
+  return { tickers: next, addedCount: toAppend.length };
+}

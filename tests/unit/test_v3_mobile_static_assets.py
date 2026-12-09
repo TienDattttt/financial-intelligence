@@ -17,6 +17,7 @@ EXPECTED_UNIVERSAL_LINK_PATHS = [
     "/companies/*",
     "/auth/reset-password*",
     "/alerts*",
+    "/investigations*",
 ]
 
 RETIRED_LLM_PHRASES = (

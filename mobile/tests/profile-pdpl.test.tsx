@@ -35,6 +35,8 @@ import { GlobalContextProvider } from "@/context/global-context";
 import { OverlayProvider } from "@/screens/overlays/overlay-provider";
 import { PDPL_EXPORT_FILENAME } from "@/screens/profile/pdpl-export-file";
 import { exportPdplJsonFile as exportWebPdplJsonFile } from "@/screens/profile/pdpl-export-file.web";
+import { buildPublicWebUrl } from "@/screens/profile/profile-parts";
+import { RecentActivityCard } from "@/screens/profile/quota-and-activity-section";
 import { ThemeProvider } from "@/theme/theme-context";
 import type { components } from "@/types/api.generated";
 import ProfileRoute from "../app/profile";
@@ -899,5 +901,108 @@ describe("Plan 3 Task 8: S24 Profile, Quota, Sessions, PDPL JSON Export & X-Conf
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
       expect(content).not.toMatch(suppressionRe);
     }
+  });
+
+  it("normalizes EXPO_PUBLIC_WEB_DOMAIN subpaths/localhost schemes and supports optional static .html suffix for legal links (D13)", () => {
+    const prevDomain = process.env.EXPO_PUBLIC_WEB_DOMAIN;
+    const prevSuffix = process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX;
+    try {
+      process.env.EXPO_PUBLIC_WEB_DOMAIN = "https://selfhosted.finintel.vn/dashboard/?ref=app";
+      delete process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX;
+      expect(buildPublicWebUrl("/privacy")).toBe("https://selfhosted.finintel.vn/privacy");
+
+      process.env.EXPO_PUBLIC_WEB_DOMAIN = "localhost:3000";
+      expect(buildPublicWebUrl("/account-deletion")).toBe("http://localhost:3000/account-deletion");
+
+      process.env.EXPO_PUBLIC_WEB_DOMAIN = "https://static.finintel.vn";
+      process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX = ".html";
+      expect(buildPublicWebUrl("/privacy")).toBe("https://static.finintel.vn/privacy.html");
+    } finally {
+      if (prevDomain === undefined) {
+        delete process.env.EXPO_PUBLIC_WEB_DOMAIN;
+      } else {
+        process.env.EXPO_PUBLIC_WEB_DOMAIN = prevDomain;
+      }
+      if (prevSuffix === undefined) {
+        delete process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX;
+      } else {
+        process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX = prevSuffix;
+      }
+    }
+  });
+
+  it("renders unified Vietnamese labels for API_KEY_*, AGENT_*, OPS_*, and ALERT_PUSH_DEVICE_DETACHED in RecentActivityCard (D16)", async () => {
+    const screen = await render(
+      <ThemeProvider initialPreference="light">
+        <ToastProvider>
+          <RecentActivityCard
+            isLoading={false}
+            isError={false}
+            onRetry={() => undefined}
+            data={{
+              total: 4,
+              limit: 20,
+              offset: 0,
+              items: [
+                {
+                  audit_id: 101,
+                  actor_user_id: "u1",
+                  actor_subject_hash: "subj-1",
+                  actor_role: "RESEARCHER",
+                  action: "API_KEY_CREATED",
+                  resource_type: "api_key",
+                  resource_id: "k1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip-1",
+                  created_at: "2026-12-09T06:00:00Z",
+                  metadata_json: {},
+                },
+                {
+                  audit_id: 102,
+                  actor_user_id: "u1",
+                  actor_subject_hash: "subj-1",
+                  actor_role: "RESEARCHER",
+                  action: "AGENT_INVESTIGATION_CREATED",
+                  resource_type: "forensic_run",
+                  resource_id: "r1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip-1",
+                  created_at: "2026-12-09T06:01:00Z",
+                  metadata_json: {},
+                },
+                {
+                  audit_id: 103,
+                  actor_user_id: "u1",
+                  actor_subject_hash: "subj-1",
+                  actor_role: "USER",
+                  action: "ALERT_PUSH_DEVICE_DETACHED",
+                  resource_type: "alert_push_device",
+                  resource_id: "d1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip-1",
+                  created_at: "2026-12-09T06:02:00Z",
+                  metadata_json: {},
+                },
+                {
+                  audit_id: 104,
+                  actor_user_id: "u1",
+                  actor_subject_hash: "subj-1",
+                  actor_role: "INTERNAL_OPS",
+                  action: "OPS_QA_TICKET_ASSIGNED",
+                  resource_type: "ops_quarantine_ticket",
+                  resource_id: "t1",
+                  outcome: "SUCCESS",
+                  ip_hash: "ip-1",
+                  created_at: "2026-12-09T06:03:00Z",
+                  metadata_json: {},
+                },
+              ],
+            }}
+          />
+        </ToastProvider>
+      </ThemeProvider>,
+    );
+
+    expect(screen.queryByText("Thao tác tài khoản")).toBeNull();
   });
 });

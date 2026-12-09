@@ -32,6 +32,7 @@ import {
   resolveNotificationTargetHref,
 } from "@/notifications/push-route";
 import { DossierView } from "@/screens/forensic/dossier-view";
+import * as ForensicHelpers from "@/screens/forensic/forensic-helpers";
 import {
   formatClaimValueVi,
   formatDateTimeVi,
@@ -1047,5 +1048,127 @@ describe("Wave 3B: Mobile V4 Forensic Early-Warning Agent Parity", () => {
     const restrictedSample = ["credit", "rating"].join("-") + " " + ["strong", "buy"].join(" ") + " overview";
     expect(sanitizeForensicTextVi(restrictedSample, "An toan")).toBe("overview");
     expect(sanitizeForensicTextVi("BS_CASH_AND_EQUIVALENTS", "")).toBe("");
+  });
+
+  it("invalidates exact ['meta', 'periods'], ['company'], ['sectors'], and ['market-changes'] prefixes on 410 snapshot refresh (D7)", async () => {
+    const client = createTestClient();
+    const invalidateSpy = jest.spyOn(client, "invalidateQueries");
+    const invalidateFn = (
+      ForensicHelpers as unknown as {
+        invalidateSnapshotBoundQueries?: (qc: QueryClient) => Promise<void>;
+      }
+    ).invalidateSnapshotBoundQueries;
+    expect(typeof invalidateFn).toBe("function");
+    await invalidateFn!(client);
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["meta", "periods"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["company"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sectors"] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["market-changes"] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["meta-periods"] });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["health"] });
+  });
+
+  it("wires onForceRefresh and history navigation in InvestigationScreen and renders paginated InvestigationsListScreen at /investigations (D11)", async () => {
+    jest.spyOn(SessionModule, "useSession").mockReturnValue(makeRoleSession("RESEARCHER"));
+    expect(isSafeInternalPushRoute("/investigations")).toBe(true);
+    expect(isSafeInternalPushRoute("/investigations/not-a-valid-uuid")).toBe(false);
+
+    const refreshedRunId = "99999999-8888-4777-8666-555555555555";
+    let postedBody: Record<string, unknown> | null = null;
+
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes(`/api/v4/agents/investigations/${SAMPLE_RUN_ID}`) && method === "GET") {
+        return makeJsonResponse(200, {
+          run_id: SAMPLE_RUN_ID,
+          ticker: "DGC",
+          snapshot_id: "snap-1",
+          as_of_date: "2026-03-31",
+          trigger_type: "ON_DEMAND",
+          trigger_event_id: null,
+          trigger_event_ids: [],
+          include_pdf: true,
+          hitl_enabled: false,
+          execution_mode: "LLM_CERTIFIED",
+          status: "COMPLETED",
+          attempt_count: 1,
+          max_attempts: 3,
+          awaiting_human_expires_at: null,
+          interrupt_payload: null,
+          dossier: SAMPLE_DOSSIER,
+          steps: [],
+          token_usage: { model_id: null, prompt_version: "v1", input_tokens: 0, output_tokens: 0, estimated_cost_usd: 0, elapsed_ms: 10 },
+          verifier_status: "CERTIFIED",
+          compliance_passed: true,
+          error_code: null,
+          compliance_disclaimer_vi: "Tham khảo định lượng.",
+          created_at: "2026-12-08T08:00:00Z",
+          updated_at: "2026-12-08T08:00:05Z",
+          completed_at: "2026-12-08T08:00:05Z",
+        });
+      }
+      if (url.endsWith("/api/v4/agents/investigations") && method === "POST") {
+        postedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return makeJsonResponse(202, {
+          run_id: refreshedRunId,
+          ticker: "DGC",
+          snapshot_id: "snap-2",
+          status: "PENDING",
+          cached: false,
+          created_at: "2026-12-08T09:00:00Z",
+        });
+      }
+      if (url.includes("/api/v4/agents/investigations") && method === "GET") {
+        return makeJsonResponse(200, {
+          items: [
+            {
+              run_id: SAMPLE_RUN_ID,
+              ticker: "DGC",
+              snapshot_id: "snap-1",
+              as_of_date: "2026-03-31",
+              trigger_type: "ON_DEMAND",
+              trigger_event_id: null,
+              trigger_event_ids: [],
+              include_pdf: true,
+              hitl_enabled: false,
+              execution_mode: "LLM_CERTIFIED",
+              status: "COMPLETED",
+              verifier_status: "CERTIFIED",
+              error_code: null,
+              created_at: "2026-12-08T08:00:00Z",
+              updated_at: "2026-12-08T08:00:05Z",
+              completed_at: "2026-12-08T08:00:05Z",
+            },
+          ],
+          total: 1,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      return makeJsonResponse(404, { detail: "Not found" });
+    }) as typeof fetch;
+
+    const detailScreen = await renderWithProviders(<InvestigationScreen runId={SAMPLE_RUN_ID} />);
+    const refreshBtn = await detailScreen.findByTestId("forensic-force-refresh-btn");
+    await fireEvent.press(refreshBtn);
+    await waitFor(() => {
+      expect(postedBody).toMatchObject({ ticker: "DGC", force_refresh: true });
+      expect(mockRouter.replace).toHaveBeenCalledWith(`/investigations/${refreshedRunId}`);
+    });
+
+    await fireEvent.press(detailScreen.getByTestId("forensic-back-to-list-btn"));
+    expect(mockRouter.push).toHaveBeenCalledWith("/investigations");
+    await detailScreen.unmount();
+
+    const { InvestigationsListScreen } = require("@/screens/forensic/investigations-list-screen") as {
+      InvestigationsListScreen: React.ComponentType;
+    };
+    const listScreen = await renderWithProviders(<InvestigationsListScreen />);
+    const row = await listScreen.findByTestId(`forensic-history-row-${SAMPLE_RUN_ID}`);
+    await fireEvent.press(row);
+    expect(mockRouter.push).toHaveBeenCalledWith(`/investigations/${SAMPLE_RUN_ID}`);
+    await listScreen.unmount();
   });
 });

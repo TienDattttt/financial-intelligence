@@ -10,6 +10,7 @@ import { apiRequest } from "@/api/client";
 import { useSession } from "@/auth/session-provider";
 import type { PeriodType, StatementScope } from "@/context/global-context";
 import type { components } from "@/types/api.generated";
+import { formatPeriodLabelVi } from "@/utils/format-vn";
 
 type Schemas = components["schemas"];
 
@@ -174,11 +175,63 @@ export function isHandoffFreshFromWeb(
   if (!handoff || handoff.source_device !== "web") {
     return false;
   }
+  const hasTicker = Boolean(handoff.ticker && handoff.ticker.trim().length > 0);
+  const cleanRoute = handoff.route ? handoff.route.trim() : "";
+  if (!hasTicker && (!cleanRoute || cleanRoute === "/")) {
+    return false;
+  }
   const updatedMs = Date.parse(handoff.updated_at);
   if (!Number.isFinite(updatedMs)) {
     return false;
   }
   return Date.now() - updatedMs <= HANDOFF_MAX_AGE_MS;
+}
+
+export interface WorkspaceHandoffContextActions {
+  readonly setLastTicker: (ticker: string) => void;
+  readonly setScope: (scope: StatementScope) => void;
+  readonly setPeriod: (periodEndDate: string | null, periodLabel?: string) => void;
+  readonly setPeriodType: (periodType: PeriodType) => void;
+}
+
+export function applyWorkspaceHandoffContext(
+  handoff: WorkspaceHandoffResponse,
+  actions: WorkspaceHandoffContextActions,
+  currentPeriodType: PeriodType,
+): void {
+  const ticker = handoff.ticker?.trim().toUpperCase() ?? "";
+  if (ticker) {
+    actions.setLastTicker(ticker);
+  }
+  if (handoff.scope === "CONSOLIDATED" || handoff.scope === "SEPARATE") {
+    actions.setScope(handoff.scope);
+  }
+
+  const rawPeriod = handoff.period?.trim() ?? "";
+  if (!rawPeriod) {
+    actions.setPeriod(null);
+    return;
+  }
+
+  const prefixedMatch = rawPeriod.match(/^(ANNUAL|QUARTER):(\d{4}-\d{2}-\d{2})$/i);
+  if (prefixedMatch) {
+    const resolvedType = prefixedMatch[1].toUpperCase() as PeriodType;
+    const resolvedDate = prefixedMatch[2];
+    actions.setPeriodType(resolvedType);
+    actions.setPeriod(resolvedDate, formatPeriodLabelVi(resolvedDate, resolvedType));
+    return;
+  }
+
+  const upper = rawPeriod.toUpperCase();
+  if (upper === "ANNUAL" || upper === "QUARTER") {
+    actions.setPeriodType(upper);
+    actions.setPeriod(null);
+    return;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawPeriod)) {
+    actions.setPeriod(rawPeriod, formatPeriodLabelVi(rawPeriod, currentPeriodType));
+  }
 }
 
 export function useMarketOverviewQuery(

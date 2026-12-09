@@ -44,20 +44,48 @@ export type PushRegistrationResult =
     };
 
 const handledColdStartIds = new Set<string>();
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function resolveEasProjectId(): string | undefined {
   const expoExtra = Constants.expoConfig?.extra as
     | { eas?: { projectId?: unknown } }
     | undefined;
-  const fromExtra = expoExtra?.eas?.projectId;
-  if (typeof fromExtra === "string" && fromExtra.trim()) {
-    return fromExtra.trim();
-  }
-  const fromEas = Constants.easConfig?.projectId;
-  if (typeof fromEas === "string" && fromEas.trim()) {
-    return fromEas.trim();
+  const candidates: readonly unknown[] = [
+    expoExtra?.eas?.projectId,
+    Constants.easConfig?.projectId,
+    process.env.EXPO_PUBLIC_EAS_PROJECT_ID,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string") {
+      const trimmed = candidate.trim();
+      if (UUID_V4_RE.test(trimmed)) {
+        return trimmed.toLowerCase();
+      }
+    }
   }
   return undefined;
+}
+
+/**
+ * Configures foreground notification presentation (`D6`) so alerts display
+ * banners/lists while the app is open. Never prompts for permissions.
+ */
+export function configureForegroundNotificationHandler(): void {
+  try {
+    if (typeof Notifications.setNotificationHandler === "function") {
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
+          shouldPlaySound: true,
+          shouldSetBadge: false,
+        }),
+      });
+    }
+  } catch {
+    // Ignore foreground handler setup errors in headless/web test environments.
+  }
 }
 
 /**

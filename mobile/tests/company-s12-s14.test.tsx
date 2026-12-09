@@ -1029,4 +1029,48 @@ describe("S12-S14 Components, Embedded Fonts, Binary Client & Routes", () => {
       expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
   });
+
+  it("aligns Tear-Sheet pe_flag ('OK' | 'VALID') and pb_flag ('NEGATIVE_EQUITY' | 'NEGATIVE_DENOMINATOR') across HTML and preview (D14)", () => {
+    const okValuationHtml = buildTearSheetHtml({
+      profile: SAMPLE_DGC_PROFILE,
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      periodEndDate: "2026-03-31",
+      benchmarks: SAMPLE_DGC_SUMMARY.items,
+      filings: SAMPLE_DGC_FILINGS.items,
+      marketOverlay: {
+        ...RICH_OVERLAY,
+        latest_valuation: {
+          ...RICH_OVERLAY.latest_valuation,
+          pe_ttm: 14.25,
+          pe_flag: "OK",
+          pb_ratio: 2.35,
+          pb_flag: "OK",
+        },
+      },
+    });
+    expect(okValuationHtml).toContain("14,25×");
+    expect(okValuationHtml).toContain("2,35×");
+
+    const negDenomHtml = buildTearSheetHtml({
+      profile: SAMPLE_DGC_PROFILE,
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      periodEndDate: "2026-03-31",
+      benchmarks: SAMPLE_DGC_SUMMARY.items,
+      filings: SAMPLE_DGC_FILINGS.items,
+      marketOverlay: {
+        ...RICH_OVERLAY,
+        latest_valuation: {
+          ...RICH_OVERLAY.latest_valuation,
+          pe_ttm: -8.5,
+          pe_flag: "NEGATIVE_DENOMINATOR",
+          pb_ratio: -1.4,
+          pb_flag: "NEGATIVE_EQUITY",
+        },
+      },
+    });
+    expect(negDenomHtml).not.toContain("8,50×");
+    expect(negDenomHtml).toContain("N/A · VCSH âm");
+  });
 });

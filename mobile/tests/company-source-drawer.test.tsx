@@ -273,7 +273,12 @@ describe("Ratio Lineage Catalog & Company Queries Contract", () => {
     expect(
       buildCompanyStatementsPath("dgc", "BALANCE_SHEET", "SEPARATE", "ANNUAL", 12),
     ).toBe(
-      "/api/v2/companies/DGC/statements?statement_type=BALANCE_SHEET&statement_scope=SEPARATE&period_type=ANNUAL&periods_limit=12",
+      "/api/v2/companies/DGC/statements?statement_type=BALANCE_SHEET&statement_scope=SEPARATE&period_type=ANNUAL&periods_limit=8",
+    );
+    expect(
+      buildCompanyStatementsPath("dgc", "BALANCE_SHEET", "SEPARATE", "ANNUAL", 4),
+    ).toBe(
+      "/api/v2/companies/DGC/statements?statement_type=BALANCE_SHEET&statement_scope=SEPARATE&period_type=ANNUAL&periods_limit=4",
     );
     expect(
       buildCompanyBenchmarksPath("dgc", "roe_total", "CONSOLIDATED", "QUARTER", null, true, 50),

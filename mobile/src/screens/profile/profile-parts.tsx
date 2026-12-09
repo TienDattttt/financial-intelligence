@@ -33,26 +33,55 @@ export const ROLE_LABELS_VI: Record<UserRole, string> = {
   INTERNAL_OPS: "Vận hành nội bộ",
 };
 
-export function resolvePublicWebBaseUrl(): string {
-  const envRaw = process.env.EXPO_PUBLIC_WEB_DOMAIN?.trim();
-  if (envRaw) {
-    if (/^https?:\/\//i.test(envRaw)) {
-      return envRaw.replace(/\/+$/, "");
+function normalizeOriginFromDomainInput(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  const hasScheme = /^https?:\/\//i.test(trimmed);
+  const bareHostProbe =
+    trimmed.replace(/^https?:\/\//i, "").split("/")[0]?.toLowerCase() ?? "";
+  const isLocalHost =
+    bareHostProbe.startsWith("localhost") ||
+    bareHostProbe.startsWith("127.0.0.1") ||
+    bareHostProbe.startsWith("[::1]");
+  const candidate = hasScheme
+    ? trimmed
+    : `${isLocalHost ? "http" : "https"}://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
     }
-    const cleanHost = envRaw.replace(/\/+$/, "");
-    return `https://${cleanHost}`;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePublicWebBaseUrl(): string {
+  const envRaw = process.env.EXPO_PUBLIC_WEB_DOMAIN?.trim() ?? "";
+  if (envRaw) {
+    const envOrigin = normalizeOriginFromDomainInput(envRaw);
+    if (envOrigin) {
+      return envOrigin;
+    }
   }
   const extraDomain =
     typeof Constants.expoConfig?.extra?.webDomain === "string"
       ? Constants.expoConfig.extra.webDomain.trim()
       : "";
-  const cleanHost =
-    extraDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "app.finintel.vn";
-  return `https://${cleanHost}`;
+  if (extraDomain) {
+    const extraOrigin = normalizeOriginFromDomainInput(extraDomain);
+    if (extraOrigin) {
+      return extraOrigin;
+    }
+  }
+  return "https://app.finintel.vn";
 }
 
 export function buildPublicWebUrl(path: "/privacy" | "/account-deletion"): string {
-  return `${resolvePublicWebBaseUrl()}${path}`;
+  const suffix =
+    process.env.EXPO_PUBLIC_LEGAL_PATH_SUFFIX?.trim() === ".html" ? ".html" : "";
+  return `${resolvePublicWebBaseUrl()}${path}${suffix}`;
 }
 
 export function formatTimestampVi(iso: string | null | undefined): string {

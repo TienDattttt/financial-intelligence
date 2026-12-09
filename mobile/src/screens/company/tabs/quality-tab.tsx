@@ -392,33 +392,87 @@ export function QualityTab({
           <Text style={[txt.cap, styles.flexOne, { color: colors.ink.muted }]}>{beneishMeta.description}</Text>
         </View>
 
+        <Text style={[txt.cap, { color: colors.ink.muted }]}>
+          Các tỷ số tham chiếu giúp kiểm chứng dữ liệu đầu vào; điểm M-8 tổng hợp được tính trực tiếp tại máy chủ.
+        </Text>
+
         <View style={[styles.groupedBox, { backgroundColor: colors.surface.surfaceMuted, borderRadius: radius.md }]}>
           {BENEISH_COMPONENTS.map((comp, idx) => {
             const proxyVal = comp.proxyRatioName ? readRowNumber(latestRatioRow, comp.proxyRatioName) : null;
+            const hasValidAggregateM8 =
+              typeof latestMl?.beneish_m8_score === "number" &&
+              Number.isFinite(latestMl.beneish_m8_score);
+            const rawBeneishFlag = latestMl?.beneish_flag ?? "";
+
+            let fallbackStatusVi = "Thiếu dữ liệu thành phần (chưa đủ 8 chỉ số)";
+            if (rawBeneishFlag === "MISSING_DEPRECIATION_DIRECT_CF" && comp.code === "DEPI") {
+              fallbackStatusVi = "Lược bỏ (LCTT trực tiếp)";
+            } else if (rawBeneishFlag === "MISSING_PRIOR_YEAR_BASE") {
+              fallbackStatusVi = "Thiếu kỳ gốc năm trước";
+            } else if (rawBeneishFlag === "MIXED_TAXONOMY") {
+              fallbackStatusVi = "Ngắt cầu TT200/TT99";
+            } else if (!comp.proxyRatioName && hasValidAggregateM8) {
+              fallbackStatusVi = "Tính gộp tại máy chủ (M-8)";
+            }
+
             const proxyFormatted =
               proxyVal !== null
                 ? comp.formatType === "DAYS"
                   ? `${formatIntegerVi(proxyVal)} ngày`
                   : formatPercentVi(proxyVal, { decimals: 1 })
-                : "Theo mô hình M-8";
+                : null;
+            const rightLabel =
+              comp.proxyLabelVi && proxyFormatted !== null
+                ? `Tham chiếu ${comp.proxyLabelVi}: ${proxyFormatted}`
+                : fallbackStatusVi;
+            const rowBorderStyle = {
+              borderBottomColor: colors.border.default,
+              borderBottomWidth:
+                idx === BENEISH_COMPONENTS.length - 1 ? 0 : StyleSheet.hairlineWidth,
+              paddingHorizontal: spacing["2_5"],
+              paddingVertical: spacing["1_5"],
+              gap: spacing[2],
+            };
+
+            if (comp.proxyRatioName && comp.formatType && proxyFormatted !== null) {
+              return (
+                <Pressable
+                  key={comp.code}
+                  testID={`s11-beneish-proxy-${comp.code}`}
+                  onPress={() =>
+                    openRatio(
+                      comp.proxyRatioName!,
+                      proxyFormatted,
+                      comp.formatType!,
+                      latestRatioDate,
+                    )
+                  }
+                  accessibilityRole="button"
+                  accessibilityLabel={`Xem nguồn tỷ số tham chiếu ${comp.labelVi}: ${rightLabel}`}
+                  style={({ pressed }) => [
+                    styles.groupedRow,
+                    rowBorderStyle,
+                    { backgroundColor: pressed ? colors.surface.surfaceHover : "transparent" },
+                  ]}
+                >
+                  <Text maxFontSizeMultiplier={1.5} style={[txt.monoCapBold, { color: colors.brand.accentInk, minWidth: 42 }]}>{comp.code}</Text>
+                  <Text style={[txt.cap, styles.flexOne, { color: colors.ink.primary }]}>{comp.labelVi}</Text>
+                  <Text maxFontSizeMultiplier={1.5} style={[txt.monoCap, { color: colors.ink.primary, fontWeight: "600" }]}>
+                    {rightLabel}
+                  </Text>
+                </Pressable>
+              );
+            }
+
             return (
               <View
                 key={comp.code}
-                style={[
-                  styles.groupedRow,
-                  {
-                    borderBottomColor: colors.border.default,
-                    borderBottomWidth: idx === BENEISH_COMPONENTS.length - 1 ? 0 : StyleSheet.hairlineWidth,
-                    paddingHorizontal: spacing["2_5"],
-                    paddingVertical: spacing["1_5"],
-                    gap: spacing[2],
-                  },
-                ]}
+                style={[styles.groupedRow, rowBorderStyle]}
               >
                 <Text maxFontSizeMultiplier={1.5} style={[txt.monoCapBold, { color: colors.brand.accentInk, minWidth: 42 }]}>{comp.code}</Text>
                 <Text style={[txt.cap, styles.flexOne, { color: colors.ink.primary }]}>{comp.labelVi}</Text>
-                <Text maxFontSizeMultiplier={1.5} style={[proxyVal !== null ? txt.monoCap : txt.cap, { color: proxyVal !== null ? colors.ink.primary : colors.ink.subtle, fontWeight: proxyVal !== null ? "600" : "400" }]}>
-                  {comp.proxyLabelVi && proxyVal !== null ? `${comp.proxyLabelVi}: ${proxyFormatted}` : proxyFormatted}
+                <Text maxFontSizeMultiplier={1.5} style={[txt.cap, { color: colors.ink.subtle }]}>
+                  {rightLabel}
                 </Text>
               </View>
             );

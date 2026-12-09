@@ -21,6 +21,7 @@ import {
 } from "@/api/queries/workspace";
 import { useSession, type SessionContextValue } from "@/auth/session-provider";
 import { formatNegativeEquityLabel, sanitizeTextVi } from "@/compliance/legal";
+import { formatMarketPbValueVi } from "@/screens/company/company-dossier-utils";
 import {
   Button,
   CheckMarkIcon,
@@ -108,7 +109,7 @@ const COLS: Record<string, PinnedTableColumn<ScreenerItem>> = {
   ocfLiab: { key: "ocf_to_total_liabilities", label: "OCF/Nợ", minWidth: 78, sortable: true, renderCell: (r) => formatMultipleVi(r.ocf_to_total_liabilities, 2) },
   accruals: { key: "accruals_to_assets", label: "Dồn tích", minWidth: 82, sortable: false, renderCell: (r) => formatPercentVi(r.accruals_to_assets) },
   pe: { key: "pe_ttm", label: "P/E", minWidth: 74, sortable: true, renderCell: (r) => formatMultipleVi(r.pe_ttm, 1) },
-  pb: { key: "pb_ratio", label: "P/B", minWidth: 74, sortable: true, renderCell: (r) => formatMultipleVi(r.pb_ratio, 2) },
+  pb: { key: "pb_ratio", label: "P/B", minWidth: 74, sortable: true, renderCell: (r) => formatMarketPbValueVi(r.pb_ratio, r.pb_flag) },
   eps: { key: "eps_ttm_estimated", label: "EPS TTM", minWidth: 88, sortable: true, renderCell: (r) => formatVndPerShareVi(r.eps_ttm_estimated) },
   mcap: { key: "market_cap_vnd", label: "Vốn hóa", minWidth: 94, sortable: true, renderCell: (r) => formatVndBillionsVi(r.market_cap_vnd, { decimals: 0, withUnit: true }) },
 };

@@ -12,6 +12,7 @@ import { useRouter, type Href } from "expo-router";
 
 import { useMetaPeriodsQuery } from "@/api/queries/meta-and-issuers";
 import {
+  applyWorkspaceHandoffContext,
   isHandoffFreshFromWeb,
   useDismissHandoff,
   useMarketChangesQuery,
@@ -78,10 +79,13 @@ const ALTMAN_SHORT_LABELS_VI: Readonly<Record<string, string>> = {
 
 function resolveHandoffRoute(handoff: WorkspaceHandoffResponse): string {
   const ticker = handoff.ticker?.trim().toUpperCase() ?? "";
-  const tab = handoff.tab?.trim() ?? "";
+  const rawTab = handoff.tab?.trim() ?? "";
+  const lowerTab = rawTab.toLowerCase();
+  const normalizedTab =
+    lowerTab === "lineage" ? "filings" : lowerTab === "risk" ? "model" : rawTab;
   if (ticker) {
     const base = `/companies/${encodeURIComponent(ticker)}`;
-    return tab ? `${base}?tab=${encodeURIComponent(tab)}` : base;
+    return normalizedTab ? `${base}?tab=${encodeURIComponent(normalizedTab)}` : base;
   }
   const rawRoute = handoff.route.trim();
   if (!rawRoute.startsWith("/") || rawRoute.startsWith("//") || rawRoute.includes("://")) return "/";
@@ -94,14 +98,27 @@ function resolveHandoffRoute(handoff: WorkspaceHandoffResponse): string {
   return rawRoute;
 }
 
-function getHandoffRouteLabel(handoff: WorkspaceHandoffResponse): string {
-  if (handoff.ticker) return "Hồ sơ doanh nghiệp";
-  if (handoff.route.startsWith("/screener")) return "Sàng lọc doanh nghiệp";
-  if (handoff.route.startsWith("/watchlist")) return "Danh sách theo dõi";
-  if (handoff.route.startsWith("/stress-test")) return "Mô phỏng kịch bản sốc";
-  if (handoff.route.startsWith("/compare")) return "So sánh doanh nghiệp";
-  if (handoff.route.startsWith("/alerts")) return "Hộp thư cảnh báo";
-  return "Phiên làm việc gần nhất";
+function getHandoffRouteLabel(
+  handoff: WorkspaceHandoffResponse,
+  fallbackPeriodType: string = "QUARTER",
+): string {
+  let baseLabel = "Phiên làm việc gần nhất";
+  if (handoff.ticker) baseLabel = "Hồ sơ doanh nghiệp";
+  else if (handoff.route.startsWith("/screener")) baseLabel = "Sàng lọc doanh nghiệp";
+  else if (handoff.route.startsWith("/watchlist")) baseLabel = "Danh sách theo dõi";
+  else if (handoff.route.startsWith("/stress-test")) baseLabel = "Mô phỏng kịch bản sốc";
+  else if (handoff.route.startsWith("/compare")) baseLabel = "So sánh doanh nghiệp";
+  else if (handoff.route.startsWith("/alerts")) baseLabel = "Hộp thư cảnh báo";
+
+  const rawPeriod = handoff.period?.trim() ?? "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawPeriod)) {
+    return `${baseLabel} · ${formatPeriodLabelVi(rawPeriod, fallbackPeriodType)}`;
+  }
+  const prefixed = rawPeriod.match(/^(ANNUAL|QUARTER):(\d{4}-\d{2}-\d{2})$/i);
+  if (prefixed) {
+    return `${baseLabel} · ${formatPeriodLabelVi(prefixed[2], prefixed[1].toUpperCase())}`;
+  }
+  return baseLabel;
 }
 
 function formatTopRiskLabel(percentile: number | null | undefined): string | null {
@@ -374,7 +391,15 @@ export function OverviewScreen(): React.ReactElement {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { colors, platform, radius, spacing, typography } = useTheme();
-  const { scope, periodType, periodEndDate, setScope, setLastTicker } = useGlobalContext();
+  const {
+    scope,
+    periodType,
+    periodEndDate,
+    setScope,
+    setPeriod,
+    setPeriodType,
+    setLastTicker,
+  } = useGlobalContext();
   const overlays = useOptionalOverlays();
   const session = useSession();
   const isAuthenticated = session.status === "authenticated";
@@ -493,12 +518,13 @@ export function OverviewScreen(): React.ReactElement {
 
   const handleResumeHandoff = useCallback(() => {
     if (!activeHandoff) return;
-    if (activeHandoff.ticker) setLastTicker(activeHandoff.ticker);
-    if (activeHandoff.scope === "CONSOLIDATED" || activeHandoff.scope === "SEPARATE") {
-      setScope(activeHandoff.scope);
-    }
+    applyWorkspaceHandoffContext(
+      activeHandoff,
+      { setLastTicker, setScope, setPeriod, setPeriodType },
+      periodType,
+    );
     router.push(resolveHandoffRoute(activeHandoff) as Href);
-  }, [activeHandoff, router, setLastTicker, setScope]);
+  }, [activeHandoff, periodType, router, setLastTicker, setPeriod, setPeriodType, setScope]);
 
   const handleDismissHandoff = useCallback(() => {
     setHandoffDismissedLocally(true);
@@ -638,7 +664,7 @@ export function OverviewScreen(): React.ReactElement {
         ) : (
           <View style={{ paddingHorizontal: gutter, paddingTop: spacing[3], gap: spacing[3] }}>
             {activeHandoff ? (
-              <DesktopHandoffBanner testID="s05-handoff-banner" ticker={activeHandoff.ticker} routeLabel={getHandoffRouteLabel(activeHandoff)} updatedAtLabel={formatDateVi(activeHandoff.updated_at)} onResume={handleResumeHandoff} onDismiss={handleDismissHandoff} />
+              <DesktopHandoffBanner testID="s05-handoff-banner" ticker={activeHandoff.ticker} routeLabel={getHandoffRouteLabel(activeHandoff, periodType)} updatedAtLabel={formatDateVi(activeHandoff.updated_at)} onResume={handleResumeHandoff} onDismiss={handleDismissHandoff} />
             ) : null}
             {sectorSummaryQuery.isError && summary ? (
               <ErrorRetry testID="s05-refresh-error" title="Không thể làm mới dữ liệu" message={sectorSummaryQuery.error?.message ?? "Đang hiển thị bản dữ liệu đã lưu."} onRetry={handleRetryAll} />

@@ -34,6 +34,10 @@ export type PushRegistrationResult =
       readonly messageVi: string;
     };
 
+export function configureForegroundNotificationHandler(): void {
+  // Web browser does not use native expo-notifications foreground handler.
+}
+
 export function attachNotificationResponseListener(
   _onNavigate: (href: string) => void,
 ): () => void {

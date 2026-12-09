@@ -55,6 +55,29 @@ export const SCREENER_SORT_OPTIONS: readonly ScreenerSortOption[] = [
   { key: "ticker", label: "Mã chứng khoán (A–Z)", shortLabel: "Mã CK", group: "identity" },
 ];
 
+export const V3_NUMERIC_ROUTE_PARAM_KEYS = [
+  "min_roe_parent",
+  "max_roe_parent",
+  "min_roa",
+  "max_roa",
+  "min_revenue_growth_yoy",
+  "max_revenue_growth_yoy",
+  "min_liabilities_to_assets",
+  "max_liabilities_to_assets",
+  "min_debt_to_equity",
+  "max_debt_to_equity",
+  "min_cfo_ttm",
+  "max_cfo_ttm",
+  "min_pe_ttm",
+  "max_pe_ttm",
+  "min_pb_ratio",
+  "max_pb_ratio",
+  "min_market_cap_bn_vnd",
+  "max_market_cap_bn_vnd",
+] as const;
+
+export type V3NumericRouteParamKey = (typeof V3_NUMERIC_ROUTE_PARAM_KEYS)[number];
+
 export interface ScreenerRouteFilterParams {
   readonly sector?: string | null;
   readonly exchange?: string | null;
@@ -71,6 +94,24 @@ export interface ScreenerRouteFilterParams {
   readonly clusterId?: string | number | null;
   readonly sortBy?: string | null;
   readonly sortDir?: string | null;
+  readonly min_roe_parent?: string | number | null;
+  readonly max_roe_parent?: string | number | null;
+  readonly min_roa?: string | number | null;
+  readonly max_roa?: string | number | null;
+  readonly min_revenue_growth_yoy?: string | number | null;
+  readonly max_revenue_growth_yoy?: string | number | null;
+  readonly min_liabilities_to_assets?: string | number | null;
+  readonly max_liabilities_to_assets?: string | number | null;
+  readonly min_debt_to_equity?: string | number | null;
+  readonly max_debt_to_equity?: string | number | null;
+  readonly min_cfo_ttm?: string | number | null;
+  readonly max_cfo_ttm?: string | number | null;
+  readonly min_pe_ttm?: string | number | null;
+  readonly max_pe_ttm?: string | number | null;
+  readonly min_pb_ratio?: string | number | null;
+  readonly max_pb_ratio?: string | number | null;
+  readonly min_market_cap_bn_vnd?: string | number | null;
+  readonly max_market_cap_bn_vnd?: string | number | null;
 }
 
 export const SCREENER_PAGE_LIMIT = 100;
@@ -257,6 +298,24 @@ export interface ParsedRouteFilters {
   readonly maxDistressProbPct: number | null;
   readonly anomalyFlag: boolean | null;
   readonly clusterId: number | null;
+  readonly minRoePct: number | null;
+  readonly maxRoePct: number | null;
+  readonly minRoaPct: number | null;
+  readonly maxRoaPct: number | null;
+  readonly minRevenueGrowthYoyPct: number | null;
+  readonly maxRevenueGrowthYoyPct: number | null;
+  readonly minLiabilitiesToAssetsPct: number | null;
+  readonly maxLiabilitiesToAssetsPct: number | null;
+  readonly minDebtToEquity: number | null;
+  readonly maxDebtToEquity: number | null;
+  readonly minCfoTtmBn: number | null;
+  readonly maxCfoTtmBn: number | null;
+  readonly minPeTtm: number | null;
+  readonly maxPeTtm: number | null;
+  readonly minPbRatio: number | null;
+  readonly maxPbRatio: number | null;
+  readonly minMarketCapBnVnd: number | null;
+  readonly maxMarketCapBnVnd: number | null;
   readonly sortBy: ScreenerSortBy | null;
   readonly sortDir: ScreenerSortDir | null;
 }
@@ -275,9 +334,37 @@ const EMPTY_PARSED_ROUTE: ParsedRouteFilters = {
   maxDistressProbPct: null,
   anomalyFlag: null,
   clusterId: null,
+  minRoePct: null,
+  maxRoePct: null,
+  minRoaPct: null,
+  maxRoaPct: null,
+  minRevenueGrowthYoyPct: null,
+  maxRevenueGrowthYoyPct: null,
+  minLiabilitiesToAssetsPct: null,
+  maxLiabilitiesToAssetsPct: null,
+  minDebtToEquity: null,
+  maxDebtToEquity: null,
+  minCfoTtmBn: null,
+  maxCfoTtmBn: null,
+  minPeTtm: null,
+  maxPeTtm: null,
+  minPbRatio: null,
+  maxPbRatio: null,
+  minMarketCapBnVnd: null,
+  maxMarketCapBnVnd: null,
   sortBy: null,
   sortDir: null,
 };
+
+function scaleUiToApiValue(value: number, scale: number): number {
+  return scale < 1 ? Number((value * scale).toFixed(6)) : value * scale;
+}
+
+function scaleApiToUiValue(raw: unknown, scale: number): number | null {
+  const num = parseOptionalNumber(raw);
+  if (num === null) return null;
+  return Number((num / scale).toFixed(4));
+}
 
 export function parseScreenerRouteFilters(
   input?: string | null | ScreenerRouteFilterParams,
@@ -287,7 +374,15 @@ export function parseScreenerRouteFilters(
   }
   const rawSortBy = typeof input.sortBy === "string" ? input.sortBy.trim() : "";
   const rawSortDir = typeof input.sortDir === "string" ? input.sortDir.trim().toLowerCase() : "";
+  const record = input as Record<string, unknown>;
+  const numericState: Record<string, number | null> = {};
+  for (const [minK, maxK, minApi, maxApi, scale] of NUMERIC_RANGE_MAPPINGS) {
+    numericState[minK] = scaleApiToUiValue(record[minApi], scale);
+    numericState[maxK] = scaleApiToUiValue(record[maxApi], scale);
+  }
   return {
+    ...EMPTY_PARSED_ROUTE,
+    ...numericState,
     icbCodeLevel2: normalizeSectorCode(input.sector),
     exchange: parseEnum(input.exchange, VALID_EXCHANGES),
     q: typeof input.q === "string" ? input.q.trim().slice(0, SCREENER_SEARCH_MAX_LENGTH) : "",
@@ -307,12 +402,23 @@ export function parseScreenerRouteFilters(
 }
 
 function hasAnyParsedRouteFilter(p: ParsedRouteFilters): boolean {
-  return Boolean(
+  if (
     p.icbCodeLevel2 || p.exchange || p.q || p.altmanZone || p.beneishFlag ||
     p.minFScore !== null || p.riskTiers.length > 0 || p.minRedFlags !== null ||
     p.maxRedFlags !== null || p.minDistressProbPct !== null || p.maxDistressProbPct !== null ||
-    p.anomalyFlag !== null || p.clusterId !== null || p.sortBy !== null || p.sortDir !== null,
-  );
+    p.anomalyFlag !== null || p.clusterId !== null || p.sortBy !== null || p.sortDir !== null
+  ) {
+    return true;
+  }
+  for (const [minK, maxK] of NUMERIC_RANGE_MAPPINGS) {
+    if (
+      p[minK as keyof ParsedRouteFilters] !== null ||
+      p[maxK as keyof ParsedRouteFilters] !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function createInitialScreenerFilters(
@@ -334,6 +440,24 @@ export function createInitialScreenerFilters(
     maxDistressProbPct: p.maxDistressProbPct,
     anomalyFlag: p.anomalyFlag,
     clusterId: p.clusterId,
+    minRoePct: p.minRoePct,
+    maxRoePct: p.maxRoePct,
+    minRoaPct: p.minRoaPct,
+    maxRoaPct: p.maxRoaPct,
+    minRevenueGrowthYoyPct: p.minRevenueGrowthYoyPct,
+    maxRevenueGrowthYoyPct: p.maxRevenueGrowthYoyPct,
+    minLiabilitiesToAssetsPct: p.minLiabilitiesToAssetsPct,
+    maxLiabilitiesToAssetsPct: p.maxLiabilitiesToAssetsPct,
+    minDebtToEquity: p.minDebtToEquity,
+    maxDebtToEquity: p.maxDebtToEquity,
+    minCfoTtmBn: p.minCfoTtmBn,
+    maxCfoTtmBn: p.maxCfoTtmBn,
+    minPeTtm: p.minPeTtm,
+    maxPeTtm: p.maxPeTtm,
+    minPbRatio: p.minPbRatio,
+    maxPbRatio: p.maxPbRatio,
+    minMarketCapBnVnd: p.minMarketCapBnVnd,
+    maxMarketCapBnVnd: p.maxMarketCapBnVnd,
     sortBy: p.sortBy ?? DEFAULT_SCREENER_FILTERS.sortBy,
     sortDir: p.sortDir ?? DEFAULT_SCREENER_FILTERS.sortDir,
   };
@@ -377,8 +501,8 @@ export function serializeScreenerFiltersToSavedJson(
   for (const [minK, maxK, minApi, maxApi, scale] of NUMERIC_RANGE_MAPPINGS) {
     const minV = f[minK];
     const maxV = f[maxK];
-    if (typeof minV === "number" && Number.isFinite(minV)) out[minApi] = minV * scale;
-    if (typeof maxV === "number" && Number.isFinite(maxV)) out[maxApi] = maxV * scale;
+    if (typeof minV === "number" && Number.isFinite(minV)) out[minApi] = scaleUiToApiValue(minV, scale);
+    if (typeof maxV === "number" && Number.isFinite(maxV)) out[maxApi] = scaleUiToApiValue(maxV, scale);
   }
   return out;
 }
@@ -501,8 +625,8 @@ export function buildScreenerQueryParams({
   for (const [minK, maxK, minApi, maxApi, scale] of NUMERIC_RANGE_MAPPINGS) {
     const minVal = filters[minK];
     const maxVal = filters[maxK];
-    if (typeof minVal === "number" && Number.isFinite(minVal)) mutableParams[minApi] = minVal * scale;
-    if (typeof maxVal === "number" && Number.isFinite(maxVal)) mutableParams[maxApi] = maxVal * scale;
+    if (typeof minVal === "number" && Number.isFinite(minVal)) mutableParams[minApi] = scaleUiToApiValue(minVal, scale);
+    if (typeof maxVal === "number" && Number.isFinite(maxVal)) mutableParams[maxApi] = scaleUiToApiValue(maxVal, scale);
   }
   return params;
 }
@@ -515,6 +639,27 @@ export function buildScreenerPath(params: ScreenerQueryParams): string {
     }
   }
   return `/api/v1/screener?${search.toString()}`;
+}
+
+function buildScreenerExportQueryString(params: ScreenerQueryParams): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params).sort(([a], [b]) => a.localeCompare(b))) {
+    if (key === "limit" || key === "offset") continue;
+    if (value !== undefined && value !== null && value !== "") {
+      search.set(key, String(value));
+    }
+  }
+  return search.toString();
+}
+
+export function buildScreenerCsvExportPath(params: ScreenerQueryParams): string {
+  const qs = buildScreenerExportQueryString(params);
+  return qs ? `/api/v1/screener/export?${qs}` : "/api/v1/screener/export";
+}
+
+export function buildScreenerXlsxExportPath(params: ScreenerQueryParams): string {
+  const qs = buildScreenerExportQueryString(params);
+  return qs ? `/api/v3/exports/screener.xlsx?${qs}` : "/api/v3/exports/screener.xlsx";
 }
 
 export function buildScreenerQueryKey(
@@ -621,22 +766,32 @@ export function useScreenerFilters(
     if (hasAnyParsedRouteFilter(parsedRoute)) {
       setFilters(createInitialScreenerFilters(initialSectorOrParams));
     } else {
-      setFilters((curr) => ({
-        ...curr,
-        icbCodeLevel2: prev.icbCodeLevel2 && curr.icbCodeLevel2 === prev.icbCodeLevel2 ? null : curr.icbCodeLevel2,
-        exchange: prev.exchange && curr.exchange === prev.exchange ? null : curr.exchange,
-        q: prev.q && curr.q === prev.q ? "" : curr.q,
-        altmanZone: prev.altmanZone && curr.altmanZone === prev.altmanZone ? null : curr.altmanZone,
-        beneishFlag: prev.beneishFlag && curr.beneishFlag === prev.beneishFlag ? null : curr.beneishFlag,
-        minFScore: prev.minFScore !== null && curr.minFScore === prev.minFScore ? null : curr.minFScore,
-        riskTiers: prev.riskTiers.length > 0 && curr.riskTiers.join(",") === prev.riskTiers.join(",") ? [] : curr.riskTiers,
-        minRedFlags: prev.minRedFlags !== null && curr.minRedFlags === prev.minRedFlags ? null : curr.minRedFlags,
-        maxRedFlags: prev.maxRedFlags !== null && curr.maxRedFlags === prev.maxRedFlags ? null : curr.maxRedFlags,
-        minDistressProbPct: prev.minDistressProbPct !== null && curr.minDistressProbPct === prev.minDistressProbPct ? null : curr.minDistressProbPct,
-        maxDistressProbPct: prev.maxDistressProbPct !== null && curr.maxDistressProbPct === prev.maxDistressProbPct ? null : curr.maxDistressProbPct,
-        anomalyFlag: prev.anomalyFlag !== null && curr.anomalyFlag === prev.anomalyFlag ? null : curr.anomalyFlag,
-        clusterId: prev.clusterId !== null && curr.clusterId === prev.clusterId ? null : curr.clusterId,
-      }));
+      setFilters((curr) => {
+        const nextNumeric: Record<string, unknown> = {};
+        for (const [minK, maxK] of NUMERIC_RANGE_MAPPINGS) {
+          const prevMin = prev[minK as keyof ParsedRouteFilters];
+          const prevMax = prev[maxK as keyof ParsedRouteFilters];
+          nextNumeric[minK] = prevMin !== null && curr[minK] === prevMin ? null : curr[minK];
+          nextNumeric[maxK] = prevMax !== null && curr[maxK] === prevMax ? null : curr[maxK];
+        }
+        return {
+          ...curr,
+          ...nextNumeric,
+          icbCodeLevel2: prev.icbCodeLevel2 && curr.icbCodeLevel2 === prev.icbCodeLevel2 ? null : curr.icbCodeLevel2,
+          exchange: prev.exchange && curr.exchange === prev.exchange ? null : curr.exchange,
+          q: prev.q && curr.q === prev.q ? "" : curr.q,
+          altmanZone: prev.altmanZone && curr.altmanZone === prev.altmanZone ? null : curr.altmanZone,
+          beneishFlag: prev.beneishFlag && curr.beneishFlag === prev.beneishFlag ? null : curr.beneishFlag,
+          minFScore: prev.minFScore !== null && curr.minFScore === prev.minFScore ? null : curr.minFScore,
+          riskTiers: prev.riskTiers.length > 0 && curr.riskTiers.join(",") === prev.riskTiers.join(",") ? [] : curr.riskTiers,
+          minRedFlags: prev.minRedFlags !== null && curr.minRedFlags === prev.minRedFlags ? null : curr.minRedFlags,
+          maxRedFlags: prev.maxRedFlags !== null && curr.maxRedFlags === prev.maxRedFlags ? null : curr.maxRedFlags,
+          minDistressProbPct: prev.minDistressProbPct !== null && curr.minDistressProbPct === prev.minDistressProbPct ? null : curr.minDistressProbPct,
+          maxDistressProbPct: prev.maxDistressProbPct !== null && curr.maxDistressProbPct === prev.maxDistressProbPct ? null : curr.maxDistressProbPct,
+          anomalyFlag: prev.anomalyFlag !== null && curr.anomalyFlag === prev.anomalyFlag ? null : curr.anomalyFlag,
+          clusterId: prev.clusterId !== null && curr.clusterId === prev.clusterId ? null : curr.clusterId,
+        };
+      });
     }
   }
 
@@ -650,7 +805,13 @@ export function useScreenerFilters(
       const nextSector = normalizeSectorCode(next.icbCodeLevel2);
       const nextRiskTiers = normalizeRiskTiers(next.riskTiers);
       const prev = prevRouteState.parsed;
+      const numericChanged = NUMERIC_RANGE_MAPPINGS.some(
+        ([minK, maxK]) =>
+          next[minK] !== prev[minK as keyof ParsedRouteFilters] ||
+          next[maxK] !== prev[maxK as keyof ParsedRouteFilters],
+      );
       const routeChanged =
+        numericChanged ||
         nextSector !== prev.icbCodeLevel2 ||
         next.exchange !== prev.exchange ||
         next.altmanZone !== prev.altmanZone ||

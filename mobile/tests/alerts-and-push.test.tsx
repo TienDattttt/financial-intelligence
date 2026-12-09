@@ -106,6 +106,7 @@ jest.mock("expo-notifications", () => ({
   getPermissionsAsync: jest.fn(async () => ({ status: mockPermissionStatus, granted: mockPermissionStatus === "granted", canAskAgain: true, expires: "never" })),
   requestPermissionsAsync: jest.fn(async () => ({ status: mockRequestPermissionResult, granted: mockRequestPermissionResult === "granted", canAskAgain: true, expires: "never" })),
   setNotificationChannelAsync: jest.fn(async () => null),
+  setNotificationHandler: jest.fn(),
   getExpoPushTokenAsync: jest.fn(async () => ({ type: "expo", data: "ExponentPushToken[finintel-test-token-01]" })),
   addNotificationResponseReceivedListener: jest.fn((listener: NotificationResponseListener) => {
     mockCapturedResponseListeners.push(listener);
@@ -934,5 +935,46 @@ describe("S17/S18 Alerts Inbox, Channels, Deferred PDPL Push & Deep-Link Securit
     }
     const rootLayoutSrc = fs.readFileSync(path.join(MOBILE_ROOT, "app", "_layout.tsx"), "utf8");
     expect(rootLayoutSrc).not.toContain("requestPermissionsAsync");
+  });
+
+  it("registers foreground Notifications.setNotificationHandler on RootLayout mount without prompting permissions (D6)", async () => {
+    const useSessionSpy = jest.spyOn(SessionModule, "useSession").mockReturnValue(makeMockSession());
+    const rendered = await render(<RootLayout />);
+    expect(Notifications.setNotificationHandler).toHaveBeenCalledTimes(1);
+    const handlerArg = (Notifications.setNotificationHandler as jest.Mock).mock.calls[0]?.[0] as {
+      handleNotification: () => Promise<Record<string, boolean>>;
+    };
+    await expect(handlerArg.handleNotification()).resolves.toEqual({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    });
+    expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+    await rendered.unmount();
+    useSessionSpy.mockRestore();
+  });
+
+  it("routes NEW_RED_FLAG_TRIGGERED push payloads to ?tab=quality even for legacy tab='risk' payloads (D6)", () => {
+    expect(
+      resolveNotificationTargetHref({
+        route: "/companies/HPG",
+        tab: "quality",
+        event_type: "NEW_RED_FLAG_TRIGGERED",
+      }),
+    ).toBe("/companies/HPG?tab=quality");
+    expect(
+      resolveNotificationTargetHref({
+        route: "/companies/HPG",
+        tab: "risk",
+        event_type: "NEW_RED_FLAG_TRIGGERED",
+      }),
+    ).toBe("/companies/HPG?tab=quality");
+    expect(
+      resolveNotificationTargetHref({
+        route: "/companies/HPG?tab=risk",
+        eventType: "NEW_RED_FLAG_TRIGGERED",
+      }),
+    ).toBe("/companies/HPG?tab=quality");
   });
 });

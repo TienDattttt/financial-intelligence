@@ -8,10 +8,12 @@ import {
   useMarketChangesQuery,
 } from "@/api/queries/overview";
 import { normalizeWatchlistTicker } from "@/api/queries/workspace";
+import { parseWatchlistImportJson } from "@/cache/guest-watchlist-core";
 import {
   MAX_GUEST_WATCHLIST_ITEMS,
   addGuestWatchlistTicker,
   getGuestWatchlistTickers,
+  importGuestWatchlistTickers,
   removeGuestWatchlistTicker,
 } from "@/cache/guest-watchlist-store";
 import { sanitizeTextVi } from "@/compliance/legal";
@@ -32,6 +34,12 @@ import {
 } from "@/components/finance-visuals";
 import { useGlobalContext } from "@/context/global-context";
 import { useTheme } from "@/theme/theme-context";
+import {
+  JSON_MIME_TYPE,
+  JSON_UTI,
+  exportTextFile,
+  pickJsonTextFile,
+} from "@/utils/export-file-io";
 import {
   MINUS_SIGN,
   TABULAR_NUMS_STYLE,
@@ -598,6 +606,63 @@ export function GuestWatchlistSection(): React.ReactElement {
     router.push(`/compare?tickers=${subset}` as Href);
   }, [router, tickers]);
 
+  const handleExportGuestJson = useCallback(async () => {
+    if (mutating) return;
+    setMutating(true);
+    try {
+      await exportTextFile({
+        content: JSON.stringify(tickers, null, 2),
+        filename: "finintel-watchlist.json",
+        mimeType: JSON_MIME_TYPE,
+        uti: JSON_UTI,
+        dialogTitle: "Xuất danh sách theo dõi (JSON)",
+      });
+      void triggerPrimaryActionHaptic();
+      showToast("Đã xuất tệp finintel-watchlist.json.", "success");
+    } catch {
+      void triggerErrorHaptic();
+      showToast("Không thể xuất tệp JSON danh sách theo dõi.", "error");
+    } finally {
+      setMutating(false);
+    }
+  }, [mutating, showToast, tickers]);
+
+  const handleImportGuestJson = useCallback(async () => {
+    if (mutating) return;
+    setMutating(true);
+    try {
+      const picked = await pickJsonTextFile();
+      if (picked.status === "canceled") {
+        return;
+      }
+      if (picked.status === "error") {
+        void triggerErrorHaptic();
+        setInputError(picked.errorVi);
+        showToast(picked.errorVi, "error");
+        return;
+      }
+      const parsed = parseWatchlistImportJson(picked.text);
+      if (!parsed.ok) {
+        void triggerErrorHaptic();
+        setInputError(parsed.errorVi);
+        showToast(parsed.errorVi, "error");
+        return;
+      }
+      const outcome = await importGuestWatchlistTickers(parsed.tickers);
+      setTickers(outcome.tickers);
+      setInputError(null);
+      void triggerPrimaryActionHaptic();
+      showToast(`Đã nhập ${outcome.addedCount} mã vào danh sách theo dõi cục bộ.`, "success");
+    } catch {
+      void triggerErrorHaptic();
+      const errMsg = "Không thể nhập tệp JSON danh sách theo dõi.";
+      setInputError(errMsg);
+      showToast(errMsg, "error");
+    } finally {
+      setMutating(false);
+    }
+  }, [mutating, showToast]);
+
   return (
     <View testID="s16-guest-watchlist-panel" style={{ gap: spacing[3] }}>
       <View
@@ -682,6 +747,29 @@ export function GuestWatchlistSection(): React.ReactElement {
           >
             {`${tickers.length}/${MAX_GUEST_WATCHLIST_ITEMS}`}
           </Text>
+        </View>
+
+        <View style={[styles.suggestRow, { gap: spacing[2] }]}>
+          <Button
+            testID="s16-export-json-btn"
+            title="Xuất JSON"
+            variant="secondary"
+            size="sm"
+            disabled={mutating}
+            onPress={() => {
+              void handleExportGuestJson();
+            }}
+          />
+          <Button
+            testID="s16-import-json-btn"
+            title="Nhập JSON"
+            variant="secondary"
+            size="sm"
+            disabled={mutating}
+            onPress={() => {
+              void handleImportGuestJson();
+            }}
+          />
         </View>
 
         <View style={[styles.addRow, { gap: spacing[2] }]}>

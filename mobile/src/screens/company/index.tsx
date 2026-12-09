@@ -150,7 +150,7 @@ export function CompanyDossierScreen({
   }, [parsedInitialTab]);
 
   const [statementType, setStatementType] = useState<StatementType>("INCOME_STATEMENT");
-  const [periodsLimit, setPeriodsLimit] = useState<8 | 12>(8);
+  const [periodsLimit, setPeriodsLimit] = useState<4 | 8>(8);
   const [growthPeriodView, setGrowthPeriodView] = useState<"TTM" | "Quarterly">("TTM");
   const [selectedBenchmarkMetric, setSelectedBenchmarkMetric] = useState<CatalogRatioName>("roe_total");
   const [showAllRatios, setShowAllRatios] = useState(false);

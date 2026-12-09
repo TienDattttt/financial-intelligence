@@ -442,7 +442,9 @@ export function TearSheetScreen({
         value:
           typeof mertonPoint?.pe_ttm === "number" &&
           Number.isFinite(mertonPoint.pe_ttm) &&
-          (!mertonPoint.pe_flag || mertonPoint.pe_flag === "VALID")
+          (!mertonPoint.pe_flag ||
+            mertonPoint.pe_flag === "VALID" ||
+            mertonPoint.pe_flag === "OK")
             ? formatRatioByTypeVi(mertonPoint.pe_ttm, "MULTIPLE")
             : "—",
       },

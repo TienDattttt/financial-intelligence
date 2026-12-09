@@ -89,8 +89,8 @@ export interface StatementsTabProps {
   readonly periodLabel: string;
   readonly preferredPeriodEndDate?: string | null;
   readonly statusFlag?: string | null;
-  readonly periodsLimit?: 8 | 12;
-  readonly onChangePeriodsLimit?: (next: 8 | 12) => void;
+  readonly periodsLimit?: 4 | 8;
+  readonly onChangePeriodsLimit?: (next: 4 | 8) => void;
   readonly data?: CompanyStatementsResponse;
   readonly isLoading: boolean;
   readonly isError: boolean;
@@ -322,7 +322,7 @@ export function StatementsTab({
                 },
               ]}
             >
-              {([8, 12] as const).map((cnt) => {
+              {([4, 8] as const).map((cnt) => {
                 const selected = periodsLimit === cnt;
                 return (
                   <Pressable

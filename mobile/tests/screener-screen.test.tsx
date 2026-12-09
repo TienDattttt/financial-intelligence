@@ -4,8 +4,11 @@ import React from "react";
 import { Text } from "react-native";
 import { act, fireEvent, render, waitFor } from "@testing-library/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import * as FileSystem from "expo-file-system/legacy";
+import * as Sharing from "expo-sharing";
 
 import { resetApiClientForTests } from "@/api/client";
+import * as SessionModule from "@/auth/session-provider";
 import { NetworkProvider } from "@/cache/network-context";
 import { isPublicPersistableQueryKey } from "@/cache/public-cache-policy";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/compliance/legal";
@@ -18,11 +21,17 @@ import type { components } from "@/types/api.generated";
 import {
   SCREENER_PAGE_LIMIT,
   SCREENER_SEARCH_MAX_LENGTH,
+  V3_NUMERIC_ROUTE_PARAM_KEYS,
+  buildScreenerCsvExportPath,
   buildScreenerPath,
   buildScreenerQueryKey,
   buildScreenerQueryParams,
+  buildScreenerXlsxExportPath,
   createInitialScreenerFilters,
+  serializeScreenerFiltersToSavedJson,
 } from "@/api/queries/screener";
+import { buildScreenerHrefFromSavedScreen } from "@/api/queries/workspace";
+import { makeSessionMock } from "./fixtures/company-dossier-fixtures";
 import {
   DEFAULT_MIN_COL_WIDTH,
   PinnedDataTable,
@@ -30,6 +39,7 @@ import {
   type PinnedTableColumn,
 } from "@/components/pinned-data-table";
 import { ScreenerScreen } from "@/screens/screener";
+import { getScreenerTableColumnsForGroup } from "@/screens/screener/screener-parts";
 import ScreenerTabScreen from "../app/(tabs)/screener";
 
 const MOBILE_ROOT = path.resolve(__dirname, "..");
@@ -42,15 +52,24 @@ const mockRouter = {
   setParams: jest.fn(),
 };
 
-let mockSearchParams: {
-  sector?: string | string[];
-  exchange?: string | string[];
-  q?: string | string[];
-  altman_zone?: string | string[];
-  beneish_flag?: string | string[];
-  min_f_score?: string | string[];
-  risk_tiers?: string | string[];
-} = {};
+let mockSearchParams: Record<string, string | string[] | undefined> = {};
+
+jest.mock("expo-sharing", () => ({
+  isAvailableAsync: jest.fn(async () => true),
+  shareAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("expo-file-system/legacy", () => ({
+  cacheDirectory: "file:///cache/",
+  documentDirectory: "file:///docs/",
+  EncodingType: { UTF8: "utf8", Base64: "base64" },
+  writeAsStringAsync: jest.fn(async () => undefined),
+  readAsStringAsync: jest.fn(async () => "[]"),
+}));
+
+jest.mock("expo-document-picker", () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
+}));
 
 jest.mock("expo-router", () => ({
   useRouter: () => mockRouter,
@@ -988,5 +1007,229 @@ describe("S06 ScreenerScreen & S07 FilterSheet", () => {
     });
     await fireEvent.press(screen.getByTestId("s06-col-group-valuation"));
     expect(screen.getByTestId("s06-pinned-table-col-header-pe_ttm")).toBeTruthy();
+  });
+
+  it("renders valid Screener P/E and P/B when pit_valuation_mart emits 'OK' flags and 'N/A · VCSH âm' on NEGATIVE_DENOMINATOR (D14)", () => {
+    const valCols = getScreenerTableColumnsForGroup("valuation");
+    const peCol = valCols.find((c) => c.key === "pe_ttm")!;
+    const pbCol = valCols.find((c) => c.key === "pb_ratio")!;
+
+    const okRow = {
+      pe_ttm: 11.4,
+      pe_flag: "OK",
+      pb_ratio: 2.15,
+      pb_flag: "OK",
+    } as unknown as Parameters<NonNullable<typeof peCol.renderCell>>[0];
+    expect(peCol.renderCell!(okRow, 0)).toBe("11,4×");
+    expect(pbCol.renderCell!(okRow, 0)).toBe("2,15×");
+
+    const negEquityRow = {
+      pe_ttm: null,
+      pe_flag: "NEGATIVE_DENOMINATOR",
+      pb_ratio: null,
+      pb_flag: "NEGATIVE_DENOMINATOR",
+    } as unknown as Parameters<NonNullable<typeof peCol.renderCell>>[0];
+    expect(peCol.renderCell!(negEquityRow, 1)).toBe("—");
+    expect(pbCol.renderCell!(negEquityRow, 1)).toBe("N/A · VCSH âm");
+  });
+
+  it("round-trips all 18 V3 numeric Saved Screen filters plus ML/sort params 1:1 through URL query hydration (D10)", async () => {
+    expect(V3_NUMERIC_ROUTE_PARAM_KEYS).toHaveLength(18);
+
+    const originalFilters = {
+      ...createInitialScreenerFilters(null),
+      q: "DGC",
+      icbCodeLevel2: "1300",
+      exchange: "HOSE" as const,
+      riskTiers: ["R1", "R2"] as const,
+      altmanZone: "SAFE_ZONE" as const,
+      beneishFlag: "VALID" as const,
+      minFScore: 7,
+      minDistressProbPct: 25,
+      maxDistressProbPct: 60,
+      minRedFlags: 2,
+      maxRedFlags: 5,
+      anomalyFlag: true,
+      clusterId: 3,
+      minRoePct: 12,
+      maxRoePct: 35,
+      minRoaPct: 6,
+      maxRoaPct: 24,
+      minRevenueGrowthYoyPct: 10,
+      maxRevenueGrowthYoyPct: 60,
+      minLiabilitiesToAssetsPct: 20,
+      maxLiabilitiesToAssetsPct: 65,
+      minDebtToEquity: 0.3,
+      maxDebtToEquity: 1.8,
+      minCfoTtmBn: 150,
+      maxCfoTtmBn: 4500,
+      minPeTtm: 5,
+      maxPeTtm: 14.5,
+      minPbRatio: 0.8,
+      maxPbRatio: 2.6,
+      minMarketCapBnVnd: 2000,
+      maxMarketCapBnVnd: 150000,
+      sortBy: "roe_total" as const,
+      sortDir: "asc" as const,
+    };
+
+    const savedJson = serializeScreenerFiltersToSavedJson(originalFilters);
+    const href = buildScreenerHrefFromSavedScreen({
+      screen_id: "scr-v3-full",
+      name: "Bộ lọc V3 toàn phần",
+      filters_json: savedJson,
+      created_at: "2026-04-01T00:00:00Z",
+      updated_at: "2026-04-01T00:00:00Z",
+    });
+
+    const urlObj = new URL(href, "https://app.finintel.vn");
+    const nextSearchParams: Record<string, string> = {};
+    urlObj.searchParams.forEach((val, key) => {
+      nextSearchParams[key] = val;
+    });
+    for (const v3Key of V3_NUMERIC_ROUTE_PARAM_KEYS) {
+      expect(nextSearchParams[v3Key]).toBeDefined();
+    }
+    mockSearchParams = nextSearchParams;
+
+    await renderWithProviders(<ScreenerTabScreen />);
+
+    const expectedApiParams = buildScreenerQueryParams({
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      filters: originalFilters,
+    });
+
+    await waitFor(() => {
+      const screenerUrl = fetchSpy.mock.calls
+        .map((c) => String(c[0]))
+        .find((u) => u.includes("/api/v1/screener?") && u.includes("sort_by=roe_total"));
+      expect(screenerUrl).toBeDefined();
+      const parsedApi = new URL(screenerUrl!, "http://localhost");
+      for (const [k, v] of Object.entries(expectedApiParams)) {
+        if (v !== undefined && v !== null && v !== "") {
+          expect(parsedApi.searchParams.get(k)).toBe(String(v));
+        }
+      }
+    });
+  });
+
+  it("exports Screener CSV without limit/offset, prompts login for Guest XLSX, and surfaces Vietnamese quota toast on HTTP 429 (D12)", async () => {
+    const sampleQuery = buildScreenerQueryParams({
+      scope: "CONSOLIDATED",
+      periodType: "QUARTER",
+      filters: { ...createInitialScreenerFilters("1300"), minPeTtm: 5 },
+      limit: 100,
+      offset: 100,
+    });
+    const csvPath = buildScreenerCsvExportPath(sampleQuery);
+    const xlsxPath = buildScreenerXlsxExportPath(sampleQuery);
+    expect(csvPath).toContain("/api/v1/screener/export?");
+    expect(csvPath).toContain("icb_code_level2=1300");
+    expect(csvPath).toContain("min_pe_ttm=5");
+    expect(csvPath).not.toContain("limit=");
+    expect(csvPath).not.toContain("offset=");
+    expect(xlsxPath).toContain("/api/v3/exports/screener.xlsx?");
+    expect(xlsxPath).not.toContain("limit=");
+    expect(xlsxPath).not.toContain("offset=");
+
+    let xlsxStatus = 429;
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/api/v2/meta/periods")) {
+        return makeJsonResponse(SAMPLE_META_PERIODS);
+      }
+      if (url.includes("/api/v1/screener/export")) {
+        const csvBytes = new TextEncoder().encode("ticker,company_name_vn\nDGC,Duc Giang\n");
+        return new Response(csvBytes, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="finintel-screener.csv"',
+          },
+        });
+      }
+      if (url.includes("/api/v3/exports/screener.xlsx")) {
+        if (xlsxStatus === 429) {
+          return new Response(JSON.stringify({ detail: "Rate limit exceeded" }), {
+            status: 429,
+            headers: { "Content-Type": "application/json", "Retry-After": "30" },
+          });
+        }
+        return new Response(new Uint8Array([80, 75, 3, 4]), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "Content-Disposition": 'attachment; filename="finintel-screener.xlsx"',
+          },
+        });
+      }
+      if (url.includes("/api/v1/screener")) {
+        return makeJsonResponse({
+          snapshot_id: "snap-2026-q1",
+          statement_scope: "CONSOLIDATED",
+          period_type: "QUARTER",
+          period_end_date: "2026-03-31",
+          total: NAMED_SAMPLE_ITEMS_PAGE_1.length,
+          limit: SCREENER_PAGE_LIMIT,
+          offset: 0,
+          items: NAMED_SAMPLE_ITEMS_PAGE_1,
+        });
+      }
+      return makeJsonResponse({}, 404);
+    });
+
+    const sessionSpy = jest
+      .spyOn(SessionModule, "useOptionalSession")
+      .mockReturnValue(makeSessionMock("guest"));
+
+    const guestScreen = await renderWithProviders(<ScreenerScreen initialSector="1300" />);
+    await waitFor(() => {
+      expect(guestScreen.getByTestId("s06-card-DGC")).toBeTruthy();
+    });
+
+    await fireEvent.press(guestScreen.getByTestId("s06-export-csv-btn"));
+    await waitFor(() => {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalled();
+      expect(Sharing.shareAsync).toHaveBeenCalled();
+    });
+    const csvExportUrl = fetchSpy.mock.calls
+      .map((c) => String(c[0]))
+      .find((u) => u.includes("/api/v1/screener/export"));
+    expect(csvExportUrl).toBeDefined();
+    expect(csvExportUrl).not.toContain("limit=");
+    expect(csvExportUrl).not.toContain("offset=");
+
+    // Guest XLSX prompts sign-in toast without calling /api/v3/exports/screener.xlsx
+    await fireEvent.press(guestScreen.getByTestId("s06-export-xlsx-btn"));
+    expect(guestScreen.getByTestId("toast-snackbar")).toBeTruthy();
+    expect(
+      fetchSpy.mock.calls.some((c) => String(c[0]).includes("/api/v3/exports/screener.xlsx")),
+    ).toBe(false);
+    await guestScreen.unmount();
+
+    // Authenticated XLSX handles HTTP 429 with actionable Vietnamese toast, then succeeds on 200
+    sessionSpy.mockReturnValue(makeSessionMock("authenticated"));
+    const authScreen = await renderWithProviders(<ScreenerScreen initialSector="1300" />);
+    await waitFor(() => {
+      expect(authScreen.getByTestId("s06-card-DGC")).toBeTruthy();
+    });
+
+    await fireEvent.press(authScreen.getByTestId("s06-export-xlsx-btn"));
+    await waitFor(() => {
+      expect(authScreen.getByText(/quá nhiều yêu cầu|hạn mức/i)).toBeTruthy();
+    });
+
+    xlsxStatus = 200;
+    (FileSystem.writeAsStringAsync as jest.Mock).mockClear();
+    await fireEvent.press(authScreen.getByTestId("s06-export-xlsx-btn"));
+    await waitFor(() => {
+      expect(FileSystem.writeAsStringAsync).toHaveBeenCalledWith(
+        expect.stringContaining("finintel-screener.xlsx"),
+        expect.any(String),
+        expect.any(Object),
+      );
+    });
+    sessionSpy.mockRestore();
   });
 });

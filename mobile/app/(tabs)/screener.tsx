@@ -1,7 +1,11 @@
 import React, { useCallback, useMemo } from "react";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
-import type { ScreenerRouteFilterParams } from "@/api/queries/screener";
+import {
+  V3_NUMERIC_ROUTE_PARAM_KEYS,
+  type ScreenerRouteFilterParams,
+  type V3NumericRouteParamKey,
+} from "@/api/queries/screener";
 import { ScreenerScreen } from "@/screens/screener";
 
 function readSingleParam(value: string | string[] | undefined): string | null {
@@ -18,6 +22,7 @@ const EXTRA_ROUTE_PARAM_KEYS = [
   "cluster_id",
   "sort_by",
   "sort_dir",
+  ...V3_NUMERIC_ROUTE_PARAM_KEYS,
 ] as const;
 
 type ScreenerRouteSearchParams = {
@@ -36,7 +41,7 @@ type ScreenerRouteSearchParams = {
   cluster_id?: string | string[];
   sort_by?: string | string[];
   sort_dir?: string | string[];
-};
+} & Partial<Record<V3NumericRouteParamKey, string | string[]>>;
 
 export default function ScreenerTabRoute(): React.ReactElement {
   const router = useRouter();
@@ -63,8 +68,17 @@ export default function ScreenerTabRoute(): React.ReactElement {
     return readSingleParam(params.risk_tiers);
   }, [params.risk_tiers]);
 
+  const initialV3NumericParams = useMemo<Partial<Record<V3NumericRouteParamKey, string | null>>>(() => {
+    const out: Partial<Record<V3NumericRouteParamKey, string | null>> = {};
+    for (const key of V3_NUMERIC_ROUTE_PARAM_KEYS) {
+      out[key] = readSingleParam(params[key]);
+    }
+    return out;
+  }, [params]);
+
   const initialRouteFilters = useMemo<ScreenerRouteFilterParams>(
     () => ({
+      ...initialV3NumericParams,
       sector: initialSector,
       exchange: initialExchange,
       q: initialQ,
@@ -97,6 +111,7 @@ export default function ScreenerTabRoute(): React.ReactElement {
       initialSector,
       initialSortBy,
       initialSortDir,
+      initialV3NumericParams,
     ],
   );
 

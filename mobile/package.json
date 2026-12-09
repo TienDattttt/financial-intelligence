@@ -13,7 +13,10 @@
     "export:web": "expo export --platform web --clear",
     "sync-tokens": "node scripts/sync-tokens.mjs",
     "sync-tokens:check": "node scripts/sync-tokens.mjs --check",
-    "gen:api-types": "npx openapi-typescript http://127.0.0.1:8000/openapi.json -o src/types/api.generated.ts"
+    "brand:assets": "node scripts/generate-brand-assets.mjs",
+    "brand:assets:check": "node scripts/generate-brand-assets.mjs --check",
+    "verify:release": "node scripts/verify-release-readiness.mjs --ci",
+    "gen:api-types": "npx openapi-typescript http://127.0.0.1:8010/openapi.json -o src/types/api.generated.ts"
   },
   "dependencies": {
     "@expo-google-fonts/ibm-plex-mono": "^0.4.2",
