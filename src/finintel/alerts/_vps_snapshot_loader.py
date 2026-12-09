@@ -14,7 +14,9 @@ from pathlib import Path
 import duckdb
 import polars as pl
 
+from finintel.alerts._merton_snapshot import derive_snapshot_merton_dtd_frame
 from finintel.exceptions import ContractViolationError
+from finintel.storage import object_store as _object_store_mod
 from finintel.storage.ducklake_store import (
     DEFAULT_POSTGRES_DSN_ENV,
     SNAPSHOT_AUDIT_TABLE,
@@ -203,14 +205,35 @@ def attach_ducklake_ro(
         os.environ[dsn_env] = ducklake_pg_dsn.strip()
         swapped = True
     try:
-        ensure_ducklake_attached(
-            con,
-            data_path=lakehouse_data_path,
-            catalog_alias=catalog_alias,
-            catalog_driver="postgres",
-            postgres_dsn_env=dsn_env,
-            read_only=True,
-        )
+        helper = getattr(_object_store_mod, "attach_ducklake_with_object_store", None)
+        if callable(helper):
+            helper(
+                con,
+                data_path=lakehouse_data_path,
+                catalog_alias=catalog_alias,
+                catalog_driver="postgres",
+                postgres_dsn_env=dsn_env,
+                read_only=True,
+            )
+        else:
+            obj_cfg = _object_store_mod.ObjectStoreConfig.from_env()
+            if obj_cfg.is_remote:
+                obj_cfg.attach_remote_ducklake(
+                    con,
+                    catalog_alias=catalog_alias,
+                    catalog_driver="postgres",
+                    postgres_dsn_env=dsn_env,
+                    read_only=True,
+                )
+            else:
+                ensure_ducklake_attached(
+                    con,
+                    data_path=lakehouse_data_path,
+                    catalog_alias=catalog_alias,
+                    catalog_driver="postgres",
+                    postgres_dsn_env=dsn_env,
+                    read_only=True,
+                )
     finally:
         if swapped:
             if prev_val is None:
@@ -673,6 +696,24 @@ def load_extension_port_baseline_from_disk(
                     params=[str(dtd_path.resolve())],
                     filename=MERTON_DTD_TABLE,
                 )
+        if curr_dtd is None:
+            issuers_df = _read_snapshot_table(
+                con,
+                backend=backend,
+                catalog_alias=catalog_alias,
+                snap=snap,
+                filename="issuers.parquet",
+            )
+            derived_dtd = derive_snapshot_merton_dtd_frame(
+                data_root=data_root,
+                issuers_df=issuers_df,
+                snapshot_dir=snap.snapshot_dir,
+                ducklake_con=con if backend == "ducklake" else None,
+                catalog_alias=catalog_alias if backend == "ducklake" else None,
+                ducklake_version=snap.ducklake_version,
+            )
+            if not derived_dtd.is_empty():
+                curr_dtd = derived_dtd
     finally:
         con.close()
         gc.collect()
@@ -757,6 +798,30 @@ def load_six_tables_sequentially(
                         filename=ext_name,
                     )
                     live_ext_frames[ext_name] = curr_ext
+            if ext_name == MERTON_DTD_TABLE:
+                if curr_ext is None:
+                    derived_curr = derive_snapshot_merton_dtd_frame(
+                        data_root=data_root,
+                        issuers_df=curr_tables.get("issuers.parquet"),
+                        snapshot_dir=curr_snap.snapshot_dir,
+                        ducklake_con=con if backend == "ducklake" else None,
+                        catalog_alias=catalog_alias if backend == "ducklake" else None,
+                        ducklake_version=curr_snap.ducklake_version,
+                    )
+                    if not derived_curr.is_empty():
+                        curr_ext = derived_curr
+                        live_ext_frames[MERTON_DTD_TABLE] = derived_curr
+                if prev_ext is None and ext_baseline_json is None:
+                    derived_prev = derive_snapshot_merton_dtd_frame(
+                        data_root=data_root,
+                        issuers_df=prev_tables.get("issuers.parquet"),
+                        snapshot_dir=prev_snap.snapshot_dir,
+                        ducklake_con=con if backend == "ducklake" else None,
+                        catalog_alias=catalog_alias if backend == "ducklake" else None,
+                        ducklake_version=prev_snap.ducklake_version,
+                    )
+                    if not derived_prev.is_empty():
+                        prev_ext = derived_prev
             ext_snap_pairs[ext_name] = (prev_ext, curr_ext)
     finally:
         con.close()

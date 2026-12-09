@@ -11,6 +11,7 @@ from finintel.alerts._expo_push import (
     sanitize_push_text,
 )
 from finintel.alerts._pg_store import PostgresAlertStore
+from finintel.alerts._snapshot_delivery import run_dagster_snapshot_alert_delivery
 from finintel.alerts._store import (
     AlertChannel,
     AlertStoreProtocol,
@@ -71,6 +72,7 @@ __all__ = [
     "compute_alert_dedup_key",
     "detect_snapshot_alerts",
     "dispatch_expo_push_for_subscriber",
+    "run_dagster_snapshot_alert_delivery",
     "sanitize_push_text",
     "send_signed_webhook",
     "sign_webhook_payload",

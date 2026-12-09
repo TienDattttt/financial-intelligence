@@ -44,10 +44,12 @@ _ADVISORY_WORDING_RE = re.compile(
     re.IGNORECASE,
 )
 
+EXPO_ANDROID_ALERT_CHANNEL_ID = "finintel-risk-alerts"
+
 _EVENT_TYPE_TO_TAB: dict[AlertEventType, str] = {
     AlertEventType.NEW_FILING_PUBLISHED: "filings",
     AlertEventType.RISK_TIER_UPGRADE: "risk",
-    AlertEventType.NEW_RED_FLAG_TRIGGERED: "risk",
+    AlertEventType.NEW_RED_FLAG_TRIGGERED: "quality",
     AlertEventType.REGULATORY_EVENT_ISSUED: "overview",
     AlertEventType.MERTON_DTD_BREACH: "risk",
 }
@@ -277,6 +279,7 @@ def build_expo_push_message(
         "title": title,
         "body": body,
         "sound": "default",
+        "channelId": EXPO_ANDROID_ALERT_CHANNEL_ID,
         "priority": "high" if event.severity in {"CRITICAL", "HIGH"} else "default",
         "data": {
             "route": f"/companies/{event.ticker}",
@@ -380,6 +383,7 @@ def dispatch_expo_push_for_subscriber(
 
 __all__ = [
     "DEFAULT_EXPO_PUSH_TIMEOUT_SECONDS",
+    "EXPO_ANDROID_ALERT_CHANNEL_ID",
     "EXPO_PUSH_ENDPOINT",
     "EXPO_PUSH_MAX_BATCH_SIZE",
     "ExpoPushAdapter",

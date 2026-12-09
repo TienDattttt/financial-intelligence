@@ -1030,3 +1030,109 @@ def test_postgres_alert_store_preserves_empty_event_types_and_defaults_on_null()
     )
     sub_null = PostgresAlertStore._row_to_subscription(row_null)
     assert sub_null.event_types == DEFAULT_SUBSCRIPTION_EVENT_TYPES
+
+
+def test_daily_digest_multi_ticker_batch_includes_all_events_and_counts_single_quota_unit() -> (
+    None
+):
+    """B1: DAILY_DIGEST subscriber watching HPG + VCB receives BOTH tickers in one digest email."""
+    from datetime import UTC, datetime
+
+    from finintel.alerts._store import AlertSubscriptionUpsert, InMemoryAlertStore
+    from finintel.alerts.detector import (
+        AlertEvent,
+        AlertEventType,
+        compute_alert_dedup_key,
+    )
+    from finintel.alerts.dispatcher import AlertDispatcher
+    from finintel.auth._store import InMemoryAppStore
+    from finintel.auth.rate_limit import AuthRateLimiter
+    from finintel.auth.service import AuthService
+    from finintel.domain.compliance import CURRENT_CONSENT_POLICY_VERSION
+    from finintel.workspace.service import WorkspaceService
+
+    app_store = InMemoryAppStore()
+    auth_svc = AuthService(app_store, rate_limiter=AuthRateLimiter(valkey_url=""))
+    ws_svc = WorkspaceService(app_store)
+    store = InMemoryAlertStore(app_store=app_store)
+
+    u1 = auth_svc.register(
+        email="digest_multi@finintel.vn",
+        password="StrongPassword!2026",
+        display_name="Digest Multi Analyst",
+        accepted_consent_version=CURRENT_CONSENT_POLICY_VERSION.version,
+        accept_account_core=True,
+        accept_alert_notifications=True,
+    )
+    login_u1 = auth_svc.login(
+        email="digest_multi@finintel.vn",
+        password="StrongPassword!2026",
+    )
+    auth_u1 = auth_svc.authenticate_session_token(login_u1.session_token)
+    assert auth_u1 is not None
+    wl = ws_svc.create_watchlist(user=auth_u1, name="Danh mục HPG + VCB")
+    ws_svc.add_ticker(user=auth_u1, watchlist_id=wl.watchlist_id, ticker="HPG")
+    ws_svc.add_ticker(user=auth_u1, watchlist_id=wl.watchlist_id, ticker="VCB")
+
+    store.upsert_subscription(
+        AlertSubscriptionUpsert(
+            user_id=u1.user_id,
+            watchlist_id=None,
+            event_types=(
+                AlertEventType.RISK_TIER_UPGRADE,
+                AlertEventType.NEW_RED_FLAG_TRIGGERED,
+            ),
+            in_app_enabled=True,
+            email_digest_enabled=True,
+            email_frequency="DAILY_DIGEST",
+            merton_dtd_threshold=1.5,
+        )
+    )
+
+    now = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    events = [
+        AlertEvent(
+            dedup_key=compute_alert_dedup_key(
+                "HPG", AlertEventType.RISK_TIER_UPGRADE, "2026-12-09", "R2->R4"
+            ),
+            snapshot_id="snap_b1_digest",
+            ticker="HPG",
+            event_type=AlertEventType.RISK_TIER_UPGRADE,
+            severity="HIGH",
+            title_vi="HPG: Nhóm cảnh báo rủi ro định lượng chuyển từ R2 sang R4",
+            evidence={"previous_tier": "R2", "current_tier": "R4"},
+            detected_at=now,
+        ),
+        AlertEvent(
+            dedup_key=compute_alert_dedup_key(
+                "VCB", AlertEventType.NEW_RED_FLAG_TRIGGERED, "2026-12-09", "RF_03"
+            ),
+            snapshot_id="snap_b1_digest",
+            ticker="VCB",
+            event_type=AlertEventType.NEW_RED_FLAG_TRIGGERED,
+            severity="CRITICAL",
+            title_vi="VCB: Xuất hiện cảnh báo định lượng mới RF_03",
+            evidence={"flag_code": "RF_03"},
+            detected_at=now,
+        ),
+    ]
+    email_calls: list[tuple[str, str, str]] = []
+    dispatcher = AlertDispatcher(
+        alert_store=store,
+        email_sender=lambda to, subj, body: email_calls.append((to, subj, body)),
+        app_public_url="https://app.finintel.vn",
+    )
+
+    first = dispatcher.dispatch_events(events, now_utc=now)
+    assert first.email_digests_sent == 1
+    assert len(email_calls) == 1
+    _to, subject, body_text = email_calls[0]
+    assert "Tổng hợp 2 cảnh báo" in subject
+    assert "https://app.finintel.vn/companies/HPG" in body_text
+    assert "https://app.finintel.vn/companies/VCB" in body_text
+    assert store.count_user_sent_emails_on_date(u1.user_id, now.date()) == 1
+
+    # Re-running the identical batch is 100% idempotent (zero duplicate digest emails).
+    second = dispatcher.dispatch_events(events, now_utc=now)
+    assert second.email_digests_sent == 0
+    assert len(email_calls) == 1

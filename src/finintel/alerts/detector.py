@@ -29,6 +29,7 @@ from finintel.storage.schemas import (
 )
 
 DEFAULT_MERTON_DTD_THRESHOLD = 1.5
+MAX_SUBSCRIBER_MERTON_DTD_THRESHOLD = 10.0
 logger = logging.getLogger(__name__)
 _LIVE_ALERT_MODEL_ROLES: frozenset[str] = frozenset(
     {"public_live", "OUT_OF_SAMPLE_LIVE", "PRIMARY"}
@@ -161,6 +162,25 @@ def _load_table(
             return repo.read_table(filename)
         except FileNotFoundError:
             return None
+    if filename == "merton_dtd.parquet" and source.is_dir():
+        issuers_path = source / "issuers.parquet"
+        if issuers_path.is_file():
+            from finintel.alerts._merton_snapshot import (
+                derive_snapshot_merton_dtd_frame,
+            )
+
+            data_root = (
+                source.parents[2]
+                if len(source.parents) >= 3 and source.parent.name == "snapshots"
+                else source.parent
+            )
+            derived = derive_snapshot_merton_dtd_frame(
+                data_root=data_root,
+                issuers_df=pl.read_parquet(issuers_path),
+                snapshot_dir=source,
+            )
+            if not derived.is_empty():
+                return derived
     return None
 
 
@@ -608,6 +628,7 @@ def _detect_merton_dtd_breaches(
     prev_merton_dtd: pl.DataFrame | None,
     curr_merton_dtd: pl.DataFrame | None,
     threshold: float,
+    scan_all_thresholds: bool = False,
 ) -> list[AlertEvent]:
     curr_raw = (
         curr_merton_dtd
@@ -641,6 +662,11 @@ def _detect_merton_dtd_breaches(
             how="left",
         )
 
+    effective_ceiling = (
+        max(threshold, MAX_SUBSCRIBER_MERTON_DTD_THRESHOLD)
+        if scan_all_thresholds
+        else threshold
+    )
     events: list[AlertEvent] = []
     for row in joined.to_dicts():
         curr_dtd = row["merton_dtd"]
@@ -648,17 +674,19 @@ def _detect_merton_dtd_breaches(
         if not isinstance(curr_dtd, (int, float)) or not math.isfinite(float(curr_dtd)):
             continue
         curr_val = float(curr_dtd)
-        if curr_val >= threshold:
+        if curr_val >= effective_ceiling:
             continue
-        if (
-            isinstance(prev_dtd, (int, float))
-            and math.isfinite(float(prev_dtd))
-            and float(prev_dtd) < threshold
-        ):
-            continue
+        has_prev = isinstance(prev_dtd, (int, float)) and math.isfinite(float(prev_dtd))
+        if scan_all_thresholds:
+            if has_prev and curr_val >= float(prev_dtd):
+                continue
+            detail_code = f"DTD_CROSS_{curr_val:.2f}"
+        else:
+            if has_prev and float(prev_dtd) < threshold:
+                continue
+            detail_code = f"DTD_BELOW_{threshold:.2f}"
         ticker = str(row["ticker"])
         as_of_str = _date_iso(row.get("as_of_date"))
-        detail_code = f"DTD_BELOW_{threshold:.2f}"
         severity: AlertSeverity = "CRITICAL" if curr_val < 0.5 else "HIGH"
         dedup_key = compute_alert_dedup_key(
             ticker, AlertEventType.MERTON_DTD_BREACH, as_of_str, detail_code
@@ -672,15 +700,19 @@ def _detect_merton_dtd_breaches(
                 severity=severity,
                 title_vi=(
                     f"{ticker}: Chỉ số khoảng cách vỡ nợ Merton DTD giảm xuống "
-                    f"{curr_val:.2f} (dưới ngưỡng {threshold:.2f})"
+                    f"{curr_val:.2f}"
+                    if scan_all_thresholds
+                    else (
+                        f"{ticker}: Chỉ số khoảng cách vỡ nợ Merton DTD giảm xuống "
+                        f"{curr_val:.2f} (dưới ngưỡng {threshold:.2f})"
+                    )
                 ),
                 evidence={
                     "merton_dtd": round(curr_val, 4),
                     "previous_merton_dtd": round(float(prev_dtd), 4)
-                    if isinstance(prev_dtd, (int, float))
-                    and math.isfinite(float(prev_dtd))
+                    if has_prev
                     else None,
-                    "threshold": threshold,
+                    "threshold": effective_ceiling,
                     "as_of_date": as_of_str,
                     "company_url": f"/companies/{ticker}",
                 },
@@ -700,6 +732,7 @@ def detect_snapshot_alerts(
     prev_merton_dtd: pl.DataFrame | None = None,
     curr_merton_dtd: pl.DataFrame | None = None,
     merton_dtd_threshold: float = DEFAULT_MERTON_DTD_THRESHOLD,
+    scan_all_thresholds: bool = False,
     detected_at: datetime | None = None,
 ) -> list[AlertEvent]:
     """Compare two consecutive snapshots and emit deterministic ``AlertEvent`` records."""
@@ -763,6 +796,7 @@ def detect_snapshot_alerts(
             prev_merton_dtd=prev_merton_dtd,
             curr_merton_dtd=curr_merton_dtd,
             threshold=float(merton_dtd_threshold),
+            scan_all_thresholds=scan_all_thresholds,
         )
     )
     events.sort(key=lambda ev: (ev.ticker, ev.event_type.value, ev.dedup_key))
@@ -771,6 +805,7 @@ def detect_snapshot_alerts(
 
 __all__ = [
     "DEFAULT_MERTON_DTD_THRESHOLD",
+    "MAX_SUBSCRIBER_MERTON_DTD_THRESHOLD",
     "AlertEvent",
     "AlertEventType",
     "AlertSeverity",

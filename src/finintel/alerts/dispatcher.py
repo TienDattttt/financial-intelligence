@@ -38,6 +38,7 @@ from finintel.alerts._webhook_transport import (
     resolve_host_bounded,
 )
 from finintel.alerts.detector import AlertEvent
+from finintel.auth.email import resolve_app_public_url
 from finintel.auth.passwords import sha256_hex
 from finintel.domain.compliance import COMPLIANCE_DISCLAIMER_VI
 from finintel.exceptions import ContractViolationError
@@ -383,13 +384,7 @@ class AlertDispatcher:
                 "FININTEL_EMAIL_FROM", "FinIntel <noreply@finintel.local>"
             ).strip()
         )
-        self._app_public_url = (
-            app_public_url
-            if app_public_url is not None
-            else os.getenv(
-                "FININTEL_APP_PUBLIC_URL", "https://finintel.vercel.app"
-            ).strip()
-        )
+        self._app_public_url = resolve_app_public_url(app_public_url)
         self._max_webhook_attempts = max(1, min(max_webhook_attempts, 5))
         self._backoff_base_seconds = max(0.0, backoff_base_seconds)
         self._max_daily_emails = max(1, max_daily_emails)
@@ -634,7 +629,7 @@ class AlertDispatcher:
                         secret=wh.secret_hmac.strip(),
                         event=ev,
                         event_id=eid,
-                        max_attempts=1,
+                        max_attempts=self._max_webhook_attempts,
                     )
                 )
                 b2b_store.update_webhook_delivery(
@@ -713,9 +708,15 @@ class AlertDispatcher:
                     continue
                 if ev.event_type.value == "MERTON_DTD_BREACH":
                     dtd_raw = ev.evidence.get("merton_dtd")
+                    prev_dtd_raw = ev.evidence.get("previous_merton_dtd")
                     if (
                         isinstance(dtd_raw, (int, float))
                         and float(dtd_raw) >= sub.merton_dtd_threshold
+                    ):
+                        continue
+                    if (
+                        isinstance(prev_dtd_raw, (int, float))
+                        and float(prev_dtd_raw) < sub.merton_dtd_threshold
                     ):
                         continue
                 matching.append((ev, eid))
@@ -859,19 +860,13 @@ class AlertDispatcher:
         today_str = today_utc.isoformat()
         sent_today = self._store.count_sent_emails_on_date(today_utc)
         for sub_info, user_events in digest_buckets.values():
-            batch_hash = hashlib.sha256(
-                "|".join(sorted(ev.dedup_key for ev, _ in user_events)).encode("utf-8")
-            ).hexdigest()[:24]
-            digest_key = f"digest:{today_str}:{batch_hash}"
             claimed_events: list[tuple[AlertEvent, UUID, UUID]] = []
             for ev, eid in user_events:
                 did, claimed = self._store.claim_delivery(
                     user_id=sub_info.user_id,
                     event_id=eid,
                     channel="EMAIL_DIGEST",
-                    dedup_key=digest_key
-                    if sub_info.subscription.email_frequency == "DAILY_DIGEST"
-                    else ev.dedup_key,
+                    dedup_key=ev.dedup_key,
                 )
                 if claimed:
                     claimed_events.append((ev, eid, did))

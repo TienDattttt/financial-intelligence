@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from finintel.alerts._expo_push import ExpoPushAdapter
 from finintel.alerts._pg_store import PostgresAlertStore
+from finintel.alerts._vps_maintenance import run_vps_periodic_maintenance
 from finintel.alerts._vps_snapshot_loader import (
     DEFAULT_DUCKDB_MEMORY_LIMIT,
     DEFAULT_DUCKDB_THREADS,
@@ -228,6 +229,16 @@ def run_once(
             )
             return RunnerCycleResult(status="LOCKED_BY_PEER")
         lock_acquired = True
+        try:
+            run_vps_periodic_maintenance(
+                app_pg_dsn=app_pg_dsn,
+                data_root=resolved_root,
+            )
+        except Exception:
+            logger.warning(
+                "vps_periodic_maintenance_failed",
+                extra={"event": "vps_periodic_maintenance_failed", "run_id": cycle_id},
+            )
 
         committed = discover_committed_snapshots(
             backend=normalized_backend,
@@ -324,6 +335,8 @@ def run_once(
             ext_baseline_json=ext_baseline_json,
         )
         next_ext_baseline_json = loaded.next_ext_baseline_json
+        curr_issuers = loaded.curr_tables.get("issuers.parquet")
+        curr_filings = loaded.curr_tables.get("filings_manifest.parquet")
         events = detect_snapshot_alerts(
             loaded.prev_tables,
             loaded.curr_tables,
@@ -332,12 +345,30 @@ def run_once(
             curr_regulatory_events=loaded.curr_reg,
             prev_merton_dtd=loaded.prev_dtd,
             curr_merton_dtd=loaded.curr_dtd,
+            scan_all_thresholds=True,
         )
         del loaded
         gc.collect()
 
+        try:
+            run_vps_periodic_maintenance(
+                app_pg_dsn=app_pg_dsn,
+                data_root=resolved_root,
+                active_issuers_df=curr_issuers,
+                active_filings_df=curr_filings,
+            )
+        except Exception:
+            pass
+        del curr_issuers, curr_filings
+
         dispatcher = _invoke_dispatcher_factory(dispatcher_factory, app_pg_dsn)
-        summary = dispatcher.dispatch_events(events, entry_point="vps_runner")
+        try:
+            summary = dispatcher.dispatch_events(events, entry_point="vps_runner")
+        finally:
+            b2b_store = getattr(dispatcher, "_b2b_webhook_store", None)
+            close_fn = getattr(b2b_store, "close", None)
+            if callable(close_fn):
+                close_fn()
 
         _upsert_watermarks_atomic(
             lock_conn,
