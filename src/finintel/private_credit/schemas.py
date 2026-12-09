@@ -68,6 +68,7 @@ class PrivateDossierPreviewResponse(BaseModel):
     audit_status: str = "UNAUDITED_PRIVATE"
     audit_opinion: str = "UNKNOWN"
     period_type: Literal["ANNUAL", "QUARTER"] = "ANNUAL"
+    latest_score: PrivateScoreResponse | None = None
 
 
 class PrivateDossierSummaryItem(BaseModel):
@@ -197,3 +198,6 @@ class PrivateDossierDeleteResponse(BaseModel):
 
     status: Literal["DELETED"] = "DELETED"
     dossier_id: UUID
+
+
+PrivateDossierPreviewResponse.model_rebuild()

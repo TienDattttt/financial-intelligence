@@ -410,13 +410,13 @@ def test_fastapi_auth_workspace_rbac_idor_and_offline_guest_flow(
         assert imp_body["watchlist"]["items"] == ["HPG", "FPT", "VNM"]
         wl_a_id = imp_body["watchlist"]["watchlist_id"]
 
-        # USER role hits 1-watchlist cap on second watchlist
+        # USER role shares RESEARCHER multi-watchlist allowance (up to 10 watchlists)
         r_second_a = client_a.post(
             "/api/v3/workspace/watchlists",
             json={"name": "Danh mục 2"},
             headers=CSRF_HEADERS,
         )
-        assert r_second_a.status_code == 403
+        assert r_second_a.status_code == 201
 
         # RESEARCHER role creates 2 watchlists cleanly
         assert (

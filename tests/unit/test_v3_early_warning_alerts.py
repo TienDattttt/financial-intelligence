@@ -580,6 +580,7 @@ def test_dispatcher_consent_idempotency_retry_dead_letter_and_daily_digest(
         accept_account_core=True,
         accept_alert_notifications=True,
     )
+    app_store.mark_email_verified(user_id=u1.user_id, verified_at=datetime.now(UTC))
     login_u1 = auth_svc.login(email="u1@finintel.local", password="StrongPassword!123")
     auth_u1 = auth_svc.authenticate_session_token(login_u1.session_token)
     assert auth_u1 is not None
@@ -843,6 +844,7 @@ def test_alerts_router_endpoints_idor_ssrf_and_mark_read(tmp_path: Path) -> None
         accept_account_core=True,
         accept_alert_notifications=True,
     )
+    app_store.mark_email_verified(user_id=u1.user_id, verified_at=datetime.now(UTC))
     u2 = auth_svc.register(
         email="bob@finintel.local",
         password="StrongPassword!123",
@@ -1064,6 +1066,7 @@ def test_daily_digest_multi_ticker_batch_includes_all_events_and_counts_single_q
         accept_account_core=True,
         accept_alert_notifications=True,
     )
+    app_store.mark_email_verified(user_id=u1.user_id, verified_at=datetime.now(UTC))
     login_u1 = auth_svc.login(
         email="digest_multi@finintel.vn",
         password="StrongPassword!2026",

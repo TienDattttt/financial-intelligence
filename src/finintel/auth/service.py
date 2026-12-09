@@ -36,6 +36,7 @@ from finintel.auth.email import (
 )
 from finintel.auth.passwords import (
     generate_opaque_token,
+    has_usable_password,
     hash_password,
     needs_rehash,
     sha256_hex,
@@ -95,6 +96,7 @@ class UserProfileView:
     created_at: datetime
     email_verified: bool = False
     email_verified_at: datetime | None = None
+    has_password: bool = True
 
 
 @dataclass(frozen=True)
@@ -212,6 +214,7 @@ class AuthService:
             created_at=user.created_at,
             email_verified=user.email_verified_at is not None,
             email_verified_at=user.email_verified_at,
+            has_password=has_usable_password(user.password_hash),
         )
 
     def register(
@@ -735,7 +738,9 @@ class AuthService:
         client_ip: str = "",
     ) -> None:
         db_user = self._store.get_user_by_id(user.user_id)
-        if db_user is None or not verify_password(
+        if db_user is None:
+            raise AuthError(404, "Không tìm thấy hồ sơ người dùng.")
+        if has_usable_password(db_user.password_hash) and not verify_password(
             db_user.password_hash, current_password
         ):
             record_audit_event(
@@ -919,29 +924,32 @@ class AuthService:
         self,
         *,
         user: AuthenticatedUser,
-        current_password: str,
+        current_password: str = "",
+        confirm_email: str | None = None,
         reason: str | None = None,
         client_ip: str = "",
     ) -> DataDeletionReceipt:
         db_user = self._store.get_user_by_id(user.user_id)
         if db_user is None:
             raise AuthError(404, "Tài khoản không tồn tại.")
-        if not current_password or not verify_password(
-            db_user.password_hash, current_password
-        ):
+        has_pw = has_usable_password(db_user.password_hash)
+        verified = (
+            bool(current_password and verify_password(db_user.password_hash, current_password))
+            if has_pw
+            else bool(confirm_email and confirm_email.strip().lower() == db_user.email.strip().lower())
+        )
+        if not verified:
             record_audit_event(
-                self._store,
-                actor_user_id=user.user_id,
-                actor_role=user.role.value,
-                action="AUTH_ACCOUNT_DELETE_DENIED",
-                resource_type="user",
-                resource_id=str(user.user_id),
-                outcome="DENIED",
-                client_ip=client_ip,
+                self._store, actor_user_id=user.user_id, actor_role=user.role.value,
+                action="AUTH_ACCOUNT_DELETE_DENIED", resource_type="user",
+                resource_id=str(user.user_id), outcome="DENIED", client_ip=client_ip,
             )
-            raise AuthError(
-                401, "Cần xác thực lại mật khẩu chính xác để xóa tài khoản."
+            deny_msg = (
+                "Cần xác thực lại mật khẩu chính xác để xóa tài khoản."
+                if has_pw
+                else "Tài khoản đăng nhập qua Google cần nhập chính xác địa chỉ email đăng nhập để xác nhận xóa tài khoản."
             )
+            raise AuthError(401, deny_msg)
 
         now = datetime.now(UTC)
         self._store.erase_user_and_anonymize_audit(user_id=user.user_id, erased_at=now)

@@ -82,12 +82,15 @@ def create_hitl_router(
     ) -> HitlFeedbackItem:
         svc = _service()
         resolved_icb = _lookup_icb_level2_readonly(request, body.ticker.strip().upper())
-        return svc.submit_feedback(
-            actor=actor,
-            payload=body,
-            resolved_icb_level2=resolved_icb,
-            client_ip=extract_client_ip(request),
-        )
+        try:
+            return svc.submit_feedback(
+                actor=actor,
+                payload=body,
+                resolved_icb_level2=resolved_icb,
+                client_ip=extract_client_ip(request),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @router.get("/summary", response_model=HitlSummaryResponse)
     def get_hitl_summary(

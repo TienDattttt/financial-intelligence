@@ -42,7 +42,7 @@ class PasswordResetConfirmBody(BaseModel):
 
 
 class PasswordChangeBody(BaseModel):
-    current_password: str = Field(..., min_length=1, max_length=128)
+    current_password: str = Field(default="", max_length=128)
     new_password: str = Field(..., min_length=12, max_length=128)
 
 
@@ -52,7 +52,8 @@ class UpdateProfileRequest(BaseModel):
 
 
 class DeleteAccountRequest(BaseModel):
-    current_password: str = Field(..., min_length=1, max_length=128)
+    current_password: str = Field(default="", max_length=128)
+    confirm_email: str | None = Field(default=None, max_length=254)
     reason: str | None = Field(default=None, max_length=300)
 
 
@@ -75,6 +76,7 @@ class UserProfileResponse(BaseModel):
     created_at: datetime
     email_verified: bool = False
     email_verified_at: datetime | None = None
+    has_password: bool = True
 
 
 class EmailVerificationConfirmBody(BaseModel):

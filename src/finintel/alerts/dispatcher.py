@@ -743,20 +743,6 @@ class AlertDispatcher:
 
             if not sub_info.has_alert_consent:
                 skipped_no_consent += len(matching)
-                for ev, eid in matching:
-                    did, claimed = self._store.claim_delivery(
-                        user_id=sub_info.user_id,
-                        event_id=eid,
-                        channel="IN_APP",
-                        dedup_key=ev.dedup_key,
-                    )
-                    if claimed:
-                        self._store.update_delivery_status(
-                            did,
-                            status="SKIPPED_NO_CONSENT",
-                            attempts=0,
-                            error_code="NO_ALERT_CONSENT",
-                        )
                 continue
 
             notif_ids: dict[str, UUID] = {}
@@ -809,7 +795,7 @@ class AlertDispatcher:
                                 last_error="Telegram delivery failed.",
                             )
 
-                if sub.email_digest_enabled:
+                if sub.email_digest_enabled and sub_info.email_verified:
                     digest_buckets.setdefault(sub_info.user_id, (sub_info, []))[
                         1
                     ].append((ev, eid))

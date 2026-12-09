@@ -14,6 +14,7 @@ from typing import Any
 
 MIN_PASSWORD_LENGTH = 12
 MAX_PASSWORD_LENGTH = 128
+OAUTH_UNUSABLE_PASSWORD_PREFIX = "oauth_unusable$"
 
 # Pre-computed valid Argon2id PHC hash for constant-time dummy verification on unknown email.
 _DUMMY_ARGON2ID_HASH = (
@@ -63,10 +64,23 @@ def hash_password(plain_password: str) -> str:
     return str(hasher.hash(plain_password))
 
 
+def make_unusable_oauth_password_hash() -> str:
+    """Create a non-verifiable password marker for OAuth-only accounts until user sets a password."""
+    return f"{OAUTH_UNUSABLE_PASSWORD_PREFIX}{secrets.token_urlsafe(32)}"
+
+
+def has_usable_password(password_hash: str | None) -> bool:
+    """Return True if the account has a user-settable local Argon2id password."""
+    return bool(
+        password_hash
+        and not password_hash.startswith(OAUTH_UNUSABLE_PASSWORD_PREFIX)
+    )
+
+
 def verify_password(password_hash: str, plain_password: str) -> bool:
     """Verify a plaintext password against an Argon2id PHC string."""
     if (
-        not password_hash
+        not has_usable_password(password_hash)
         or not plain_password
         or len(plain_password) > MAX_PASSWORD_LENGTH
     ):
@@ -116,9 +130,12 @@ def generate_opaque_token(nbytes: int = 32) -> str:
 __all__ = [
     "MAX_PASSWORD_LENGTH",
     "MIN_PASSWORD_LENGTH",
+    "OAUTH_UNUSABLE_PASSWORD_PREFIX",
     "constant_time_equals",
     "generate_opaque_token",
+    "has_usable_password",
     "hash_password",
+    "make_unusable_oauth_password_hash",
     "needs_rehash",
     "sha256_hex",
     "validate_password_strength",

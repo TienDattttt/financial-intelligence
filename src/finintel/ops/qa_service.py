@@ -557,6 +557,14 @@ class OpsQaService:
         root_cause_note: str,
         client_ip: str = "",
     ) -> OpsTicketRecord:
+        existing = self._qa.get_ticket(ticket_id)
+        if existing is None:
+            raise OpsQaError(404, "Không tìm thấy phiếu kiểm tra chất lượng dữ liệu.")
+        if existing.status == "RESOLVED":
+            raise OpsQaError(
+                409,
+                "Phiếu kiểm tra chất lượng dữ liệu đã đóng (RESOLVED), không thể gán lại hoặc chỉnh sửa.",
+            )
         updated = self._qa.assign_ticket(
             ticket_id=ticket_id,
             assigned_to_user_id=assigned_to_user_id or actor.user_id,
@@ -611,6 +619,11 @@ class OpsQaService:
         existing = self._qa.get_ticket(ticket_id)
         if existing is None:
             raise OpsQaError(404, "Không tìm thấy phiếu kiểm tra chất lượng dữ liệu.")
+        if existing.status == "RESOLVED":
+            raise OpsQaError(
+                409,
+                "Phiếu kiểm tra chất lượng dữ liệu đã đóng (RESOLVED), không thể nạp thêm bản đính chính.",
+            )
 
         dagster_run_id: str | None = None
         reingest_status = "PENDING_REINGEST"
@@ -659,6 +672,11 @@ class OpsQaService:
         existing = self._qa.get_ticket(ticket_id)
         if existing is None:
             raise OpsQaError(404, "Không tìm thấy phiếu kiểm tra chất lượng dữ liệu.")
+        if existing.status == "RESOLVED":
+            raise OpsQaError(
+                409,
+                "Phiếu kiểm tra chất lượng dữ liệu đã đóng (RESOLVED), không thể thay đổi quyết định.",
+            )
         if decision == "APPROVE_REINGEST" and existing.latest_revision_no < 2:
             raise OpsQaError(
                 422,

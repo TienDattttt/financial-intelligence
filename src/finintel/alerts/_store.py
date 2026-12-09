@@ -95,6 +95,7 @@ class MatchedSubscriber:
     subscription: AlertSubscriptionRecord
     watched_tickers: frozenset[str]
     push_devices: tuple[PushDeviceRecord, ...] = ()
+    email_verified: bool = True
 
 
 @dataclass(frozen=True)
@@ -364,6 +365,7 @@ class InMemoryAlertStore:
                     push_devices=tuple(
                         self.list_push_devices(user.user_id, active_only=True)
                     ),
+                    email_verified=user.email_verified_at is not None,
                 )
             )
         return matched

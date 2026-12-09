@@ -213,6 +213,18 @@ def create_alerts_router(
         user: AuthenticatedUser = Depends(require_authenticated_mutation),
     ) -> AlertSubscriptionResponse:
         store = _require_store()
+        if body.email_digest_enabled and get_app_store is not None:
+            app_store = get_app_store()
+            db_user = (
+                app_store.get_user_by_id(user.user_id)
+                if app_store is not None
+                else None
+            )
+            if db_user is not None and db_user.email_verified_at is None:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Vui lòng xác thực địa chỉ email tại trang Hồ sơ (/profile) trước khi bật kênh nhận cảnh báo qua Email.",
+                )
         clean_url = body.webhook_url.strip() if body.webhook_url else None
         if body.webhook_enabled and not clean_url:
             raise HTTPException(

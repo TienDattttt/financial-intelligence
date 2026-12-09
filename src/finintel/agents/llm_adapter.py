@@ -419,12 +419,33 @@ class DeterministicForensicChatModel:
             disp = (
                 f"{rep_val * 100:.2f}%" if primary_unit == "PCT" else f"{rep_val:.2f}"
             )
+            metric_key = primary_ref.split("@")[0]
+            metric_labels_vi = {
+                "interest_coverage": "Khả năng thanh toán lãi vay (ICR)",
+                "debt_to_equity": "Tỷ lệ Nợ/VCSH (D/E)",
+                "debt_to_assets": "Tỷ lệ Nợ/Tổng tài sản",
+                "current_ratio": "Hệ số thanh toán hiện hành",
+                "quick_ratio": "Hệ số thanh toán nhanh",
+                "roa": "Tỷ suất sinh lời trên tổng tài sản (ROA)",
+                "roe_total": "Tỷ suất sinh lời trên VCSH (ROE)",
+                "cfo_to_net_income": "Tỷ lệ Dòng tiền hoạt động/LNST",
+                "gross_margin": "Biên lợi nhuận gộp",
+                "net_margin": "Biên lợi nhuận ròng",
+                "ebit_margin": "Biên EBIT",
+                "altman_z_double_prime": "Chỉ số Altman Z″",
+                "beneish_m8_score": "Chỉ số Beneish M-Score",
+                "piotroski_f_score": "Điểm Piotroski F-Score",
+                "calibrated_distress_prob": "Xác suất kiệt quệ tài chính 1 năm (1Y PD)",
+            }
+            metric_label = metric_labels_vi.get(
+                metric_key, f"Chỉ số tài chính ({metric_key})"
+            )
             claims.append(
                 {
                     "claim_id": "C1",
                     "category": "NUMERIC_RATIO",
-                    "statement_vi": f"Chỉ số tài chính tham chiếu của {ticker} đạt {disp}.",
-                    "metric_key": primary_ref.split("@")[0],
+                    "statement_vi": f"{metric_label} của {ticker} đạt {disp}.",
+                    "metric_key": metric_key,
                     "claimed_value": rep_val,
                     "unit": primary_unit,
                     "evidence_ref": primary_ref,

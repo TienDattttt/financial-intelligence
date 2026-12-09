@@ -8,9 +8,10 @@ Invariant (SR 11-7 MRM):
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import re
 
 from finintel.auth._store import AppStoreProtocol
-from finintel.auth.dependencies import AuthenticatedUser
+from finintel.auth.dependencies import AuthenticatedUser, UserRole
 from finintel.hitl._store import HitlFeedbackRecord, HitlStoreProtocol
 from finintel.hitl.schemas import (
     HitlFeedbackItem,
@@ -25,6 +26,14 @@ MRM_GOVERNANCE_NOTE = (
     "theo dõi tỷ lệ báo động giả và hiệu chỉnh từ điển ngành; hệ thống tuyệt đối không "
     "tự động ghi đè nhãn huấn luyện ML hay bảng DuckLake."
 )
+
+
+_LISTED_TICKER_RE = re.compile(r"^[A-Z0-9]{2,5}$")
+_HITL_ROLE_PRIORITY: dict[UserRole, int] = {
+    UserRole.INTERNAL_OPS: 3,
+    UserRole.RESEARCHER: 2,
+    UserRole.USER: 1,
+}
 
 
 class HitlService:
@@ -48,6 +57,14 @@ class HitlService:
         client_ip: str = "unknown",
     ) -> HitlFeedbackItem:
         clean_ticker = payload.ticker.strip().upper()
+        if (
+            clean_ticker == "PRIVATE"
+            or clean_ticker.isdigit()
+            or not _LISTED_TICKER_RE.fullmatch(clean_ticker)
+        ):
+            raise ValueError(
+                "Phản hồi HITL chỉ áp dụng cho mã chứng khoán niêm yết hợp lệ, không áp dụng cho hồ sơ doanh nghiệp tư nhân."
+            )
         clean_signal = payload.signal_code.strip().upper()
         clean_icb = (
             (resolved_icb_level2 or payload.icb_code_level2 or "UNCLASSIFIED")
@@ -91,13 +108,27 @@ class HitlService:
     ) -> HitlSummaryResponse:
         clean_sig = signal_code.strip().upper() if signal_code else None
         clean_icb = icb_code_level2.strip().upper() if icb_code_level2 else None
-        # Deduplicate across submissions by keeping the latest verdict per (ticker, period_end_date, signal_code).
+        # Deduplicate across submissions by prioritizing role authority
+        # (INTERNAL_OPS > RESEARCHER > USER) then latest timestamp per event.
         raw_records = self._store.list_feedback(
             signal_code=clean_sig,
             icb_code_level2=clean_icb,
         )
+        role_cache: dict[object, int] = {}
+
+        def _record_priority(rec: HitlFeedbackRecord) -> tuple[int, object]:
+            prio = 0
+            if rec.user_id is not None and self._audit_store is not None:
+                if rec.user_id not in role_cache:
+                    u = self._audit_store.get_user_by_id(rec.user_id)
+                    role_cache[rec.user_id] = (
+                        _HITL_ROLE_PRIORITY.get(u.role, 0) if u is not None else 0
+                    )
+                prio = role_cache[rec.user_id]
+            return (prio, rec.created_at)
+
         latest_by_event: dict[tuple[str, object, str], HitlFeedbackRecord] = {}
-        for rec in sorted(raw_records, key=lambda r: r.created_at, reverse=True):
+        for rec in sorted(raw_records, key=_record_priority, reverse=True):
             event_key = (
                 rec.ticker.strip().upper(),
                 rec.period_end_date,

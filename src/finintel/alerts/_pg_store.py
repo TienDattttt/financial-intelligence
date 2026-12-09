@@ -337,7 +337,8 @@ class PostgresAlertStore:
                            s.created_at,
                            s.updated_at,
                            s.push_enabled,
-                           push_devs.devices_json
+                           push_devs.devices_json,
+                           (u.email_verified_at IS NOT NULL) AS email_verified
                     FROM users u
                     LEFT JOIN alert_subscriptions s
                            ON s.user_id = u.user_id
@@ -441,6 +442,7 @@ class PostgresAlertStore:
                     subscription=sub,
                     watched_tickers=watched,
                     push_devices=push_devices,
+                    email_verified=bool(row[21]) if len(row) > 21 else False,
                 )
             )
         return matched

@@ -48,6 +48,7 @@ def _to_preview_response(
     from finintel.private_credit.schemas import (
         PrivateDossierPreviewResponse,
         PrivateParsedLineItem,
+        PrivateScoreResponse,
         Qg1DiscrepancyItem,
         Qg1ReportResponse,
     )
@@ -88,6 +89,12 @@ def _to_preview_response(
 
     declaration = rec.qg1_report_json.get("declaration", {})
     declaration = declaration if isinstance(declaration, dict) else {}
+    latest_score: PrivateScoreResponse | None = None
+    if isinstance(rec.latest_score_json, dict) and rec.latest_score_json:
+        try:
+            latest_score = PrivateScoreResponse.model_validate(rec.latest_score_json)
+        except Exception:
+            latest_score = None
     return PrivateDossierPreviewResponse(
         dossier_id=rec.dossier_id,
         company_name=rec.company_name,
@@ -110,6 +117,7 @@ def _to_preview_response(
         period_type=cast(
             Literal["ANNUAL", "QUARTER"], declaration.get("period_type", "ANNUAL")
         ),
+        latest_score=latest_score,
     )
 
 

@@ -128,7 +128,7 @@ def test_quota_lazy_imports_without_platform_deps() -> None:
 
 
 def test_role_policies_and_hanoi_midnight_reset() -> None:
-    """V3-19: USER (10 xlsx/100 api), RESEARCHER (30 xlsx/1000 api), INTERNAL_OPS unlimited, reset at 00:00 +07:00."""
+    """V3-19: USER (30 xlsx/1000 api), RESEARCHER (30 xlsx/1000 api), INTERNAL_OPS unlimited, reset at 00:00 +07:00."""
     from finintel.quota.policies import (
         ALL_QUOTA_METERS,
         VIETNAM_TZ,
@@ -139,8 +139,8 @@ def test_role_policies_and_hanoi_midnight_reset() -> None:
     assert ALL_QUOTA_METERS == ("xlsx_export", "api_call")
 
     user_pol = get_role_quota_policy(UserRole.USER)
-    assert user_pol.xlsx_exports_per_day == 10
-    assert user_pol.api_calls_per_day == 100
+    assert user_pol.xlsx_exports_per_day == 30
+    assert user_pol.api_calls_per_day == 1000
     assert user_pol.unlimited is False
 
     res_pol = get_role_quota_policy(UserRole.RESEARCHER)
@@ -189,12 +189,12 @@ def test_atomic_concurrent_quota_enforcement_20_threads_limit_10() -> None:
             return False, exc.status_code, exc.reset_at.isoformat()
 
     try:
-        with ThreadPoolExecutor(max_workers=20) as pool:
-            outcomes = list(pool.map(_attempt, range(20)))
+        with ThreadPoolExecutor(max_workers=40) as pool:
+            outcomes = list(pool.map(_attempt, range(40)))
 
         successes = [o for o in outcomes if o[0] is True]
         failures = [o for o in outcomes if o[0] is False]
-        assert len(successes) == 10
+        assert len(successes) == 30
         assert len(failures) == 10
         for _, code, reset_iso in failures:
             assert code == 429
@@ -202,7 +202,7 @@ def test_atomic_concurrent_quota_enforcement_20_threads_limit_10() -> None:
 
         status = guard.get_user_status(user=user, now=now)
         xlsx_status = next(m for m in status.meters if m.meter == "xlsx_export")
-        assert xlsx_status.used == 10
+        assert xlsx_status.used == 30
         assert xlsx_status.remaining == 0
     finally:
         _cleanup_user_valkey_keys(valkey_url, user.user_id)
@@ -230,13 +230,13 @@ def test_refund_on_cache_hit_and_5xx_never_deducts_quota() -> None:
             user=user, meter="xlsx_export", store=store, now=now
         )
         assert receipt.used == 1
-        assert receipt.remaining == 9
+        assert receipt.remaining == 29
 
         refund_quota(receipt, store=store)
         status = guard.get_user_status(user=user, now=now)
         xlsx_status = next(m for m in status.meters if m.meter == "xlsx_export")
         assert xlsx_status.used == 0
-        assert xlsx_status.remaining == 10
+        assert xlsx_status.remaining == 30
     finally:
         _cleanup_user_valkey_keys(valkey_url, user.user_id)
 
@@ -290,8 +290,8 @@ def test_quota_fastapi_endpoint() -> None:
             assert body["timezone"] == "Asia/Ho_Chi_Minh"
             xlsx_m = next(m for m in body["meters"] if m["meter"] == "xlsx_export")
             assert xlsx_m["used"] == 2
-            assert xlsx_m["limit"] == 10
-            assert xlsx_m["remaining"] == 8
+            assert xlsx_m["limit"] == 30
+            assert xlsx_m["remaining"] == 28
     finally:
         _cleanup_user_valkey_keys(valkey_url, regular.user_id)
 
@@ -326,10 +326,10 @@ def test_quota_valkey_down_fails_over_atomically_to_postgres_usage_quota_daily()
         except QuotaExceededError as exc:
             return False, exc.status_code
 
-    with ThreadPoolExecutor(max_workers=20) as pool:
-        outcomes = list(pool.map(_attempt, range(20)))
+    with ThreadPoolExecutor(max_workers=40) as pool:
+        outcomes = list(pool.map(_attempt, range(40)))
 
-    assert sum(1 for ok, _ in outcomes if ok) == 10
+    assert sum(1 for ok, _ in outcomes if ok) == 30
     assert sum(1 for ok, code in outcomes if not ok and code == 429) == 10
 
     with psycopg.connect(pg_dsn) as conn:
@@ -337,11 +337,11 @@ def test_quota_valkey_down_fails_over_atomically_to_postgres_usage_quota_daily()
             "SELECT used_count FROM usage_quota_daily WHERE user_id = %s AND meter = 'xlsx_export'",
             (user.user_id,),
         ).fetchone()
-    assert row is not None and int(row[0]) == 10
+    assert row is not None and int(row[0]) == 30
 
     status = guard.get_user_status(user=user, now=now)
     xlsx_status = next(m for m in status.meters if m.meter == "xlsx_export")
-    assert xlsx_status.used == 10
+    assert xlsx_status.used == 30
     assert xlsx_status.remaining == 0
 
     # Refund decrements PostgreSQL usage_quota_daily cleanly
@@ -355,8 +355,8 @@ def test_quota_valkey_down_fails_over_atomically_to_postgres_usage_quota_daily()
             meter="xlsx_export",
             quota_date=qdate,
             units=2,
-            used=10,
-            limit=10,
+            used=30,
+            limit=30,
             remaining=0,
             unlimited=False,
             reset_at=reset_at,
@@ -365,7 +365,7 @@ def test_quota_valkey_down_fails_over_atomically_to_postgres_usage_quota_daily()
     )
     after_refund = guard.get_user_status(user=user, now=now)
     xlsx_after = next(m for m in after_refund.meters if m.meter == "xlsx_export")
-    assert xlsx_after.used == 8
+    assert xlsx_after.used == 28
     assert xlsx_after.remaining == 2
 
 

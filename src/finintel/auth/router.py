@@ -71,6 +71,7 @@ def _to_profile_response(profile: UserProfileView) -> "UserProfileResponse":
         created_at=profile.created_at,
         email_verified=profile.email_verified,
         email_verified_at=profile.email_verified_at,
+        has_password=profile.has_password,
     )
 
 
@@ -568,11 +569,13 @@ def create_auth_router(
             if body is not None
             else (confirm_password_header or "")
         )
+        confirm_email = body.confirm_email if body is not None else None
         reason = body.reason if body is not None else None
         try:
             receipt = svc.delete_account(
                 user=user,
                 current_password=pw,
+                confirm_email=confirm_email,
                 reason=reason,
                 client_ip=extract_client_ip(request),
             )

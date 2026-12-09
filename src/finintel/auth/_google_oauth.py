@@ -29,7 +29,11 @@ from finintel.auth._store import (
     UserRecord,
 )
 from finintel.auth.dependencies import UserRole
-from finintel.auth.passwords import generate_opaque_token, hash_password, sha256_hex
+from finintel.auth.passwords import (
+    generate_opaque_token,
+    make_unusable_oauth_password_hash,
+    sha256_hex,
+)
 from finintel.auth.service import (
     SESSION_TTL_DAYS,
     AuthError,
@@ -470,7 +474,7 @@ class GoogleOAuthService:
         email_hash = sha256_hex(clean_email)
         fallback_name = clean_email.split("@", 1)[0]
         clean_name = (profile.display_name.strip()[:80] or fallback_name[:80]).strip()
-        random_pw_hash = hash_password(generate_opaque_token(32))
+        random_pw_hash = make_unusable_oauth_password_hash()
         core_consent = ConsentDbRecord(
             consent_id=uuid4(),
             user_id=user_id,

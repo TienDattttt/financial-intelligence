@@ -51,10 +51,10 @@ class RoleQuotaPolicy:
 DEFAULT_ROLE_POLICIES: dict[UserRole, RoleQuotaPolicy] = {
     UserRole.USER: RoleQuotaPolicy(
         role=UserRole.USER,
-        xlsx_exports_per_day=10,
-        api_calls_per_day=100,
-        max_watchlists=5,
-        max_tickers_per_watchlist=50,
+        xlsx_exports_per_day=30,
+        api_calls_per_day=1000,
+        max_watchlists=20,
+        max_tickers_per_watchlist=100,
         unlimited=False,
     ),
     UserRole.RESEARCHER: RoleQuotaPolicy(

@@ -30,10 +30,10 @@ class WorkspaceRoleLimits:
 
 ROLE_WORKSPACE_LIMITS: dict[UserRole, WorkspaceRoleLimits] = {
     UserRole.USER: WorkspaceRoleLimits(
-        max_watchlists=1,
-        max_items_per_watchlist=50,
-        max_notes=100,
-        max_saved_screens=15,
+        max_watchlists=10,
+        max_items_per_watchlist=100,
+        max_notes=500,
+        max_saved_screens=50,
     ),
     UserRole.RESEARCHER: WorkspaceRoleLimits(
         max_watchlists=10,
