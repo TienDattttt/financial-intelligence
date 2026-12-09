@@ -85,9 +85,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: serving
     container_name: finintel-api
     restart: unless-stopped
-    mem_limit: 2048m
+    mem_limit: 1792m
     depends_on:
       app-migrate:
         condition: service_completed_successfully
@@ -102,7 +103,9 @@ services:
       FININTEL_VALKEY_URL: redis://valkey:6379/0
       FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
       FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
+      FININTEL_EMAIL_VERIFY_SECRET: ${FININTEL_EMAIL_VERIFY_SECRET:-}
       FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-http://localhost}
+      FININTEL_COOKIE_SECURE: ${FININTEL_COOKIE_SECURE:-0}
       FININTEL_CORS_ORIGINS: ${FININTEL_CORS_ORIGINS:-http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8081,http://127.0.0.1:8081}
       FININTEL_CORS_ALLOW_CREDENTIALS: ${FININTEL_CORS_ALLOW_CREDENTIALS:-1}
       FININTEL_TRUSTED_PROXIES: ${FININTEL_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8}
@@ -154,7 +157,7 @@ services:
       dockerfile: Dockerfile.agent
     container_name: finintel-agent-worker
     restart: unless-stopped
-    mem_limit: ${FININTEL_AGENT_WORKER_MEM_LIMIT:-1024m}
+    mem_limit: 640m
     read_only: true
     pids_limit: 128
     tmpfs:
@@ -260,6 +263,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dagster
     container_name: finintel-dagster-daemon
     restart: unless-stopped
     mem_limit: 2048m
@@ -286,9 +290,12 @@ services:
       VNSTOCK_FHSC_KEY_CREATED_AT: ${VNSTOCK_FHSC_KEY_CREATED_AT:-}
       FININTEL_BCTC_FEED_URL: ${FININTEL_BCTC_FEED_URL:-}
       FININTEL_INGEST_CRON: ${FININTEL_INGEST_CRON:-}
-      FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-false}
+      FININTEL_ALERT_DELIVERY_ENABLED: ${FININTEL_ALERT_DELIVERY_ENABLED:-true}
       FININTEL_RESEND_API_KEY: ${FININTEL_RESEND_API_KEY:-}
       FININTEL_TELEGRAM_BOT_TOKEN: ${FININTEL_TELEGRAM_BOT_TOKEN:-}
+      FININTEL_EXPO_ACCESS_TOKEN: ${FININTEL_EXPO_ACCESS_TOKEN:-}
+      FININTEL_AGENT_ALERT_ENQUEUE_ENABLED: ${FININTEL_AGENT_ALERT_ENQUEUE_ENABLED:-1}
+      FININTEL_AGENT_ALERT_CYCLE_CAP: ${FININTEL_AGENT_ALERT_CYCLE_CAP:-15}
       FININTEL_EMAIL_FROM: ${FININTEL_EMAIL_FROM:-FinIntel <noreply@finintel.local>}
       FININTEL_APP_PUBLIC_URL: ${FININTEL_APP_PUBLIC_URL:-http://localhost}
       FININTEL_OBJECT_STORE_BACKEND: ${FININTEL_OBJECT_STORE_BACKEND:-local}
@@ -321,6 +328,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: dagster
     container_name: finintel-dagster-webserver
     restart: unless-stopped
     mem_limit: 512m

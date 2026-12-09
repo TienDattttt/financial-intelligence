@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm AS base
 
 COPY --from=ghcr.io/astral-sh/uv:0.9.30 /uv /uvx /bin/
 
@@ -21,18 +21,13 @@ RUN groupadd --gid 10001 finintel \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-# Serving-only image: the ml group (numpy/scipy/sklearn/shap/xgboost) is
-# training-only — serving reads precomputed ML scores from DuckLake and imports
-# no ml library at runtime. Dropping it cuts cold `uv sync` from ~8m50s to ~1m33s
-# and shrinks the image by ~1.2 GB. Any Dagster training image should re-add
-# `--group ml` when running ML retraining.
+# Base runtime syncs only --group platform so serving/alert-dispatcher images
+# stay slim (~1.2 GB smaller without training-only numpy/scipy/sklearn/lightgbm/shap).
 RUN uv sync --frozen --no-install-project --group platform --no-dev \
     && chown -R finintel:finintel /app
 
-# Pre-install DuckDB extensions into the runtime user's extension dir.
-# LOAD httpfs/ducklake/postgres fails in a fresh container without local
-# extension files (LOAD does not download them). Installing at build time makes
-# offline runtime LOADs reliable across VPS and container deployments.
+# Pre-install DuckDB extensions into the runtime user's extension dir so
+# offline runtime LOADs succeed reliably across VPS and container deployments.
 USER finintel
 RUN /app/.venv/bin/python -c "import duckdb; [duckdb.install_extension(e) for e in ('httpfs', 'ducklake', 'postgres', 'postgres_scanner')]"
 USER root
@@ -50,6 +45,15 @@ ENV PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1 \
     UV_NO_SYNC=1
 
+# Dagster orchestration & ML training stage (used by dagster-daemon & dagster-webserver).
+FROM base AS dagster
+USER root
+RUN uv sync --frozen --no-install-project --group platform --group ml --no-dev \
+    && chown -R finintel:finintel /app/.venv
+USER finintel
+
+# Slim serving/alert-dispatcher stage (MUST remain final stage so default builds stay slim).
+FROM base AS serving
 USER finintel
 
 # Listen on $PORT (default 8000) with configurable Granian worker count.
