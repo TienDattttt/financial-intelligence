@@ -518,7 +518,22 @@ export default function OpsQaPage() {
                       type="button"
                       size="xs"
                       disabled={ticketResolved || revisionMutation.isPending}
-                      onClick={() => revisionMutation.mutate(activeTicket.ticket_id)}
+                      onClick={() => {
+                        if (!sourceUrl.trim() && !rawSha256.trim()) {
+                          setActionErr(
+                            "Bắt buộc nhập URL công bố gốc hoặc mã băm SHA-256 (64 ký tự hex).",
+                          );
+                          return;
+                        }
+                        if (revReason.trim().length < 5) {
+                          setActionErr(
+                            "Vui lòng nhập lý do đính chính tối thiểu 5 ký tự.",
+                          );
+                          return;
+                        }
+                        setActionErr(null);
+                        revisionMutation.mutate(activeTicket.ticket_id);
+                      }}
                     >
                       Gửi phiên bản đính chính
                     </Button>

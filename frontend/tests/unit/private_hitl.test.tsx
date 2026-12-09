@@ -340,7 +340,8 @@ describe("V3-30 Private Scoring Workbench & HITL Triage", () => {
     expect(screen.getByText(/Lịch sử chậm nộp BCTC 4 quý \(TT96\)/i)).toBeTruthy();
     expect(screen.queryByText(/merton_dtd/i)).toBeNull();
     expect(screen.getByText(/R2 · Rủi ro thấp/i)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Phản hồi chuyên gia/i })).toBeTruthy();
+    // Private SME dossiers must NOT expose global HITL feedback submission (prevents tax code leaks)
+    expect(screen.queryByRole("button", { name: /Phản hồi chuyên gia/i })).toBeNull();
   });
 
   it("opens RedFlagChecklist HITL dialog and submits expert false-positive triage", async () => {

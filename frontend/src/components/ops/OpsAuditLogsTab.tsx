@@ -7,6 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge, Input } from "@/components/ui/primitives";
 import { ApiError } from "@/lib/api-client";
+import {
+  formatAuditActionLabelVi,
+  formatAuditOutcomeLabelVi,
+} from "@/lib/audit-labels";
 import { opsApi } from "@/lib/auth-api";
 import { formatDateVi } from "@/lib/format";
 
@@ -90,8 +94,9 @@ export function OpsAuditLogsTab() {
                       <td className="num px-3 py-2 text-ink-muted">
                         {formatDateVi(ev.created_at)}
                       </td>
-                      <td className="px-3 py-2 font-mono font-semibold text-ink">
-                        {ev.action}
+                      <td className="px-3 py-2 font-medium text-ink">
+                        <div>{formatAuditActionLabelVi(ev.action)}</div>
+                        <div className="font-mono text-[10px] text-ink-subtle">{ev.action}</div>
                       </td>
                       <td className="px-3 py-2 text-ink-muted">{ev.actor_role}</td>
                       <td className="px-3 py-2 font-mono text-[11px] text-ink-muted">
@@ -105,7 +110,7 @@ export function OpsAuditLogsTab() {
                               : "bg-risk-high-soft text-risk-high"
                           }
                         >
-                          {ev.outcome}
+                          {formatAuditOutcomeLabelVi(ev.outcome)}
                         </Badge>
                       </td>
                     </tr>

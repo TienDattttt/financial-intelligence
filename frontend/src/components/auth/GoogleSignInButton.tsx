@@ -93,6 +93,9 @@ export function GoogleSignInButton({
         </svg>
         <span>Tiếp tục với Google</span>
       </a>
+      <p className="text-center text-[11px] leading-4 text-ink-subtle">
+        Khi tiếp tục với Google lần đầu, hệ thống tự động ghi nhận đồng ý xử lý dữ liệu tài khoản cốt lõi theo Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15.
+      </p>
     </div>
   );
 }

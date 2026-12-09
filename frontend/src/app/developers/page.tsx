@@ -12,7 +12,7 @@ import { Badge, Input, Select } from "@/components/ui/primitives";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useAuthSession } from "@/hooks/use-auth-workspace";
 import { ALERT_EVENT_TYPE_META } from "@/lib/alerts-api";
-import { b2bApi } from "@/lib/auth-api";
+import { authApi, b2bApi } from "@/lib/auth-api";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/lib/compliance";
 import { formatDateVi } from "@/lib/format";
 import type { ApiKeyMetadataItem, ApiUsageDailyPoint } from "@/types/api";
@@ -476,7 +476,61 @@ export default function DevelopersPortalPage() {
                 <code className="font-mono text-[11px] text-ink">{oneTimeWhSecret}</code>
               </div>
             ) : null}
-            <form className="grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (whUrl.trim()) createWhMut.mutate(); }}>
+            {authSession.data?.user?.consents?.some(
+              (c) => c.purpose === "ALERT_NOTIFICATIONS" && c.active,
+            ) === false ? (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-risk-mid/40 bg-risk-mid-soft/50 px-3 py-2 text-[11px] text-ink"
+              >
+                <span>
+                  Đồng ý nhận cảnh báo (PDPL) đang <strong>TẮT</strong>: hệ thống sẽ bỏ qua các sự kiện thật gửi tới Webhook cho tới khi bạn bật lại.
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await authApi.updateProfile({
+                        consents: { ALERT_NOTIFICATIONS: true },
+                      });
+                      await queryClient.invalidateQueries({ queryKey: ["auth-session"] });
+                      setFeedback({
+                        kind: "ok",
+                        text: "Đã bật đồng ý nhận cảnh báo (Luật 91/2025/QH15) cho Webhook.",
+                      });
+                    } catch (err) {
+                      setFeedback({
+                        kind: "err",
+                        text:
+                          err instanceof Error
+                            ? err.message
+                            : "Không thể bật đồng ý PDPL lúc này.",
+                      });
+                    }
+                  }}
+                >
+                  Bật đồng ý ngay
+                </Button>
+              </div>
+            ) : null}
+            <form
+              className="grid gap-2 sm:grid-cols-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = whUrl.trim();
+                if (!trimmed) return;
+                if (!trimmed.toLowerCase().startsWith("https://")) {
+                  setFeedback({
+                    kind: "err",
+                    text: "URL Webhook bắt buộc sử dụng giao thức HTTPS cổng 443 và tên miền công khai hợp lệ.",
+                  });
+                  return;
+                }
+                createWhMut.mutate();
+              }}
+            >
               <Input aria-label="Nhãn Webhook" placeholder="Nhãn (VD: Discord Relay)" value={whLabel} onChange={(e) => setWhLabel(e.target.value)} />
               <Input aria-label="URL HTTPS Webhook" placeholder="https://example.com/webhooks/finintel" value={whUrl} onChange={(e) => setWhUrl(e.target.value)} />
               <Input aria-label="HMAC Secret tùy chọn" placeholder="HMAC secret (tùy chọn >= 16 ký tự)" value={whSecret} onChange={(e) => setWhSecret(e.target.value)} className="sm:col-span-2" />
@@ -522,7 +576,15 @@ export default function DevelopersPortalPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-subtle">
-                  <span className="font-mono">{(wh.event_types ?? []).join(", ")}</span>
+                  <span>
+                    {(wh.event_types ?? [])
+                      .map(
+                        (code) =>
+                          ALERT_EVENT_TYPE_META.find((m) => m.type === code)?.label ??
+                          code,
+                      )
+                      .join(" · ")}
+                  </span>
                   {wh.last_delivered_at ? (
                     <span>· Gửi gần nhất: {formatDateVi(wh.last_delivered_at)}</span>
                   ) : null}

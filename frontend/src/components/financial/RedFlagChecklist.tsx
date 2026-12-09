@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Dialog } from "@base-ui/react/dialog";
 import {
@@ -12,6 +13,7 @@ import {
 import { RiskBadge } from "@/components/financial/RiskBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAuthSession } from "@/hooks/use-auth-workspace";
 import { hitlApi } from "@/lib/auth-api";
 import {
   AUDIT_OPINION_LABELS,
@@ -120,14 +122,18 @@ export function RedFlagChecklist({
   latestPeriodEndDate,
   ticker,
   icbCodeLevel2,
+  readOnlyFeedback = false,
 }: {
   dictionary: readonly RedFlagDictionaryItem[];
   triggeredFlags: readonly RedFlagItem[];
   latestPeriodEndDate?: string | null;
   ticker?: string;
   icbCodeLevel2?: string | null;
+  readOnlyFeedback?: boolean;
 }) {
   const pathname = usePathname();
+  const authSession = useAuthSession();
+  const isAuthenticated = authSession.data?.authenticated === true;
   const resolvedTicker = React.useMemo(() => {
     const cleanProp = ticker?.trim().toUpperCase();
     if (cleanProp && /^[A-Z0-9_-]{1,20}$/.test(cleanProp)) {
@@ -301,17 +307,28 @@ export function RedFlagChecklist({
                       <p className="text-[11px] text-ink-subtle">
                         Kỳ phát hiện: {formatDateVi(flag.period_end_date)}
                       </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => openFeedbackDialog(flag)}
-                        >
-                          <MessageSquarePlus className="size-3" aria-hidden="true" />
-                          <span>Phản hồi chuyên gia</span>
-                        </Button>
-                      </div>
+                      {!readOnlyFeedback ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isAuthenticated ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => openFeedbackDialog(flag)}
+                            >
+                              <MessageSquarePlus className="size-3" aria-hidden="true" />
+                              <span>Phản hồi chuyên gia</span>
+                            </Button>
+                          ) : (
+                            <Link
+                              href={`/auth/login?next=${encodeURIComponent(pathname || "/")}`}
+                              className="text-[11px] font-medium text-accent-ink hover:underline"
+                            >
+                              Đăng nhập để gửi phản hồi chuyên gia →
+                            </Link>
+                          )}
+                        </div>
+                      ) : null}
                     </div>
                   </CardContent>
                 </Card>

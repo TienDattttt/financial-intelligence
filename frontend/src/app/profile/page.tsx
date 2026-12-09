@@ -144,11 +144,13 @@ export default function ProfilePage() {
     }
   };
 
+  const hasPassword = user.has_password !== false;
+
   const handleChangePassword = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setPwError(null);
     setPwSuccess(null);
-    if (!currentPassword) {
+    if (hasPassword && !currentPassword) {
       setPwError("Vui lòng nhập mật khẩu hiện tại.");
       return;
     }
@@ -160,12 +162,17 @@ export default function ProfilePage() {
     setBusy(true);
     try {
       const res = await authApi.changePassword({
-        current_password: currentPassword,
+        current_password: hasPassword ? currentPassword : "",
         new_password: newPassword,
       });
-      setPwSuccess(res.message);
+      setPwSuccess(
+        hasPassword
+          ? res.message
+          : "Đã thiết lập mật khẩu đăng nhập thành công.",
+      );
       setCurrentPassword("");
       setNewPassword("");
+      await invalidateAll();
     } catch (err) {
       setPwError(err instanceof ApiError ? err.message : "Đổi mật khẩu thất bại.");
     } finally {
@@ -262,14 +269,22 @@ export default function ProfilePage() {
   const handleDeleteAccount = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setDeleteError(null);
-    if (!deletePassword) {
+    if (hasPassword && !deletePassword) {
       setDeleteError("Vui lòng nhập mật khẩu hiện tại để xác nhận xóa tài khoản.");
+      return;
+    }
+    if (
+      !hasPassword &&
+      deletePassword.trim().toLowerCase() !== user.email.trim().toLowerCase()
+    ) {
+      setDeleteError("Vui lòng nhập chính xác địa chỉ email đăng nhập để xác nhận xóa tài khoản.");
       return;
     }
     setBusy(true);
     try {
       await authApi.deleteAccount({
-        current_password: deletePassword,
+        current_password: hasPassword ? deletePassword : "",
+        confirm_email: hasPassword ? null : deletePassword.trim(),
         reason: deleteReason.trim() || null,
       });
       setDeleteDialogOpen(false);
@@ -438,10 +453,15 @@ export default function ProfilePage() {
 
         <Card>
           <CardHeader>
-            <CardTitle>Đổi mật khẩu</CardTitle>
+            <CardTitle>{hasPassword ? "Đổi mật khẩu" : "Thiết lập mật khẩu đăng nhập"}</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleChangePassword} className="space-y-3">
+              {!hasPassword ? (
+                <p className="text-xs text-ink-muted">
+                  Tài khoản của bạn được tạo qua Google OAuth và chưa có mật khẩu riêng. Bạn có thể thiết lập mật khẩu mới để đăng nhập song song bằng email.
+                </p>
+              ) : null}
               {pwSuccess ? (
                 <p role="status" className="text-xs text-risk-low">
                   {pwSuccess}
@@ -452,19 +472,21 @@ export default function ProfilePage() {
                   {pwError}
                 </p>
               ) : null}
-              <div className="space-y-1">
-                <label htmlFor="pw-curr" className="block text-xs font-medium text-ink">
-                  Mật khẩu hiện tại
-                </label>
-                <Input
-                  id="pw-curr"
-                  type="password"
-                  autoComplete="current-password"
-                  value={currentPassword}
-                  onChange={(e) => setCurrentPassword(e.target.value)}
-                  aria-describedby={pwError ? "pw-change-err" : undefined}
-                />
-              </div>
+              {hasPassword ? (
+                <div className="space-y-1">
+                  <label htmlFor="pw-curr" className="block text-xs font-medium text-ink">
+                    Mật khẩu hiện tại
+                  </label>
+                  <Input
+                    id="pw-curr"
+                    type="password"
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    aria-describedby={pwError ? "pw-change-err" : undefined}
+                  />
+                </div>
+              ) : null}
               <div className="space-y-1">
                 <label htmlFor="pw-new" className="block text-xs font-medium text-ink">
                   Mật khẩu mới (tối thiểu 12 ký tự)
@@ -479,7 +501,7 @@ export default function ProfilePage() {
                 />
               </div>
               <Button type="submit" size="sm" disabled={busy}>
-                Cập nhật mật khẩu
+                {hasPassword ? "Cập nhật mật khẩu" : "Thiết lập mật khẩu"}
               </Button>
             </form>
           </CardContent>
@@ -659,7 +681,9 @@ export default function ProfilePage() {
                 Xác nhận xóa tài khoản vĩnh viễn
               </Dialog.Title>
               <Dialog.Description className="mt-1 text-xs text-ink-muted">
-                Vui lòng nhập lại mật khẩu hiện tại để xác thực quyền xóa dữ liệu cá nhân.
+                {hasPassword
+                  ? "Vui lòng nhập lại mật khẩu hiện tại để xác thực quyền xóa dữ liệu cá nhân."
+                  : `Tài khoản đăng nhập qua Google: vui lòng nhập chính xác địa chỉ email (${user.email}) để xác nhận xóa dữ liệu cá nhân vĩnh viễn.`}
               </Dialog.Description>
               <form onSubmit={handleDeleteAccount} className="mt-4 space-y-3">
                 {deleteError ? (
@@ -669,12 +693,13 @@ export default function ProfilePage() {
                 ) : null}
                 <div className="space-y-1">
                   <label htmlFor="del-pw" className="block text-xs font-medium text-ink">
-                    Mật khẩu hiện tại *
+                    {hasPassword ? "Mật khẩu hiện tại *" : "Xác nhận địa chỉ email *"}
                   </label>
                   <Input
                     id="del-pw"
-                    type="password"
-                    autoComplete="current-password"
+                    type={hasPassword ? "password" : "email"}
+                    autoComplete={hasPassword ? "current-password" : "email"}
+                    placeholder={hasPassword ? undefined : user.email}
                     value={deletePassword}
                     onChange={(e) => setDeletePassword(e.target.value)}
                     aria-invalid={Boolean(deleteError)}

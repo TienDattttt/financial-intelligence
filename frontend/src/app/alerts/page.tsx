@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Webhook,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { PushDevicesCard } from "@/components/alerts/PushDevicesCard";
 import { EmptyState, ErrorState, PageSkeleton } from "@/components/layout/StateBlocks";
 import { useForensicDrawerActions } from "@/components/providers/overlay-context";
@@ -35,6 +36,7 @@ import {
   ALERT_SEVERITY_LABELS,
   sanitizeAlertTitleText,
 } from "@/lib/alerts-api";
+import { authApi } from "@/lib/auth-api";
 import { ApiError } from "@/lib/api-client";
 import { COMPLIANCE_DISCLAIMER_VI } from "@/lib/compliance";
 import { formatDateVi } from "@/lib/format";
@@ -51,8 +53,11 @@ export default function AlertsCenterPage() {
   const [inboxFilter, setInboxFilter] = React.useState<InboxFilter>("all");
   const [inboxOffset, setInboxOffset] = React.useState(0);
 
+  const queryClient = useQueryClient();
   const authSession = useAuthSession();
   const isAuthenticated = authSession.data?.authenticated === true;
+  const emailVerified = authSession.data?.user?.email_verified === true;
+  const [enablingConsent, setEnablingConsent] = React.useState(false);
   const canInvestigate =
     isAuthenticated && canUseForensicAgent(authSession.data?.user?.role);
   const { openForensicDrawer } = useForensicDrawerActions();
@@ -293,12 +298,48 @@ export default function AlertsCenterPage() {
               </p>
             </div>
           </div>
-          <Link
-            href="/profile"
-            className={buttonVariants({ variant: "outline", size: "sm" })}
-          >
-            Bật đồng ý tại Hồ sơ
-          </Link>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={enablingConsent}
+              onClick={async () => {
+                setEnablingConsent(true);
+                setSaveFeedback(null);
+                try {
+                  await authApi.updateProfile({
+                    consents: { ALERT_NOTIFICATIONS: true },
+                  });
+                  await Promise.all([
+                    queryClient.invalidateQueries({ queryKey: ["auth-session"] }),
+                    queryClient.invalidateQueries({ queryKey: ["alert-subscription"] }),
+                  ]);
+                  setSaveFeedback({
+                    kind: "success",
+                    text: "Đã bật đồng ý nhận thông báo cảnh báo theo Luật 91/2025/QH15.",
+                  });
+                } catch (err) {
+                  setSaveFeedback({
+                    kind: "error",
+                    text:
+                      err instanceof ApiError
+                        ? err.message
+                        : "Không thể bật đồng ý thông báo lúc này.",
+                  });
+                } finally {
+                  setEnablingConsent(false);
+                }
+              }}
+            >
+              {enablingConsent ? "Đang bật..." : "Bật đồng ý ngay"}
+            </Button>
+            <Link
+              href="/profile"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              Mở Hồ sơ
+            </Link>
+          </div>
         </div>
       ) : null}
 
@@ -723,16 +764,26 @@ export default function AlertsCenterPage() {
                       />
                       <div>
                         <span className="block font-semibold text-ink">
-                          Email tổng hợp (Resend Free Digest)
+                          Email cảnh báo tổng hợp
                         </span>
                         <span className="text-ink-muted">
-                          Gộp 1 bản tin cuối ngày để tiết kiệm hạn mức gửi miễn phí.
+                          Gửi bản tin cảnh báo qua Email khi phát sinh biến động rủi ro.
                         </span>
+                        {!emailVerified ? (
+                          <span className="mt-1 block text-[11px] font-medium text-risk-mid">
+                            Cần xác thực địa chỉ email tại{" "}
+                            <Link href="/profile" className="underline underline-offset-2">
+                              Hồ sơ tài khoản
+                            </Link>{" "}
+                            trước khi bật kênh Email.
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                     <input
                       type="checkbox"
                       aria-label="Bật kênh Email"
+                      disabled={!emailVerified && !emailDigestEnabled}
                       checked={emailDigestEnabled}
                       onChange={(e) =>
                         setDraft((prev) => ({
@@ -740,7 +791,7 @@ export default function AlertsCenterPage() {
                           emailDigestEnabled: e.target.checked,
                         }))
                       }
-                      className="size-4 accent-primary"
+                      className="size-4 accent-primary disabled:cursor-not-allowed disabled:opacity-50"
                     />
                   </div>
                   {emailDigestEnabled ? (

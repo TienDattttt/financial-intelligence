@@ -95,8 +95,12 @@ export type SortDirection = NonNullable<ScreenerQueryParams["sort_dir"]>;
 export type UserRole = Schema["UserRole"];
 export type ConsentPurpose = Schema["ConsentPurpose"];
 export type ConsentStatusItem = Schema["ConsentStatusItem"];
-export type UserProfileResponse = Schema["UserProfileResponse"];
-export type SessionStatusResponse = Schema["SessionStatusResponse"];
+export type UserProfileResponse = Schema["UserProfileResponse"] & {
+  has_password?: boolean;
+};
+export type SessionStatusResponse = Omit<Schema["SessionStatusResponse"], "user"> & {
+  user?: UserProfileResponse | null;
+};
 export type SessionSummaryItem = Schema["SessionSummaryItem"];
 export type SessionsListResponse = Schema["SessionsListResponse"];
 export type AuthActionMessageResponse = Schema["AuthActionMessageResponse"];
@@ -109,9 +113,14 @@ export type EmailVerificationConfirmBody = Schema["EmailVerificationConfirmBody"
 export type EmailVerificationConfirmResponse = Schema["EmailVerificationConfirmResponse"];
 export type GoogleOAuthStatusResponse = Schema["GoogleOAuthStatusResponse"];
 export type GoogleMobileExchangeRequest = Schema["GoogleMobileExchangeRequest"];
-export type PasswordChangeBody = Schema["PasswordChangeBody"];
+export type PasswordChangeBody = Omit<Schema["PasswordChangeBody"], "current_password"> & {
+  current_password?: string;
+};
 export type UpdateProfileRequest = Schema["UpdateProfileRequest"];
-export type DeleteAccountRequest = Schema["DeleteAccountRequest"];
+export type DeleteAccountRequest = Omit<Schema["DeleteAccountRequest"], "current_password"> & {
+  current_password?: string;
+  confirm_email?: string | null;
+};
 export type WatchlistResponseItem = Schema["WatchlistResponseItem"];
 export type WatchlistLimitsInfo = Schema["WatchlistLimitsInfo"];
 export type WatchlistsListResponse = Schema["WatchlistsListResponse"];
@@ -182,7 +191,9 @@ export type B2BWebhookTestResponse = Schema["B2BWebhookTestResponse"];
 export type PrivateQg1Discrepancy = Schema["Qg1DiscrepancyItem"];
 export type PrivateQg1Report = Schema["Qg1ReportResponse"];
 export type PrivateParsedFactLine = Schema["PrivateParsedLineItem"];
-export type PrivateDossierPreviewResponse = Schema["PrivateDossierPreviewResponse"];
+export type PrivateDossierPreviewResponse = Schema["PrivateDossierPreviewResponse"] & {
+  latest_score?: Schema["PrivateScoreResponse"] | null;
+};
 export type PrivateDossierSummaryItem = Schema["PrivateDossierSummaryItem"];
 export type PrivateDossierListResponse = Schema["PrivateDossierListResponse"];
 export type PrivateScoreRequest = Schema["PrivateScoreRequest"];

@@ -192,7 +192,11 @@ export default function PrivateScoringPage() {
     try {
       const loaded = await privateCreditApi.getDossier(dossierId);
       setPreview(loaded);
-      setScoreResult(scoresByDossierId[dossierId] ?? null);
+      const restoredScore = loaded.latest_score ?? scoresByDossierId[dossierId] ?? null;
+      if (loaded.latest_score) {
+        setScoresByDossierId((prev) => ({ ...prev, [dossierId]: loaded.latest_score! }));
+      }
+      setScoreResult(restoredScore);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không thể tải hồ sơ đã lưu.");
     }
@@ -315,7 +319,7 @@ export default function PrivateScoringPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleUploadSubmit} className="space-y-3 text-xs">
+            <form onSubmit={handleUploadSubmit} noValidate className="space-y-3 text-xs">
               <div className="space-y-1">
                 <label htmlFor="priv-company-name" className="block font-medium text-ink">Tên doanh nghiệp</label>
                 <Input id="priv-company-name" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Ví dụ: Công ty TNHH Sản xuất Minh Long" required />
@@ -324,22 +328,22 @@ export default function PrivateScoringPage() {
                 <div className="space-y-1"><label htmlFor="priv-tax-code" className="block font-medium text-ink">Mã số thuế (tùy chọn)</label><Input id="priv-tax-code" value={taxCode} onChange={(e) => setTaxCode(e.target.value)} placeholder="0301234567" /></div>
                 <div className="space-y-1"><label htmlFor="priv-icb-code" className="block font-medium text-ink">Mã ngành ICB cấp 2</label><Input id="priv-icb-code" value={icbCodeLevel2} onChange={(e) => setIcbCodeLevel2(e.target.value)} placeholder="Ví dụ: 1700" /></div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-1"><label htmlFor="priv-scope" className="block font-medium text-ink">Phạm vi BCTC</label><Select id="priv-scope" value={statementScope} onChange={(e) => setStatementScope(e.target.value as "SEPARATE" | "CONSOLIDATED")}><option value="SEPARATE">Riêng lẻ</option><option value="CONSOLIDATED">Hợp nhất</option></Select></div>
-                <div className="space-y-1"><label htmlFor="priv-taxonomy" className="block font-medium text-ink">Chuẩn VAS</label><Select id="priv-taxonomy" value={taxonomyVersion} onChange={(e) => setTaxonomyVersion(e.target.value as "AUTO" | "VAS_TT99_2025" | "VAS_TT200_2014")}><option value="AUTO">Tự nhận diện</option><option value="VAS_TT99_2025">TT99/2025</option><option value="VAS_TT200_2014">TT200/2014</option></Select></div>
-                <div className="space-y-1"><label htmlFor="priv-unit" className="block font-medium text-ink">Đơn vị số liệu</label><Select id="priv-unit" value={unitMultiplier} onChange={(e) => setUnitMultiplier(e.target.value)}><option value="1">Đồng (VND)</option><option value="1000">Nghìn đồng</option><option value="1000000">Triệu đồng</option><option value="1000000000">Tỷ đồng</option></Select></div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="space-y-1"><label htmlFor="priv-scope" className="block font-medium text-ink">Phạm vi BCTC</label><Select id="priv-scope" className="w-full" value={statementScope} onChange={(e) => setStatementScope(e.target.value as "SEPARATE" | "CONSOLIDATED")}><option value="SEPARATE">Riêng lẻ</option><option value="CONSOLIDATED">Hợp nhất</option></Select></div>
+                <div className="space-y-1"><label htmlFor="priv-taxonomy" className="block font-medium text-ink">Chuẩn VAS</label><Select id="priv-taxonomy" className="w-full" value={taxonomyVersion} onChange={(e) => setTaxonomyVersion(e.target.value as "AUTO" | "VAS_TT99_2025" | "VAS_TT200_2014")}><option value="AUTO">Tự nhận diện</option><option value="VAS_TT99_2025">TT99/2025</option><option value="VAS_TT200_2014">TT200/2014</option></Select></div>
+                <div className="space-y-1"><label htmlFor="priv-unit" className="block font-medium text-ink">Đơn vị số liệu</label><Select id="priv-unit" className="w-full" value={unitMultiplier} onChange={(e) => setUnitMultiplier(e.target.value)}><option value="1">Đồng (VND)</option><option value="1000">Nghìn đồng</option><option value="1000000">Triệu đồng</option><option value="1000000000">Tỷ đồng</option></Select></div>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label htmlFor="priv-period-type" className="block font-medium text-ink">Kỳ báo cáo</label>
-                  <Select id="priv-period-type" value={periodType} onChange={(e) => setPeriodType(e.target.value as "ANNUAL" | "QUARTER")}>
+                  <Select id="priv-period-type" className="w-full" value={periodType} onChange={(e) => setPeriodType(e.target.value as "ANNUAL" | "QUARTER")}>
                     <option value="ANNUAL">Năm</option>
                     <option value="QUARTER">Quý</option>
                   </Select>
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="priv-audit-status" className="block font-medium text-ink">Trạng thái kiểm toán</label>
-                  <Select id="priv-audit-status" value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)}>
+                  <Select id="priv-audit-status" className="w-full" value={auditStatus} onChange={(e) => setAuditStatus(e.target.value)}>
                     <option value="UNAUDITED_PRIVATE">Chưa kiểm toán</option>
                     <option value="REVIEWED">Soát xét bán niên</option>
                     <option value="AUDITED">Đã kiểm toán</option>
@@ -347,7 +351,7 @@ export default function PrivateScoringPage() {
                 </div>
                 <div className="space-y-1">
                   <label htmlFor="priv-audit-opinion" className="block font-medium text-ink">Ý kiến kiểm toán</label>
-                  <Select id="priv-audit-opinion" value={auditOpinion} onChange={(e) => setAuditOpinion(e.target.value)}>
+                  <Select id="priv-audit-opinion" className="w-full" value={auditOpinion} onChange={(e) => setAuditOpinion(e.target.value)}>
                     <option value="UNKNOWN">Chưa xác định</option>
                     <option value="UNQUALIFIED">Chấp nhận toàn phần</option>
                     <option value="EMPHASIS_OF_MATTER">Vấn đề cần nhấn mạnh</option>
@@ -520,7 +524,7 @@ export default function PrivateScoringPage() {
 
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Cờ đỏ bất thường kế toán VAS &amp; Phản hồi chuyên gia</CardTitle>
+              <CardTitle className="text-sm">Cờ đỏ bất thường kế toán VAS (Chỉ đọc · Cô lập nội bộ)</CardTitle>
             </CardHeader>
             <CardContent>
               <RedFlagChecklist
@@ -529,6 +533,7 @@ export default function PrivateScoringPage() {
                 latestPeriodEndDate={scoreResult.scored_period_end_date}
                 ticker={scoreResult.tax_code || "PRIVATE"}
                 icbCodeLevel2={preview?.icb_code_level2 ?? null}
+                readOnlyFeedback
               />
             </CardContent>
           </Card>

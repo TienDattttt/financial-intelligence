@@ -500,7 +500,7 @@ describe("Task 7: Alerts System-Ticker/Push/Pagination, Private Scoring Controls
     // Webhook circuit-breaker & diagnostics displayed
     expect(await screen.findByText(/Tạm ngắt cầu chì/i)).toBeTruthy();
     expect(screen.getByText(/HTTP 502 Bad Gateway/i)).toBeTruthy();
-    expect(screen.getByText(/MERTON_DTD_BREACH/)).toBeTruthy();
+    expect(screen.getAllByText(/Merton DTD/i).length).toBeGreaterThanOrEqual(2);
 
     // Select read:raw_statements scope + expires_in_days = 90
     const rawCheckbox = screen.getByLabelText(/read:raw_statements/i) as HTMLInputElement;

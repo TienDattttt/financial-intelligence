@@ -10,6 +10,7 @@ import {
   Bookmark,
   BookOpen,
   Building2,
+  FileSearch,
   FileSpreadsheet,
   Filter,
   GitCompare,
@@ -198,13 +199,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       { id: "compare", href: "/compare", label: "So sánh", icon: GitCompare },
       { id: "stress-test", href: "/stress-test", label: "Kịch bản sốc", icon: Activity },
       { id: "private-scoring", href: "/private-scoring", label: "Chấm điểm riêng", icon: FileSpreadsheet },
+      ...(isAuthenticated
+        ? [{ id: "investigations", href: "/investigations", label: "Điều tra AI", icon: FileSearch }]
+        : []),
       { id: "developers", href: "/developers", label: "Open API", icon: KeyRound },
       { id: "methodology", href: "/methodology", label: "Dữ liệu & Phương pháp", icon: BookOpen },
       ...(authUser?.role === "INTERNAL_OPS"
         ? [{ id: "ops-qa", href: "/ops/qa", label: "Ops QA", icon: ShieldCheck }]
         : []),
     ],
-    [authUser?.role, companyProfileHref, effectiveWatchlistCount],
+    [authUser?.role, companyProfileHref, effectiveWatchlistCount, isAuthenticated],
   );
 
   const isActive = (href: string, matchPrefix?: string) => {
@@ -219,7 +223,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-canvas text-ink">
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-canvas text-ink">
       {/* Skip-to-content link (WCAG 2.4.1) */}
       <a
         href="#main-content"
@@ -638,7 +642,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main
         id="main-content"
         tabIndex={-1}
-        className="mx-auto w-full max-w-[1440px] flex-1 p-3 outline-none sm:p-6"
+        className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 p-3 outline-none sm:p-6"
       >
         {children}
       </main>

@@ -825,22 +825,26 @@ function StressTestContent() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <RiskBadge
-                        tone={
-                          singleCompanyRow.newly_distressed_under_shock
+                      {(() => {
+                        const stressedIcr = singleCompanyRow.stressed_interest_coverage;
+                        const hasIcr =
+                          typeof stressedIcr === "number" && Number.isFinite(stressedIcr);
+                        const tone = !hasIcr
+                          ? "neutral"
+                          : singleCompanyRow.newly_distressed_under_shock
                             ? "high"
                             : singleCompanyRow.stressed_debt_at_risk
                               ? "mid"
-                              : "low"
-                        }
-                        label={
-                          singleCompanyRow.newly_distressed_under_shock
+                              : "low";
+                        const label = !hasIcr
+                          ? "Không đủ dữ liệu lãi vay (N/A)"
+                          : singleCompanyRow.newly_distressed_under_shock
                             ? "Mới chuyển sang ICR < 1"
                             : singleCompanyRow.stressed_debt_at_risk
                               ? "Duy trì áp lực trả lãi (ICR < 1)"
-                              : "Đủ khả năng trả lãi (ICR ≥ 1)"
-                        }
-                      />
+                              : "Đủ khả năng trả lãi (ICR ≥ 1)";
+                        return <RiskBadge tone={tone} label={label} />;
+                      })()}
                       <Link
                         href={`/companies/${singleCompanyRow.ticker}`}
                         className={buttonVariants({ variant: "outline", size: "xs" })}
@@ -859,9 +863,11 @@ function StressTestContent() {
                         {formatMultiple(singleCompanyRow.interest_coverage)} →{" "}
                         <span
                           className={
-                            (singleCompanyRow.stressed_interest_coverage ?? 0) < 1
-                              ? "text-risk-high"
-                              : "text-risk-low"
+                            singleCompanyRow.stressed_interest_coverage == null
+                              ? "text-ink-muted"
+                              : singleCompanyRow.stressed_interest_coverage < 1
+                                ? "text-risk-high"
+                                : "text-risk-low"
                           }
                         >
                           {formatMultiple(singleCompanyRow.stressed_interest_coverage)}
