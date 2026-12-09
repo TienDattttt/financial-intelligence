@@ -6,6 +6,8 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
+from finintel.auth._google_oauth import GoogleOAuthService
+from finintel.auth._google_router import create_google_oauth_router
 from finintel.auth._store import AppStoreProtocol
 from finintel.auth.dependencies import (
     SESSION_COOKIE_NAME,
@@ -16,7 +18,10 @@ from finintel.auth.dependencies import (
     require_authenticated_user,
     verify_csrf_request,
 )
-from finintel.auth.email import ResendEmailAdapter, TransactionalEmailSender
+from finintel.auth.email import (
+    TransactionalEmailSender,
+    build_default_email_sender,
+)
 from finintel.auth.passwords import sha256_hex
 from finintel.auth.pdpl_export import (
     EXPORT_CONTENT_DISPOSITION,
@@ -72,6 +77,7 @@ def _to_profile_response(profile: UserProfileView) -> "UserProfileResponse":
 def create_auth_router(
     *,
     get_auth_service: Callable[[], AuthService | None],
+    get_oauth_service: Callable[[], GoogleOAuthService] | None = None,
 ) -> "APIRouter":
     """Build standalone FastAPI router for ``/api/v3/auth/*`` endpoints."""
     from fastapi import (
@@ -589,6 +595,17 @@ def create_auth_router(
             legal_basis=receipt.legal_basis,
         )
 
+    default_oauth_service = GoogleOAuthService()
+    resolved_oauth_getter = get_oauth_service or (lambda: default_oauth_service)
+    router.include_router(
+        create_google_oauth_router(
+            get_auth_service=get_auth_service,
+            get_oauth_service=resolved_oauth_getter,
+            cookie_secure_flag=_cookie_secure_flag,
+            to_profile_response=_to_profile_response,
+        )
+    )
+
     return router
 
 
@@ -621,6 +638,7 @@ def mount_identity_workspace_routers(
         window_seconds=3600,
         key_prefix="finintel:auth:export",
     )
+    api.state._google_oauth_service = GoogleOAuthService(valkey_url=valkey_url)
 
     def _resolve_store() -> AppStoreProtocol | None:
         existing = getattr(api.state, "_app_store", None)
@@ -649,7 +667,9 @@ def mount_identity_workspace_routers(
             and getattr(api.state, "_auth_service_store", None) is store
         ):
             return cached
-        sender = getattr(api.state, "_email_sender", None) or ResendEmailAdapter()
+        sender = (
+            getattr(api.state, "_email_sender", None) or build_default_email_sender()
+        )
 
         def _on_sessions_revoked(
             user_id: UUID, session_ids: Sequence[UUID] | None
@@ -696,7 +716,14 @@ def mount_identity_workspace_routers(
 
     from finintel.workspace.router import create_workspace_router
 
-    api.include_router(create_auth_router(get_auth_service=_resolve_auth_service))
+    api.include_router(
+        create_auth_router(
+            get_auth_service=_resolve_auth_service,
+            get_oauth_service=lambda: cast(
+                GoogleOAuthService, api.state._google_oauth_service
+            ),
+        )
+    )
     api.include_router(
         create_workspace_router(
             get_workspace_service=_resolve_workspace_service,

@@ -418,6 +418,23 @@ class AlertDispatcher:
             self._email_sender(to_email, subject, text)
             return
         if not self._resend_api_key:
+            from finintel.auth._smtp import SmtpConfig, SmtpEmailAdapter
+
+            smtp_cfg = SmtpConfig.from_env(
+                from_address=self._email_from,
+                public_url=self._app_public_url,
+            )
+            if smtp_cfg is not None:
+                res = SmtpEmailAdapter(config=smtp_cfg).send_plain_email(
+                    to_email=to_email,
+                    subject=subject,
+                    text_body=text,
+                )
+                if not res.ok:
+                    raise RuntimeError(
+                        f"SMTP alert email delivery failed ({res.error or 'UNKNOWN'})."
+                    )
+                return
             raise RuntimeError("Resend API key not configured.")
         import httpx as httpx_mod
 

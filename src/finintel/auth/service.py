@@ -31,8 +31,8 @@ from finintel.auth._store import (
 from finintel.auth.dependencies import AuthenticatedUser, UserRole
 from finintel.auth.email import (
     DeliveryResult,
-    ResendEmailAdapter,
     TransactionalEmailSender,
+    build_default_email_sender,
 )
 from finintel.auth.passwords import (
     generate_opaque_token,
@@ -158,7 +158,7 @@ class AuthService:
             valkey_url=valkey_url,
             key_prefix="finintel:auth:pwreset",
         )
-        self._email_sender = email_sender or ResendEmailAdapter()
+        self._email_sender = email_sender or build_default_email_sender()
         self._on_sessions_revoked = on_sessions_revoked
 
     def _notify_sessions_revoked(

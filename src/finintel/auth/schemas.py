@@ -126,6 +126,15 @@ class AuthActionMessageResponse(BaseModel):
     message: str
 
 
+class GoogleOAuthStatusResponse(BaseModel):
+    enabled: bool
+
+
+class GoogleMobileExchangeRequest(BaseModel):
+    ticket: str = Field(..., min_length=16, max_length=256)
+    device_label: str | None = Field(default=None, max_length=64)
+
+
 class DataDeletionReceiptResponse(BaseModel):
     request_id: str
     status: Literal["COMPLETED"]
@@ -142,6 +151,8 @@ __all__ = [
     "DeleteAccountRequest",
     "EmailVerificationConfirmBody",
     "EmailVerificationConfirmResponse",
+    "GoogleMobileExchangeRequest",
+    "GoogleOAuthStatusResponse",
     "LoginRequest",
     "MobileLoginRequest",
     "MobileLoginResponse",

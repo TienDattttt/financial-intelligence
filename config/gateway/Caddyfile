@@ -68,6 +68,7 @@ http://127.0.0.1:2020 {
 		}
 		rewrite /privacy /privacy.html
 		rewrite /account-deletion /account-deletion.html
+		rewrite /verify-email /auth/verify-email
 		reverse_proxy frontend:3000 {
 			header_up X-Real-IP {remote_host}
 		}

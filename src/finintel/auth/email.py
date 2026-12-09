@@ -5,49 +5,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import os
-from typing import Protocol
 from urllib.parse import quote
 
+from finintel.auth._smtp import (
+    DEFAULT_APP_PUBLIC_URL,
+    DEFAULT_EMAIL_FROM,
+    DeliveryResult,
+    SmtpConfig,
+    SmtpEmailAdapter,
+    TransactionalEmailSender,
+    build_default_email_sender,
+    resolve_app_public_url,
+)
 from finintel.auth.passwords import sha256_hex
 
 logger = logging.getLogger("finintel.auth.email")
 
 RESEND_API_URL = "https://api.resend.com/emails"
-DEFAULT_EMAIL_FROM = "FinIntel <noreply@finintel.local>"
-DEFAULT_APP_PUBLIC_URL = "https://app.finintel.vn"
-
-
-def resolve_app_public_url(override: str | None = None) -> str:
-    """Resolve canonical public web origin without trailing slash."""
-    raw = (
-        override
-        if override is not None
-        else os.getenv("FININTEL_APP_PUBLIC_URL", DEFAULT_APP_PUBLIC_URL)
-    )
-    cleaned = raw.strip().rstrip("/")
-    return cleaned or DEFAULT_APP_PUBLIC_URL
-
-
-@dataclass(frozen=True, slots=True)
-class DeliveryResult:
-    """Structured result of attempting a transactional email delivery."""
-
-    ok: bool
-    error: str | None = None
-
-
-class TransactionalEmailSender(Protocol):
-    """Protocol for transactional auth email delivery."""
-
-    def send_password_reset_email(
-        self, *, to_email: str, reset_token: str, expires_minutes: int
-    ) -> DeliveryResult:
-        """Deliver a short-lived password reset token to ``to_email``."""
-
-    def send_email_verification(
-        self, *, to_email: str, token: str, expires_in_hours: int
-    ) -> DeliveryResult:
-        """Deliver an email verification token to ``to_email``."""
 
 
 @dataclass(frozen=True)
@@ -189,7 +163,9 @@ class ResendEmailAdapter:
 
         import httpx
 
-        verify_link = f"{self._public_url}/verify-email?token={quote(token, safe='')}"
+        verify_link = (
+            f"{self._public_url}/auth/verify-email?token={quote(token, safe='')}"
+        )
         payload = {
             "from": self._from_address,
             "to": [to_email],
@@ -224,10 +200,14 @@ class ResendEmailAdapter:
 
 __all__ = [
     "DEFAULT_APP_PUBLIC_URL",
+    "DEFAULT_EMAIL_FROM",
     "DeliveryResult",
     "InMemoryEmailOutbox",
     "ResendEmailAdapter",
     "SentEmailRecord",
+    "SmtpConfig",
+    "SmtpEmailAdapter",
     "TransactionalEmailSender",
+    "build_default_email_sender",
     "resolve_app_public_url",
 ]
