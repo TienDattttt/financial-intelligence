@@ -23,14 +23,15 @@ function normalizeAllowedHostname(raw: string): string {
 }
 
 function parseAdditionalWebDomains(): string[] {
-  const rawExtra = process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS?.trim() || "";
+  const rawExtra: string =
+    process.env.EXPO_PUBLIC_ADDITIONAL_WEB_DOMAINS?.trim() || "";
   if (!rawExtra) {
     return [];
   }
   return rawExtra
     .split(",")
-    .map((entry) => normalizeAllowedHostname(entry))
-    .filter((entry) => entry.length > 0);
+    .map((entry: string) => normalizeAllowedHostname(entry))
+    .filter((entry: string) => entry.length > 0);
 }
 
 function resolveAllowedWebDomains(): Set<string> {
