@@ -118,7 +118,7 @@ export default ({ config, projectRoot }: ConfigContext): ExpoConfig => {
     name: "FinIntel Continuity",
     slug: "finintel-mobile",
     scheme: "finintel",
-    version: "1.0.0",
+    version: "4.0.0",
     orientation: "portrait",
     icon: "./assets/icon.png",
     userInterfaceStyle: "automatic",

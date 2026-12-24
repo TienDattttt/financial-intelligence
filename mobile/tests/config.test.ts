@@ -50,7 +50,7 @@ describe("FinIntel Mobile SDK 58 config, EAS & workspace baseline", () => {
     expect(cfg.name).toBe("FinIntel Continuity");
     expect(cfg.slug).toBe("finintel-mobile");
     expect(cfg.scheme).toBe("finintel");
-    expect(cfg.version).toBe("1.0.0");
+    expect(cfg.version).toBe("4.0.0");
     expect(cfg.runtimeVersion).toEqual({ policy: "appVersion" });
   });
 

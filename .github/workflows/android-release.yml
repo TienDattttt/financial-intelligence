@@ -1,0 +1,223 @@
+name: Android Release APK (GitHub Release)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach APK to (defaults to current tag or v4.0.0)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mobile-quality-gate:
+    name: Mobile Quality Gate (Tokens, Typecheck, Lint, Jest, Constraints)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: "0.9.30"
+          python-version: "3.11"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install locked Python dev dependencies
+        run: uv sync --locked --dev
+
+      - name: Install locked mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Verify design tokens sync
+        run: node mobile/scripts/sync-tokens.mjs --check
+
+      - name: Verify release readiness (APK profile)
+        run: npm --prefix mobile run verify:apk
+
+      - name: TypeScript strict typecheck
+        run: npm --prefix mobile run typecheck
+
+      - name: ESLint check
+        run: npm --prefix mobile run lint
+
+      - name: Run Jest unit & screen test suites
+        run: npm --prefix mobile test -- --ci --maxWorkers=2
+
+      - name: Check mechanical & compliance constraints
+        run: >-
+          uv run --no-sync python scripts/check_constraints.py --selftest &&
+          uv run --no-sync python scripts/check_constraints.py
+
+  build-and-publish-android-apk:
+    name: Build Android Release APK & Publish to GitHub Release
+    runs-on: ubuntu-latest
+    needs: [mobile-quality-gate]
+    timeout-minutes: 45
+    env:
+      EXPO_PUBLIC_API_BASE_URL: ${{ vars.FININTEL_API_PUBLIC_URL || 'https://finintel-web.vercel.app' }}
+      EXPO_PUBLIC_WEB_DOMAIN: ${{ vars.FININTEL_MOBILE_WEB_DOMAIN || 'finintel-web.vercel.app' }}
+      JAVA_OPTS: "-Xmx4096m"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve release tag
+        id: release-meta
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag || '' }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="$INPUT_RELEASE_TAG"
+          if [[ -z "$TAG" && "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          fi
+          if [[ -z "$TAG" ]]; then
+            TAG="v$(node -p "require('./mobile/package.json').version")"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9._-]+)?$ ]]; then
+            echo "ERROR: Invalid release tag '$TAG' (expected semver tag like v4.0.0)" >&2
+            exit 1
+          fi
+          APK_NAME="finintel-android-${TAG}.apk"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha_name=${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: $TAG (API: $EXPO_PUBLIC_API_BASE_URL, Web domain: $EXPO_PUBLIC_WEB_DOMAIN)"
+
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-release-${{ hashFiles('mobile/package-lock.json', 'mobile/app.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-release-
+            ${{ runner.os }}-gradle-
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install locked mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Provision Android SDK 37, Build-Tools 37.0.0, and NDK 27 (Expo SDK 58)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME / ANDROID_SDK_ROOT is not configured on runner" >&2
+            exit 1
+          fi
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+
+      - name: Prebuild Android native project (Expo SDK 58 / compileSdk 37 / targetSdk 36)
+        working-directory: mobile
+        env:
+          CI: "1"
+        run: npx expo prebuild --platform android --clean
+
+      - name: Build Android Release APK
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify 16 KB page-size alignment and package release APK
+        id: package-apk
+        env:
+          APK_NAME: ${{ steps.release-meta.outputs.apk_name }}
+          SHA_NAME: ${{ steps.release-meta.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find mobile/android/app/build/outputs/apk/release -type f -name "*.apk" ! -name "*androidTest*" | sort | head -n 1 || true)
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: Release APK not found under mobile/android/app/build/outputs/apk/release" >&2
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          ZIPALIGN=$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n 1 || true)
+          if [ -n "$ZIPALIGN" ] && [ -x "$ZIPALIGN" ]; then
+            echo "Verifying 16 KB alignment with $ZIPALIGN on $APK_PATH"
+            "$ZIPALIGN" -c -P 16 -v 4 "$APK_PATH" | tail -n 20
+          fi
+
+          mkdir -p release-dist
+          cp "$APK_PATH" "release-dist/${APK_NAME}"
+          (cd release-dist && sha256sum "${APK_NAME}" > "${SHA_NAME}")
+          ls -lh "release-dist/${APK_NAME}" "release-dist/${SHA_NAME}"
+          cat "release-dist/${SHA_NAME}"
+
+      - name: Upload Android Release APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: finintel-android-release-${{ steps.release-meta.outputs.tag }}
+          path: |
+            release-dist/${{ steps.release-meta.outputs.apk_name }}
+            release-dist/${{ steps.release-meta.outputs.sha_name }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create or update GitHub Release with Android APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release-meta.outputs.tag }}
+          APK_NAME: ${{ steps.release-meta.outputs.apk_name }}
+          SHA_NAME: ${{ steps.release-meta.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "release-dist/${APK_NAME}" \
+              "release-dist/${SHA_NAME}" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "release-dist/${APK_NAME}" \
+              "release-dist/${SHA_NAME}" \
+              --title "FinIntel ${TAG} (Web + Android APK)" \
+              --generate-notes
+          fi
